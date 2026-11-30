@@ -8,6 +8,9 @@ import HqCalendarSidebar from "@/components/hq/HqCalendarSidebar";
 import ApprovalCreateModal from "@/components/hq/approvals/ApprovalCreateModal";
 import ApprovalDetailModal from "@/components/hq/approvals/ApprovalDetailModal";
 import HqLeaveRegisterModal from "@/components/hq/leaves/HqLeaveRegisterModal";
+import HqDashboardUpcomingMeetingsBoard, {
+  selectUpcoming7DayMeetingsForMe,
+} from "@/components/hq/meetings/HqDashboardUpcomingMeetingsBoard";
 import CertificatePrintModal from "@/components/hq/members/CertificatePrintModal";
 import {
   APPROVAL_DOC_META,
@@ -27,6 +30,8 @@ import type {
   HqApprovalDoc,
   HqApprovalDocType,
   HqExpense,
+  HqMeetingItem,
+  HqMeetingRsvpStatus,
   HqPublication,
 } from "@/lib/hq/types";
 
@@ -58,6 +63,7 @@ export default function HqHomeDashboardPage() {
   const [docs, setDocs] = useState<HqApprovalDoc[]>([]);
   const [expenses, setExpenses] = useState<HqExpense[]>([]);
   const [books, setBooks] = useState<HqPublication[]>([]);
+  const [meetings, setMeetings] = useState<HqMeetingItem[]>([]);
   const [loadingData, setLoadingData] = useState(true);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -75,7 +81,7 @@ export default function HqHomeDashboardPage() {
   const loadDashboardData = useCallback(async () => {
     setLoadingData(true);
     try {
-      const [aprRes, expRes, pubRes] = await Promise.all([
+      const [aprRes, expRes, pubRes, mtgRes] = await Promise.all([
         hqFetch<{
           success: boolean;
           data: { docs: HqApprovalDoc[] };
@@ -97,11 +103,19 @@ export default function HqHomeDashboardPage() {
           success: false,
           data: { books: [] },
         })),
+        hqFetch<{
+          success: boolean;
+          data: { meetings: HqMeetingItem[] };
+        }>("/api/hq/meetings").catch(() => ({
+          success: false,
+          data: { meetings: [] },
+        })),
       ]);
 
       setDocs(aprRes.data?.docs || []);
       setExpenses(expRes.data?.expenses || []);
       setBooks(pubRes.data?.books || []);
+      setMeetings(mtgRes.data?.meetings || []);
     } finally {
       setLoadingData(false);
     }
@@ -111,18 +125,38 @@ export default function HqHomeDashboardPage() {
     loadDashboardData();
   }, [loadDashboardData]);
 
-  // 결재 문서 실시간 반영: 새 결재 도착/결재 처리 이벤트 및 대기 건수 변화 시 대시보드 즉시 갱신
+  // 결재 문서 및 미팅 실시간 반영: 새 결재 도착/결재 처리/미팅 변경 이벤트 시 대시보드 즉시 갱신
   useEffect(() => {
     const onApprovalSync = () => {
       loadDashboardData();
     };
     window.addEventListener("hq:approval-incoming", onApprovalSync);
     window.addEventListener("hq:approval-updated", onApprovalSync);
+    window.addEventListener("hq:meetings-updated", onApprovalSync);
     return () => {
       window.removeEventListener("hq:approval-incoming", onApprovalSync);
       window.removeEventListener("hq:approval-updated", onApprovalSync);
+      window.removeEventListener("hq:meetings-updated", onApprovalSync);
     };
   }, [loadDashboardData]);
+
+  const handleMeetingRsvpChange = useCallback(
+    async (meetingId: string, rsvp: HqMeetingRsvpStatus) => {
+      try {
+        const res = await hqFetch<{
+          success: boolean;
+          data: { meetings: HqMeetingItem[] };
+        }>("/api/hq/meetings", {
+          method: "POST",
+          body: { action: "RSVP", id: meetingId, rsvp },
+        });
+        setMeetings(res.data?.meetings || []);
+      } catch (err: any) {
+        alert(err?.message || "참석 상태 변경 중 오류가 발생했습니다.");
+      }
+    },
+    []
+  );
 
   const prevPendingRef = useRef(pendingApprovalCount);
   useEffect(() => {
@@ -201,6 +235,13 @@ export default function HqHomeDashboardPage() {
     return { total, pendingCount, pendingAmount };
   }, [expenses]);
 
+  const scrollToUpcomingMeetings = useCallback(() => {
+    const el = document.getElementById("hq-upcoming-meetings-board");
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, []);
+
   // 직책·직급 맥락 기반 선제적 업무 제안 (Proactive Insights)
   const proactiveNotices = useMemo(() => {
     const items: {
@@ -211,6 +252,32 @@ export default function HqHomeDashboardPage() {
       actionLabel?: string;
       onClick?: () => void;
     }[] = [];
+
+    const upcomingMtgInfo = selectUpcoming7DayMeetingsForMe(
+      meetings,
+      me,
+      Date.now()
+    );
+    if (upcomingMtgInfo.scheduleChangedCount > 0) {
+      items.push({
+        id: "mtg-schedule-changed",
+        tone: "urgent",
+        badge: `미팅 일시변경 ${upcomingMtgInfo.scheduleChangedCount}건`,
+        text: `7일 이내 참석 예정인 미팅의 일자·시간이 변경되었습니다. 변경된 일정을 확인하고 참석 여부를 다시 선택해 주세요.`,
+        actionLabel: "일정 확인 · 응답 ↓",
+        onClick: scrollToUpcomingMeetings,
+      });
+    }
+    if (upcomingMtgInfo.unrespondedCount > 0) {
+      items.push({
+        id: "mtg-rsvp-needed",
+        tone: "warn",
+        badge: `미팅 참석확인 ${upcomingMtgInfo.unrespondedCount}건`,
+        text: `7일 이내 예정된 미팅 ${upcomingMtgInfo.unrespondedCount}건에 참석 대상자로 등록되어 있습니다. 참석·미정·불참 여부를 선택해 주세요.`,
+        actionLabel: "참석 여부 선택 ↓",
+        onClick: scrollToUpcomingMeetings,
+      });
+    }
 
     if (myTurnDocs.length > 0) {
       const urgentCnt = myTurnDocs.filter((d) => d.urgent).length;
@@ -390,9 +457,11 @@ export default function HqHomeDashboardPage() {
     myWeeklyMinutes,
     unsignedContractCount,
     books,
+    meetings,
     unreadChatCount,
     canAccessMenu,
     openChatDrawer,
+    scrollToUpcomingMeetings,
     goHq,
   ]);
 
@@ -567,6 +636,15 @@ export default function HqHomeDashboardPage() {
 
         {/* 인사 패널 하단 콘텐츠 (xl 이상: 독립 스크롤 영역) */}
         <div className="space-y-6 px-4 sm:px-6 pb-4 sm:pb-6 xl:flex-1 xl:min-h-0 xl:overflow-y-auto custom-scroll">
+        {/* 1-2. 다가오는 미팅 알림 · 참석 확인 보드 (7일 이내 & 회의 시작 전) */}
+        <HqDashboardUpcomingMeetingsBoard
+          meetings={meetings}
+          me={me}
+          members={members}
+          onRsvpChange={handleMeetingRsvpChange}
+          onOpenMeetingsPage={() => goHq("/hq/meetings")}
+        />
+
         {/* 2. 핵심 HR · 결재 · 비용 KPI 요약 카드 4종 */}
         <section className="grid grid-cols-1 sm:grid-cols-2 2xl:grid-cols-4 gap-4">
           <div

@@ -32,6 +32,7 @@ export interface BatchCalibrationResult {
   changedProbabilityCount: number;
   changedDifficultyCount: number;
   nullPriorCount: number;
+  difficultyDistribution?: Record<string, number>;
   previewItems: CalibrationPreviewItem[];
 }
 
@@ -176,19 +177,17 @@ function sigmoid(z: number): number {
 }
 
 /**
- * 50%를 기준으로 중심부 밀집 문항들을 양쪽으로 점진 확장 (45% -> 40%, 55% -> 60%, 최저 15% ~ 최대 95%)
+ * 종 모양(정규분포) 완만 분산 함수: 중심부 도넛 현상 없이 '중(45~59%)'을 가장 두텁게 유지하면서 15~95% 전체로 고르게 매핑
  */
 export function spreadRateAround50(val: number): number {
   if (!Number.isFinite(val)) return 50.0;
   if (val <= 15.0) return 15.0;
-  if (val >= 95.0) return 95.0;
-  if (val < 50.0) {
-    return 50.0 - 35.0 * Math.pow((50.0 - val) / 35.0, 0.6438);
-  }
-  if (val > 50.0) {
-    return 50.0 + 45.0 * Math.pow((val - 50.0) / 45.0, 0.6845);
-  }
-  return 50.0;
+  if (val <= 33.2) return 15.0 + ((val - 15.0) / 18.2) * 14.5;
+  if (val <= 43.8) return 29.5 + ((val - 33.2) / 10.6) * 15.0;
+  if (val <= 59.8) return 44.5 + ((val - 43.8) / 16.0) * 15.0;
+  if (val <= 74.8) return 59.5 + ((val - 59.8) / 15.0) * 20.0;
+  if (val < 95.0) return 79.5 + ((val - 74.8) / 20.2) * 15.5;
+  return 95.0;
 }
 
 export function questionHashUnit(questionId?: string | null): number {
@@ -917,6 +916,10 @@ export async function runBatchQuestionCalibration(
         changedProbabilityCount: Number(data.changedProbabilityCount || 0),
         changedDifficultyCount: Number(data.changedDifficultyCount || 0),
         nullPriorCount: Number(data.nullPriorCount || 0),
+        difficultyDistribution:
+          data.difficultyDistribution && typeof data.difficultyDistribution === "object"
+            ? data.difficultyDistribution
+            : undefined,
         previewItems: Array.isArray(data.previewItems) ? data.previewItems : [],
       };
     }

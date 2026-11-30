@@ -1612,6 +1612,9 @@ export interface HqMeetingAttendee {
   name: string;
   department?: string;
   rsvp: HqMeetingRsvpStatus;
+  responded?: boolean;
+  responded_at?: string;
+  acknowledged_schedule_version?: number;
 }
 
 export interface HqMeetingItem {
@@ -1620,6 +1623,10 @@ export interface HqMeetingItem {
   has_schedule: boolean;
   start_at: string | null;
   end_at: string | null;
+  prev_start_at?: string | null;
+  prev_end_at?: string | null;
+  schedule_version?: number;
+  schedule_changed_at?: string | null;
   location_or_url: string;
   organizer_id?: string;
   organizer_name: string;

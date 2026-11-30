@@ -25,8 +25,8 @@ declare global {
   }
 }
 
-const DAUM_POSTCODE_SCRIPT_URL =
-  "https://t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js";
+const KAKAO_POSTCODE_SCRIPT_URL =
+  "https://t1.kakaocdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js";
 
 function loadDaumPostcodeScript(): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -34,7 +34,7 @@ function loadDaumPostcodeScript(): Promise<void> {
     if (window.daum?.Postcode) return resolve();
 
     const existing = document.querySelector<HTMLScriptElement>(
-      `script[src="${DAUM_POSTCODE_SCRIPT_URL}"]`
+      `script[src="${KAKAO_POSTCODE_SCRIPT_URL}"]`
     );
     if (existing) {
       existing.addEventListener("load", () => resolve(), { once: true });
@@ -47,7 +47,7 @@ function loadDaumPostcodeScript(): Promise<void> {
     }
 
     const script = document.createElement("script");
-    script.src = DAUM_POSTCODE_SCRIPT_URL;
+    script.src = KAKAO_POSTCODE_SCRIPT_URL;
     script.async = true;
     script.onload = () => resolve();
     script.onerror = () =>

@@ -139,7 +139,7 @@ export default function QuestionRateCalibrationPanel({ onAfterApply }: Props) {
           <p className="text-xs font-medium text-slate-500 mt-1.5 leading-relaxed">
             일반 수업 시험·과제·오답노트를 통합해{" "}
             <strong className="text-slate-700">한 번이라도 틀린 기록은 100% 오답 처리</strong>하고,{" "}
-            <strong className="text-slate-700">50% 중심 점진 분산(45%→40%, 55%→60%) + 학생 실력 보정(Rasch IRT)</strong>으로{" "}
+            <strong className="text-slate-700">종 모양(정규분포) 완만 분산 + 학생 실력 보정(Rasch IRT)</strong>으로{" "}
             <code className="text-indigo-600 font-bold">solving_probability</code>(<strong className="text-slate-700">15~95%</strong>)와{" "}
             <code className="text-indigo-600 font-bold">difficulty</code>(최상 ~30% · 상 30~45% · 중 45~60% · 하 60~80% · 최하 80%~)를 함께 갱신합니다.
           </p>
@@ -194,12 +194,12 @@ export default function QuestionRateCalibrationPanel({ onAfterApply }: Props) {
 
       {showRuleModal && (
         <div className="mt-4 p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600 space-y-2 leading-relaxed">
-          <div className="font-bold text-slate-800">적용된 4단계 정밀 분산·하향 보정 명세 (V3)</div>
+          <div className="font-bold text-slate-800">적용된 4단계 종 모양 정규분포 보정 명세 (V4)</div>
           <div>
             1. <strong>최초 오답 전수 반영 (고쳐 맞혀도 오답)</strong>: 채점 기호가 `O`로 덮어써졌더라도 오답노트(`student_incorrect_record`) 이력이나 답안의 `wrong_attempts_log`가 1건이라도 존재하면 무조건 오답(0점)으로 처리합니다. (`RO`/`TO`/`q`/`X` 모두 0점, 입학테스트·진단평가·더미 학생 제외)
           </div>
           <div>
-            2. <strong>50% 중심 밀집 해소 &amp; 15~95% 점진 분산</strong>: 50% 부근에 몰려 있던 문항들을 원본 난이도·문항 위치·인지수준 및 50% 기준 점진 확장 곡선(45%→40%, 55%→60%, 최저 15% ~ 최대 95%)으로 고르게 펼쳐 난이도 `중` 편중 현상을 해소합니다.
+            2. <strong>종 모양(정규분포) 완만 분산 &amp; 15~95% 제한</strong>: 원본 난이도·문항 위치·인지수준을 반영해 성적표 내 동률 도배 현상을 해소하면서도, 가운데 `중(45~59%)`이 약 35% 내외로 가장 두터운 자연스러운 종 모양 분포를 유지합니다.
           </div>
           <div>
             3. <strong>학생 실력 편향 제거 + 상단 과열 억제</strong>: 학생별 실력 지수(θ)와 학원 집단 선발 편향 보정을 결합해 실제 정오답을 민감하게 반영하면서도 100% 근접 과열을 방지합니다.

@@ -23,6 +23,12 @@ interface StoredMeetingsPayload {
   meetings: HqMeetingItem[];
 }
 
+function normalizeIsoMillis(iso?: string | null): number | null {
+  if (!iso) return null;
+  const ms = new Date(iso).getTime();
+  return Number.isNaN(ms) ? null : ms;
+}
+
 async function readMeetingsPayload(
   supabaseAdmin: SupabaseClient
 ): Promise<StoredMeetingsPayload> {
@@ -115,6 +121,15 @@ export async function POST(req: NextRequest) {
               )
                 ? String(a.rsvp)
                 : "ATTENDING") as HqMeetingRsvpStatus,
+              responded:
+                typeof a?.responded === "boolean" ? a.responded : undefined,
+              responded_at: a?.responded_at
+                ? String(a.responded_at)
+                : undefined,
+              acknowledged_schedule_version:
+                typeof a?.acknowledged_schedule_version === "number"
+                  ? a.acknowledged_schedule_version
+                  : undefined,
             }))
             .filter((a: HqMeetingAttendee) => a.name.length > 0)
         : [];
@@ -126,6 +141,9 @@ export async function POST(req: NextRequest) {
           name: caller.name,
           department: caller.department,
           rsvp: "ATTENDING",
+          responded: true,
+          responded_at: nowIso,
+          acknowledged_schedule_version: 1,
         });
       }
 
@@ -147,31 +165,90 @@ export async function POST(req: NextRequest) {
             updated_at: nowIso,
           };
         } else {
+          const prevVersion = prev.schedule_version || 1;
+          const isScheduleChanged =
+            Boolean(prev.has_schedule) !== Boolean(hasSchedule) ||
+            normalizeIsoMillis(prev.start_at) !== normalizeIsoMillis(startAt) ||
+            normalizeIsoMillis(prev.end_at) !== normalizeIsoMillis(endAt);
+
+          const nextVersion = isScheduleChanged ? prevVersion + 1 : prevVersion;
+
+          const mergedAttendees: HqMeetingAttendee[] = rawAttendees.map((att) => {
+            const isCaller =
+              att.member_id === caller.userId || att.name === caller.name;
+            const prevAtt = prev.attendees.find(
+              (p) =>
+                (att.member_id && p.member_id === att.member_id) ||
+                p.name === att.name
+            );
+
+            if (prevAtt) {
+              return {
+                ...att,
+                rsvp: prevAtt.rsvp,
+                responded: isCaller ? true : Boolean(prevAtt.responded),
+                responded_at:
+                  prevAtt.responded_at || (isCaller ? nowIso : undefined),
+                acknowledged_schedule_version: isCaller
+                  ? nextVersion
+                  : prevAtt.acknowledged_schedule_version ?? 0,
+              };
+            }
+
+            return {
+              ...att,
+              rsvp: isCaller ? "ATTENDING" : "ATTENDING",
+              responded: isCaller,
+              responded_at: isCaller ? nowIso : undefined,
+              acknowledged_schedule_version: isCaller ? nextVersion : 0,
+            };
+          });
+
           payload.meetings[idx] = {
             ...prev,
             title,
             has_schedule: hasSchedule,
             start_at: startAt,
             end_at: endAt,
+            prev_start_at: isScheduleChanged ? prev.start_at : prev.prev_start_at,
+            prev_end_at: isScheduleChanged ? prev.end_at : prev.prev_end_at,
+            schedule_version: nextVersion,
+            schedule_changed_at: isScheduleChanged
+              ? nowIso
+              : prev.schedule_changed_at ?? null,
             location_or_url: locationOrUrl,
-            attendees: rawAttendees,
+            attendees: mergedAttendees,
             agenda,
             summary_notes: summaryNotes,
             updated_at: nowIso,
           };
         }
       } else {
+        const initialAttendees: HqMeetingAttendee[] = rawAttendees.map((att) => {
+          const isCaller =
+            att.member_id === caller.userId || att.name === caller.name;
+          return {
+            ...att,
+            rsvp: "ATTENDING",
+            responded: isCaller,
+            responded_at: isCaller ? nowIso : undefined,
+            acknowledged_schedule_version: isCaller ? 1 : 0,
+          };
+        });
+
         const created: HqMeetingItem = {
           id: `mtg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           title,
           has_schedule: hasSchedule,
           start_at: startAt,
           end_at: endAt,
+          schedule_version: 1,
+          schedule_changed_at: null,
           location_or_url: locationOrUrl,
           organizer_id: caller.userId,
           organizer_name: caller.name,
           organizer_dept: caller.department,
-          attendees: rawAttendees,
+          attendees: initialAttendees,
           agenda,
           summary_notes: summaryNotes,
           created_at: nowIso,
@@ -198,18 +275,38 @@ export async function POST(req: NextRequest) {
       if (idx === -1) return apiFail("미팅을 찾을 수 없습니다.", 404);
 
       const target = payload.meetings[idx];
+      if (target.has_schedule && target.start_at) {
+        const startMs = normalizeIsoMillis(target.start_at);
+        if (startMs !== null && Date.now() >= startMs) {
+          return apiFail(
+            "미팅 시작 시각이 지나 참석 여부를 수정할 수 없습니다.",
+            400
+          );
+        }
+      }
+
+      const curVer = target.schedule_version || 1;
       const nextAttendees = [...target.attendees];
       const attIdx = nextAttendees.findIndex(
         (a) => a.member_id === caller.userId || a.name === caller.name
       );
       if (attIdx >= 0) {
-        nextAttendees[attIdx] = { ...nextAttendees[attIdx], rsvp };
+        nextAttendees[attIdx] = {
+          ...nextAttendees[attIdx],
+          rsvp,
+          responded: true,
+          responded_at: nowIso,
+          acknowledged_schedule_version: curVer,
+        };
       } else {
         nextAttendees.push({
           member_id: caller.userId,
           name: caller.name,
           department: caller.department,
           rsvp,
+          responded: true,
+          responded_at: nowIso,
+          acknowledged_schedule_version: curVer,
         });
       }
 

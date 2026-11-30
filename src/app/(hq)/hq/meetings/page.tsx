@@ -3,6 +3,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useHqShell } from "@/components/hq/HqShellContext";
+import HqMeetingAttendeePicker from "@/components/hq/meetings/HqMeetingAttendeePicker";
 import { hqFetch } from "@/lib/hq/clientApi";
 import type {
   HqMeetingAttendee,
@@ -62,7 +63,7 @@ function getLocalTodayYmd(): string {
 }
 
 export default function HqMeetingsPage() {
-  const { me, members, isHrManager, isHqAdmin } = useHqShell();
+  const { me, members, isHrManager, isHqAdmin, companySettings } = useHqShell();
 
   const [meetings, setMeetings] = useState<HqMeetingItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -291,18 +292,20 @@ export default function HqMeetingsPage() {
     setModalOpen(true);
   };
 
-  const toggleAttendeeMember = (memberId: string, name: string, dept: string) => {
-    setFormAttendees((prev) => {
-      const exists = prev.some((a) => a.member_id === memberId || a.name === name);
-      if (exists) {
-        return prev.filter((a) => a.member_id !== memberId && a.name !== name);
-      }
-      return [
-        ...prev,
-        { member_id: memberId, name, department: dept, rsvp: "ATTENDING" },
-      ];
-    });
-  };
+  const editingMeeting = useMemo(
+    () => (editingId ? meetings.find((m) => m.id === editingId) || null : null),
+    [editingId, meetings]
+  );
+
+  const canEditSelectedMeeting = useMemo(() => {
+    if (!editingId || !editingMeeting) return true;
+    if (isHrManager || isHqAdmin) return true;
+    if (!me) return false;
+    return (
+      editingMeeting.organizer_id === me.instructor_id ||
+      editingMeeting.organizer_name === me.name
+    );
+  }, [editingId, editingMeeting, isHrManager, isHqAdmin, me]);
 
   const handleSaveMeeting = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -344,6 +347,9 @@ export default function HqMeetingsPage() {
         },
       });
       setMeetings(res.data?.meetings || []);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("hq:meetings-updated"));
+      }
       setScheduleTab(formHasSchedule ? "SCHEDULED" : "UNSCHEDULED");
       if (formHasSchedule && startIso && dateRangeMode === "14DAYS") {
         const dt = new Date(startIso);
@@ -378,7 +384,15 @@ export default function HqMeetingsPage() {
         method: "POST",
         body: { action: "RSVP", id: meetingId, rsvp },
       });
-      setMeetings(res.data?.meetings || []);
+      const updatedList = res.data?.meetings || [];
+      setMeetings(updatedList);
+      if (editingId === meetingId) {
+        const latest = updatedList.find((x) => x.id === meetingId);
+        if (latest) setFormAttendees(latest.attendees);
+      }
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("hq:meetings-updated"));
+      }
     } catch (err: any) {
       alert(err?.message || "참석 상태 변경 실패");
     }
@@ -698,6 +712,14 @@ export default function HqMeetingsPage() {
                         )
                       : undefined;
                     const myRsvp = myAtt?.rsvp || "ATTENDING";
+                    const isUnresponded = Boolean(
+                      myAtt && myAtt.responded === false
+                    );
+                    const hasStarted = Boolean(
+                      m.has_schedule &&
+                        m.start_at &&
+                        new Date(m.start_at).getTime() <= Date.now()
+                    );
 
                     return (
                       <tr
@@ -706,8 +728,13 @@ export default function HqMeetingsPage() {
                         className="hover:bg-slate-50/80 cursor-pointer transition-colors"
                       >
                         <td className="py-3.5 pl-8 pr-4">
-                          <div className="font-bold text-slate-900 text-[13px]">
-                            {m.title}
+                          <div className="font-bold text-slate-900 text-[13px] flex items-center gap-1.5">
+                            <span>{m.title}</span>
+                            {(m.schedule_version || 1) > 1 && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-extrabold shrink-0">
+                                일시변경
+                              </span>
+                            )}
                           </div>
                           {m.location_or_url && (
                             <div className="text-[11px] text-slate-400 mt-0.5 truncate max-w-md">
@@ -725,7 +752,11 @@ export default function HqMeetingsPage() {
                             {m.attendees.slice(0, 4).map((att, idx) => (
                               <span
                                 key={`${att.name}-${idx}`}
-                                title={`${att.name} (${RSVP_META[att.rsvp].label})`}
+                                title={`${att.name} (${
+                                  att.responded === false
+                                    ? "미응답"
+                                    : RSVP_META[att.rsvp].label
+                                })`}
                                 className="inline-flex items-center justify-center w-6 h-6 rounded-full bg-slate-200 border-2 border-white text-[10px] font-extrabold text-slate-700"
                               >
                                 {att.name.slice(-2)}
@@ -754,20 +785,47 @@ export default function HqMeetingsPage() {
                           className="py-3.5 pl-4 pr-8"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <select
-                            value={myRsvp}
-                            onChange={(e) =>
-                              handleRsvpChange(
-                                m.id,
-                                e.target.value as HqMeetingRsvpStatus
-                              )
-                            }
-                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-extrabold outline-none cursor-pointer ${RSVP_META[myRsvp].badgeClass}`}
-                          >
-                            <option value="ATTENDING">참석</option>
-                            <option value="MAYBE">미정</option>
-                            <option value="DECLINED">불참</option>
-                          </select>
+                          {!myAtt ? (
+                            <span className="text-[11px] text-slate-400 font-medium">
+                              참석 대상 아님
+                            </span>
+                          ) : hasStarted ? (
+                            <span
+                              title="회의 시작 이후에는 참석 여부를 변경할 수 없습니다."
+                              className={`inline-block px-2.5 py-1 rounded-lg border text-[11px] font-extrabold ${
+                                isUnresponded
+                                  ? "bg-slate-100 text-slate-500 border-slate-200"
+                                  : RSVP_META[myRsvp].badgeClass
+                              }`}
+                            >
+                              {isUnresponded
+                                ? "미응답 (마감)"
+                                : `${RSVP_META[myRsvp].label} (마감)`}
+                            </span>
+                          ) : (
+                            <select
+                              value={isUnresponded ? "__PENDING__" : myRsvp}
+                              onChange={(e) => {
+                                if (e.target.value === "__PENDING__") return;
+                                handleRsvpChange(
+                                  m.id,
+                                  e.target.value as HqMeetingRsvpStatus
+                                );
+                              }}
+                              className={`px-2.5 py-1 rounded-lg border text-[11px] font-extrabold outline-none cursor-pointer ${
+                                isUnresponded
+                                  ? "bg-slate-100 text-slate-600 border-slate-300"
+                                  : RSVP_META[myRsvp].badgeClass
+                              }`}
+                            >
+                              {isUnresponded && (
+                                <option value="__PENDING__">미응답 · 선택</option>
+                              )}
+                              <option value="ATTENDING">참석</option>
+                              <option value="MAYBE">미정</option>
+                              <option value="DECLINED">불참</option>
+                            </select>
+                          )}
                         </td>
                       </tr>
                     );
@@ -918,59 +976,73 @@ export default function HqMeetingsPage() {
                 />
               </div>
 
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs font-bold text-slate-700">
-                    참석 구성원 ({formAttendees.length}명 선택됨)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setFormAttendees(
-                        activeMembers.map((m) => ({
-                          member_id: m.instructor_id,
-                          name: m.name,
-                          department: m.department,
-                          rsvp: "ATTENDING",
-                        }))
-                      )
-                    }
-                    className="text-[11px] font-bold text-brand hover:underline"
-                  >
-                    전체 재직자 선택
-                  </button>
-                </div>
-                <div className="max-h-36 overflow-y-auto p-2.5 rounded-xl border border-slate-200 bg-slate-50/60 flex flex-wrap gap-1.5">
-                  {activeMembers.map((m) => {
-                    const selected = formAttendees.some(
-                      (a) => a.member_id === m.instructor_id || a.name === m.name
-                    );
-                    return (
-                      <button
-                        key={m.instructor_id}
-                        type="button"
-                        onClick={() =>
-                          toggleAttendeeMember(
-                            m.instructor_id,
-                            m.name,
-                            m.department
-                          )
-                        }
-                        className={`px-2.5 py-1 rounded-lg border text-xs font-bold transition-all ${
-                          selected
-                            ? "bg-brand text-white border-brand shadow-2xs"
-                            : "bg-white text-slate-600 border-slate-200 hover:border-slate-300"
-                        }`}
-                      >
-                        {m.name}{" "}
-                        <span className="opacity-75 text-[10px]">
-                          {m.department}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              {editingId &&
+                editingMeeting &&
+                me &&
+                (() => {
+                  const myAtt = editingMeeting.attendees.find(
+                    (a) =>
+                      a.member_id === me.instructor_id || a.name === me.name
+                  );
+                  if (!myAtt) return null;
+                  const started = Boolean(
+                    editingMeeting.has_schedule &&
+                      editingMeeting.start_at &&
+                      new Date(editingMeeting.start_at).getTime() <= Date.now()
+                  );
+                  const isUnresponded = myAtt.responded === false;
+
+                  return (
+                    <div className="rounded-xl border border-blue-200/80 bg-blue-50/50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                      <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                        <span>🙋 내 참석 상태</span>
+                        {started && (
+                          <span className="text-[11px] font-semibold text-slate-500">
+                            (회의 시작됨 · 변경 마감)
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {(
+                          [
+                            { code: "ATTENDING", label: "✓ 참석", activeCls: "bg-emerald-600 text-white border-emerald-600" },
+                            { code: "MAYBE", label: "? 미정", activeCls: "bg-amber-500 text-white border-amber-500" },
+                            { code: "DECLINED", label: "✕ 불참", activeCls: "bg-rose-600 text-white border-rose-600" },
+                          ] as const
+                        ).map((opt) => {
+                          const active =
+                            !isUnresponded && myAtt.rsvp === opt.code;
+                          return (
+                            <button
+                              key={opt.code}
+                              type="button"
+                              disabled={started}
+                              onClick={() =>
+                                handleRsvpChange(editingMeeting.id, opt.code)
+                              }
+                              className={`px-2.5 py-1 rounded-lg border text-[11px] font-extrabold transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+                                active
+                                  ? opt.activeCls
+                                  : "bg-white text-slate-600 border-slate-200 hover:border-slate-300"
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+              <HqMeetingAttendeePicker
+                members={members}
+                orgNodes={companySettings?.extra_settings?.org_chart_nodes}
+                attendees={formAttendees}
+                onChange={setFormAttendees}
+                showRsvpStatus={Boolean(editingId)}
+                readOnly={!canEditSelectedMeeting}
+              />
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">

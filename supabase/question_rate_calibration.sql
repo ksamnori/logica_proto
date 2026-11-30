@@ -1,5 +1,5 @@
 -- ============================================================================
--- LOGICA 문항 정답률(solving_probability) 중심 분산 + 난이도(difficulty) 재분류 SQL (V3)
+-- LOGICA 문항 정답률(solving_probability) 종 모양 분산 + 난이도(difficulty) 재분류 SQL (V4)
 --
 -- [핵심 보정 규칙]
 -- 1) 새 난이도(difficulty) 재분류 기준 (examUtils.tsx 100% 동기화):
@@ -8,12 +8,11 @@
 --    - 45% ~ 59% (45~60%): '중'
 --    - 30% ~ 44% (30~45%): '상'
 --    - 30% 미만  (15~29%): '최상'
--- 2) 50% 부근 밀집 해소 및 점진 범위 확장 (최저 15% ~ 최대 95% 엄격 제한):
---    - 50%를 기준으로 45% -> 40% 수준, 55% -> 60% 수준으로 점진적으로 범위를 넓히는
---      비선형 대칭 확장 곡선(qcal_spread_around_50)을 N=0 및 N>0 전 문항에 일괄 적용!
---    - 파서 기본값(50% 또는 NULL)에 갇혀 있던 문항들도 백업된 원본 난이도(ai_difficulty),
---      문항 번호(확인/예제 vs 후반부/도전/킬러), 교재 단계(기초/PRO/MAX), 인지수준 및
---      결정론적 문항 해시를 반영해 자연스럽게 분산시킵니다.
+-- 2) 종 모양(정규분포) 완만 분산 곡선 (최저 15% ~ 최대 95% 엄격 제한):
+--    - 중심부 도넛 현상(중이 비고 상·하만 부푸는 쌍봉 분포) 없이 가운데 '중(45~59%)'이 약 35%로
+--      가장 두텁고, '상'·'하'(각 약 23~26%), '최상'·'최하'(각 약 6~9%)로 이어지는 자연스러운 종 모양 분포를 형성합니다.
+--    - 파서 기본값(50% 또는 NULL) 문항들도 원본 난이도(ai_difficulty), 문항 위치(확인/예제 vs 후반부/도전),
+--      교재 단계(기초/PRO/MAX), 인지수준 및 결정론적 문항 해시로 성적표 내 동률 도배 현상을 방지합니다.
 -- 3) 최초 오답 엄격 판정 ("한 번이라도 틀렸으면 무조건 오답 0점"):
 --    - 고쳐서 맞았더라도(RO, TO), 부분점수(q)라도, 혹은 선생님이 'O'로 덮어썼더라도
 --      student_incorrect_record(오답노트) 또는 wrong_attempts_log 에 이력이 있으면 무조건 0.0 처리!
@@ -213,7 +212,7 @@ AS $qcal_h4$
   END;
 $qcal_h4$;
 
--- 50% 기준 점진 확장 함수: 45% -> 40.0%, 55% -> 60.0%, 양끝 15% ~ 95% 엄격 수렴
+-- 종 모양(정규분포) 완만 분산 함수: 중심부 도넛 공동화 없이 '중(45~59%)' 중심층을 두텁게 유지하며 양끝 15% ~ 95%로 연속 매핑
 CREATE OR REPLACE FUNCTION public.qcal_spread_around_50(p_val double precision)
 RETURNS double precision
 LANGUAGE sql
@@ -222,12 +221,17 @@ AS $qcal_sp50$
   SELECT CASE
     WHEN p_val IS NULL THEN 50.0::double precision
     WHEN p_val <= 15.0::double precision THEN 15.0::double precision
-    WHEN p_val >= 95.0::double precision THEN 95.0::double precision
-    WHEN p_val < 50.0::double precision THEN
-      50.0::double precision - 35.0::double precision * power((50.0::double precision - p_val) / 35.0::double precision, 0.6438::double precision)
-    WHEN p_val > 50.0::double precision THEN
-      50.0::double precision + 45.0::double precision * power((p_val - 50.0::double precision) / 45.0::double precision, 0.6845::double precision)
-    ELSE 50.0::double precision
+    WHEN p_val <= 33.2::double precision THEN
+      15.0::double precision + ((p_val - 15.0::double precision) / 18.2::double precision) * 14.5::double precision
+    WHEN p_val <= 43.8::double precision THEN
+      29.5::double precision + ((p_val - 33.2::double precision) / 10.6::double precision) * 15.0::double precision
+    WHEN p_val <= 59.8::double precision THEN
+      44.5::double precision + ((p_val - 43.8::double precision) / 16.0::double precision) * 15.0::double precision
+    WHEN p_val <= 74.8::double precision THEN
+      59.5::double precision + ((p_val - 59.8::double precision) / 15.0::double precision) * 20.0::double precision
+    WHEN p_val < 95.0::double precision THEN
+      79.5::double precision + ((p_val - 74.8::double precision) / 20.2::double precision) * 15.5::double precision
+    ELSE 95.0::double precision
   END;
 $qcal_sp50$;
 
