@@ -973,26 +973,42 @@ function HomeworkReviewContent() {
           const itemCorrect = isCorrect || isCorrectEq;
 
           const exA = existingAns?.find(a => String(a.question_id) === String(q.tq_id));
-          if (exA) ansUpdates.push({ answer_id: exA.answer_id, grading_code: mark, is_correct: itemCorrect, earned_score: earnedScore });
+          if (exA) ansUpdates.push({ answer_id: exA.answer_id, exam_assignment_id: assignmentId, student_id: studentId, question_id: q.tq_id, grading_code: mark, is_correct: itemCorrect, earned_score: earnedScore });
           else ansInserts.push({ exam_assignment_id: assignmentId, student_id: studentId, question_id: q.tq_id, grading_code: mark, is_correct: itemCorrect, earned_score: earnedScore });
 
           if (!isAdm) {
             const exI = existingInc?.find(i => String(i.question_id) === String(q.tq_id));
             if (isIncorrect) {
-              if (exI) incUpdates.push({ record_id: exI.record_id, status: mark, resolved_at: null, source_type: dynamicSourceType });
+              if (exI) incUpdates.push({ record_id: exI.record_id, student_id: studentId, question_id: q.tq_id, status: mark, resolved_at: null, source_type: dynamicSourceType });
               else incInserts.push({ student_id: studentId, question_id: q.tq_id, source_type: dynamicSourceType, status: mark });
             } else if (itemCorrect && exI) {
-              incUpdates.push({ record_id: exI.record_id, status: mark, resolved_at: new Date().toISOString(), source_type: dynamicSourceType });
+              incUpdates.push({ record_id: exI.record_id, student_id: studentId, question_id: q.tq_id, status: mark, resolved_at: new Date().toISOString(), source_type: dynamicSourceType });
             }
           }
         });
 
-        await Promise.all([
-          ansInserts.length > 0 ? supabase.from('student_answer').insert(ansInserts) : Promise.resolve(),
-          ...ansUpdates.map(u => supabase.from('student_answer').update({ grading_code: u.grading_code, is_correct: u.is_correct, earned_score: u.earned_score }).eq('answer_id', u.answer_id)),
-          incInserts.length > 0 ? supabase.from('student_incorrect_record').insert(incInserts) : Promise.resolve(),
-          ...incUpdates.map(u => supabase.from('student_incorrect_record').update({ status: u.status, resolved_at: u.resolved_at, source_type: u.source_type }).eq('record_id', u.record_id)),
-        ]);
+        if (ansInserts.length > 0) {
+          await supabase.from('student_answer').insert(ansInserts);
+        }
+        if (ansUpdates.length > 0) {
+          const { error: upAnsErr } = await supabase.from('student_answer').upsert(ansUpdates, { onConflict: 'answer_id' });
+          if (upAnsErr) {
+            for (const u of ansUpdates) {
+              await supabase.from('student_answer').update({ grading_code: u.grading_code, is_correct: u.is_correct, earned_score: u.earned_score }).eq('answer_id', u.answer_id);
+            }
+          }
+        }
+        if (incInserts.length > 0) {
+          await supabase.from('student_incorrect_record').insert(incInserts);
+        }
+        if (incUpdates.length > 0) {
+          const { error: upIncErr } = await supabase.from('student_incorrect_record').upsert(incUpdates, { onConflict: 'record_id' });
+          if (upIncErr) {
+            for (const u of incUpdates) {
+              await supabase.from('student_incorrect_record').update({ status: u.status, resolved_at: u.resolved_at, source_type: u.source_type }).eq('record_id', u.record_id);
+            }
+          }
+        }
 
       } else {
         const [ { data: existingAns }, { data: existingInc } ] = await Promise.all([
@@ -1011,14 +1027,14 @@ function HomeworkReviewContent() {
           const resolvedQid = q.question_id || null;
 
           const exA = existingAns?.find(a => String(a.tq_id) === String(q.tq_id));
-          if (exA) ansUpdates.push({ hw_answer_id: exA.hw_answer_id, grading_code: mark, is_correct: itemCorrect, earned_score: earnedScore });
+          if (exA) ansUpdates.push({ hw_answer_id: exA.hw_answer_id, homework_id: Number(homeworkId), student_id: studentId, tq_id: q.tq_id, grading_code: mark, is_correct: itemCorrect, earned_score: earnedScore });
           else ansInserts.push({ homework_id: Number(homeworkId), student_id: studentId, tq_id: q.tq_id, grading_code: mark, is_correct: itemCorrect, earned_score: earnedScore });
 
           const exI = existingInc?.find(i =>
             String(i.tq_id) === String(q.tq_id) || (resolvedQid && i.question_id && String(i.question_id) === String(resolvedQid))
           );
           if (isIncorrect) {
-            if (exI) incUpdates.push({ record_id: exI.record_id, status: mark, resolved_at: null, source_type: dynamicSourceType, tq_id: q.tq_id, question_id: resolvedQid });
+            if (exI) incUpdates.push({ record_id: exI.record_id, student_id: studentId, status: mark, resolved_at: null, source_type: dynamicSourceType, tq_id: q.tq_id, question_id: resolvedQid });
             else {
               const dedupKey = `${q.tq_id}_${resolvedQid || ''}`;
               if (!insertedIncKeys.has(dedupKey)) {
@@ -1027,16 +1043,32 @@ function HomeworkReviewContent() {
               }
             }
           } else if (itemCorrect && exI) {
-            incUpdates.push({ record_id: exI.record_id, status: mark, resolved_at: new Date().toISOString(), source_type: dynamicSourceType });
+            incUpdates.push({ record_id: exI.record_id, student_id: studentId, status: mark, resolved_at: new Date().toISOString(), source_type: dynamicSourceType });
           }
         });
 
-        await Promise.all([
-          ansInserts.length > 0 ? supabase.from('student_homework_answer').insert(ansInserts) : Promise.resolve(),
-          ...ansUpdates.map(u => supabase.from('student_homework_answer').update({ grading_code: u.grading_code, is_correct: u.is_correct, earned_score: u.earned_score }).eq('hw_answer_id', u.hw_answer_id)),
-          incInserts.length > 0 ? supabase.from('student_incorrect_record').insert(incInserts) : Promise.resolve(),
-          ...incUpdates.map(u => supabase.from('student_incorrect_record').update({ status: u.status, resolved_at: u.resolved_at, source_type: u.source_type, ...(u.tq_id !== undefined ? { tq_id: u.tq_id, question_id: u.question_id } : {}) }).eq('record_id', u.record_id)),
-        ]);
+        if (ansInserts.length > 0) {
+          await supabase.from('student_homework_answer').insert(ansInserts);
+        }
+        if (ansUpdates.length > 0) {
+          const { error: upHwErr } = await supabase.from('student_homework_answer').upsert(ansUpdates, { onConflict: 'hw_answer_id' });
+          if (upHwErr) {
+            for (const u of ansUpdates) {
+              await supabase.from('student_homework_answer').update({ grading_code: u.grading_code, is_correct: u.is_correct, earned_score: u.earned_score }).eq('hw_answer_id', u.hw_answer_id);
+            }
+          }
+        }
+        if (incInserts.length > 0) {
+          await supabase.from('student_incorrect_record').insert(incInserts);
+        }
+        if (incUpdates.length > 0) {
+          const { error: upIncErr } = await supabase.from('student_incorrect_record').upsert(incUpdates, { onConflict: 'record_id' });
+          if (upIncErr) {
+            for (const u of incUpdates) {
+              await supabase.from('student_incorrect_record').update({ status: u.status, resolved_at: u.resolved_at, source_type: u.source_type, ...(u.tq_id !== undefined ? { tq_id: u.tq_id, question_id: u.question_id } : {}) }).eq('record_id', u.record_id);
+            }
+          }
+        }
       }
 
       await updateHomeworkResult(newMap);

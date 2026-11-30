@@ -11,8 +11,13 @@ import React, {
   useState,
 } from "react";
 import { useRouter } from "next/navigation";
+import { toast } from "react-toastify";
 import { supabase } from "@/lib/supabase";
 import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
+import {
+  formatShortMeetingSchedule,
+  selectUpcoming7DayMeetingsForMe,
+} from "@/components/hq/meetings/HqDashboardUpcomingMeetingsBoard";
 import {
   fetchContestAccess,
   hasSupabaseSession,
@@ -26,9 +31,11 @@ import {
   resolveMemberPermissions,
 } from "@/lib/hq/hqPermissionEngine";
 import { useHqHref } from "@/lib/hq/hqRoutes";
+import { subscribeHqMeetingsBroadcast } from "@/lib/hq/meetingsRealtime";
 import type {
   HqAttendanceRecord,
   HqCompanySettings,
+  HqMeetingItem,
   HqMember,
   HqWorkMode,
 } from "@/lib/hq/types";

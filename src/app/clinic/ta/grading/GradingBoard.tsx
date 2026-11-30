@@ -682,6 +682,22 @@ export default function GradingBoard({ mode, assignmentId, homeworkId, studentId
   const [modalImg, setModalImg] = useState<string | null>(null);
 
   const mathJaxRef = useRef(false);
+  const cellMapRef = useRef<Map<string, any>>(new Map());
+  const saveQueueRef = useRef<Map<string, any>>(new Map());
+  const cellSeqRef = useRef<Map<string, number>>(new Map());
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isFlushingSaveRef = useRef(false);
+
+  cellMapRef.current = matrixData.cellMap;
+
+  useEffect(() => {
+    return () => {
+      if (flushTimerRef.current) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     loadMathJax();
@@ -730,12 +746,16 @@ export default function GradingBoard({ mode, assignmentId, homeworkId, studentId
               : (String(cell.assignmentId) === String(newData.exam_assignment_id) && String(cell.studentId) === String(newData.student_id) && String(cell.qId) === String(newData.question_id));
 
             if (isMatch) {
+              const hasQueuedLocalEdit = saveQueueRef.current.has(key);
               newMap.set(key, {
                 ...cell,
                 answerId: newData.hw_answer_id || newData.answer_id || cell.answerId,
                 studentInput: newData.student_input,
                 wrongLog: parseWrongLog(newData.wrong_attempts_log),
-                currentCode: newData.grading_code !== undefined ? newData.grading_code : cell.currentCode
+                currentCode:
+                  !hasQueuedLocalEdit && newData.grading_code !== undefined
+                    ? newData.grading_code
+                    : cell.currentCode
               });
               break; 
             }
@@ -1182,108 +1202,366 @@ export default function GradingBoard({ mode, assignmentId, homeworkId, studentId
     } catch (error: any) { alert(`데이터 로드 실패: ${error.message}`); onBack(); }
   };
 
-  const fireInstantSave = async (payloads: any[]) => {
-    if (payloads.length === 0) return;
+  const isTransientDbLockError = (err: any): boolean => {
+    if (!err) return false;
+    const code = String(err.code || '');
+    const msg = String(err.message || err.details || '');
+    return (
+      code === '55P03' ||
+      code === '40P01' ||
+      code === '57014' ||
+      /(lock_not_available|lock timeout|deadlock|statement timeout)/i.test(msg)
+    );
+  };
+
+  const sleepMs = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+  const executeBatchSave = async (batch: any[]) => {
+    if (batch.length === 0) return;
+
+    const settledKeys = new Map<string, number>();
+    const failedItems: any[] = [];
+
     try {
-      let successIds: string[] = [];
-      
       if (isHomeworkMode) {
-        const inserts = payloads.filter(p => !p.answer_id).map(p => ({
-          homework_id: p.homework_id, student_id: p.student_id, tq_id: p.tq_id, grading_code: p.grading_code, is_correct: p.is_correct, earned_score: p.earned_score
-        }));
-        const updates = payloads.filter(p => p.answer_id).map(p => ({
-          hw_answer_id: p.answer_id, grading_code: p.grading_code, is_correct: p.is_correct, earned_score: p.earned_score
-        }));
-        
-        if (inserts.length > 0) {
-          const { data, error } = await supabase.from('student_homework_answer').insert(inserts).select();
-          if (error) throw error;
-          if (data) {
-            successIds.push(...data.map(d => `${d.student_id}_${d.tq_id}`));
+        const insertItems: any[] = [];
+        const updateItems: any[] = [];
+
+        batch.forEach(p => {
+          const latestCell = cellMapRef.current.get(p.cellKey);
+          const effectiveAnswerId = p.answer_id || latestCell?.answerId || null;
+          if (effectiveAnswerId) {
+            updateItems.push({ ...p, answer_id: effectiveAnswerId });
+          } else {
+            insertItems.push(p);
+          }
+        });
+
+        if (insertItems.length > 0) {
+          const insertRows = insertItems.map(p => ({
+            homework_id: p.homework_id,
+            student_id: p.student_id,
+            tq_id: p.tq_id,
+            grading_code: p.grading_code,
+            is_correct: p.is_correct,
+            earned_score: p.earned_score
+          }));
+
+          let insRes = await supabase.from('student_homework_answer').insert(insertRows).select();
+          if (insRes.error && isTransientDbLockError(insRes.error)) {
+            await sleepMs(450);
+            insRes = await supabase.from('student_homework_answer').insert(insertRows).select();
+          }
+
+          if (insRes.error) {
+            console.error('과제 답안 배치 INSERT 실패:', insRes.error);
+            failedItems.push(...insertItems);
+          } else {
+            const returned = insRes.data || [];
             setMatrixData(prev => {
               const m = new Map(prev.cellMap);
-              data.forEach(d => {
+              returned.forEach(d => {
                 const key = `${d.student_id}_${d.tq_id}`;
                 const c = m.get(key);
                 if (c) m.set(key, { ...c, answerId: d.hw_answer_id });
               });
+              cellMapRef.current = m;
               return { ...prev, cellMap: m };
             });
+            insertItems.forEach(p => settledKeys.set(p.cellKey, p.seq));
           }
         }
-        if (updates.length > 0) {
-          const results = await Promise.all(updates.map(u => supabase.from('student_homework_answer').update({ grading_code: u.grading_code, is_correct: u.is_correct, earned_score: u.earned_score }).eq('hw_answer_id', u.hw_answer_id).select()));
-          results.forEach(res => {
-            if (res.error) console.warn("DB Update Warning:", res.error);
-            if (res.data) successIds.push(...res.data.map(d => `${d.student_id}_${d.tq_id}`));
+
+        if (updateItems.length > 0) {
+          // 🌟 수십 개 개별 PATCH(Promise.all)로 발생하던 55P03 행 락 타임아웃을 막기 위해 단일 배치 UPSERT로 통합
+          const upsertRows = updateItems.map(u => ({
+            hw_answer_id: u.answer_id,
+            homework_id: u.homework_id,
+            student_id: u.student_id,
+            tq_id: u.tq_id,
+            grading_code: u.grading_code,
+            is_correct: u.is_correct,
+            earned_score: u.earned_score
+          }));
+
+          let upRes = await supabase
+            .from('student_homework_answer')
+            .upsert(upsertRows, { onConflict: 'hw_answer_id' })
+            .select();
+
+          if (upRes.error && isTransientDbLockError(upRes.error)) {
+            await sleepMs(450);
+            upRes = await supabase
+              .from('student_homework_answer')
+              .upsert(upsertRows, { onConflict: 'hw_answer_id' })
+              .select();
+          }
+
+          if (!upRes.error) {
+            updateItems.forEach(u => settledKeys.set(u.cellKey, u.seq));
+          } else {
+            // 혹시라도 RLS·제약 차이로 배치 upsert가 거절된 환경에서는 동시 발사 대신 순차 단건 UPDATE로 안전 폴백
+            for (const u of updateItems) {
+              let singleRes = await supabase
+                .from('student_homework_answer')
+                .update({
+                  grading_code: u.grading_code,
+                  is_correct: u.is_correct,
+                  earned_score: u.earned_score
+                })
+                .eq('hw_answer_id', u.answer_id)
+                .select();
+
+              if (singleRes.error && isTransientDbLockError(singleRes.error)) {
+                await sleepMs(400);
+                singleRes = await supabase
+                  .from('student_homework_answer')
+                  .update({
+                    grading_code: u.grading_code,
+                    is_correct: u.is_correct,
+                    earned_score: u.earned_score
+                  })
+                  .eq('hw_answer_id', u.answer_id)
+                  .select();
+              }
+
+              if (singleRes.error) {
+                console.warn('DB Update Warning:', singleRes.error);
+                failedItems.push(u);
+              } else {
+                settledKeys.set(u.cellKey, u.seq);
+              }
+            }
+          }
+        }
+
+        if (settledKeys.size > 0) {
+          triggerRealtimeQuestionCalibration({
+            tqIds: batch.map(p => p.tq_id),
+            studentIds: batch.map(p => p.student_id),
           });
         }
-        triggerRealtimeQuestionCalibration({
-          tqIds: payloads.map(p => p.tq_id),
-          studentIds: payloads.map(p => p.student_id),
-        });
       } else {
-        const inserts = payloads.filter(p => !p.answer_id).map(p => ({
-          exam_assignment_id: p.assignment_id, student_id: p.student_id, question_id: p.q_id, grading_code: p.grading_code, is_correct: p.is_correct, earned_score: p.earned_score
-        }));
-        const updates = payloads.filter(p => p.answer_id).map(p => ({
-          answer_id: p.answer_id, grading_code: p.grading_code, is_correct: p.is_correct, earned_score: p.earned_score
-        }));
-        
-        if (inserts.length > 0) {
-          const { data, error } = await supabase.from('student_answer').insert(inserts).select();
-          if (error) throw error;
-          if (data) {
-            successIds.push(...data.map(d => `${d.student_id}_${d.question_id}`));
+        const insertItems: any[] = [];
+        const updateItems: any[] = [];
+
+        batch.forEach(p => {
+          const latestCell = cellMapRef.current.get(p.cellKey);
+          const effectiveAnswerId = p.answer_id || latestCell?.answerId || null;
+          if (effectiveAnswerId) {
+            updateItems.push({ ...p, answer_id: effectiveAnswerId });
+          } else {
+            insertItems.push(p);
+          }
+        });
+
+        if (insertItems.length > 0) {
+          const insertRows = insertItems.map(p => ({
+            exam_assignment_id: p.assignment_id,
+            student_id: p.student_id,
+            question_id: p.q_id,
+            grading_code: p.grading_code,
+            is_correct: p.is_correct,
+            earned_score: p.earned_score
+          }));
+
+          let insRes = await supabase.from('student_answer').insert(insertRows).select();
+          if (insRes.error && isTransientDbLockError(insRes.error)) {
+            await sleepMs(450);
+            insRes = await supabase.from('student_answer').insert(insertRows).select();
+          }
+
+          if (insRes.error) {
+            console.error('시험 답안 배치 INSERT 실패:', insRes.error);
+            failedItems.push(...insertItems);
+          } else {
+            const returned = insRes.data || [];
             setMatrixData(prev => {
               const m = new Map(prev.cellMap);
-              data.forEach(d => {
+              returned.forEach(d => {
                 const key = `${d.student_id}_${d.question_id}`;
                 const c = m.get(key);
                 if (c) m.set(key, { ...c, answerId: d.answer_id });
               });
+              cellMapRef.current = m;
               return { ...prev, cellMap: m };
             });
+            insertItems.forEach(p => settledKeys.set(p.cellKey, p.seq));
           }
         }
-        if (updates.length > 0) {
-          const results = await Promise.all(updates.map(u => supabase.from('student_answer').update({ grading_code: u.grading_code, is_correct: u.is_correct, earned_score: u.earned_score }).eq('answer_id', u.answer_id).select()));
-          results.forEach(res => {
-            if (res.error) console.warn("DB Update Warning:", res.error);
-            if (res.data) successIds.push(...res.data.map(d => `${d.student_id}_${d.question_id}`));
-          });
+
+        if (updateItems.length > 0) {
+          const upsertRows = updateItems.map(u => ({
+            answer_id: u.answer_id,
+            exam_assignment_id: u.assignment_id,
+            student_id: u.student_id,
+            question_id: u.q_id,
+            grading_code: u.grading_code,
+            is_correct: u.is_correct,
+            earned_score: u.earned_score
+          }));
+
+          let upRes = await supabase
+            .from('student_answer')
+            .upsert(upsertRows, { onConflict: 'answer_id' })
+            .select();
+
+          if (upRes.error && isTransientDbLockError(upRes.error)) {
+            await sleepMs(450);
+            upRes = await supabase
+              .from('student_answer')
+              .upsert(upsertRows, { onConflict: 'answer_id' })
+              .select();
+          }
+
+          if (!upRes.error) {
+            updateItems.forEach(u => settledKeys.set(u.cellKey, u.seq));
+          } else {
+            for (const u of updateItems) {
+              let singleRes = await supabase
+                .from('student_answer')
+                .update({
+                  grading_code: u.grading_code,
+                  is_correct: u.is_correct,
+                  earned_score: u.earned_score
+                })
+                .eq('answer_id', u.answer_id)
+                .select();
+
+              if (singleRes.error && isTransientDbLockError(singleRes.error)) {
+                await sleepMs(400);
+                singleRes = await supabase
+                  .from('student_answer')
+                  .update({
+                    grading_code: u.grading_code,
+                    is_correct: u.is_correct,
+                    earned_score: u.earned_score
+                  })
+                  .eq('answer_id', u.answer_id)
+                  .select();
+              }
+
+              if (singleRes.error) {
+                console.warn('DB Update Warning:', singleRes.error);
+                failedItems.push(u);
+              } else {
+                settledKeys.set(u.cellKey, u.seq);
+              }
+            }
+          }
         }
 
-        // 실시간으로 exam_assignment.total_score도 갱신합니다.
-        const affectedAssignIds = Array.from(new Set(payloads.map(p => p.assignment_id).filter(Boolean)));
-        for (const aId of affectedAssignIds) {
-          const { data: upAns } = await supabase.from('student_answer').select('question_id, earned_score').eq('exam_assignment_id', aId);
-          const dedupScoreMap = new Map();
-          upAns?.forEach((a: any) => {
-            const k = String(a.question_id);
-            const ex = dedupScoreMap.get(k);
-            if (!ex || Number(a.earned_score || 0) > Number(ex.earned_score || 0)) dedupScoreMap.set(k, a);
+        if (settledKeys.size > 0) {
+          const affectedAssignIds = Array.from(new Set(batch.map(p => p.assignment_id).filter(Boolean)));
+          for (const aId of affectedAssignIds) {
+            const { data: upAns } = await supabase.from('student_answer').select('question_id, earned_score').eq('exam_assignment_id', aId);
+            const dedupScoreMap = new Map();
+            upAns?.forEach((a: any) => {
+              const k = String(a.question_id);
+              const ex = dedupScoreMap.get(k);
+              if (!ex || Number(a.earned_score || 0) > Number(ex.earned_score || 0)) dedupScoreMap.set(k, a);
+            });
+            let tempT = 0;
+            dedupScoreMap.forEach((a: any) => { tempT += (Number(a.earned_score) || 0); });
+            await supabase.from('exam_assignment').update({ total_score: roundScore(tempT) }).eq('assignment_id', aId);
+          }
+          triggerRealtimeQuestionCalibration({
+            questionIds: batch.map(p => p.q_id),
+            studentIds: batch.map(p => p.student_id),
           });
-          let tempT = 0;
-          dedupScoreMap.forEach((a: any) => { tempT += (Number(a.earned_score) || 0); });
-          await supabase.from('exam_assignment').update({ total_score: roundScore(tempT) }).eq('assignment_id', aId);
         }
-        triggerRealtimeQuestionCalibration({
-          questionIds: payloads.map(p => p.q_id),
-          studentIds: payloads.map(p => p.student_id),
-        });
-      }
-
-      if (successIds.length > 0) {
-        setPendingUpdates(prev => {
-          const next = { ...prev };
-          successIds.forEach(id => delete next[id]);
-          return next;
-        });
       }
     } catch (err) {
-      console.error("Instant save failed:", err);
+      console.error('Instant save failed:', err);
+      batch.forEach(p => {
+        if (!settledKeys.has(p.cellKey)) failedItems.push(p);
+      });
     }
+
+    // 실패한 항목이 있더라도 pendingUpdates에 영구 고착되어 최종 마감을 막지 않도록 정리 및 이전 상태 복원
+    if (failedItems.length > 0) {
+      setMatrixData(prev => {
+        const m = new Map(prev.cellMap);
+        failedItems.forEach(f => {
+          if (cellSeqRef.current.get(f.cellKey) === f.seq) {
+            const c = m.get(f.cellKey);
+            if (c && f.prev_code !== undefined) {
+              m.set(f.cellKey, { ...c, currentCode: f.prev_code });
+            }
+          }
+        });
+        cellMapRef.current = m;
+        return { ...prev, cellMap: m };
+      });
+      failedItems.forEach(f => settledKeys.set(f.cellKey, f.seq));
+      alert(`일부 채점 항목(${failedItems.length}건)이 일시적 DB 지연으로 저장되지 않아 이전 표시로 되돌려졌습니다. 다시 한 번 클릭해 주세요.`);
+    }
+
+    if (settledKeys.size > 0) {
+      setPendingUpdates(prev => {
+        const next = { ...prev };
+        settledKeys.forEach((seq, key) => {
+          if (cellSeqRef.current.get(key) === seq) {
+            delete next[key];
+          }
+        });
+        return next;
+      });
+    }
+  };
+
+  const flushSaveQueue = async () => {
+    if (flushTimerRef.current) {
+      clearTimeout(flushTimerRef.current);
+      flushTimerRef.current = null;
+    }
+    if (isFlushingSaveRef.current) return;
+    if (saveQueueRef.current.size === 0) return;
+
+    isFlushingSaveRef.current = true;
+    try {
+      while (saveQueueRef.current.size > 0) {
+        const batch = Array.from(saveQueueRef.current.values());
+        saveQueueRef.current.clear();
+        await executeBatchSave(batch);
+      }
+    } finally {
+      isFlushingSaveRef.current = false;
+      if (saveQueueRef.current.size > 0 && !flushTimerRef.current) {
+        flushTimerRef.current = setTimeout(() => {
+          void flushSaveQueue();
+        }, 60);
+      }
+    }
+  };
+
+  const fireInstantSave = (payloads: any[]) => {
+    if (payloads.length === 0) return;
+
+    const prepared: any[] = [];
+    payloads.forEach(p => {
+      const cellKey = p.cellKey || `${p.student_id}_${isHomeworkMode ? p.tq_id : p.q_id}`;
+      const nextSeq = (cellSeqRef.current.get(cellKey) || 0) + 1;
+      cellSeqRef.current.set(cellKey, nextSeq);
+      const item = { ...p, cellKey, seq: nextSeq };
+      saveQueueRef.current.set(cellKey, item);
+      prepared.push(item);
+    });
+
+    setPendingUpdates(prev => {
+      const next = { ...prev };
+      prepared.forEach(item => {
+        next[item.cellKey] = item;
+      });
+      return next;
+    });
+
+    if (isFlushingSaveRef.current) return;
+    if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
+    // 짧은 80ms 병합 윈도우로 연속 클릭·일괄 클릭을 단일 배치 트랜잭션으로 묶어 전송
+    flushTimerRef.current = setTimeout(() => {
+      void flushSaveQueue();
+    }, 80);
   };
 
   const handleMatrixGrade = (sId: string, rowId: string, code: string) => {
@@ -1291,6 +1569,7 @@ export default function GradingBoard({ mode, assignmentId, homeworkId, studentId
     const cell = matrixData.cellMap.get(key);
     if (!cell || cell.isBlocked) return;
 
+    const prevCode = cell.currentCode ?? null;
     const isCanceling = cell.currentCode === code;
     const nextCode = isCanceling ? null : code;
     const isAdm = headerInfo.type.includes('입학테스트') || headerInfo.type.includes('진단평가');
@@ -1302,10 +1581,13 @@ export default function GradingBoard({ mode, assignmentId, homeworkId, studentId
     setMatrixData(prev => {
       const newMap = new Map(prev.cellMap);
       newMap.set(key, { ...cell, currentCode: nextCode });
+      cellMapRef.current = newMap;
       return { ...prev, cellMap: newMap };
     });
 
     const payload = {
+      cellKey: key,
+      prev_code: prevCode,
       type: isHomeworkMode ? 'hw' : 'exam',
       answer_id: cell.answerId,
       homework_id: cell.homeworkId,
@@ -1318,7 +1600,6 @@ export default function GradingBoard({ mode, assignmentId, homeworkId, studentId
       earned_score: newEarned
     };
 
-    setPendingUpdates(prev => ({ ...prev, [key]: payload }));
     fireInstantSave([payload]); 
   };
 
@@ -1332,10 +1613,13 @@ export default function GradingBoard({ mode, assignmentId, homeworkId, studentId
       const cell = newMap.get(key);
       if (!cell || cell.isBlocked) return;
       
+      const prevCode = cell.currentCode ?? null;
       const { newEarned, isCorrectEq } = calcScoreRatio(code, cell.assignedScore, gradingCodeMeta, isAdm);
       newMap.set(key, { ...cell, currentCode: code });
       
       payloads.push({
+        cellKey: key,
+        prev_code: prevCode,
         type: isHomeworkMode ? 'hw' : 'exam',
         answer_id: cell.answerId, homework_id: cell.homeworkId, assignment_id: cell.assignmentId,
         student_id: studentId, q_id: cell.qId, tq_id: cell.tqId,
@@ -1345,13 +1629,8 @@ export default function GradingBoard({ mode, assignmentId, homeworkId, studentId
 
     if (payloads.length === 0) return;
 
+    cellMapRef.current = newMap;
     setMatrixData(prev => ({ ...prev, cellMap: newMap }));
-    
-    setPendingUpdates(prev => {
-      const next = { ...prev };
-      payloads.forEach(p => { next[`${p.student_id}_${isHomeworkMode ? p.tq_id : p.q_id}`] = p; });
-      return next;
-    });
 
     fireInstantSave(payloads); 
   };
@@ -1366,10 +1645,13 @@ export default function GradingBoard({ mode, assignmentId, homeworkId, studentId
       const cell = newMap.get(key);
       if (!cell || cell.isBlocked) return;
       
+      const prevCode = cell.currentCode ?? null;
       const { newEarned, isCorrectEq } = calcScoreRatio(code, cell.assignedScore, gradingCodeMeta, isAdm);
       newMap.set(key, { ...cell, currentCode: code });
 
       payloads.push({
+        cellKey: key,
+        prev_code: prevCode,
         type: isHomeworkMode ? 'hw' : 'exam',
         answer_id: cell.answerId, homework_id: cell.homeworkId, assignment_id: cell.assignmentId,
         student_id: c.id, q_id: cell.qId, tq_id: cell.tqId,
@@ -1379,13 +1661,8 @@ export default function GradingBoard({ mode, assignmentId, homeworkId, studentId
 
     if (payloads.length === 0) return;
 
+    cellMapRef.current = newMap;
     setMatrixData(prev => ({ ...prev, cellMap: newMap }));
-
-    setPendingUpdates(prev => {
-      const next = { ...prev };
-      payloads.forEach(p => { next[`${p.student_id}_${isHomeworkMode ? p.tq_id : p.q_id}`] = p; });
-      return next;
-    });
 
     fireInstantSave(payloads);
   };

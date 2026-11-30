@@ -1083,21 +1083,74 @@ export async function runRealtimeQuestionCalibration(
   const { hasDbRpc, hasAiPriorColumns } = await detectDbCapabilities(supabaseAdmin);
 
   // 1) PostgreSQL RPC 가 설치되어 있으면 초고속 단일 호출 처리
+  //    (단, DB 트리거가 방금 수 초 내에 이미 보정한 학생·문항은 중복 UPDATE 락(55P03) 방지를 위해 스킵)
   if (hasDbRpc) {
-    if (studentIdSet.size > 0) {
-      await supabaseAdmin.rpc("refresh_student_ability_stats", {
-        p_student_ids: Array.from(studentIdSet).slice(0, 100),
-      });
+    const FRESH_SKIP_WINDOW_MS = 5000;
+    const nowMs = Date.now();
+
+    let staleStudentIds = Array.from(studentIdSet).slice(0, 100);
+    if (staleStudentIds.length > 0) {
+      const { data: recentStudents } = await supabaseAdmin
+        .from("student_ability_stat")
+        .select("student_id, updated_at")
+        .in("student_id", staleStudentIds);
+
+      if (recentStudents && recentStudents.length > 0) {
+        const freshStuSet = new Set<string>();
+        for (const r of recentStudents) {
+          const ts = r?.updated_at ? Date.parse(String(r.updated_at)) : 0;
+          if (ts > 0 && nowMs - ts < FRESH_SKIP_WINDOW_MS) {
+            freshStuSet.add(String(r.student_id));
+          }
+        }
+        staleStudentIds = staleStudentIds.filter((id) => !freshStuSet.has(id));
+      }
+
+      if (staleStudentIds.length > 0) {
+        await supabaseAdmin.rpc("refresh_student_ability_stats", {
+          p_student_ids: staleStudentIds,
+        });
+      }
     }
+
+    let staleQuestionIds = targetQuestionIds;
+    if (hasAiPriorColumns && staleQuestionIds.length > 0) {
+      const { data: recentQuestions } = await supabaseAdmin
+        .from("question_db")
+        .select("question_id, calibrated_at")
+        .in("question_id", staleQuestionIds);
+
+      if (recentQuestions && recentQuestions.length > 0) {
+        const freshQidSet = new Set<string>();
+        for (const q of recentQuestions) {
+          const ts = q?.calibrated_at ? Date.parse(String(q.calibrated_at)) : 0;
+          if (ts > 0 && nowMs - ts < FRESH_SKIP_WINDOW_MS) {
+            freshQidSet.add(String(q.question_id));
+          }
+        }
+        staleQuestionIds = staleQuestionIds.filter((id) => !freshQidSet.has(id));
+      }
+    }
+
+    if (staleQuestionIds.length === 0) {
+      invalidateFactoryStatsCache();
+      return {
+        ok: true,
+        engine: "postgres_rpc_trigger_fresh",
+        targetQuestionCount: targetQuestionIds.length,
+        updatedCount: 0,
+      };
+    }
+
     const { data, error } = await supabaseAdmin.rpc("recalibrate_questions_by_ids", {
-      p_question_ids: targetQuestionIds,
+      p_question_ids: staleQuestionIds,
     });
     if (!error) {
       invalidateFactoryStatsCache();
       return {
         ok: true,
         engine: "postgres_rpc",
-        targetQuestionCount: targetQuestionIds.length,
+        targetQuestionCount: staleQuestionIds.length,
         updatedCount: Number(data?.updatedCount || 0),
       };
     }

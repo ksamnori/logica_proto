@@ -1113,7 +1113,7 @@ function ReviewContent() {
           if (ansId.startsWith('temp_')) {
             ansInserts.push({ ...payload, homework_id: parseInt(homeworkId as string), student_id: contextIds.studentId, tq_id: data.tq_id });
           } else {
-            ansUpdates.push({ hw_answer_id: ansId, ...payload });
+            ansUpdates.push({ hw_answer_id: ansId, homework_id: parseInt(homeworkId as string), student_id: contextIds.studentId, tq_id: data.tq_id, ...payload });
           }
         }
 
@@ -1123,14 +1123,15 @@ function ReviewContent() {
         }
         
         if (ansUpdates.length > 0) {
-          const updatePromises = ansUpdates.map(u => 
-            supabase.from('student_homework_answer').update({
-              grading_code: u.grading_code, is_correct: u.is_correct, earned_score: u.earned_score
-            }).eq('hw_answer_id', u.hw_answer_id)
-          );
-          const results = await Promise.all(updatePromises);
-          const errs = results.filter(r => r.error);
-          if (errs.length > 0) throw new Error("과제 답안 수정 실패: " + errs[0].error?.message); 
+          const { error: upHwErr } = await supabase.from('student_homework_answer').upsert(ansUpdates, { onConflict: 'hw_answer_id' });
+          if (upHwErr) {
+            for (const u of ansUpdates) {
+              const { error: singleErr } = await supabase.from('student_homework_answer').update({
+                grading_code: u.grading_code, is_correct: u.is_correct, earned_score: u.earned_score
+              }).eq('hw_answer_id', u.hw_answer_id);
+              if (singleErr) throw new Error("과제 답안 수정 실패: " + singleErr.message);
+            }
+          }
         }
         
         await forceCompleteHomeworkBatchAction({
@@ -1171,12 +1172,13 @@ function ReviewContent() {
           if (incErr) throw new Error("오답노트 새로 등록 실패: " + incErr.message);
         }
         if (incUpdates.length > 0) {
-          const upPromises = incUpdates.map(u => 
-            supabase.from('student_incorrect_record').update({ status: u.status, resolved_at: u.resolved_at, source_type: u.source_type, retry_count: u.retry_count }).eq('record_id', u.record_id)
-          );
-          const results = await Promise.all(upPromises);
-          const errs = results.filter(r => r.error);
-          if (errs.length > 0) throw new Error("기존 오답노트 수정 실패: " + errs[0].error?.message); 
+          const { error: upIncErr } = await supabase.from('student_incorrect_record').upsert(incUpdates, { onConflict: 'record_id' });
+          if (upIncErr) {
+            for (const u of incUpdates) {
+              const { error: singleErr } = await supabase.from('student_incorrect_record').update({ status: u.status, resolved_at: u.resolved_at, source_type: u.source_type, retry_count: u.retry_count }).eq('record_id', u.record_id);
+              if (singleErr) throw new Error("기존 오답노트 수정 실패: " + singleErr.message);
+            }
+          }
         }
         
         triggerRealtimeQuestionCalibration({
@@ -1201,7 +1203,7 @@ function ReviewContent() {
           if (ansId.startsWith('temp_')) {
             ansInserts.push({ ...payload, exam_assignment_id: parseInt(assignmentId as string), student_id: contextIds.studentId, question_id: data.question_id });
           } else {
-            ansUpdates.push({ answer_id: ansId, ...payload });
+            ansUpdates.push({ answer_id: ansId, exam_assignment_id: parseInt(assignmentId as string), student_id: contextIds.studentId, question_id: data.question_id, ...payload });
           }
         }
 
@@ -1211,14 +1213,15 @@ function ReviewContent() {
         }
 
         if (ansUpdates.length > 0) {
-          const updatePromises = ansUpdates.map(u => 
-            supabase.from('student_answer').update({
-              grading_code: u.grading_code, is_correct: u.is_correct, earned_score: u.earned_score
-            }).eq('answer_id', u.answer_id)
-          );
-          const results = await Promise.all(updatePromises);
-          const errs = results.filter(r => r.error);
-          if (errs.length > 0) throw new Error("시험 답안 갱신 실패: " + errs[0].error?.message);
+          const { error: upAnsErr } = await supabase.from('student_answer').upsert(ansUpdates, { onConflict: 'answer_id' });
+          if (upAnsErr) {
+            for (const u of ansUpdates) {
+              const { error: singleErr } = await supabase.from('student_answer').update({
+                grading_code: u.grading_code, is_correct: u.is_correct, earned_score: u.earned_score
+              }).eq('answer_id', u.answer_id);
+              if (singleErr) throw new Error("시험 답안 갱신 실패: " + singleErr.message);
+            }
+          }
         }
 
         const { data: upAns, error: fetchErr } = await supabase.from('student_answer').select('question_id, earned_score').eq('exam_assignment_id', parseInt(assignmentId as string));
