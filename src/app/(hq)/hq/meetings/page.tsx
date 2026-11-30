@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import HqMeetingAttendeePicker from "@/components/hq/meetings/HqMeetingAttendeePicker";
 import { hqFetch } from "@/lib/hq/clientApi";
+import { notifyHqMeetingsMutated } from "@/lib/hq/meetingsRealtime";
 import type {
   HqMeetingAttendee,
   HqMeetingItem,
@@ -128,6 +129,18 @@ export default function HqMeetingsPage() {
 
   useEffect(() => {
     loadMeetings();
+    const onRemoteSync = (ev: Event) => {
+      const custom = ev as CustomEvent<{ meetings?: HqMeetingItem[] }>;
+      if (Array.isArray(custom.detail?.meetings)) {
+        setMeetings(custom.detail.meetings);
+      } else {
+        loadMeetings();
+      }
+    };
+    window.addEventListener("hq:meetings-remote-sync", onRemoteSync);
+    return () => {
+      window.removeEventListener("hq:meetings-remote-sync", onRemoteSync);
+    };
   }, [loadMeetings]);
 
   const resetFilters = () => {
@@ -347,9 +360,7 @@ export default function HqMeetingsPage() {
         },
       });
       setMeetings(res.data?.meetings || []);
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new Event("hq:meetings-updated"));
-      }
+      notifyHqMeetingsMutated();
       setScheduleTab(formHasSchedule ? "SCHEDULED" : "UNSCHEDULED");
       if (formHasSchedule && startIso && dateRangeMode === "14DAYS") {
         const dt = new Date(startIso);
@@ -390,9 +401,7 @@ export default function HqMeetingsPage() {
         const latest = updatedList.find((x) => x.id === meetingId);
         if (latest) setFormAttendees(latest.attendees);
       }
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new Event("hq:meetings-updated"));
-      }
+      notifyHqMeetingsMutated();
     } catch (err: any) {
       alert(err?.message || "참석 상태 변경 실패");
     }
@@ -411,6 +420,7 @@ export default function HqMeetingsPage() {
         body: { action: "DELETE", id: editingId },
       });
       setMeetings(res.data?.meetings || []);
+      notifyHqMeetingsMutated();
       setModalOpen(false);
     } catch (err: any) {
       alert(err?.message || "삭제 실패");

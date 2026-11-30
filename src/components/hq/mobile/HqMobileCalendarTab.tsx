@@ -8,6 +8,7 @@ import type {
 } from "@/app/api/hq/calendar/route";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import { hqFetch } from "@/lib/hq/clientApi";
+import { notifyHqMeetingsMutated } from "@/lib/hq/meetingsRealtime";
 import type {
   HqMeetingAttendee,
   HqMeetingItem,
@@ -540,6 +541,7 @@ export default function HqMobileCalendarTab({
       });
       const updated = res.data?.meetings || [];
       setMeetings(updated);
+      notifyHqMeetingsMutated();
       setViewingMeeting((prev) =>
         prev ? updated.find((x) => x.id === prev.id) || prev : null
       );
@@ -604,6 +606,7 @@ export default function HqMobileCalendarTab({
         },
       });
       setMeetings(res.data?.meetings || []);
+      notifyHqMeetingsMutated();
       setMtgCreateOpen(false);
       void fetchCalendar(viewedYear, viewedMonth);
     } catch (err: unknown) {

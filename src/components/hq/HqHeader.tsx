@@ -122,6 +122,9 @@ export default function HqHeader() {
     approvalAlertActive,
     newApprovalArrivedCount,
     dismissApprovalAlert,
+    pendingMeetingAlertCount,
+    meetingAlertActive,
+    dismissMeetingAlert,
     unreadChatCount,
     myTodayAttendance,
     sidebarCollapsed,
@@ -307,6 +310,51 @@ export default function HqHeader() {
               </span>
             )}
           </button>
+        )}
+
+        {pendingMeetingAlertCount > 0 && (
+          <div className="relative hidden sm:block">
+            <button
+              type="button"
+              onClick={() => {
+                dismissMeetingAlert();
+                if (canonicalPath === "/hq") {
+                  const el = document.getElementById(
+                    "hq-upcoming-meetings-board"
+                  );
+                  if (el) {
+                    el.scrollIntoView({ behavior: "smooth", block: "start" });
+                  }
+                } else {
+                  router.push(hqHref("/hq"));
+                }
+              }}
+              title={`참석 여부 확인이 필요한 예정 미팅 ${pendingMeetingAlertCount}건`}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors ${
+                meetingAlertActive
+                  ? "hq-approval-flash bg-amber-500 border-amber-500 text-white"
+                  : "bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-700"
+              }`}
+            >
+              <span>📅</span>
+              <span>미팅 확인</span>
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[11px] leading-none ${
+                  meetingAlertActive
+                    ? "bg-white text-amber-700"
+                    : "bg-blue-600 text-white"
+                }`}
+              >
+                {pendingMeetingAlertCount}건
+              </span>
+              {meetingAlertActive && (
+                <span className="absolute -top-1 -right-1 flex h-3 w-3">
+                  <span className="absolute inline-flex h-full w-full rounded-full bg-rose-500 opacity-75 animate-ping" />
+                  <span className="relative inline-flex h-3 w-3 rounded-full bg-rose-500 ring-2 ring-white" />
+                </span>
+              )}
+            </button>
+          </div>
         )}
 
         {pendingApprovalCount > 0 && canonicalPath !== "/hq/approvals" && (

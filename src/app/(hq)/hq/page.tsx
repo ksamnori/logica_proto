@@ -21,6 +21,7 @@ import {
 } from "@/lib/hq/constants";
 import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import { useHqHref } from "@/lib/hq/hqRoutes";
+import { notifyHqMeetingsMutated } from "@/lib/hq/meetingsRealtime";
 import {
   getLegalDepositInfo,
   stageIndex,
@@ -56,6 +57,9 @@ export default function HqHomeDashboardPage() {
     openChatDrawer,
     refreshMembers,
     refreshApprovalBadge,
+    refreshMeetings,
+    meetings,
+    dismissMeetingAlert,
     pendingApprovalCount,
     approvalAlertActive,
   } = useHqShell();
@@ -63,7 +67,6 @@ export default function HqHomeDashboardPage() {
   const [docs, setDocs] = useState<HqApprovalDoc[]>([]);
   const [expenses, setExpenses] = useState<HqExpense[]>([]);
   const [books, setBooks] = useState<HqPublication[]>([]);
-  const [meetings, setMeetings] = useState<HqMeetingItem[]>([]);
   const [loadingData, setLoadingData] = useState(true);
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -81,7 +84,7 @@ export default function HqHomeDashboardPage() {
   const loadDashboardData = useCallback(async () => {
     setLoadingData(true);
     try {
-      const [aprRes, expRes, pubRes, mtgRes] = await Promise.all([
+      const [aprRes, expRes, pubRes] = await Promise.all([
         hqFetch<{
           success: boolean;
           data: { docs: HqApprovalDoc[] };
@@ -103,19 +106,11 @@ export default function HqHomeDashboardPage() {
           success: false,
           data: { books: [] },
         })),
-        hqFetch<{
-          success: boolean;
-          data: { meetings: HqMeetingItem[] };
-        }>("/api/hq/meetings").catch(() => ({
-          success: false,
-          data: { meetings: [] },
-        })),
       ]);
 
       setDocs(aprRes.data?.docs || []);
       setExpenses(expRes.data?.expenses || []);
       setBooks(pubRes.data?.books || []);
-      setMeetings(mtgRes.data?.meetings || []);
     } finally {
       setLoadingData(false);
     }
@@ -125,37 +120,37 @@ export default function HqHomeDashboardPage() {
     loadDashboardData();
   }, [loadDashboardData]);
 
-  // 결재 문서 및 미팅 실시간 반영: 새 결재 도착/결재 처리/미팅 변경 이벤트 시 대시보드 즉시 갱신
+  // 결재 문서 실시간 반영: 새 결재 도착/결재 처리 이벤트 시 대시보드 즉시 갱신
   useEffect(() => {
     const onApprovalSync = () => {
       loadDashboardData();
     };
     window.addEventListener("hq:approval-incoming", onApprovalSync);
     window.addEventListener("hq:approval-updated", onApprovalSync);
-    window.addEventListener("hq:meetings-updated", onApprovalSync);
     return () => {
       window.removeEventListener("hq:approval-incoming", onApprovalSync);
       window.removeEventListener("hq:approval-updated", onApprovalSync);
-      window.removeEventListener("hq:meetings-updated", onApprovalSync);
     };
   }, [loadDashboardData]);
 
   const handleMeetingRsvpChange = useCallback(
     async (meetingId: string, rsvp: HqMeetingRsvpStatus) => {
       try {
-        const res = await hqFetch<{
+        await hqFetch<{
           success: boolean;
           data: { meetings: HqMeetingItem[] };
         }>("/api/hq/meetings", {
           method: "POST",
           body: { action: "RSVP", id: meetingId, rsvp },
         });
-        setMeetings(res.data?.meetings || []);
+        dismissMeetingAlert();
+        notifyHqMeetingsMutated();
+        await refreshMeetings();
       } catch (err: any) {
         alert(err?.message || "참석 상태 변경 중 오류가 발생했습니다.");
       }
     },
-    []
+    [dismissMeetingAlert, refreshMeetings]
   );
 
   const prevPendingRef = useRef(pendingApprovalCount);

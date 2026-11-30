@@ -304,9 +304,13 @@ export default function HqCalendarSidebar() {
     };
     window.addEventListener("hq:approval-updated", onRefresh);
     window.addEventListener("hq:attendance-updated", onRefresh);
+    window.addEventListener("hq:meetings-updated", onRefresh);
+    window.addEventListener("hq:meetings-remote-sync", onRefresh);
     return () => {
       window.removeEventListener("hq:approval-updated", onRefresh);
       window.removeEventListener("hq:attendance-updated", onRefresh);
+      window.removeEventListener("hq:meetings-updated", onRefresh);
+      window.removeEventListener("hq:meetings-remote-sync", onRefresh);
     };
   }, [loadCalendar]);
 

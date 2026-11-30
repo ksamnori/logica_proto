@@ -64,6 +64,14 @@ interface HqShellState {
   /** 마지막 알림 해제 이후 새로 도착한 결재 문서 수 */
   newApprovalArrivedCount: number;
   dismissApprovalAlert: () => void;
+  /** 전체 본부 미팅 목록 (실시간 브로드캐스트 + 15초 폴링으로 자동 동기화) */
+  meetings: HqMeetingItem[];
+  /** 7일 이내 예정 미팅 중 내 참석응답/일정변경 재확인이 필요한 건수 */
+  pendingMeetingAlertCount: number;
+  /** 새 7일 이내 미팅 초대 또는 일정 변경이 실시간으로 감지되어 깜빡이는 상태 */
+  meetingAlertActive: boolean;
+  dismissMeetingAlert: () => void;
+  refreshMeetings: () => Promise<void>;
   unsignedContractCount: number;
   unreadChatCount: number;
   myTodayAttendance: HqAttendanceRecord | null;
@@ -133,6 +141,11 @@ export function HqShellProvider({
   const [approvalAlertActive, setApprovalAlertActive] = useState(false);
   const [newApprovalArrivedCount, setNewApprovalArrivedCount] = useState(0);
   const lastPendingCountRef = useRef<number | null>(null);
+  const [meetings, setMeetings] = useState<HqMeetingItem[]>([]);
+  const [pendingMeetingAlertCount, setPendingMeetingAlertCount] = useState(0);
+  const [meetingAlertActive, setMeetingAlertActive] = useState(false);
+  const lastMeetingsJsonRef = useRef<string>("");
+  const seenMeetingAlertsRef = useRef<Set<string> | null>(null);
   const [unsignedContractCount, setUnsignedContractCount] = useState(0);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
   const [myTodayAttendance, setMyTodayAttendance] =
@@ -285,6 +298,99 @@ export function HqShellProvider({
     setNewApprovalArrivedCount(0);
   }, []);
 
+  const refreshMeetings = useCallback(async () => {
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data: { meetings: HqMeetingItem[] };
+      }>("/api/hq/meetings");
+      const list = Array.isArray(res.data?.meetings) ? res.data.meetings : [];
+      const nextSig = JSON.stringify(list);
+      if (nextSig !== lastMeetingsJsonRef.current) {
+        lastMeetingsJsonRef.current = nextSig;
+        setMeetings(list);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("hq:meetings-remote-sync", {
+              detail: { meetings: list },
+            })
+          );
+        }
+      }
+    } catch {
+      // ignore offline/unauth
+    }
+  }, []);
+
+  const dismissMeetingAlert = useCallback(() => {
+    setMeetingAlertActive(false);
+  }, []);
+
+  // 내 7일 이내 예정 미팅 미응답/일시변경 건수 계산 및 실시간 토스트 알림 감지
+  useEffect(() => {
+    if (!me) {
+      setPendingMeetingAlertCount(0);
+      setMeetingAlertActive(false);
+      return;
+    }
+
+    const evaluateMeetingAlerts = () => {
+      const { entries, unrespondedCount, scheduleChangedCount } =
+        selectUpcoming7DayMeetingsForMe(meetings, me, Date.now());
+      const nextTotal = unrespondedCount + scheduleChangedCount;
+      setPendingMeetingAlertCount(nextTotal);
+
+      const activeKeys = entries
+        .filter((e) => e.needsScheduleReconfirm || e.needsInitialRsvp)
+        .map((e) => ({
+          key: `${e.meeting.id}:v${e.meeting.schedule_version || 1}:${
+            e.needsScheduleReconfirm ? "chg" : "new"
+          }`,
+          entry: e,
+        }));
+
+      if (seenMeetingAlertsRef.current === null) {
+        // 최초 부트 시점에는 현재 대기 목록만 기준점으로 등록
+        seenMeetingAlertsRef.current = new Set(activeKeys.map((x) => x.key));
+        return;
+      }
+
+      let newlyDetected = false;
+      activeKeys.forEach(({ key, entry }) => {
+        if (!seenMeetingAlertsRef.current?.has(key)) {
+          seenMeetingAlertsRef.current?.add(key);
+          newlyDetected = true;
+          const schedStr = formatShortMeetingSchedule(
+            entry.meeting.start_at,
+            entry.meeting.end_at
+          );
+          if (entry.needsScheduleReconfirm) {
+            toast.warning(
+              `🔄 미팅 일시가 변경되었습니다: 「${entry.meeting.title}」 (${schedStr})`,
+              { autoClose: 6000 }
+            );
+          } else if (entry.needsInitialRsvp) {
+            toast.info(
+              `📅 새 미팅 참석 확인 요청: 「${entry.meeting.title}」 (${schedStr})`,
+              { autoClose: 6000 }
+            );
+          }
+        }
+      });
+
+      if (newlyDetected) {
+        setMeetingAlertActive(true);
+      } else if (nextTotal === 0) {
+        setMeetingAlertActive(false);
+      }
+    };
+
+    evaluateMeetingAlerts();
+    // 날짜가 자정을 넘겨 D-7 이내로 진입하거나 회의 시작 시각이 지날 때도 30초 내 반영
+    const clockTimer = window.setInterval(evaluateMeetingAlerts, 30_000);
+    return () => window.clearInterval(clockTimer);
+  }, [meetings, me]);
+
   const refreshAttendanceState = useCallback(async () => {
     try {
       const res = await hqFetch<{
@@ -436,6 +542,7 @@ export function HqShellProvider({
         refreshMembers(),
         refreshCompanySettings(),
         refreshApprovalBadge(),
+        refreshMeetings(),
         refreshAttendanceState(),
         refreshContractBadge(),
         refreshPermissions(),
@@ -454,6 +561,7 @@ export function HqShellProvider({
     refreshMembers,
     refreshCompanySettings,
     refreshApprovalBadge,
+    refreshMeetings,
     refreshAttendanceState,
     refreshContractBadge,
     refreshPermissions,
@@ -489,10 +597,14 @@ export function HqShellProvider({
       refreshContractBadge();
       refreshMembers();
     };
+    const onLocalMeetingsChange = () => {
+      refreshMeetings();
+    };
 
     window.addEventListener("hq:approval-updated", onApprovalChange);
     window.addEventListener("hq:attendance-updated", onAttendanceChange);
     window.addEventListener("hq:contract-updated", onContractChange);
+    window.addEventListener("hq:meetings-updated", onLocalMeetingsChange);
 
     // =====================================================================
     // 결재 문서 실시간 감지: Supabase Realtime(결재 단계/문서 변경) + 30초 폴링 + 탭 복귀 즉시 갱신
@@ -520,14 +632,52 @@ export function HqShellProvider({
       () => scheduleApprovalRefresh()
     );
 
+    // =====================================================================
+    // 미팅(일정 변경·새 초대·RSVP) 실시간 감지:
+    // 1) WebSocket Broadcast 즉시 수신 (~0.2초)
+    // 2) Postgres hq_company_settings(HQ_MEETINGS) WAL 변경 수신
+    // 3) 15초 주기 자동 폴링 보장 (30초 이내 100% 자동 반영) + 탭 복귀 즉시 갱신
+    // =====================================================================
+    let meetingsDebounce: ReturnType<typeof setTimeout> | null = null;
+    const scheduleMeetingsRefresh = () => {
+      if (meetingsDebounce) clearTimeout(meetingsDebounce);
+      meetingsDebounce = setTimeout(() => {
+        meetingsDebounce = null;
+        refreshMeetings();
+      }, 300);
+    };
+
+    const unsubMeetingsBroadcast = subscribeHqMeetingsBroadcast(() => {
+      scheduleMeetingsRefresh();
+    });
+
+    const unsubKvSettings = subscribePostgresChanges(
+      { table: "hq_company_settings", events: ["INSERT", "UPDATE"] },
+      (payload) => {
+        const row: any = payload.new || {};
+        if (!row.setting_key || row.setting_key === "HQ_MEETINGS") {
+          scheduleMeetingsRefresh();
+        }
+      }
+    );
+
     const approvalPollTimer = window.setInterval(() => {
       if (document.visibilityState === "visible") {
         refreshApprovalBadge();
       }
     }, 30_000);
 
+    const meetingsPollTimer = window.setInterval(() => {
+      if (document.visibilityState !== "hidden") {
+        refreshMeetings();
+      }
+    }, 15_000);
+
     const onVisibleAgain = () => {
-      if (document.visibilityState === "visible") scheduleApprovalRefresh();
+      if (document.visibilityState === "visible") {
+        scheduleApprovalRefresh();
+        scheduleMeetingsRefresh();
+      }
     };
     document.addEventListener("visibilitychange", onVisibleAgain);
     window.addEventListener("focus", onVisibleAgain);
@@ -537,18 +687,24 @@ export function HqShellProvider({
       unsubChatMember();
       unsubApprovalStep();
       unsubApprovalDoc();
+      unsubMeetingsBroadcast();
+      unsubKvSettings();
       if (approvalDebounce) clearTimeout(approvalDebounce);
+      if (meetingsDebounce) clearTimeout(meetingsDebounce);
       window.clearInterval(approvalPollTimer);
+      window.clearInterval(meetingsPollTimer);
       document.removeEventListener("visibilitychange", onVisibleAgain);
       window.removeEventListener("focus", onVisibleAgain);
       window.removeEventListener("hq:approval-updated", onApprovalChange);
       window.removeEventListener("hq:attendance-updated", onAttendanceChange);
       window.removeEventListener("hq:contract-updated", onContractChange);
+      window.removeEventListener("hq:meetings-updated", onLocalMeetingsChange);
     };
   }, [
     instId,
     refreshChatUnread,
     refreshApprovalBadge,
+    refreshMeetings,
     refreshMembers,
     refreshAttendanceState,
     refreshContractBadge,
@@ -677,6 +833,11 @@ export function HqShellProvider({
         approvalAlertActive,
         newApprovalArrivedCount,
         dismissApprovalAlert,
+        meetings,
+        pendingMeetingAlertCount,
+        meetingAlertActive,
+        dismissMeetingAlert,
+        refreshMeetings,
         unsignedContractCount,
         unreadChatCount,
         myTodayAttendance,
