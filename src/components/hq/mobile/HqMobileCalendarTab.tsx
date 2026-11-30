@@ -7,6 +7,7 @@ import type {
   HqCalendarEventItem,
 } from "@/app/api/hq/calendar/route";
 import { useHqShell } from "@/components/hq/HqShellContext";
+import HqMeetingSchedulePicker from "@/components/hq/meetings/HqMeetingSchedulePicker";
 import { hqFetch } from "@/lib/hq/clientApi";
 import { notifyHqMeetingsMutated } from "@/lib/hq/meetingsRealtime";
 import type {
@@ -1687,41 +1688,16 @@ export default function HqMobileCalendarTab({
                 />
               </div>
 
-              <div className="grid grid-cols-3 gap-2">
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
-                    날짜
-                  </label>
-                  <input
-                    type="date"
-                    value={mDate}
-                    onChange={(e) => setMDate(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-2 py-2 text-xs font-semibold"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
-                    시작
-                  </label>
-                  <input
-                    type="time"
-                    value={mStart}
-                    onChange={(e) => setMStart(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-2 py-2 text-xs font-semibold"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
-                    종료
-                  </label>
-                  <input
-                    type="time"
-                    value={mEnd}
-                    onChange={(e) => setMEnd(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-2 py-2 text-xs font-semibold"
-                  />
-                </div>
-              </div>
+              <HqMeetingSchedulePicker
+                dateYmd={mDate}
+                startHm={mStart}
+                endHm={mEnd}
+                onChange={({ dateYmd, startHm, endHm }) => {
+                  setMDate(dateYmd);
+                  setMStart(startHm);
+                  setMEnd(endHm);
+                }}
+              />
 
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-slate-600">

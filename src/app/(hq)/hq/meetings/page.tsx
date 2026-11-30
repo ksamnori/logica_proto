@@ -4,6 +4,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import HqMeetingAttendeePicker from "@/components/hq/meetings/HqMeetingAttendeePicker";
+import HqMeetingSchedulePicker, {
+  formatDurationKorean,
+  formatMinutesToKoreanAmPm,
+} from "@/components/hq/meetings/HqMeetingSchedulePicker";
 import { hqFetch } from "@/lib/hq/clientApi";
 import { notifyHqMeetingsMutated } from "@/lib/hq/meetingsRealtime";
 import type {
@@ -38,21 +42,22 @@ function formatMeetingDateTime(iso?: string | null, endIso?: string | null): str
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return iso;
   const weekdays = ["일", "월", "화", "수", "목", "금", "토"];
-  const datePart = `${d.getFullYear()}. ${String(d.getMonth() + 1).padStart(
-    2,
-    "0"
-  )}. ${String(d.getDate()).padStart(2, "0")} (${weekdays[d.getDay()]})`;
-  const startHm = `${String(d.getHours()).padStart(2, "0")}:${String(
-    d.getMinutes()
-  ).padStart(2, "0")}`;
+  const datePart = `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()} (${
+    weekdays[d.getDay()]
+  })`;
+  const startLabel = formatMinutesToKoreanAmPm(
+    d.getHours() * 60 + d.getMinutes()
+  );
 
-  if (!endIso) return `${datePart} ${startHm}`;
+  if (!endIso) return `${datePart} ${startLabel}`;
   const ed = new Date(endIso);
-  if (Number.isNaN(ed.getTime())) return `${datePart} ${startHm}`;
-  const endHm = `${String(ed.getHours()).padStart(2, "0")}:${String(
-    ed.getMinutes()
-  ).padStart(2, "0")}`;
-  return `${datePart} ${startHm} ~ ${endHm}`;
+  if (Number.isNaN(ed.getTime())) return `${datePart} ${startLabel}`;
+  const endLabel = formatMinutesToKoreanAmPm(
+    ed.getHours() * 60 + ed.getMinutes()
+  );
+  const diffMin = Math.round((ed.getTime() - d.getTime()) / 60000);
+  const durStr = diffMin > 0 ? ` (${formatDurationKorean(diffMin)})` : "";
+  return `${datePart} ${startLabel} – ${endLabel}${durStr}`;
 }
 
 function getLocalTodayYmd(): string {
@@ -937,41 +942,17 @@ export default function HqMeetingsPage() {
               </div>
 
               {formHasSchedule && (
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      미팅 일자
-                    </label>
-                    <input
-                      type="date"
-                      value={formStartDate}
-                      onChange={(e) => setFormStartDate(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      시작 시각
-                    </label>
-                    <input
-                      type="time"
-                      value={formStartTime}
-                      onChange={(e) => setFormStartTime(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
-                      종료 시각
-                    </label>
-                    <input
-                      type="time"
-                      value={formEndTime}
-                      onChange={(e) => setFormEndTime(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white text-xs font-semibold"
-                    />
-                  </div>
-                </div>
+                <HqMeetingSchedulePicker
+                  dateYmd={formStartDate}
+                  startHm={formStartTime}
+                  endHm={formEndTime}
+                  disabled={!canEditSelectedMeeting}
+                  onChange={({ dateYmd, startHm, endHm }) => {
+                    setFormStartDate(dateYmd);
+                    setFormStartTime(startHm);
+                    setFormEndTime(endHm);
+                  }}
+                />
               )}
 
               <div>

@@ -25,6 +25,11 @@ function toKstCalendarMidnightMs(ms: number): number {
   return Date.UTC(kst.getUTCFullYear(), kst.getUTCMonth(), kst.getUTCDate());
 }
 
+import {
+  formatDurationKorean,
+  formatMinutesToKoreanAmPm,
+} from "./HqMeetingSchedulePicker";
+
 export function formatShortMeetingSchedule(
   startIso?: string | null,
   endIso?: string | null
@@ -34,16 +39,16 @@ export function formatShortMeetingSchedule(
   if (Number.isNaN(d.getTime())) return startIso;
   const weekdays = ["일", "월", "화", "수", "목", "금", "토"];
   const datePart = `${d.getMonth() + 1}. ${d.getDate()} (${weekdays[d.getDay()]})`;
-  const sHm = `${String(d.getHours()).padStart(2, "0")}:${String(
-    d.getMinutes()
-  ).padStart(2, "0")}`;
-  if (!endIso) return `${datePart} ${sHm}`;
+  const sMin = d.getHours() * 60 + d.getMinutes();
+  const sLabel = formatMinutesToKoreanAmPm(sMin);
+  if (!endIso) return `${datePart} ${sLabel}`;
   const ed = new Date(endIso);
-  if (Number.isNaN(ed.getTime())) return `${datePart} ${sHm}`;
-  const eHm = `${String(ed.getHours()).padStart(2, "0")}:${String(
-    ed.getMinutes()
-  ).padStart(2, "0")}`;
-  return `${datePart} ${sHm} ~ ${eHm}`;
+  if (Number.isNaN(ed.getTime())) return `${datePart} ${sLabel}`;
+  const eMin = ed.getHours() * 60 + ed.getMinutes();
+  const eLabel = formatMinutesToKoreanAmPm(eMin);
+  const diffMin = Math.round((ed.getTime() - d.getTime()) / 60000);
+  const durPart = diffMin > 0 ? ` · ${formatDurationKorean(diffMin)}` : "";
+  return `${datePart} ${sLabel} – ${eLabel}${durPart}`;
 }
 
 /**
