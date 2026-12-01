@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import type { HqCalendarEventItem } from "@/app/api/hq/calendar/route";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import { hqFetch } from "@/lib/hq/clientApi";
+import { dismissDeliveredMeetingNotifications } from "@/lib/hq/hqAndroidBridge";
 import {
   ATTENDANCE_MODES,
   getRankMeta,
@@ -92,6 +93,7 @@ export default function HqMobileHomeTab({ onAction }: Props) {
           body: { action: "RSVP", id: meetingId, rsvp },
         });
         dismissMeetingAlert();
+        void dismissDeliveredMeetingNotifications({ meetingId });
         notifyHqMeetingsMutated();
         await refreshMeetings();
       } catch (err) {

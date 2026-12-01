@@ -9,6 +9,10 @@ import type {
 import { useHqShell } from "@/components/hq/HqShellContext";
 import HqMeetingSchedulePicker from "@/components/hq/meetings/HqMeetingSchedulePicker";
 import { hqFetch } from "@/lib/hq/clientApi";
+import {
+  dismissDeliveredMeetingNotifications,
+  isHqAppActivelyVisible,
+} from "@/lib/hq/hqAndroidBridge";
 import { notifyHqMeetingsMutated } from "@/lib/hq/meetingsRealtime";
 import type {
   HqMeetingAttendee,
@@ -623,6 +627,33 @@ export default function HqMobileCalendarTab({
       setSavingMtg(false);
     }
   };
+
+  // 미팅 상세를 열거나 '미팅 · AI 회의록' 탭을 확인하면 상단바 미팅 푸시 알림 자동 제거
+  useEffect(() => {
+    const syncMeetingTray = () => {
+      if (!isHqAppActivelyVisible()) return;
+      if (viewingMeeting) {
+        void dismissDeliveredMeetingNotifications({
+          meetingId: viewingMeeting.id,
+          meetingTitle: viewingMeeting.title,
+        });
+      }
+      if (subView === "MEETINGS" && !loadingMeetings) {
+        void dismissDeliveredMeetingNotifications({
+          clearAllMeetings: true,
+        });
+      }
+    };
+    syncMeetingTray();
+    document.addEventListener("visibilitychange", syncMeetingTray);
+    window.addEventListener("focus", syncMeetingTray);
+    window.addEventListener("hq:app-visibility-change", syncMeetingTray);
+    return () => {
+      document.removeEventListener("visibilitychange", syncMeetingTray);
+      window.removeEventListener("focus", syncMeetingTray);
+      window.removeEventListener("hq:app-visibility-change", syncMeetingTray);
+    };
+  }, [loadingMeetings, subView, viewingMeeting]);
 
   const sortedMeetings = useMemo(() => {
     return [...meetings].sort((a, b) => {

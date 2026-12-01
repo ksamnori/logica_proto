@@ -7,6 +7,26 @@ import { hqFetch } from "./clientApi";
  * Next.js/Vercel 빌드 시 @capacitor/* 패키지 의존성 없이도 안전하게 동작하도록
  * Capacitor Android WebView 런타임이 주입하는 window.Capacitor 객체를 동적으로 참조합니다.
  */
+interface DeliveredOsNotification {
+  id: number | string;
+  tag?: string | null;
+  title?: string | null;
+  body?: string | null;
+  group?: string | null;
+  groupSummary?: boolean;
+  data?: Record<string, unknown>;
+}
+
+interface NormalizedDeliveredNotification {
+  raw: DeliveredOsNotification;
+  numId: number;
+  tag: string;
+  title: string;
+  body: string;
+  isSummary: boolean;
+  data: Record<string, unknown>;
+}
+
 interface CapacitorPluginListenerHandle {
   remove: () => Promise<void> | void;
 }
@@ -33,15 +53,12 @@ interface CapacitorRuntime {
         listenerFunc: (event: any) => void
       ) => Promise<CapacitorPluginListenerHandle> | CapacitorPluginListenerHandle;
       getDeliveredNotifications?: () => Promise<{
-        notifications?: Array<{
-          id: string;
-          tag?: string;
-          data?: Record<string, string>;
-        }>;
+        notifications?: DeliveredOsNotification[];
       }>;
       removeDeliveredNotifications?: (opts: {
-        notifications: Array<{ id: string; tag?: string }>;
+        notifications: Array<{ id: number; tag?: string }>;
       }) => Promise<void>;
+      removeAllDeliveredNotifications?: () => Promise<void>;
     };
     App?: {
       addListener: (
@@ -350,10 +367,40 @@ export function mountHqAndroidBridge(callbacks: {
   };
 }
 
-export async function dismissDeliveredChatRoomNotifications(
-  roomId: string
+function normalizeDeliveredNotification(
+  n: DeliveredOsNotification
+): NormalizedDeliveredNotification {
+  const data =
+    n?.data && typeof n.data === "object"
+      ? (n.data as Record<string, unknown>)
+      : {};
+  const parsedId = Number(n?.id);
+  const numId = Number.isFinite(parsedId) ? parsedId : 0;
+  const tag = typeof n?.tag === "string" ? n.tag : "";
+  const title = String(
+    n?.title ??
+      data["title"] ??
+      data["android.title"] ??
+      data["gcm.notification.title"] ??
+      ""
+  ).trim();
+  const body = String(
+    n?.body ??
+      data["body"] ??
+      data["android.text"] ??
+      data["gcm.notification.body"] ??
+      ""
+  ).trim();
+  const isSummary = Boolean(
+    n?.groupSummary || tag === "ranker_group" || numId === 2147483647
+  );
+  return { raw: n, numId, tag, title, body, isSummary, data };
+}
+
+async function runDeliveredNotificationRemovalPass(
+  predicate: (item: NormalizedDeliveredNotification) => boolean
 ): Promise<void> {
-  if (!roomId || !isHqAndroidApk()) return;
+  if (!isHqAndroidApk()) return;
   try {
     const pushPlugin = getCapRuntime()?.Plugins?.PushNotifications;
     if (
@@ -362,20 +409,224 @@ export async function dismissDeliveredChatRoomNotifications(
     ) {
       return;
     }
+
     const res = await pushPlugin.getDeliveredNotifications();
-    const matched = (res?.notifications || []).filter(
-      (n: { id: string; tag?: string; data?: Record<string, string> }) =>
-        String(n?.data?.roomId || "") === String(roomId)
+    const rawList = Array.isArray(res?.notifications) ? res.notifications : [];
+    if (rawList.length === 0) return;
+
+    const normalized = rawList.map(normalizeDeliveredNotification);
+    const toRemove = normalized.filter(
+      (item) => !item.isSummary && predicate(item)
     );
-    if (matched.length > 0) {
-      await pushPlugin.removeDeliveredNotifications({
-        notifications: matched.map((n: { id: string; tag?: string }) => ({
-          id: n.id,
-          tag: n.tag,
-        })),
-      });
+    if (toRemove.length === 0) return;
+
+    const removePayload = toRemove.map((item) => {
+      const entry: { id: number; tag?: string } = { id: item.numId };
+      if (item.tag.length > 0) {
+        entry.tag = item.tag;
+      }
+      return entry;
+    });
+
+    await pushPlugin.removeDeliveredNotifications({
+      notifications: removePayload,
+    });
+
+    // 실제 알림이 모두 제거되고 안드로이드 OS 자동 그룹 요약(summary) 껍데기만 남은 경우 전체 정리
+    const removedSet = new Set(toRemove);
+    const remainingReal = normalized.filter(
+      (item) => !item.isSummary && !removedSet.has(item)
+    );
+    if (remainingReal.length === 0) {
+      await pushPlugin.removeAllDeliveredNotifications?.();
     }
   } catch {
-    // ignore
+    // ignore native bridge error
   }
+}
+
+async function removeDeliveredNotificationsWithRetry(
+  predicate: (item: NormalizedDeliveredNotification) => boolean
+): Promise<void> {
+  if (!isHqAndroidApk()) return;
+  await runDeliveredNotificationRemovalPass(predicate);
+  if (typeof window !== "undefined") {
+    window.setTimeout(() => {
+      void runDeliveredNotificationRemovalPass(predicate);
+    }, 450);
+  }
+}
+
+function matchesChatRoomNotification(
+  item: NormalizedDeliveredNotification,
+  roomId: string,
+  roomName?: string
+): boolean {
+  const cleanId = String(roomId || "").trim();
+  if (!cleanId) return false;
+  if (item.tag === `hq_chat__${cleanId}`) return true;
+  if (String(item.data.roomId || "") === cleanId) return true;
+
+  // 이전 버전(태그 미지정 FCM-Notification) 알림 호환 매칭
+  const cleanName = String(roomName || "")
+    .replace(/\(나\)$/g, "")
+    .trim();
+  if (
+    cleanName &&
+    (!item.tag || item.tag.startsWith("FCM-Notification")) &&
+    item.title.startsWith("💬")
+  ) {
+    const strippedTitle = item.title.replace(/^💬\s*/, "").trim();
+    if (strippedTitle === cleanName || strippedTitle.includes(cleanName)) {
+      return true;
+    }
+    const firstToken = cleanName.split(/\s+/)[0] || "";
+    if (firstToken.length >= 2 && strippedTitle.startsWith(firstToken)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 특정 채팅방을 열거나 포그라운드로 복귀하여 확인했을 때 상단바의 해당 채팅방 알림 제거
+ */
+export async function dismissDeliveredChatRoomNotifications(
+  roomId: string,
+  roomName?: string
+): Promise<void> {
+  if (!roomId || !isHqAndroidApk()) return;
+  await removeDeliveredNotificationsWithRetry((item) =>
+    matchesChatRoomNotification(item, roomId, roomName)
+  );
+}
+
+/**
+ * 메신저 대화방 목록 조회 시 이미 미읽음 수가 0개인 방들의 잔여 상단바 알림 일괄 제거
+ */
+export async function dismissReadChatRoomsNotifications(
+  readRooms: Array<{ roomId: string; roomName?: string }>,
+  allRoomsRead = false
+): Promise<void> {
+  if (!isHqAndroidApk()) return;
+  if (readRooms.length === 0 && !allRoomsRead) return;
+  await removeDeliveredNotificationsWithRetry((item) => {
+    if (allRoomsRead) {
+      if (item.tag.startsWith("hq_chat__")) return true;
+      if (String(item.data.targetTab || "").toUpperCase() === "MESSENGER") {
+        return true;
+      }
+      if (item.title.startsWith("💬")) return true;
+    }
+    return readRooms.some((r) =>
+      matchesChatRoomNotification(item, r.roomId, r.roomName)
+    );
+  });
+}
+
+/**
+ * 전자결재·근무승인·참조 문서를 열람했을 때 해당 상단바 알림 제거
+ */
+export async function dismissDeliveredApprovalNotifications(opts: {
+  approvalId?: string;
+  docTitle?: string;
+  clearNonPendingIds?: string[];
+  clearAllApprovals?: boolean;
+}): Promise<void> {
+  if (!isHqAndroidApk()) return;
+  const targetIdSet = new Set<string>();
+  if (opts.approvalId) targetIdSet.add(String(opts.approvalId).trim());
+  for (const id of opts.clearNonPendingIds || []) {
+    if (id) targetIdSet.add(String(id).trim());
+  }
+  const cleanTitle = String(opts.docTitle || "").trim();
+
+  if (
+    targetIdSet.size === 0 &&
+    !cleanTitle &&
+    !opts.clearAllApprovals
+  ) {
+    return;
+  }
+
+  await removeDeliveredNotificationsWithRetry((item) => {
+    if (opts.clearAllApprovals) {
+      if (item.tag.startsWith("hq_approval__")) return true;
+      if (String(item.data.targetTab || "").toUpperCase() === "APPROVALS") {
+        return true;
+      }
+      if (/(결재|근무 승인|참조 문서)/.test(item.title)) return true;
+    }
+
+    if (item.tag.startsWith("hq_approval__")) {
+      const idFromTag = item.tag.slice("hq_approval__".length);
+      if (targetIdSet.has(idFromTag)) return true;
+    }
+
+    const dataApprovalId = String(item.data.approvalId || "").trim();
+    if (dataApprovalId && targetIdSet.has(dataApprovalId)) {
+      return true;
+    }
+
+    if (
+      cleanTitle &&
+      (!item.tag || item.tag.startsWith("FCM-Notification")) &&
+      /(결재|근무 승인|참조 문서)/.test(item.title) &&
+      item.body.includes(cleanTitle)
+    ) {
+      return true;
+    }
+
+    return false;
+  });
+}
+
+/**
+ * 미팅·일정 탭 또는 특정 미팅 상세를 확인했을 때 상단바 미팅 알림 제거
+ */
+export async function dismissDeliveredMeetingNotifications(opts: {
+  meetingId?: string;
+  meetingTitle?: string;
+  clearAllMeetings?: boolean;
+}): Promise<void> {
+  if (!isHqAndroidApk()) return;
+  const cleanId = String(opts.meetingId || "").trim();
+  const cleanTitle = String(opts.meetingTitle || "").trim();
+  if (!cleanId && !cleanTitle && !opts.clearAllMeetings) return;
+
+  await removeDeliveredNotificationsWithRetry((item) => {
+    if (opts.clearAllMeetings) {
+      if (item.tag.startsWith("hq_meeting__")) return true;
+      if (String(item.data.targetTab || "").toUpperCase() === "MEETINGS") {
+        return true;
+      }
+      if (item.title.startsWith("📅")) return true;
+    }
+    if (cleanId) {
+      if (item.tag === `hq_meeting__${cleanId}`) return true;
+      if (String(item.data.meetingId || "") === cleanId) return true;
+    }
+    if (
+      cleanTitle &&
+      (!item.tag || item.tag.startsWith("FCM-Notification")) &&
+      item.title.startsWith("📅") &&
+      item.body.includes(cleanTitle)
+    ) {
+      return true;
+    }
+    return false;
+  });
+}
+
+/**
+ * 푸시 테스트 알림을 앱 진입 시 자동 정리
+ */
+export async function dismissDeliveredTestNotifications(): Promise<void> {
+  if (!isHqAndroidApk()) return;
+  await removeDeliveredNotificationsWithRetry(
+    (item) =>
+      item.tag === "hq_test_push" ||
+      String(item.data.eventType || "") === "TEST_PUSH" ||
+      item.title.includes("푸시 테스트")
+  );
 }

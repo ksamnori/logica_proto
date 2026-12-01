@@ -19,6 +19,7 @@ import {
 } from "@/lib/hq/chatMessageHelper";
 import {
   dismissDeliveredChatRoomNotifications,
+  dismissReadChatRoomsNotifications,
   isHqAppActivelyVisible,
 } from "@/lib/hq/hqAndroidBridge";
 import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
@@ -162,6 +163,7 @@ export default function HqMobileMessengerTab({
   const [selectedInstIds, setSelectedInstIds] = useState<string[]>([]);
 
   const activeRoomIdRef = useRef<string | null>(null);
+  const activeRoomNameRef = useRef<string>("");
   const activeChannelRef = useRef<RealtimeChannel | null>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -172,13 +174,20 @@ export default function HqMobileMessengerTab({
   useSyncActiveChatRoomForPush(activeRoomId, Boolean(activeRoomId));
 
   useEffect(() => {
+    activeRoomNameRef.current = activeRoomName;
+  }, [activeRoomName]);
+
+  useEffect(() => {
     activeRoomIdRef.current = activeRoomId;
     onChatRoomOpenChange?.(Boolean(activeRoomId));
     onActiveRoomIdChange?.(activeRoomId);
     if (activeRoomId && isHqAppActivelyVisible()) {
-      void dismissDeliveredChatRoomNotifications(activeRoomId);
+      void dismissDeliveredChatRoomNotifications(
+        activeRoomId,
+        activeRoomName || activeRoomNameRef.current
+      );
     }
-  }, [activeRoomId, onActiveRoomIdChange, onChatRoomOpenChange]);
+  }, [activeRoomId, activeRoomName, onActiveRoomIdChange, onChatRoomOpenChange]);
 
   useEffect(() => {
     return () => {
@@ -369,6 +378,17 @@ export default function HqMobileMessengerTab({
           setActiveRoomName(cur.displayTitle);
         }
       }
+      // 화면이 열려 있을 때 이미 읽은(미읽음 0건) 대화방의 잔여 상단바 알림 자동 소거
+      if (isHqAppActivelyVisible() && roomsWithData.length > 0) {
+        const readRoomList = roomsWithData
+          .filter((rm) => (rm.unreadCount || 0) === 0)
+          .map((rm) => ({
+            roomId: String(rm.room_id),
+            roomName: rm.displayTitle,
+          }));
+        const allRead = roomsWithData.every((rm) => (rm.unreadCount || 0) === 0);
+        void dismissReadChatRoomsNotifications(readRoomList, allRead);
+      }
       void refreshChatUnread();
     } catch {
       // ignore
@@ -418,6 +438,10 @@ export default function HqMobileMessengerTab({
               .update({ last_read_at: new Date().toISOString() })
               .eq("room_id", incoming.room_id)
               .eq("instructor_id", instId);
+            void dismissDeliveredChatRoomNotifications(
+              String(incoming.room_id),
+              activeRoomNameRef.current
+            );
           }
         }
 
@@ -565,7 +589,7 @@ export default function HqMobileMessengerTab({
         );
         setRoomMembers((memRes.data || []) as ChatRoomMemberItem[]);
         if (visibleNow) {
-          void dismissDeliveredChatRoomNotifications(roomId);
+          void dismissDeliveredChatRoomNotifications(roomId, roomName);
         }
         void refreshChatUnread();
         void fetchRooms();
@@ -607,7 +631,10 @@ export default function HqMobileMessengerTab({
             .update({ last_read_at: new Date().toISOString(), is_active: true })
             .eq("room_id", currentRoomId)
             .eq("instructor_id", instId);
-          void dismissDeliveredChatRoomNotifications(currentRoomId);
+          void dismissDeliveredChatRoomNotifications(
+            currentRoomId,
+            activeRoomNameRef.current
+          );
         }
 
         const [latestMsgs, memRes] = await Promise.all([

@@ -18,11 +18,13 @@ import HqMobileMessengerTab from "@/components/hq/mobile/HqMobileMessengerTab";
 import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import {
   dismissDeliveredChatRoomNotifications,
+  dismissDeliveredTestNotifications,
   exitHqAndroidApp,
   type HqForegroundPushBanner,
   type HqPushNavigationPayload,
   isAndroidMobileBrowser,
   isHqAndroidApk,
+  isHqAppActivelyVisible,
   mountHqAndroidBridge,
   syncSavedFcmTokenToServer,
   unregisterHqAndroidPushOnLogout,
@@ -314,6 +316,22 @@ export default function HqMobileWorkspacePage() {
       window.location.href = apkUrl;
     }
   };
+
+  // 앱 포그라운드 진입 시 상단바의 테스트 푸시 알림 자동 정리
+  useEffect(() => {
+    const clearTestPush = () => {
+      if (isHqAppActivelyVisible() && !pushModalOpen) {
+        void dismissDeliveredTestNotifications();
+      }
+    };
+    clearTestPush();
+    document.addEventListener("visibilitychange", clearTestPush);
+    window.addEventListener("hq:app-visibility-change", clearTestPush);
+    return () => {
+      document.removeEventListener("visibilitychange", clearTestPush);
+      window.removeEventListener("hq:app-visibility-change", clearTestPush);
+    };
+  }, [pushModalOpen]);
 
   // 초기 푸시 수신 설정 로드
   useEffect(() => {

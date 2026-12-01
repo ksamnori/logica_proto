@@ -299,6 +299,19 @@ export async function sendHqPushToMembers(
       }
     }
 
+    // 안드로이드 상단 상태바 알림 식별용 고유 태그 생성
+    // (백그라운드 FCM 알림은 data가 PendingIntent에만 담기고 StatusBarNotification.extras에는 빠지므로
+    //  android.notification.tag에 엔티티 식별자를 기록해야 앱 진입·열람 시 정확히 소거 가능)
+    const notificationTag = stringifiedData.roomId
+      ? `hq_chat__${stringifiedData.roomId}`
+      : stringifiedData.approvalId
+        ? `hq_approval__${stringifiedData.approvalId}`
+        : stringifiedData.meetingId
+          ? `hq_meeting__${stringifiedData.meetingId}`
+          : isTestPush
+            ? "hq_test_push"
+            : `hq_notice__${targetTabStr || "HOME"}`;
+
     const deadTokens = new Set<string>();
     const errors: string[] = [];
     let sentCount = 0;
@@ -321,6 +334,7 @@ export async function sendHqPushToMembers(
                 },
                 data: {
                   ...stringifiedData,
+                  notificationTag,
                   title: options.title,
                   body: options.body,
                 },
@@ -328,6 +342,7 @@ export async function sendHqPushToMembers(
                   priority: "HIGH",
                   notification: {
                     channel_id: HQ_ANDROID_NOTIFICATION_CHANNEL_ID,
+                    tag: notificationTag,
                     sound: "default",
                     default_vibrate_timings: true,
                   },

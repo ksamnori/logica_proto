@@ -10,6 +10,10 @@ import {
   uploadHqReceiptFile,
 } from "@/lib/hq/clientApi";
 import {
+  dismissDeliveredApprovalNotifications,
+  isHqAppActivelyVisible,
+} from "@/lib/hq/hqAndroidBridge";
+import {
   APPROVAL_DOC_META,
   EXPENSE_CATEGORIES,
   getRankLevel,
@@ -198,6 +202,46 @@ export default function HqMobileApprovalsTab({
     () => docs.filter(isMyTurnDoc).length,
     [docs, isMyTurnDoc]
   );
+
+  // 특정 결재 문서를 열람하면 해당 문서의 상단바 푸시 알림 즉시 제거
+  useEffect(() => {
+    if (!selectedDoc) return;
+    if (!isHqAppActivelyVisible()) return;
+    void dismissDeliveredApprovalNotifications({
+      approvalId: selectedDoc.approval_id,
+      docTitle: selectedDoc.title,
+    });
+  }, [selectedDoc]);
+
+  // 결재 탭 목록 확인 및 포그라운드 복귀 시 이미 처리된 문서(승인완료·반려·참조 등) 알림 자동 제거
+  useEffect(() => {
+    if (loading) return;
+    const syncApprovalTray = () => {
+      if (!isHqAppActivelyVisible()) return;
+      if (selectedDoc) {
+        void dismissDeliveredApprovalNotifications({
+          approvalId: selectedDoc.approval_id,
+          docTitle: selectedDoc.title,
+        });
+      }
+      const nonPendingIds = docs
+        .filter((d) => !isMyTurnDoc(d))
+        .map((d) => String(d.approval_id));
+      void dismissDeliveredApprovalNotifications({
+        clearNonPendingIds: nonPendingIds,
+        clearAllApprovals: myTurnCount === 0,
+      });
+    };
+    syncApprovalTray();
+    document.addEventListener("visibilitychange", syncApprovalTray);
+    window.addEventListener("focus", syncApprovalTray);
+    window.addEventListener("hq:app-visibility-change", syncApprovalTray);
+    return () => {
+      document.removeEventListener("visibilitychange", syncApprovalTray);
+      window.removeEventListener("focus", syncApprovalTray);
+      window.removeEventListener("hq:app-visibility-change", syncApprovalTray);
+    };
+  }, [docs, isMyTurnDoc, loading, myTurnCount, selectedDoc]);
 
   const myDraftCount = useMemo(
     () =>

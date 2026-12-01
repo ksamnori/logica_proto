@@ -10,6 +10,10 @@ import {
   uploadHqReceiptFile,
 } from "@/lib/hq/clientApi";
 import {
+  dismissDeliveredApprovalNotifications,
+  isHqAppActivelyVisible,
+} from "@/lib/hq/hqAndroidBridge";
+import {
   EXPENSE_CATEGORIES,
   EXPENSE_CATEGORY_POLICY,
   PAYMENT_METHODS,
@@ -199,6 +203,16 @@ export default function HqMobileLeaveExpenseTab({
         ? all.filter((d) => d.drafter_id === me.instructor_id)
         : all;
       setMyLeaveDocs(mine);
+      if (isHqAppActivelyVisible() && mine.length > 0) {
+        const finalizedIds = mine
+          .filter((d) => d.status === "APPROVED" || d.status === "REJECTED")
+          .map((d) => String(d.approval_id));
+        if (finalizedIds.length > 0) {
+          void dismissDeliveredApprovalNotifications({
+            clearNonPendingIds: finalizedIds,
+          });
+        }
+      }
     } catch {
       setMyLeaveDocs([]);
     } finally {
