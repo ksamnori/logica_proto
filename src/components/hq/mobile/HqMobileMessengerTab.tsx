@@ -158,6 +158,7 @@ export default function HqMobileMessengerTab({
 
   const activeRoomIdRef = useRef<string | null>(null);
   const activeChannelRef = useRef<RealtimeChannel | null>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const chatTextareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -254,7 +255,12 @@ export default function HqMobileMessengerTab({
 
   useEffect(() => {
     if (!activeRoomId) return;
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    const box = messagesContainerRef.current;
+    if (box) {
+      box.scrollTop = box.scrollHeight;
+    } else {
+      messagesEndRef.current?.scrollIntoView({ behavior: "auto" });
+    }
   }, [messages, typingStaffName, activeRoomId]);
 
   const fetchRooms = useCallback(async () => {
@@ -757,12 +763,29 @@ export default function HqMobileMessengerTab({
     }
   };
 
-  const sendMsg = async () => {
-    const text = chatInput.trim();
-    if (!text || !activeRoomId) return;
+  const sendMsg = async (keepKeyboard = true) => {
+    const el = chatTextareaRef.current;
+    const rawText = el ? el.value : chatInput;
+    const text = rawText.trim();
+    if (!text || !activeRoomId) {
+      if (keepKeyboard && el) {
+        el.focus({ preventScroll: true });
+      }
+      return;
+    }
     const currentReply = replyTarget;
+    if (el) {
+      // 한글(IME) 조합 중 전송 버튼을 터치했을 때 조합 잔여 문자가 남지 않도록 즉시 초기화하되 포커스는 유지
+      el.value = "";
+    }
     setChatInput("");
     setReplyTarget(null);
+    if (keepKeyboard && el) {
+      el.focus({ preventScroll: true });
+      requestAnimationFrame(() => {
+        chatTextareaRef.current?.focus({ preventScroll: true });
+      });
+    }
 
     const encodedContent = buildChatMessageContent({
       text,
@@ -1012,6 +1035,7 @@ export default function HqMobileMessengerTab({
 
         {/* 메시지 목록 (빈 영역 터치 시 선택된 메시지 액션 닫기) */}
         <div
+          ref={messagesContainerRef}
           onClick={() => setActiveActionMsgId(null)}
           className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3"
         >
@@ -1235,6 +1259,9 @@ export default function HqMobileMessengerTab({
             </div>
             <button
               type="button"
+              tabIndex={-1}
+              onPointerDown={(e) => e.preventDefault()}
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => setReplyTarget(null)}
               className="w-7 h-7 rounded-full bg-slate-200/80 text-slate-600 text-[12px] font-extrabold flex items-center justify-center shrink-0"
             >
@@ -1286,9 +1313,24 @@ export default function HqMobileMessengerTab({
           />
           <button
             type="button"
-            disabled={!chatInput.trim() || uploadingFile}
-            onClick={() => void sendMsg()}
-            className="px-4 py-2.5 rounded-2xl bg-[#fee500] disabled:bg-slate-200 text-[#191919] disabled:text-slate-400 text-[13.5px] font-extrabold shrink-0 transition-colors"
+            tabIndex={-1}
+            aria-disabled={!chatInput.trim() || uploadingFile}
+            onPointerDown={(e) => {
+              // 모바일 터치 시 textarea 포커스 해제(키보드 닫힘) 방지
+              e.preventDefault();
+            }}
+            onMouseDown={(e) => {
+              e.preventDefault();
+            }}
+            onClick={() => {
+              if (uploadingFile) return;
+              void sendMsg(true);
+            }}
+            className={`px-4 py-2.5 rounded-2xl text-[13.5px] font-extrabold shrink-0 transition-colors select-none ${
+              chatInput.trim() && !uploadingFile
+                ? "bg-[#fee500] text-[#191919] active:brightness-95"
+                : "bg-slate-200 text-slate-400"
+            }`}
           >
             전송
           </button>
