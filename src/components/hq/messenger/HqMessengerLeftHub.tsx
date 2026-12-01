@@ -5,6 +5,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { HqCalendarEventItem } from "@/app/api/hq/calendar/route";
 import { ATTENDANCE_MODES } from "@/lib/hq/constants";
+import { parseChatMessageContent } from "@/lib/hq/chatMessageHelper";
 import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import { useHqHref } from "@/lib/hq/hqRoutes";
 import {
@@ -473,8 +474,8 @@ export default function HqMessengerLeftHub({
 
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const msg = messages[i];
-      const content = String(msg?.content || "");
-      const matches = content.match(URL_REGEX);
+      const parsed = parseChatMessageContent(String(msg?.content || ""));
+      const matches = parsed.text.match(URL_REGEX);
       if (!matches) continue;
 
       const senderHm = hqMemberById.get(String(msg.sender_id));

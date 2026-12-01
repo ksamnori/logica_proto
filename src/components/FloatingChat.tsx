@@ -5,7 +5,15 @@ import React, { useState, useEffect, useRef, useCallback } from "react";
 import { supabase } from "@/lib/supabase";
 import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
 import { RealtimeChannel } from "@supabase/supabase-js";
+import ChatBubbleBody from "@/components/hq/messenger/ChatBubbleBody";
 import HqOrgAccordionTree from "@/components/hq/messenger/HqOrgAccordionTree";
+import {
+  buildChatMessageContent,
+  type ChatReplyMeta,
+  getChatMessagePreview,
+  scrollToChatMessageElement,
+  uploadChatAttachmentFile,
+} from "@/lib/hq/chatMessageHelper";
 import {
   isHqTenantName,
   isInactiveForMessengerOrg,
@@ -185,6 +193,8 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
   const [isStaffUploading, setIsStaffUploading] = useState(false);
 
   const [showMembers, setShowMembers] = useState(false);
+  const [parentReplyTarget, setParentReplyTarget] = useState<ChatReplyMeta | null>(null);
+  const [staffReplyTarget, setStaffReplyTarget] = useState<ChatReplyMeta | null>(null);
 
   const [typingStaffName, setTypingStaffName] = useState<string | null>(null);
 
@@ -713,7 +723,16 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
       const { data } = supabase.storage.from('system_images').getPublicUrl(filePath);
       const publicUrl = data.publicUrl;
 
-      const contentString = isImage ? `[IMAGE]${publicUrl}` : `[FILE]${publicUrl}`;
+      const contentString = buildChatMessageContent({
+        attachment: {
+          kind: isImage ? "image" : "file",
+          url: publicUrl,
+          name: file.name,
+          size: file.size,
+        },
+        reply: parentReplyTarget,
+      });
+      setParentReplyTarget(null);
 
       const { data: newMsg } = await supabase.from("chat_message").insert({ 
         room_id: activeRoomId, 
@@ -736,8 +755,10 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
   const sendMsg = async () => {
     const text = chatInput.trim();
     if (!text || !activeRoomId) return;
+    const encoded = buildChatMessageContent({ text, reply: parentReplyTarget });
     setChatInput("");
-    const { data: newMsg } = await supabase.from("chat_message").insert({ room_id: activeRoomId, sender_type: "instructor", content: text, is_read: false }).select().single();
+    setParentReplyTarget(null);
+    const { data: newMsg } = await supabase.from("chat_message").insert({ room_id: activeRoomId, sender_type: "instructor", content: encoded, is_read: false }).select().single();
     if (newMsg) {
       setChatMessages(prev => [...prev, newMsg as unknown as ChatMessage]);
       loadChatRooms();
@@ -1195,7 +1216,12 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
       const { data } = supabase.storage.from('system_images').getPublicUrl(filePath);
       const publicUrl = data.publicUrl;
 
-      const contentString = isImage ? `[IMAGE]${publicUrl}` : `[FILE]${publicUrl}`;
+      const att = await uploadChatAttachmentFile(file, instId);
+      const contentString = buildChatMessageContent({
+        attachment: att,
+        reply: staffReplyTarget,
+      });
+      setStaffReplyTarget(null);
 
       const { data: newMsg, error } = await supabase.from("internal_chat_message").insert({ 
         room_id: activeStaffRoomId, 
@@ -1222,12 +1248,14 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
   const sendStaffMsg = async () => {
     const text = staffChatInput.trim();
     if (!text || !activeStaffRoomId) return;
+    const encoded = buildChatMessageContent({ text, reply: staffReplyTarget });
     setStaffChatInput("");
+    setStaffReplyTarget(null);
     try {
       const { data: newMsg, error } = await supabase.from("internal_chat_message").insert({ 
         room_id: activeStaffRoomId, 
         sender_id: instId, 
-        content: text 
+        content: encoded 
       }).select().single();
       
       if (error) throw error;
@@ -1427,19 +1455,28 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                           )}
                           
                           <div className={`flex items-end gap-1.5 ${msg.sender_type === "instructor" ? "flex-row-reverse" : "flex-row"}`}>
-                            <div className={`px-3.5 py-2 rounded-2xl shadow-sm font-medium text-[13px] leading-snug break-words ${msg.sender_type === "instructor" ? "bg-[#fef01b] text-slate-800 rounded-tr-sm" : "bg-white text-slate-800 rounded-tl-sm border border-slate-100"}`}>
-                              {msg.content?.startsWith("[IMAGE]") ? (
-                                <img src={msg.content.replace("[IMAGE]", "")} alt="uploaded" className="max-w-[180px] sm:max-w-[220px] rounded-lg border border-slate-200/50 cursor-pointer object-cover my-1" onClick={() => window.open(msg.content.replace("[IMAGE]", ""), "_blank")} />
-                              ) : msg.content?.startsWith("[FILE]") ? (
-                                <a href={msg.content.replace("[FILE]", "")} target="_blank" rel="noreferrer" className="flex items-center gap-2 px-3 py-2 bg-slate-100/80 rounded-xl border border-slate-200 hover:bg-slate-200 transition-colors my-1 text-slate-700 w-fit">
-                                  <span className="text-xl">📎</span>
-                                  <span className="underline font-bold text-blue-600 text-[12px]">첨부파일 열기</span>
-                                </a>
-                              ) : (
-                                String(msg.content).split('\n').map((line: string, i: number) => <React.Fragment key={i}>{line}<br/></React.Fragment>)
-                              )}
+                            <div id={`chat-msg-${msg.message_id}`} className={`px-3.5 py-2 rounded-2xl shadow-sm font-medium text-[13px] leading-snug break-words ${msg.sender_type === "instructor" ? "bg-[#fef01b] text-slate-800 rounded-tr-sm" : "bg-white text-slate-800 rounded-tl-sm border border-slate-100"}`}>
+                              <ChatBubbleBody
+                                content={String(msg.content || "")}
+                                tone={msg.sender_type === "instructor" ? "yellow" : "light"}
+                                onJumpToMessage={scrollToChatMessageElement}
+                              />
                             </div>
                             <div className={`flex flex-col shrink-0 text-xs text-slate-500 ${msg.sender_type === "instructor" ? "items-end" : "items-start"}`}>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setParentReplyTarget({
+                                    id: String(msg.message_id),
+                                    sender: msg.sender_type === "instructor" ? myName : activeParentName,
+                                    text: getChatMessagePreview(msg.content, 50),
+                                  })
+                                }
+                                title="답장"
+                                className="text-[10px] text-slate-400 hover:text-brand mb-0.5"
+                              >
+                                ↩ 답장
+                              </button>
                               {msg.sender_type === 'instructor' && !msg.is_read && <span className="text-brand font-bold mb-0.5">1</span>}
                               <span>{new Date(msg.created_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}</span>
                             </div>
@@ -1464,6 +1501,15 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                   <div ref={messagesEndRef} />
                 </div>
                 
+                {parentReplyTarget && (
+                  <div className="bg-slate-50 border-t px-3 py-1.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1 border-l-2 border-brand pl-2">
+                      <div className="text-[11px] font-bold text-brand truncate">↩ {parentReplyTarget.sender}님에게 답장</div>
+                      <div className="text-[11px] text-slate-500 truncate">{parentReplyTarget.text}</div>
+                    </div>
+                    <button type="button" onClick={() => setParentReplyTarget(null)} className="text-xs text-slate-400 hover:text-slate-700 px-1">✕</button>
+                  </div>
+                )}
                 <div className="bg-white p-3 border-t flex items-end gap-2">
                   <input type="file" className="hidden" ref={fileInputRef} onChange={handleParentImageUpload} />
                   <button onClick={() => fileInputRef.current?.click()} disabled={isUploading} className="p-2.5 text-slate-400 hover:text-brand transition-colors rounded-xl bg-slate-50 hover:bg-blue-50 shrink-0 border border-slate-200 shadow-sm" title="사진/파일 전송">
@@ -1532,10 +1578,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                    </div>
                 ) : (
                   staffRooms.map((r: StaffRoom, idx: number) => {
-                    let previewText = r.latestMsg ? r.latestMsg.content : '대화 내역이 없습니다.';
-                    if (previewText.startsWith("[IMAGE]")) previewText = "📷 사진";
-                    else if (previewText.startsWith("[FILE]")) previewText = "📎 파일";
-                    else if (previewText.length > 18) previewText = previewText.substring(0, 18) + '...';
+                    const previewText = r.latestMsg ? getChatMessagePreview(r.latestMsg.content, 24) : '대화 내역이 없습니다.';
 
                     return (
                       <div key={idx} onClick={() => openStaffChatRoom(r.room_id, r.displayTitle)} className="bg-white p-3 rounded-xl border shadow-sm hover:border-slate-400 flex items-center gap-3 cursor-pointer mb-2 group">
@@ -1652,19 +1695,28 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                             )}
                             
                             <div className={`flex items-end gap-1.5 ${msg.sender_id === instId ? 'flex-row-reverse' : 'flex-row'}`}>
-                              <div className={`px-3.5 py-2 rounded-2xl shadow-sm text-[13px] ${msg.sender_id === instId ? 'bg-slate-700 text-white rounded-tr-sm' : 'bg-white text-slate-800 rounded-tl-sm border border-slate-100'}`}>
-                                {msg.content?.startsWith("[IMAGE]") ? (
-                                  <img src={msg.content.replace("[IMAGE]", "")} alt="uploaded" className="max-w-[180px] sm:max-w-[220px] rounded-lg border border-slate-200/50 cursor-pointer object-cover my-1" onClick={() => window.open(msg.content.replace("[IMAGE]", ""), "_blank")} />
-                                ) : msg.content?.startsWith("[FILE]") ? (
-                                  <a href={msg.content.replace("[FILE]", "")} target="_blank" rel="noreferrer" className="flex items-center gap-2 px-2 py-1 bg-slate-100 rounded border hover:bg-slate-200 transition-colors my-1 text-slate-700 w-fit">
-                                    <span className="text-xl">📎</span>
-                                    <span className="underline font-bold text-blue-600">첨부파일 다운로드</span>
-                                  </a>
-                                ) : (
-                                  String(msg.content).split('\n').map((line: string, i: number) => <React.Fragment key={i}>{line}<br/></React.Fragment>)
-                                )}
+                              <div id={`chat-msg-${msg.message_id}`} className={`px-3.5 py-2 rounded-2xl shadow-sm text-[13px] ${msg.sender_id === instId ? 'bg-slate-700 text-white rounded-tr-sm' : 'bg-white text-slate-800 rounded-tl-sm border border-slate-100'}`}>
+                                <ChatBubbleBody
+                                  content={String(msg.content || "")}
+                                  tone={msg.sender_id === instId ? "dark" : "light"}
+                                  onJumpToMessage={scrollToChatMessageElement}
+                                />
                               </div>
                               <div className={`flex flex-col shrink-0 text-xs text-slate-500 ${msg.sender_id === instId ? 'items-end' : 'items-start'}`}>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setStaffReplyTarget({
+                                      id: String(msg.message_id),
+                                      sender: msg.sender_id === instId ? myName : (senderInfo?.name || "선생님"),
+                                      text: getChatMessagePreview(msg.content, 50),
+                                    })
+                                  }
+                                  title="답장"
+                                  className="text-[10px] text-slate-400 hover:text-slate-700 mb-0.5"
+                                >
+                                  ↩ 답장
+                                </button>
                                 {msg.sender_id === instId && unreadBy > 0 && <span className="text-slate-600 font-bold mb-0.5">{unreadBy}</span>}
                                 <span className="whitespace-nowrap">{new Date(msg.created_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}</span>
                               </div>
@@ -1699,6 +1751,15 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
 
                   <div ref={messagesEndRef} />
                 </div>
+                {staffReplyTarget && (
+                  <div className="bg-slate-50 border-t px-3 py-1.5 flex items-center justify-between gap-2">
+                    <div className="min-w-0 flex-1 border-l-2 border-slate-700 pl-2">
+                      <div className="text-[11px] font-bold text-slate-700 truncate">↩ {staffReplyTarget.sender}님에게 답장</div>
+                      <div className="text-[11px] text-slate-500 truncate">{staffReplyTarget.text}</div>
+                    </div>
+                    <button type="button" onClick={() => setStaffReplyTarget(null)} className="text-xs text-slate-400 hover:text-slate-700 px-1">✕</button>
+                  </div>
+                )}
                 <div className="bg-white p-3 border-t flex items-end gap-2" onClick={() => setShowMembers(false)}>
                   <input type="file" className="hidden" ref={staffFileInputRef} onChange={handleStaffImageUpload} />
                   <button onClick={() => staffFileInputRef.current?.click()} disabled={isStaffUploading} className="p-2.5 text-slate-400 hover:text-slate-700 transition-colors rounded-xl bg-slate-50 hover:bg-slate-200 shrink-0 border border-slate-200 shadow-sm" title="사진/파일 전송">

@@ -3,6 +3,14 @@
 
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { supabase } from "@/lib/supabase";
+import ChatBubbleBody from "@/components/hq/messenger/ChatBubbleBody";
+import {
+  buildChatMessageContent,
+  type ChatReplyMeta,
+  getChatMessagePreview,
+  scrollToChatMessageElement,
+  uploadChatAttachmentFile,
+} from "@/lib/hq/chatMessageHelper";
 import { isItStrategyDept } from "@/lib/hq/messengerOrgFilter";
 import { createClient } from "@supabase/supabase-js";
 
@@ -71,6 +79,7 @@ export default function ChatWidget({ parentId, authToken }: { parentId: string, 
   
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<ChatReplyMeta | null>(null);
 
   const activeChannelRef = useRef<any>(null);
   const globalChannelRef = useRef<any>(null);
@@ -253,7 +262,9 @@ export default function ChatWidget({ parentId, authToken }: { parentId: string, 
           else { if (currentM < startTotal && currentM >= endTotal) isDND = true; }
         }
       }
-      const { data: newMsg } = await authSupabase.from("chat_message").insert({ room_id: activeRoomId, sender_type: "parent", content: text, is_read: false }).select().single();
+      const encoded = buildChatMessageContent({ text, reply: replyTarget });
+      setReplyTarget(null);
+      const { data: newMsg } = await authSupabase.from("chat_message").insert({ room_id: activeRoomId, sender_type: "parent", content: encoded, is_read: false }).select().single();
       if (newMsg) setChatMessages(prev => [...prev, newMsg]);
       if (isDND) { setTimeout(async () => { await authSupabase.from("chat_message").insert({ room_id: activeRoomId, sender_type: "instructor", content: `[자동응답] ${autoReplyMsg}`, is_read: false }); }, 500); }
     } catch (e) { alert("메시지 전송 실패"); }
@@ -280,7 +291,12 @@ export default function ChatWidget({ parentId, authToken }: { parentId: string, 
       const { data } = authSupabase.storage.from('system_images').getPublicUrl(filePath);
       const publicUrl = data.publicUrl;
 
-      const contentString = isImage ? `[IMAGE]${publicUrl}` : `[FILE]${publicUrl}`;
+      const att = await uploadChatAttachmentFile(file, parentId, authSupabase);
+      const contentString = buildChatMessageContent({
+        attachment: att,
+        reply: replyTarget,
+      });
+      setReplyTarget(null);
 
       const { data: newMsg } = await authSupabase.from("chat_message").insert({ 
         room_id: activeRoomId, 
@@ -435,19 +451,27 @@ export default function ChatWidget({ parentId, authToken }: { parentId: string, 
                         </div>
                       )}
 
-                      <div className={`px-3.5 py-2 rounded-2xl shadow-sm font-medium text-[13px] leading-snug break-words ${msg.sender_type === "parent" ? "bg-[#fef01b] text-slate-800 rounded-tr-sm" : "bg-white text-slate-800 rounded-tl-sm border border-slate-100"}`}>
-                        {msg.content?.startsWith("[IMAGE]") ? (
-                          <img src={msg.content.replace("[IMAGE]", "")} alt="uploaded" className="max-w-[180px] sm:max-w-[220px] rounded-lg border border-slate-200/50 cursor-pointer object-cover my-1" onClick={() => window.open(msg.content.replace("[IMAGE]", ""), "_blank")} />
-                        ) : msg.content?.startsWith("[FILE]") ? (
-                          <a href={msg.content.replace("[FILE]", "")} target="_blank" rel="noreferrer" className="flex items-center gap-2 px-3 py-2 bg-slate-100/80 rounded-xl border border-slate-200 hover:bg-slate-200 transition-colors my-1 text-slate-700 w-fit">
-                            <span className="text-xl">📎</span>
-                            <span className="underline font-bold text-blue-600 text-[12px]">첨부파일 열기</span>
-                          </a>
-                        ) : (
-                          String(msg.content).split('\n').map((line, i) => <React.Fragment key={i}>{line}<br/></React.Fragment>)
-                        )}
+                      <div id={`chat-msg-${msg.message_id}`} className={`px-3.5 py-2 rounded-2xl shadow-sm font-medium text-[13px] leading-snug break-words ${msg.sender_type === "parent" ? "bg-[#fef01b] text-slate-800 rounded-tr-sm" : "bg-white text-slate-800 rounded-tl-sm border border-slate-100"}`}>
+                        <ChatBubbleBody
+                          content={String(msg.content || "")}
+                          tone={msg.sender_type === "parent" ? "yellow" : "light"}
+                          onJumpToMessage={scrollToChatMessageElement}
+                        />
                       </div>
                       <div className="flex flex-col items-end shrink-0 text-xs text-slate-500">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setReplyTarget({
+                              id: String(msg.message_id),
+                              sender: msg.sender_type === "parent" ? "나" : activeStaffName,
+                              text: getChatMessagePreview(msg.content, 50),
+                            })
+                          }
+                          className="text-[10px] text-slate-400 hover:text-brand mb-0.5"
+                        >
+                          ↩ 답장
+                        </button>
                         {msg.sender_type === 'parent' && !msg.is_read && <span className="text-brand font-bold mb-0.5">1</span>}
                         <span>{new Date(msg.created_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}</span>
                       </div>
@@ -473,6 +497,15 @@ export default function ChatWidget({ parentId, authToken }: { parentId: string, 
               <div ref={messagesEndRef} className="h-1" />
             </div>
             
+            {replyTarget && (
+              <div className="bg-slate-50 border-t border-slate-200 px-3 py-1.5 flex items-center justify-between gap-2 shrink-0">
+                <div className="min-w-0 flex-1 border-l-2 border-brand pl-2">
+                  <div className="text-[11px] font-bold text-brand truncate">↩ {replyTarget.sender}님에게 답장</div>
+                  <div className="text-[11px] text-slate-500 truncate">{replyTarget.text}</div>
+                </div>
+                <button type="button" onClick={() => setReplyTarget(null)} className="text-xs text-slate-400 hover:text-slate-700 px-1">✕</button>
+              </div>
+            )}
             <div className="bg-white p-3 border-t border-slate-200 shrink-0 flex items-end gap-2 relative z-20">
               <input type="file" className="hidden" ref={fileInputRef} onChange={handleImageUpload} />
               <button onClick={() => fileInputRef.current?.click()} disabled={isUploading} className="p-2.5 text-slate-400 hover:text-brand transition-colors rounded-xl bg-slate-50 hover:bg-blue-50 shrink-0 border border-slate-200 shadow-sm" title="사진/파일 전송">

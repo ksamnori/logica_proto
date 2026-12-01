@@ -191,16 +191,21 @@ export default function HqMobileWorkspacePage() {
     try {
       await syncSavedFcmTokenToServer();
       const res = await hqFetch<{
-        fcm_configured: boolean;
-        project_id: string | null;
-        my_device_count: number;
-        my_devices: Array<{
-          device_label: string;
-          updated_at: string;
-          token_tail: string;
-        }>;
+        success: boolean;
+        data: {
+          fcm_configured: boolean;
+          project_id: string | null;
+          my_device_count: number;
+          my_devices: Array<{
+            device_label: string;
+            updated_at: string;
+            token_tail: string;
+          }>;
+        };
       }>("/api/hq/push");
-      setPushStatusInfo(res);
+      if (res?.data) {
+        setPushStatusInfo(res.data);
+      }
     } catch (err: unknown) {
       setPushActionMsg(
         err instanceof Error ? err.message : "푸시 상태를 불러오지 못했습니다."
@@ -215,12 +220,16 @@ export default function HqMobileWorkspacePage() {
     setPushActionMsg(null);
     try {
       await syncSavedFcmTokenToServer();
-      const res = await hqFetch<{ sentCount: number }>("/api/hq/push", {
+      const res = await hqFetch<{
+        success: boolean;
+        data: { sentCount: number };
+      }>("/api/hq/push", {
         method: "POST",
-        body: JSON.stringify({ action: "TEST_PUSH" }),
+        body: { action: "TEST_PUSH" },
       });
+      const sentCnt = res?.data?.sentCount ?? 0;
       setPushActionMsg(
-        `✅ 테스트 푸시를 발송했습니다 (${res.sentCount}대 수신 요청). 상단 알림창을 확인해 보세요!`
+        `✅ 테스트 푸시를 발송했습니다 (${sentCnt}대 수신 요청). 상단 알림창을 확인해 보세요!`
       );
       await loadPushStatus();
     } catch (err: unknown) {

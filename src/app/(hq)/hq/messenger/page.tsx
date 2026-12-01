@@ -5,12 +5,19 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "@/lib/supabase";
 import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
 import { useHqShell } from "@/components/hq/HqShellContext";
+import ChatBubbleBody from "@/components/hq/messenger/ChatBubbleBody";
 import HqMessengerLeftHub from "@/components/hq/messenger/HqMessengerLeftHub";
 import HqOrgAccordionTree from "@/components/hq/messenger/HqOrgAccordionTree";
+import {
+  buildChatMessageContent,
+  type ChatReplyMeta,
+  getChatMessagePreview,
+  ROOM_PINS_STORAGE_KEY,
+  scrollToChatMessageElement,
+  uploadChatAttachmentFile,
+} from "@/lib/hq/chatMessageHelper";
 import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import { fetchHqMessengerDirectory } from "@/lib/hq/messengerDirectoryClient";
-
-const ROOM_PINS_STORAGE_KEY = "hq_chat_room_pins_v1";
 
 export default function HqMessengerPage() {
   const {
@@ -44,6 +51,10 @@ export default function HqMessengerPage() {
   const [pinnedByRoom, setPinnedByRoom] = useState<Record<string, string>>({});
   const [msgSearchOpen, setMsgSearchOpen] = useState(false);
   const [msgSearchQuery, setMsgSearchQuery] = useState("");
+  const [replyTarget, setReplyTarget] = useState<ChatReplyMeta | null>(null);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const chatInputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
     try {
@@ -57,12 +68,34 @@ export default function HqMessengerPage() {
     } catch {
       // ignore storage error
     }
+    void hqFetch<{
+      success: boolean;
+      data: { pinsByRoom?: Record<string, string> };
+    }>("/api/hq/messenger")
+      .then((res) => {
+        if (res?.data?.pinsByRoom) {
+          setPinnedByRoom((prev) => {
+            const merged = { ...prev, ...res.data.pinsByRoom };
+            try {
+              localStorage.setItem(
+                ROOM_PINS_STORAGE_KEY,
+                JSON.stringify(merged)
+              );
+            } catch {
+              // ignore
+            }
+            return merged;
+          });
+        }
+      })
+      .catch(() => {});
   }, []);
 
-  const handleSaveRoomPin = (roomId: string, text: string) => {
+  const handleSaveRoomPin = (roomId: string, rawText: string) => {
+    const cleanText = getChatMessagePreview(rawText, 240);
     setPinnedByRoom((prev) => {
       const next = { ...prev };
-      if (text) next[roomId] = text;
+      if (cleanText) next[roomId] = cleanText;
       else delete next[roomId];
       try {
         localStorage.setItem(ROOM_PINS_STORAGE_KEY, JSON.stringify(next));
@@ -70,6 +103,15 @@ export default function HqMessengerPage() {
         // ignore storage error
       }
       return next;
+    });
+    void hqFetch("/api/hq/messenger", {
+      method: "POST",
+      body: { action: "SET_PIN", room_id: roomId, text: cleanText },
+    }).catch(() => {});
+    activeChannelRef.current?.send({
+      type: "broadcast",
+      event: "pin_updated",
+      payload: { room_id: roomId, text: cleanText },
     });
   };
 
@@ -375,6 +417,7 @@ export default function HqMessengerPage() {
       if (ch.topic.includes(roomChannelName)) supabase.removeChannel(ch);
     });
 
+    setReplyTarget(null);
     activeChannelRef.current = supabase
       .channel(roomChannelName, { config: { broadcast: { self: false } } })
       .on("broadcast", { event: "typing" }, (payload: any) => {
@@ -385,6 +428,32 @@ export default function HqMessengerPage() {
             () => setTypingStaffName(null),
             3000
           );
+        }
+      })
+      .on("broadcast", { event: "pin_updated" }, (payload: any) => {
+        const p = payload?.payload;
+        if (!p?.room_id) return;
+        setPinnedByRoom((prev) => {
+          const next = { ...prev };
+          if (p.text) next[p.room_id] = p.text;
+          else delete next[p.room_id];
+          try {
+            localStorage.setItem(ROOM_PINS_STORAGE_KEY, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        });
+      })
+      .on("broadcast", { event: "room_renamed" }, (payload: any) => {
+        const p = payload?.payload;
+        if (
+          p?.room_id &&
+          p.title &&
+          String(p.room_id) === String(activeRoomIdRef.current)
+        ) {
+          setActiveRoomName(p.title);
+          loadRooms();
         }
       })
       .subscribe();
@@ -551,16 +620,30 @@ export default function HqMessengerPage() {
   const sendMsg = async () => {
     const text = chatInput.trim();
     if (!text || !activeRoomId) return;
+    const currentReply = replyTarget;
     setChatInput("");
+    setReplyTarget(null);
+    const encodedContent = buildChatMessageContent({
+      text,
+      reply: currentReply,
+    });
     try {
       const { data: newMsg, error } = await supabase
         .from("internal_chat_message")
-        .insert({ room_id: activeRoomId, sender_id: instId, content: text })
+        .insert({
+          room_id: activeRoomId,
+          sender_id: instId,
+          content: encodedContent,
+        })
         .select()
         .single();
       if (error) throw error;
       if (newMsg) {
-        setMessages((prev) => [...prev, newMsg]);
+        setMessages((prev) =>
+          prev.find((m) => m.message_id === newMsg.message_id)
+            ? prev
+            : [...prev, newMsg]
+        );
         await supabase
           .from("internal_chat_member")
           .update({ last_read_at: new Date().toISOString() })
@@ -568,16 +651,112 @@ export default function HqMessengerPage() {
           .eq("instructor_id", instId);
         void hqFetch("/api/hq/push", {
           method: "POST",
-          body: JSON.stringify({
+          body: {
             action: "NOTIFY_CHAT_ROOM",
             room_id: activeRoomId,
-            preview: text,
-          }),
+            preview: getChatMessagePreview(encodedContent, 80),
+          },
         }).catch(() => {});
         loadRooms();
       }
     } catch (e: any) {
       alert("메시지 전송 오류: " + e.message);
+    }
+  };
+
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0 || !activeRoomId || !instId) return;
+    const files = Array.from(fileList);
+    const currentReply = replyTarget;
+    const captionText = chatInput.trim();
+    setUploadingFile(true);
+    try {
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i];
+        const att = await uploadChatAttachmentFile(file, instId);
+        const encoded = buildChatMessageContent({
+          attachment: att,
+          reply: i === 0 ? currentReply : null,
+          text: i === 0 ? captionText : "",
+        });
+        const { data: newMsg, error } = await supabase
+          .from("internal_chat_message")
+          .insert({
+            room_id: activeRoomId,
+            sender_id: instId,
+            content: encoded,
+          })
+          .select()
+          .single();
+        if (error) throw error;
+        if (newMsg) {
+          setMessages((prev) =>
+            prev.find((m) => m.message_id === newMsg.message_id)
+              ? prev
+              : [...prev, newMsg]
+          );
+          void hqFetch("/api/hq/push", {
+            method: "POST",
+            body: {
+              action: "NOTIFY_CHAT_ROOM",
+              room_id: activeRoomId,
+              preview: getChatMessagePreview(encoded, 80),
+            },
+          }).catch(() => {});
+        }
+      }
+      if (captionText) setChatInput("");
+      if (currentReply) setReplyTarget(null);
+      await supabase
+        .from("internal_chat_member")
+        .update({ last_read_at: new Date().toISOString() })
+        .eq("room_id", activeRoomId)
+        .eq("instructor_id", instId);
+      loadRooms();
+    } catch (err: unknown) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : "첨부파일 업로드 중 오류가 발생했습니다."
+      );
+    } finally {
+      setUploadingFile(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const handleRenameActiveRoom = async () => {
+    if (!activeRoomId) return;
+    const nextName = prompt(
+      "변경할 그룹 채팅방 이름을 입력해 주세요:",
+      activeRoomName
+    );
+    if (nextName === null) return;
+    const trimmed = nextName.trim();
+    if (!trimmed) return;
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data: { room_id: string; title: string };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: {
+          action: "RENAME_ROOM",
+          room_id: activeRoomId,
+          title: trimmed,
+        },
+      });
+      const updatedTitle = res?.data?.title || trimmed;
+      setActiveRoomName(updatedTitle);
+      activeChannelRef.current?.send({
+        type: "broadcast",
+        event: "room_renamed",
+        payload: { room_id: activeRoomId, title: updatedTitle },
+      });
+      loadRooms();
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "이름 변경에 실패했습니다.");
     }
   };
 
@@ -705,9 +884,22 @@ export default function HqMessengerPage() {
                 )}
               </div>
               <div className="flex flex-col flex-1 min-w-0">
-                <span className="font-bold text-slate-800 text-[15px] truncate">
-                  {activeRoomName}
-                </span>
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <span className="font-bold text-slate-800 text-[15px] truncate">
+                    {activeRoomName}
+                  </span>
+                  {(activeRoomObj?.internal_chat_room?.room_type === "GROUP" ||
+                    roomMembers.length > 2) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRenameActiveRoom()}
+                      className="text-xs text-slate-400 hover:text-brand shrink-0"
+                      title="그룹 채팅방 이름 변경"
+                    >
+                      ✏️
+                    </button>
+                  )}
+                </div>
                 {roomMembers.length > 0 && (
                   <span className="text-[11px] text-slate-400 font-semibold">
                     참여 {roomMembers.length}명
@@ -782,7 +974,8 @@ export default function HqMessengerPage() {
                   return (
                     <div
                       key={msg.message_id}
-                      className={`group/msg flex w-full mb-1 ${
+                      id={`chat-msg-${msg.message_id}`}
+                      className={`group/msg flex w-full mb-1 transition-all ${
                         isMe ? "justify-end" : "justify-start"
                       }`}
                     >
@@ -830,33 +1023,49 @@ export default function HqMessengerPage() {
                                 : "bg-white text-slate-800 rounded-tl-sm border border-slate-100"
                             }`}
                           >
-                            {String(msg.content)
-                              .split("\n")
-                              .map((line, i) => (
-                                <React.Fragment key={i}>
-                                  {line}
-                                  <br />
-                                </React.Fragment>
-                              ))}
+                            <ChatBubbleBody
+                              content={String(msg.content || "")}
+                              tone={isMe ? "dark" : "light"}
+                              onJumpToMessage={scrollToChatMessageElement}
+                            />
                           </div>
                           <div
                             className={`flex flex-col shrink-0 text-xs text-slate-500 font-bold ${
                               isMe ? "items-end" : "items-start"
                             }`}
                           >
-                            <button
-                              type="button"
-                              onClick={() =>
-                                handleSaveRoomPin(
-                                  activeRoomId,
-                                  String(msg.content || "").trim()
-                                )
-                              }
-                              title="이 메시지를 대화방 공지로 고정"
-                              className="opacity-0 group-hover/msg:opacity-100 text-[11px] text-slate-400 hover:text-amber-600 mb-0.5 transition-opacity"
-                            >
-                              📌
-                            </button>
+                            <div className="opacity-0 group-hover/msg:opacity-100 flex items-center gap-1 mb-0.5 transition-opacity">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReplyTarget({
+                                    id: String(msg.message_id),
+                                    sender: isMe
+                                      ? instName
+                                      : senderInfo?.name || "구성원",
+                                    text: getChatMessagePreview(msg.content, 60),
+                                  });
+                                  chatInputRef.current?.focus();
+                                }}
+                                title="이 메시지에 답장"
+                                className="text-[11px] text-slate-400 hover:text-brand px-1"
+                              >
+                                ↩ 답장
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleSaveRoomPin(
+                                    activeRoomId,
+                                    String(msg.content || "").trim()
+                                  )
+                                }
+                                title="이 메시지를 대화방 공지로 고정"
+                                className="text-[11px] text-slate-400 hover:text-amber-600 px-0.5"
+                              >
+                                📌
+                              </button>
+                            </div>
                             {isMe && unreadBy > 0 && (
                               <span className="text-brand mb-0.5">
                                 {unreadBy}
@@ -886,8 +1095,49 @@ export default function HqMessengerPage() {
               <div ref={messagesEndRef} />
             </div>
 
-            <div className="bg-white p-4 border-t border-slate-200 flex items-end gap-3 z-10">
+            {replyTarget && (
+              <div className="bg-slate-50 border-t border-slate-200 px-5 py-2 flex items-center justify-between gap-3 z-10">
+                <div className="min-w-0 flex-1 border-l-2 border-brand pl-3">
+                  <div className="text-xs font-extrabold text-brand truncate">
+                    ↩ {replyTarget.sender}님에게 답장
+                  </div>
+                  <div className="text-xs text-slate-500 truncate">
+                    {replyTarget.text}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setReplyTarget(null)}
+                  className="text-xs font-extrabold text-slate-400 hover:text-slate-700 px-2 py-1"
+                >
+                  ✕
+                </button>
+              </div>
+            )}
+
+            <div className="bg-white p-4 border-t border-slate-200 flex items-end gap-2.5 z-10">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                className="hidden"
+                onChange={handleFileSelect}
+              />
+              <button
+                type="button"
+                disabled={uploadingFile}
+                onClick={() => fileInputRef.current?.click()}
+                title="사진·파일 첨부"
+                className="w-11 h-11 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-600 flex items-center justify-center shrink-0 transition-colors disabled:opacity-50"
+              >
+                {uploadingFile ? (
+                  <span className="w-4 h-4 rounded-full border-2 border-brand border-t-transparent animate-spin" />
+                ) : (
+                  <span className="text-lg">📎</span>
+                )}
+              </button>
               <textarea
+                ref={chatInputRef}
                 rows={2}
                 value={chatInput}
                 onChange={(e) => {
@@ -1056,12 +1306,9 @@ export default function HqMessengerPage() {
               </div>
             ) : (
               rooms.map((r) => {
-                let previewText = r.latestMsg
-                  ? r.latestMsg.content
+                const previewText = r.latestMsg
+                  ? getChatMessagePreview(r.latestMsg.content, 28)
                   : "대화 내역이 없습니다.";
-                if (previewText.length > 26) {
-                  previewText = `${previewText.slice(0, 26)}...`;
-                }
 
                 return (
                   <div

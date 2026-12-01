@@ -6,7 +6,16 @@ import { usePathname, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
 import { useHqShell } from "./HqShellContext";
+import ChatBubbleBody from "./messenger/ChatBubbleBody";
 import HqOrgAccordionTree from "./messenger/HqOrgAccordionTree";
+import {
+  buildChatMessageContent,
+  type ChatReplyMeta,
+  getChatMessagePreview,
+  ROOM_PINS_STORAGE_KEY,
+  scrollToChatMessageElement,
+  uploadChatAttachmentFile,
+} from "@/lib/hq/chatMessageHelper";
 import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import { fetchHqMessengerDirectory } from "@/lib/hq/messengerDirectoryClient";
 import { useHqHref } from "@/lib/hq/hqRoutes";
@@ -70,6 +79,10 @@ export default function HqChatDrawer() {
   const [roomMembers, setRoomMembers] = useState<any[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [typingStaffName, setTypingStaffName] = useState<string | null>(null);
+  const [pinnedByRoom, setPinnedByRoom] = useState<Record<string, string>>({});
+  const [replyTarget, setReplyTarget] = useState<ChatReplyMeta | null>(null);
+  const [uploadingFile, setUploadingFile] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [allInstructors, setAllInstructors] = useState<any[]>([]);
   const [viewerIsItStrategy, setViewerIsItStrategy] = useState<
@@ -290,6 +303,53 @@ export default function HqChatDrawer() {
     };
   }, [chatDrawerOpen, instId, allInstructors.length, loadRooms, loadDirectory]);
 
+  useEffect(() => {
+    if (!chatDrawerOpen) return;
+    try {
+      const raw = localStorage.getItem(ROOM_PINS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") setPinnedByRoom(parsed);
+      }
+    } catch {
+      // ignore
+    }
+    void hqFetch<{
+      success: boolean;
+      data: { pinsByRoom?: Record<string, string> };
+    }>("/api/hq/messenger")
+      .then((res) => {
+        if (res?.data?.pinsByRoom) {
+          setPinnedByRoom((prev) => ({ ...prev, ...res.data.pinsByRoom }));
+        }
+      })
+      .catch(() => {});
+  }, [chatDrawerOpen]);
+
+  const handleSaveRoomPin = (roomId: string, rawText: string) => {
+    const cleanText = getChatMessagePreview(rawText, 240);
+    setPinnedByRoom((prev) => {
+      const next = { ...prev };
+      if (cleanText) next[roomId] = cleanText;
+      else delete next[roomId];
+      try {
+        localStorage.setItem(ROOM_PINS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    void hqFetch("/api/hq/messenger", {
+      method: "POST",
+      body: { action: "SET_PIN", room_id: roomId, text: cleanText },
+    }).catch(() => {});
+    activeChannelRef.current?.send({
+      type: "broadcast",
+      event: "pin_updated",
+      payload: { room_id: roomId, text: cleanText },
+    });
+  };
+
   // 드로어가 닫힐 때 브로드캐스트 채널 정리
   useEffect(() => {
     if (!chatDrawerOpen && activeChannelRef.current) {
@@ -317,6 +377,7 @@ export default function HqChatDrawer() {
       if (ch.topic.includes(roomChannelName)) supabase.removeChannel(ch);
     });
 
+    setReplyTarget(null);
     activeChannelRef.current = supabase
       .channel(roomChannelName, { config: { broadcast: { self: false } } })
       .on("broadcast", { event: "typing" }, (payload: any) => {
@@ -327,6 +388,27 @@ export default function HqChatDrawer() {
             () => setTypingStaffName(null),
             3000
           );
+        }
+      })
+      .on("broadcast", { event: "pin_updated" }, (payload: any) => {
+        const p = payload?.payload;
+        if (!p?.room_id) return;
+        setPinnedByRoom((prev) => {
+          const next = { ...prev };
+          if (p.text) next[p.room_id] = p.text;
+          else delete next[p.room_id];
+          return next;
+        });
+      })
+      .on("broadcast", { event: "room_renamed" }, (payload: any) => {
+        const p = payload?.payload;
+        if (
+          p?.room_id &&
+          p.title &&
+          String(p.room_id) === String(activeRoomIdRef.current)
+        ) {
+          setActiveRoomName(p.title);
+          loadRooms();
         }
       })
       .subscribe();
@@ -499,11 +581,21 @@ export default function HqChatDrawer() {
   const sendMsg = async () => {
     const text = chatInput.trim();
     if (!text || !activeRoomId) return;
+    const currentReply = replyTarget;
     setChatInput("");
+    setReplyTarget(null);
+    const encodedContent = buildChatMessageContent({
+      text,
+      reply: currentReply,
+    });
     try {
       const { data: newMsg, error } = await supabase
         .from("internal_chat_message")
-        .insert({ room_id: activeRoomId, sender_id: instId, content: text })
+        .insert({
+          room_id: activeRoomId,
+          sender_id: instId,
+          content: encodedContent,
+        })
         .select()
         .single();
       if (error) throw error;
@@ -520,16 +612,74 @@ export default function HqChatDrawer() {
           .eq("instructor_id", instId);
         void hqFetch("/api/hq/push", {
           method: "POST",
-          body: JSON.stringify({
+          body: {
             action: "NOTIFY_CHAT_ROOM",
             room_id: activeRoomId,
-            preview: text,
-          }),
+            preview: getChatMessagePreview(encodedContent, 80),
+          },
         }).catch(() => {});
         loadRooms();
       }
     } catch (e: any) {
       alert("메시지 전송 오류: " + e.message);
+    }
+  };
+
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0 || !activeRoomId || !instId) return;
+    const files = Array.from(fileList);
+    const currentReply = replyTarget;
+    const captionText = chatInput.trim();
+    setUploadingFile(true);
+    try {
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i];
+        const att = await uploadChatAttachmentFile(file, instId);
+        const encoded = buildChatMessageContent({
+          attachment: att,
+          reply: i === 0 ? currentReply : null,
+          text: i === 0 ? captionText : "",
+        });
+        const { data: newMsg, error } = await supabase
+          .from("internal_chat_message")
+          .insert({
+            room_id: activeRoomId,
+            sender_id: instId,
+            content: encoded,
+          })
+          .select()
+          .single();
+        if (error) throw error;
+        if (newMsg) {
+          setMessages((prev) =>
+            prev.find((m) => m.message_id === newMsg.message_id)
+              ? prev
+              : [...prev, newMsg]
+          );
+          void hqFetch("/api/hq/push", {
+            method: "POST",
+            body: {
+              action: "NOTIFY_CHAT_ROOM",
+              room_id: activeRoomId,
+              preview: getChatMessagePreview(encoded, 80),
+            },
+          }).catch(() => {});
+        }
+      }
+      if (captionText) setChatInput("");
+      if (currentReply) setReplyTarget(null);
+      await supabase
+        .from("internal_chat_member")
+        .update({ last_read_at: new Date().toISOString() })
+        .eq("room_id", activeRoomId)
+        .eq("instructor_id", instId);
+      loadRooms();
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "첨부파일 전송 실패");
+    } finally {
+      setUploadingFile(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
     }
   };
 
@@ -660,6 +810,25 @@ export default function HqChatDrawer() {
       {/* 본문: 대화방 진입 상태 vs 목록/조직도 */}
       {activeRoomId ? (
         <>
+          {pinnedByRoom[activeRoomId] && (
+            <div className="bg-amber-50/95 border-b border-amber-200 px-3.5 py-2 flex items-center justify-between gap-2 text-xs shrink-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <span className="font-extrabold text-amber-800 shrink-0">
+                  📌 공지
+                </span>
+                <span className="text-slate-700 font-semibold truncate">
+                  {pinnedByRoom[activeRoomId]}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => handleSaveRoomPin(activeRoomId, "")}
+                className="text-[11px] font-bold text-amber-700 hover:text-rose-600 shrink-0"
+              >
+                해제
+              </button>
+            </div>
+          )}
           <div className="flex-1 overflow-y-auto p-3.5 bg-[#eef2f6] flex flex-col gap-2.5 custom-scroll">
             {messages.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center text-center text-slate-400 py-16">
@@ -701,7 +870,8 @@ export default function HqChatDrawer() {
                       </div>
                     )}
                     <div
-                      className={`flex w-full ${
+                      id={`chat-msg-${msg.message_id}`}
+                      className={`group/msg flex w-full transition-all ${
                         isMe ? "justify-end" : "justify-start"
                       }`}
                     >
@@ -746,20 +916,46 @@ export default function HqChatDrawer() {
                                 : "bg-white text-slate-800 rounded-tl-sm border border-slate-100"
                             }`}
                           >
-                            {String(msg.content)
-                              .split("\n")
-                              .map((line, i, arr) => (
-                                <React.Fragment key={i}>
-                                  {line}
-                                  {i < arr.length - 1 && <br />}
-                                </React.Fragment>
-                              ))}
+                            <ChatBubbleBody
+                              content={String(msg.content || "")}
+                              tone={isMe ? "dark" : "light"}
+                              onJumpToMessage={scrollToChatMessageElement}
+                            />
                           </div>
                           <div
                             className={`flex flex-col shrink-0 text-[10px] text-slate-400 font-bold ${
                               isMe ? "items-end" : "items-start"
                             }`}
                           >
+                            <div className="opacity-0 group-hover/msg:opacity-100 flex items-center gap-1 mb-0.5 transition-opacity">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setReplyTarget({
+                                    id: String(msg.message_id),
+                                    sender: isMe
+                                      ? instName
+                                      : sender?.name || "구성원",
+                                    text: getChatMessagePreview(msg.content, 50),
+                                  });
+                                  inputRef.current?.focus();
+                                }}
+                                title="답장"
+                                className="text-[10px] text-slate-400 hover:text-brand"
+                              >
+                                ↩
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleSaveRoomPin(activeRoomId, msg.content)
+                                }
+                                title="공지 고정"
+                                className="text-[10px] text-slate-400 hover:text-amber-600"
+                              >
+                                📌
+                              </button>
+                            </div>
                             {isMe && unreadBy > 0 && (
                               <span className="text-brand leading-none mb-0.5">
                                 {unreadBy}
@@ -790,7 +986,46 @@ export default function HqChatDrawer() {
             <div ref={messagesEndRef} />
           </div>
 
+          {replyTarget && (
+            <div className="bg-slate-50 border-t border-slate-200 px-3 py-1.5 flex items-center justify-between gap-2 shrink-0">
+              <div className="min-w-0 flex-1 border-l-2 border-brand pl-2">
+                <div className="text-[11px] font-extrabold text-brand truncate">
+                  ↩ {replyTarget.sender}님에게 답장
+                </div>
+                <div className="text-[11px] text-slate-500 truncate">
+                  {replyTarget.text}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setReplyTarget(null)}
+                className="text-xs font-bold text-slate-400 hover:text-slate-700 px-1"
+              >
+                ✕
+              </button>
+            </div>
+          )}
           <div className="p-3 bg-white border-t border-slate-200 flex items-end gap-2 shrink-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              multiple
+              className="hidden"
+              onChange={handleFileSelect}
+            />
+            <button
+              type="button"
+              disabled={uploadingFile}
+              onClick={() => fileInputRef.current?.click()}
+              title="사진·파일 첨부"
+              className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-600 flex items-center justify-center shrink-0 disabled:opacity-50"
+            >
+              {uploadingFile ? (
+                <span className="w-3.5 h-3.5 rounded-full border-2 border-brand border-t-transparent animate-spin" />
+              ) : (
+                <span className="text-sm">📎</span>
+              )}
+            </button>
             <textarea
               ref={inputRef}
               rows={2}
@@ -919,7 +1154,7 @@ export default function HqChatDrawer() {
                                   : "text-slate-500"
                               }`}
                             >
-                              {r.latestMsg?.content || "대화를 시작해보세요."}
+                              {r.latestMsg ? getChatMessagePreview(r.latestMsg.content, 28) : "대화를 시작해보세요."}
                             </p>
                             <div className="flex items-center gap-1 shrink-0">
                               {r.unreadCount > 0 && (

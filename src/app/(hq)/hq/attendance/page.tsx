@@ -1663,18 +1663,7 @@ export default function HqAttendancePage() {
     if (kind === "SEGMENT" && !origSeg) return;
     if (kind === "BREAK" && !origBrk) return;
 
-    // 근무 블록 통째 이동 시 그 안에 포함되어 있던 휴게 블록도 함께 평행 이동
-    const attachedBreakIds = new Set<string>();
-    if (kind === "SEGMENT" && origSeg && interaction === "MOVE") {
-      origBreaks.forEach((b) => {
-        if (
-          b.start_minutes >= origSeg.in_minutes &&
-          b.end_minutes <= origSeg.out_minutes
-        ) {
-          attachedBreakIds.add(b.id);
-        }
-      });
-    }
+    // Flex 방식: 근무 블록(SEGMENT)을 좌우 드래그·리사이즈하더라도 휴게 블록(BREAK)은 원래 시각에 고정 유지
 
     const parentSegForBreak =
       kind === "BREAK" && origBrk
@@ -1744,24 +1733,12 @@ export default function HqAttendancePage() {
           );
         }
 
-        const shift = nextIn - origSeg.in_minutes;
         const nextSegments = origSegments.map((s) =>
           s.id === origSeg.id
             ? { ...s, in_minutes: nextIn, out_minutes: nextOut }
             : s
         );
-        const nextBreaks =
-          interaction === "MOVE" && shift !== 0 && attachedBreakIds.size > 0
-            ? origBreaks.map((b) => {
-                if (!attachedBreakIds.has(b.id)) return b;
-                const bDur = b.end_minutes - b.start_minutes;
-                const ns = Math.max(
-                  0,
-                  Math.min(1440 - bDur, b.start_minutes + shift)
-                );
-                return { ...b, start_minutes: ns, end_minutes: ns + bDur };
-              })
-            : origBreaks;
+        const nextBreaks = origBreaks;
 
         setActiveDrag({
           dayKey: base.key,

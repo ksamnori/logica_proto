@@ -112,11 +112,11 @@ export async function syncSavedFcmTokenToServer(): Promise<boolean> {
     }
     await hqFetch("/api/hq/push", {
       method: "POST",
-      body: JSON.stringify({
+      body: {
         action: "REGISTER_TOKEN",
         token: saved,
         device_label: getFriendlyAndroidModel(),
-      }),
+      },
     });
     return true;
   } catch {
@@ -130,10 +130,10 @@ export async function unregisterHqAndroidPushOnLogout(): Promise<void> {
     const saved = localStorage.getItem(LOCAL_FCM_TOKEN_KEY) || "";
     await hqFetch("/api/hq/push", {
       method: "POST",
-      body: JSON.stringify({
+      body: {
         action: "UNREGISTER_TOKEN",
         token: saved || undefined,
-      }),
+      },
     });
   } catch {
     // ignore
@@ -216,11 +216,11 @@ export function mountHqAndroidBridge(callbacks: {
         try {
           await hqFetch("/api/hq/push", {
             method: "POST",
-            body: JSON.stringify({
+            body: {
               action: "REGISTER_TOKEN",
               token: fcmToken,
               device_label: getFriendlyAndroidModel(),
-            }),
+            },
           });
         } catch {
           // ignore
