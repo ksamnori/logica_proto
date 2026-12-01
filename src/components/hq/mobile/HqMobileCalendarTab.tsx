@@ -83,19 +83,21 @@ const GOOGLE_SUBTYPE_META: Record<
     label: "구글 · 미팅/회의",
     shortLabel: "미팅·회의",
     icon: "💬",
-    dotClass: "bg-blue-600",
+    dotClass: "bg-blue-200 ring-1 ring-inset ring-blue-400",
     badgeClass: "bg-blue-50 text-blue-700 border-blue-200",
     multiBarClass: "bg-blue-100/80",
-    barClass: "bg-blue-600 text-white",
+    barClass:
+      "bg-blue-100/95 text-slate-900 ring-1 ring-inset ring-blue-200/95",
   },
   LECTURE: {
     label: "구글 · 특강",
     shortLabel: "특강",
     icon: "🎤",
-    dotClass: "bg-orange-500",
+    dotClass: "bg-orange-200 ring-1 ring-inset ring-orange-400",
     badgeClass: "bg-orange-50 text-orange-700 border-orange-200",
     multiBarClass: "bg-orange-100/80",
-    barClass: "bg-orange-500 text-white",
+    barClass:
+      "bg-orange-100/95 text-slate-900 ring-1 ring-inset ring-orange-200/95",
   },
   LEAVE: {
     label: "구글 · 연차/반차",
@@ -105,7 +107,7 @@ const GOOGLE_SUBTYPE_META: Record<
     badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
     multiBarClass: "bg-emerald-100/80",
     barClass:
-      "bg-emerald-100/95 text-emerald-800 ring-1 ring-inset ring-emerald-200/90",
+      "bg-emerald-100/95 text-slate-900 ring-1 ring-inset ring-emerald-200/95",
   },
   GROUP_BUY: {
     label: "구글 · 공구",
@@ -115,16 +117,17 @@ const GOOGLE_SUBTYPE_META: Record<
     badgeClass: "bg-violet-50 text-violet-700 border-violet-200",
     multiBarClass: "bg-violet-100/80",
     barClass:
-      "bg-violet-100/95 text-violet-800 ring-1 ring-inset ring-violet-200/90",
+      "bg-violet-100/95 text-slate-900 ring-1 ring-inset ring-violet-200/95",
   },
   GENERAL: {
     label: "구글 일정",
     shortLabel: "기타 구글",
     icon: "📆",
-    dotClass: "bg-slate-600",
+    dotClass: "bg-slate-200 ring-1 ring-inset ring-slate-400",
     badgeClass: "bg-slate-100 text-slate-700 border-slate-200",
     multiBarClass: "bg-slate-200/80",
-    barClass: "bg-slate-600 text-white",
+    barClass:
+      "bg-slate-200/85 text-slate-900 ring-1 ring-inset ring-slate-300/95",
   },
 };
 
@@ -137,47 +140,51 @@ const CATEGORY_META: Record<HqCalendarCategory, EventVisualMeta> = {
     badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
     multiBarClass: "bg-emerald-100/80",
     barClass:
-      "bg-emerald-100/95 text-emerald-800 ring-1 ring-inset ring-emerald-200/90",
+      "bg-emerald-100/95 text-slate-900 ring-1 ring-inset ring-emerald-200/95",
   },
   REMOTE: {
     label: "유연·외근",
     icon: "🏠",
-    dotClass: "bg-sky-500",
+    dotClass: "bg-sky-200 ring-1 ring-inset ring-sky-400",
     badgeClass: "bg-sky-50 text-sky-700 border-sky-200",
     multiBarClass: "bg-sky-100/80",
-    barClass: "bg-sky-500 text-white",
+    barClass:
+      "bg-sky-100/95 text-slate-900 ring-1 ring-inset ring-sky-200/95",
   },
   MEETING: {
     label: "사내 미팅",
     icon: "💬",
-    dotClass: "bg-blue-600",
+    dotClass: "bg-blue-200 ring-1 ring-inset ring-blue-400",
     badgeClass: "bg-blue-50 text-blue-700 border-blue-200",
     multiBarClass: "bg-blue-100/80",
-    barClass: "bg-blue-600 text-white",
+    barClass:
+      "bg-blue-100/95 text-slate-900 ring-1 ring-inset ring-blue-200/95",
   },
   PUBLISHING: {
     label: "하판 마감",
     icon: "📚",
-    dotClass: "bg-rose-500",
+    dotClass: "bg-rose-200 ring-1 ring-inset ring-rose-400",
     badgeClass: "bg-rose-50 text-rose-700 border-rose-200",
     multiBarClass: "bg-rose-100/80",
-    barClass: "bg-rose-500 text-white",
+    barClass:
+      "bg-rose-100/95 text-slate-900 ring-1 ring-inset ring-rose-200/95",
   },
   HOLIDAY: {
     label: "휴무·공휴일",
     icon: "🎌",
-    dotClass: "bg-red-500",
+    dotClass: "bg-red-200 ring-1 ring-inset ring-red-400",
     badgeClass: "bg-red-50 text-red-700 border-red-200",
     multiBarClass: "bg-red-100/70",
-    barClass: "bg-red-100 text-red-700",
+    barClass: "bg-red-100/95 text-slate-900 ring-1 ring-inset ring-red-200/95",
   },
   BIRTHDAY: {
     label: "생일",
     icon: "🎂",
-    dotClass: "bg-pink-500",
+    dotClass: "bg-pink-200 ring-1 ring-inset ring-pink-400",
     badgeClass: "bg-pink-50 text-pink-700 border-pink-200",
     multiBarClass: "bg-pink-100/70",
-    barClass: "bg-pink-400 text-white",
+    barClass:
+      "bg-pink-100/95 text-slate-900 ring-1 ring-inset ring-pink-200/95",
   },
 };
 
@@ -841,12 +848,12 @@ export default function HqMobileCalendarTab({
             )}
 
             {/* 4) 월간 멀티 레인 막대 달력 그리드 (PC 본부 홈과 1:1 동일 구조) */}
-            <div className="border-b border-slate-200 bg-white select-none">
-              <div className="grid grid-cols-7 border-b border-slate-100 bg-slate-50/50">
+            <div className="border-b border-slate-300 bg-white select-none">
+              <div className="grid grid-cols-7 border-b border-slate-300 bg-slate-50/60">
                 {["일", "월", "화", "수", "목", "금", "토"].map((dow, idx) => (
                   <div
                     key={dow}
-                    className={`py-1 text-center text-[12.5px] font-extrabold border-r border-slate-100 last:border-r-0 ${
+                    className={`py-1 text-center text-[12.5px] font-extrabold border-r border-slate-300/80 last:border-r-0 ${
                       idx === 0
                         ? "text-rose-500"
                         : idx === 6
@@ -888,7 +895,7 @@ export default function HqMobileCalendarTab({
                 }
 
                 return (
-                  <div className="divide-y divide-slate-300">
+                  <div className="divide-y divide-slate-400/80">
                     {weeks.map((wd) => {
                       const weekStart = wd[0];
                       const weekEnd = wd[6];
@@ -1020,16 +1027,18 @@ export default function HqMobileCalendarTab({
                                     );
                                     setVisibleCount(AGENDA_STEP_COUNT);
                                   }}
-                                  className={`relative flex flex-col items-center pt-1 border-r border-slate-100 last:border-r-0 active:bg-slate-50/90 transition-colors ${
+                                  className={`relative flex flex-col items-center pt-1 border-r border-slate-300/80 last:border-r-0 active:bg-slate-50/90 transition-colors ${
                                     isSelected
                                       ? "bg-blue-50/70 ring-1 ring-inset ring-brand/35"
                                       : isToday
                                         ? "bg-amber-50/55 ring-1 ring-inset ring-brand/20"
                                         : ""
-                                  } ${inMonth ? "" : "bg-slate-50/40 opacity-45"}`}
+                                  } ${inMonth ? "" : "bg-slate-50/45"}`}
                                 >
                                   <span
-                                    className={`text-[13px] w-7 h-7 flex items-center justify-center rounded-full ${numColor}`}
+                                    className={`text-[13px] w-7 h-7 flex items-center justify-center rounded-full ${numColor} ${
+                                      inMonth ? "" : "opacity-45"
+                                    }`}
                                   >
                                     {Number(ymd.slice(8, 10))}
                                   </span>

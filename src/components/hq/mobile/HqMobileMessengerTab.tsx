@@ -28,6 +28,8 @@ interface Props {
   onChatRoomOpenChange?: (isOpen: boolean) => void;
   onActiveRoomIdChange?: (roomId: string | null) => void;
   initialOpenRoom?: { roomId: string; roomName?: string; seq: number } | null;
+  subTab?: "new" | "list";
+  onSubTabChange?: (next: "new" | "list") => void;
 }
 
 interface ChatMessageItem {
@@ -102,6 +104,8 @@ export default function HqMobileMessengerTab({
   onChatRoomOpenChange,
   onActiveRoomIdChange,
   initialOpenRoom,
+  subTab,
+  onSubTabChange,
 }: Props) {
   const {
     instId,
@@ -113,8 +117,16 @@ export default function HqMobileMessengerTab({
 
   const instName = me?.name || "본부 구성원";
 
-  // 좌측 1번 탭: 조직도 · 새 대화("new"), 우측 2번 탭: 내 대화방("list")
-  const [tab, setTab] = useState<"new" | "list">("new");
+  // 좌측 탭: 조직도 · 새 대화("new"), 우측 탭: 내 대화방("list") — 기본 진입은 내 대화방("list")
+  const [internalTab, setInternalTab] = useState<"new" | "list">("list");
+  const tab = subTab ?? internalTab;
+  const changeTab = useCallback(
+    (next: "new" | "list") => {
+      setInternalTab(next);
+      onSubTabChange?.(next);
+    },
+    [onSubTabChange]
+  );
   const [rooms, setRooms] = useState<ChatRoomItem[]>([]);
   const [loadingRooms, setLoadingRooms] = useState(true);
 
@@ -1411,7 +1423,7 @@ export default function HqMobileMessengerTab({
         <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1">
           <button
             type="button"
-            onClick={() => setTab("new")}
+            onClick={() => changeTab("new")}
             className={`py-2 rounded-lg text-[13.5px] font-extrabold transition-all ${
               tab === "new"
                 ? "bg-white text-slate-900 shadow-xs"
@@ -1422,7 +1434,7 @@ export default function HqMobileMessengerTab({
           </button>
           <button
             type="button"
-            onClick={() => setTab("list")}
+            onClick={() => changeTab("list")}
             className={`py-2 rounded-lg text-[13.5px] font-extrabold transition-all flex items-center justify-center gap-1.5 ${
               tab === "list"
                 ? "bg-white text-slate-900 shadow-xs"
@@ -1453,7 +1465,7 @@ export default function HqMobileMessengerTab({
               </p>
               <button
                 type="button"
-                onClick={() => setTab("new")}
+                onClick={() => changeTab("new")}
                 className="px-4 py-2 rounded-xl bg-brand text-white text-[13.5px] font-extrabold"
               >
                 조직도에서 동료 선택하기

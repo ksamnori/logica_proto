@@ -110,6 +110,7 @@ export default function HqMobileWorkspacePage() {
   const [calendarSubView, setCalendarSubView] =
     useState<CalendarSubView>("CALENDAR");
   const [openAiRecorder, setOpenAiRecorder] = useState(false);
+  const [messengerSubTab, setMessengerSubTab] = useState<"new" | "list">("list");
   const [isChatRoomOpen, setIsChatRoomOpen] = useState(false);
   const [activeChatRoomId, setActiveChatRoomId] = useState<string | null>(null);
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
@@ -181,6 +182,7 @@ export default function HqMobileWorkspacePage() {
         setActiveTab("CALENDAR");
         break;
       case "OPEN_MESSENGER":
+        setMessengerSubTab("list");
         setActiveTab("MESSENGER");
         break;
     }
@@ -212,6 +214,7 @@ export default function HqMobileWorkspacePage() {
         return;
       }
       if (tab === "MESSENGER") {
+        setMessengerSubTab("list");
         setActiveTab("MESSENGER");
         if (payload?.roomId) {
           setPendingChatRoom({
@@ -1567,6 +1570,8 @@ export default function HqMobileWorkspacePage() {
 
         {activeTab === "MESSENGER" && (
           <HqMobileMessengerTab
+            subTab={messengerSubTab}
+            onSubTabChange={(next: "new" | "list") => setMessengerSubTab(next)}
             onChatRoomOpenChange={(open: boolean) => setIsChatRoomOpen(open)}
             onActiveRoomIdChange={(rid: string | null) =>
               setActiveChatRoomId(rid)
@@ -1614,6 +1619,17 @@ export default function HqMobileWorkspacePage() {
                 key={item.key}
                 type="button"
                 onClick={() => {
+                  if (item.key === "MESSENGER") {
+                    if (activeTab !== "MESSENGER") {
+                      setMessengerSubTab("list");
+                      setActiveTab("MESSENGER");
+                    } else {
+                      setMessengerSubTab((prev: "new" | "list") =>
+                        prev === "list" ? "new" : "list"
+                      );
+                    }
+                    return;
+                  }
                   if (item.key === "APPROVALS") setOpenApprovalCreate(false);
                   if (item.key === "LEAVE_EXPENSE") setLeaveExpenseSheet(null);
                   if (item.key === "CALENDAR") setOpenAiRecorder(false);
