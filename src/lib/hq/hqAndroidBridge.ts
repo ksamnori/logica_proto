@@ -45,8 +45,8 @@ interface CapacitorRuntime {
     };
     App?: {
       addListener: (
-        eventName: "backButton",
-        listenerFunc: (event: { canGoBack?: boolean }) => void
+        eventName: "backButton" | "appStateChange" | "pause" | "resume",
+        listenerFunc: (event: { canGoBack?: boolean; isActive?: boolean }) => void
       ) => Promise<CapacitorPluginListenerHandle> | CapacitorPluginListenerHandle;
       exitApp?: () => void;
     };
@@ -76,6 +76,40 @@ export function isHqAndroidApk(): boolean {
   } catch {
     return false;
   }
+}
+
+function setNativeAppActiveState(active: boolean): void {
+  if (typeof window === "undefined") return;
+  const w = window as unknown as { _hqNativeAppActive?: boolean };
+  const prev = w._hqNativeAppActive;
+  w._hqNativeAppActive = active;
+  if (prev !== active) {
+    window.dispatchEvent(
+      new CustomEvent("hq:app-visibility-change", {
+        detail: { visible: active },
+      })
+    );
+  }
+}
+
+/**
+ * 현재 사용자가 앱/브라우저 화면을 실제로 보고 있는 활성 포그라운드 상태인지 판별
+ * - 모바일 홈 버튼 / 화면 잠금 / 앱 전환 시 즉시 false 반환 (백그라운드 읽음 오처리 원천 차단)
+ * - 안드로이드 APK에서는 가상 키보드 업/다운 시 document.hasFocus() 흔들림에 영향받지 않도록
+ *   document.visibilityState + Capacitor 네이티브 Activity 활성 상태(_hqNativeAppActive)로 판별
+ */
+export function isHqAppActivelyVisible(): boolean {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return false;
+  }
+  if (document.visibilityState !== "visible" || document.hidden) {
+    return false;
+  }
+  const w = window as unknown as { _hqNativeAppActive?: boolean };
+  if (isHqAndroidApk()) {
+    return w._hqNativeAppActive !== false;
+  }
+  return typeof document.hasFocus === "function" ? document.hasFocus() : true;
 }
 
 export function isAndroidMobileBrowser(): boolean {
@@ -201,12 +235,27 @@ export function mountHqAndroidBridge(callbacks: {
     void statusBar.setStyle?.({ style: "LIGHT" }).catch(() => {});
   }
 
-  // 2) 안드로이드 물리 뒤로가기 버튼 제어
+  // 2) 안드로이드 물리 뒤로가기 버튼 및 포그라운드/백그라운드(홈 버튼) 생명주기 감지
   const appPlugin = cap?.Plugins?.App;
   if (appPlugin?.addListener) {
     void trackHandle(
       appPlugin.addListener("backButton", () => {
         callbacks.onHardwareBack();
+      })
+    );
+    void trackHandle(
+      appPlugin.addListener("appStateChange", (state: { isActive?: boolean }) => {
+        setNativeAppActiveState(state?.isActive !== false);
+      })
+    );
+    void trackHandle(
+      appPlugin.addListener("pause", () => {
+        setNativeAppActiveState(false);
+      })
+    );
+    void trackHandle(
+      appPlugin.addListener("resume", () => {
+        setNativeAppActiveState(true);
       })
     );
   }

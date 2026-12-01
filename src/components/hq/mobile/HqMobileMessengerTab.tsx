@@ -9,13 +9,18 @@ import HqOrgAccordionTree from "@/components/hq/messenger/HqOrgAccordionTree";
 import {
   buildChatMessageContent,
   type ChatReplyMeta,
+  fetchLatestRoomMessages,
   getChatMessagePreview,
+  mergeChatMessagesChronologically,
   ROOM_PINS_STORAGE_KEY,
   scrollToChatMessageElement,
   uploadChatAttachmentFile,
   useSyncActiveChatRoomForPush,
 } from "@/lib/hq/chatMessageHelper";
-import { dismissDeliveredChatRoomNotifications } from "@/lib/hq/hqAndroidBridge";
+import {
+  dismissDeliveredChatRoomNotifications,
+  isHqAppActivelyVisible,
+} from "@/lib/hq/hqAndroidBridge";
 import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import {
   type DirectoryInstructorRow,
@@ -170,7 +175,7 @@ export default function HqMobileMessengerTab({
     activeRoomIdRef.current = activeRoomId;
     onChatRoomOpenChange?.(Boolean(activeRoomId));
     onActiveRoomIdChange?.(activeRoomId);
-    if (activeRoomId) {
+    if (activeRoomId && isHqAppActivelyVisible()) {
       void dismissDeliveredChatRoomNotifications(activeRoomId);
     }
   }, [activeRoomId, onActiveRoomIdChange, onChatRoomOpenChange]);
@@ -324,7 +329,8 @@ export default function HqMobileMessengerTab({
           }
 
           const isRoomActive =
-            String(r.room_id) === String(activeRoomIdRef.current);
+            String(r.room_id) === String(activeRoomIdRef.current) &&
+            isHqAppActivelyVisible();
           const unread = msgs.filter(
             (m) =>
               m.sender_id !== instId &&
@@ -403,11 +409,10 @@ export default function HqMobileMessengerTab({
 
         if (isCurrentOpenRoom) {
           setMessages((prev) =>
-            prev.find((m) => m.message_id === incoming.message_id)
-              ? prev
-              : [...prev, incoming]
+            mergeChatMessagesChronologically(prev, [incoming])
           );
-          if (incoming.sender_id !== instId) {
+          // 홈 버튼 등으로 앱이 백그라운드에 있을 때는 읽음(last_read_at) 처리를 하지 않음
+          if (incoming.sender_id !== instId && isHqAppActivelyVisible()) {
             await supabase
               .from("internal_chat_member")
               .update({ last_read_at: new Date().toISOString() })
@@ -535,18 +540,19 @@ export default function HqMobileMessengerTab({
         .subscribe();
 
       try {
+        const visibleNow = isHqAppActivelyVisible();
         await supabase
           .from("internal_chat_member")
-          .update({ last_read_at: new Date().toISOString(), is_active: true })
+          .update(
+            visibleNow
+              ? { last_read_at: new Date().toISOString(), is_active: true }
+              : { is_active: true }
+          )
           .eq("room_id", roomId)
           .eq("instructor_id", instId);
 
-        const [msgRes, memRes] = await Promise.all([
-          supabase
-            .from("internal_chat_message")
-            .select("*")
-            .eq("room_id", roomId)
-            .order("created_at", { ascending: true }),
+        const [latestMsgs, memRes] = await Promise.all([
+          fetchLatestRoomMessages<ChatMessageItem>(roomId, 500),
           supabase
             .from("internal_chat_member")
             .select(
@@ -554,8 +560,13 @@ export default function HqMobileMessengerTab({
             )
             .eq("room_id", roomId),
         ]);
-        setMessages((msgRes.data || []) as ChatMessageItem[]);
+        setMessages((prev) =>
+          mergeChatMessagesChronologically(prev, latestMsgs)
+        );
         setRoomMembers((memRes.data || []) as ChatRoomMemberItem[]);
+        if (visibleNow) {
+          void dismissDeliveredChatRoomNotifications(roomId);
+        }
         void refreshChatUnread();
         void fetchRooms();
       } catch {
@@ -578,6 +589,95 @@ export default function HqMobileMessengerTab({
     }
     void fetchRooms();
   }, [fetchRooms]);
+
+  // 백그라운드(홈 버튼·화면 꺼짐·네트워크 슬립)에서 돌아왔을 때 누락된 메시지 보충 조회 및 실제 열람 시점 읽음 처리
+  const syncActiveRoomMessagesAndRead = useCallback(
+    async (markReadIfVisible: boolean) => {
+      if (!instId) return;
+      const currentRoomId = activeRoomIdRef.current;
+      if (!currentRoomId) {
+        void fetchRooms();
+        return;
+      }
+      try {
+        const visibleNow = markReadIfVisible && isHqAppActivelyVisible();
+        if (visibleNow) {
+          await supabase
+            .from("internal_chat_member")
+            .update({ last_read_at: new Date().toISOString(), is_active: true })
+            .eq("room_id", currentRoomId)
+            .eq("instructor_id", instId);
+          void dismissDeliveredChatRoomNotifications(currentRoomId);
+        }
+
+        const [latestMsgs, memRes] = await Promise.all([
+          fetchLatestRoomMessages<ChatMessageItem>(currentRoomId, 500),
+          supabase
+            .from("internal_chat_member")
+            .select(
+              "instructor_id, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+            )
+            .eq("room_id", currentRoomId),
+        ]);
+
+        if (String(activeRoomIdRef.current) === String(currentRoomId)) {
+          setMessages((prev) =>
+            mergeChatMessagesChronologically(prev, latestMsgs)
+          );
+          if (memRes.data) {
+            setRoomMembers(memRes.data as ChatRoomMemberItem[]);
+          }
+        }
+        void refreshChatUnread();
+        void fetchRooms();
+      } catch {
+        // ignore transient network error
+      }
+    },
+    [instId, fetchRooms, refreshChatUnread]
+  );
+
+  useEffect(() => {
+    if (!instId) return;
+    const handleResumeOrVisible = () => {
+      if (isHqAppActivelyVisible()) {
+        void syncActiveRoomMessagesAndRead(true);
+      }
+    };
+    const handleRealtimeResumed = () => {
+      void syncActiveRoomMessagesAndRead(isHqAppActivelyVisible());
+    };
+
+    document.addEventListener("visibilitychange", handleResumeOrVisible);
+    window.addEventListener("focus", handleResumeOrVisible);
+    window.addEventListener("pageshow", handleResumeOrVisible);
+    window.addEventListener("online", handleRealtimeResumed);
+    window.addEventListener("hq:app-visibility-change", handleResumeOrVisible);
+    window.addEventListener("logica:realtime-resumed", handleRealtimeResumed);
+
+    // 채팅방이 화면에 열려 있는 동안 소켓 일시 지연으로 누락된 메시지가 없도록 가벼운 보정 동기화 수행
+    const safetyPoll = window.setInterval(() => {
+      if (activeRoomIdRef.current && isHqAppActivelyVisible()) {
+        void syncActiveRoomMessagesAndRead(true);
+      }
+    }, 10_000);
+
+    return () => {
+      window.clearInterval(safetyPoll);
+      document.removeEventListener("visibilitychange", handleResumeOrVisible);
+      window.removeEventListener("focus", handleResumeOrVisible);
+      window.removeEventListener("pageshow", handleResumeOrVisible);
+      window.removeEventListener("online", handleRealtimeResumed);
+      window.removeEventListener(
+        "hq:app-visibility-change",
+        handleResumeOrVisible
+      );
+      window.removeEventListener(
+        "logica:realtime-resumed",
+        handleRealtimeResumed
+      );
+    };
+  }, [instId, syncActiveRoomMessagesAndRead]);
 
   useEffect(() => {
     const onBack = () => {
@@ -806,9 +906,7 @@ export default function HqMobileMessengerTab({
       if (newMsg) {
         const typedMsg = newMsg as ChatMessageItem;
         setMessages((prev) =>
-          prev.find((m) => m.message_id === typedMsg.message_id)
-            ? prev
-            : [...prev, typedMsg]
+          mergeChatMessagesChronologically(prev, [typedMsg])
         );
         await supabase
           .from("internal_chat_member")
@@ -860,9 +958,7 @@ export default function HqMobileMessengerTab({
         if (newMsg) {
           const typedMsg = newMsg as ChatMessageItem;
           setMessages((prev) =>
-            prev.find((m) => m.message_id === typedMsg.message_id)
-              ? prev
-              : [...prev, typedMsg]
+            mergeChatMessagesChronologically(prev, [typedMsg])
           );
           void hqFetch("/api/hq/push", {
             method: "POST",

@@ -2,7 +2,10 @@
 import { useEffect } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { hqFetch } from "@/lib/hq/clientApi";
-import { isHqAndroidApk } from "@/lib/hq/hqAndroidBridge";
+import {
+  isHqAndroidApk,
+  isHqAppActivelyVisible,
+} from "@/lib/hq/hqAndroidBridge";
 import { supabase } from "@/lib/supabase";
 
 export const ROOM_PINS_STORAGE_KEY = "hq_chat_room_pins_v1";
@@ -400,6 +403,52 @@ export async function shareChatAttachmentFile(
  * 현재 사용자가 실제로 열어 보고 있는 활성 메신저 대화방을 서버에 동기화하여
  * 해당 대화방에서 오가는 메시지가 본인 기기에 중복 푸시 알림으로 울리지 않도록 제어
  */
+/**
+ * PostgREST 기본 1,000행 오름차순 잘림(오래된 1,000건만 반환되어 최신 메시지가 끊기는 현상)을 방지하기 위해
+ * 최신순(DESC)으로 limit건을 가져온 뒤 시간 오름차순으로 정렬하여 반환
+ */
+export async function fetchLatestRoomMessages<
+  T extends { message_id: string; created_at: string }
+>(roomId: string, limit = 500): Promise<T[]> {
+  const { data, error } = await supabase
+    .from("internal_chat_message")
+    .select("*")
+    .eq("room_id", roomId)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+
+  if (error || !data) {
+    return [];
+  }
+  return ([...data] as T[]).reverse();
+}
+
+/**
+ * 실시간 수신분과 재조회(catch-up) 메시지를 message_id 기준으로 중복 제거 후 시간순 병합
+ */
+export function mergeChatMessagesChronologically<
+  T extends { message_id: string; created_at: string }
+>(prev: T[], incomingList: T[]): T[] {
+  if (!incomingList || incomingList.length === 0) return prev;
+  const byId = new Map<string, T>();
+  for (const item of prev) {
+    if (item && item.message_id) {
+      byId.set(String(item.message_id), item);
+    }
+  }
+  for (const item of incomingList) {
+    if (item && item.message_id) {
+      byId.set(String(item.message_id), item);
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const ta = new Date(a.created_at || 0).getTime();
+    const tb = new Date(b.created_at || 0).getTime();
+    if (ta !== tb) return ta - tb;
+    return String(a.message_id).localeCompare(String(b.message_id));
+  });
+}
+
 export function useSyncActiveChatRoomForPush(
   activeRoomId: string | null | undefined,
   isSurfaceOpen = true
@@ -428,7 +477,7 @@ export function useSyncActiveChatRoomForPush(
     }
 
     const syncByVisibility = () => {
-      if (document.visibilityState === "visible") {
+      if (isHqAppActivelyVisible()) {
         postActiveRoom(effectiveRoomId);
       } else {
         postActiveRoom(null);
@@ -438,7 +487,7 @@ export function useSyncActiveChatRoomForPush(
     syncByVisibility();
 
     const heartbeat = window.setInterval(() => {
-      if (document.visibilityState === "visible") {
+      if (isHqAppActivelyVisible()) {
         postActiveRoom(effectiveRoomId);
       }
     }, 25_000);
@@ -446,11 +495,19 @@ export function useSyncActiveChatRoomForPush(
     const onPageHide = () => postActiveRoom(null);
 
     document.addEventListener("visibilitychange", syncByVisibility);
+    window.addEventListener("hq:app-visibility-change", syncByVisibility);
+    window.addEventListener("focus", syncByVisibility);
+    window.addEventListener("blur", syncByVisibility);
+    window.addEventListener("pageshow", syncByVisibility);
     window.addEventListener("pagehide", onPageHide);
 
     return () => {
       window.clearInterval(heartbeat);
       document.removeEventListener("visibilitychange", syncByVisibility);
+      window.removeEventListener("hq:app-visibility-change", syncByVisibility);
+      window.removeEventListener("focus", syncByVisibility);
+      window.removeEventListener("blur", syncByVisibility);
+      window.removeEventListener("pageshow", syncByVisibility);
       window.removeEventListener("pagehide", onPageHide);
       postActiveRoom(null);
     };

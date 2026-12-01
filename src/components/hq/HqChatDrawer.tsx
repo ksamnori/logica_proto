@@ -14,9 +14,12 @@ import {
   getChatMessagePreview,
   ROOM_PINS_STORAGE_KEY,
   scrollToChatMessageElement,
+  fetchLatestRoomMessages,
+  mergeChatMessagesChronologically,
   uploadChatAttachmentFile,
   useSyncActiveChatRoomForPush,
 } from "@/lib/hq/chatMessageHelper";
+import { isHqAppActivelyVisible } from "@/lib/hq/hqAndroidBridge";
 import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import { fetchHqMessengerDirectory } from "@/lib/hq/messengerDirectoryClient";
 import { useHqHref } from "@/lib/hq/hqRoutes";
@@ -184,7 +187,7 @@ export default function HqChatDrawer() {
 
           const isRoomActive =
             drawerOpenRef.current &&
-            document.hasFocus() &&
+            isHqAppActivelyVisible() &&
             String(r.room_id) === String(activeRoomIdRef.current);
 
           const unread = (msgs || []).filter(
@@ -259,11 +262,9 @@ export default function HqChatDrawer() {
 
         if (isCurrentOpenRoom) {
           setMessages((prev) =>
-            prev.find((m) => m.message_id === payload.new.message_id)
-              ? prev
-              : [...prev, payload.new]
+            mergeChatMessagesChronologically(prev, [payload.new])
           );
-          if (document.hasFocus() && payload.new.sender_id !== instId) {
+          if (isHqAppActivelyVisible() && payload.new.sender_id !== instId) {
             await supabase
               .from("internal_chat_member")
               .update({ last_read_at: new Date().toISOString() })
@@ -362,6 +363,56 @@ export default function HqChatDrawer() {
     }
   }, [chatDrawerOpen]);
 
+  // 창 포커스/가시성 복귀 시 열려 있는 드로어 채팅방 메시지 재동기화 및 읽음 갱신
+  useEffect(() => {
+    if (!chatDrawerOpen || !instId) return;
+    const syncDrawerOnResume = async () => {
+      const rId = activeRoomIdRef.current;
+      if (!rId) {
+        loadRooms();
+        return;
+      }
+      if (isHqAppActivelyVisible()) {
+        await supabase
+          .from("internal_chat_member")
+          .update({ last_read_at: new Date().toISOString(), is_active: true })
+          .eq("room_id", rId)
+          .eq("instructor_id", instId);
+      }
+      const [latestMsgs, memRes] = await Promise.all([
+        fetchLatestRoomMessages<any>(rId, 500),
+        supabase
+          .from("internal_chat_member")
+          .select(
+            "instructor_id, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+          )
+          .eq("room_id", rId),
+      ]);
+      if (String(activeRoomIdRef.current) === String(rId)) {
+        setMessages((prev) =>
+          mergeChatMessagesChronologically(prev, latestMsgs)
+        );
+        if (memRes.data) setRoomMembers(memRes.data);
+      }
+      refreshChatUnread();
+      loadRooms();
+    };
+    const onVisible = () => {
+      if (isHqAppActivelyVisible()) void syncDrawerOnResume();
+    };
+    const onResumed = () => void syncDrawerOnResume();
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    window.addEventListener("online", onResumed);
+    window.addEventListener("logica:realtime-resumed", onResumed);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+      window.removeEventListener("online", onResumed);
+      window.removeEventListener("logica:realtime-resumed", onResumed);
+    };
+  }, [chatDrawerOpen, instId, loadRooms, refreshChatUnread]);
+
   const openRoom = async (roomId: string, roomName: string) => {
     setActiveRoomId(roomId);
     setActiveRoomName(roomName);
@@ -418,18 +469,19 @@ export default function HqChatDrawer() {
       .subscribe();
 
     try {
+      const visibleNow = isHqAppActivelyVisible();
       await supabase
         .from("internal_chat_member")
-        .update({ last_read_at: new Date().toISOString(), is_active: true })
+        .update(
+          visibleNow
+            ? { last_read_at: new Date().toISOString(), is_active: true }
+            : { is_active: true }
+        )
         .eq("room_id", roomId)
         .eq("instructor_id", instId);
 
-      const [msgRes, memRes] = await Promise.all([
-        supabase
-          .from("internal_chat_message")
-          .select("*")
-          .eq("room_id", roomId)
-          .order("created_at", { ascending: true }),
+      const [latestMsgs, memRes] = await Promise.all([
+        fetchLatestRoomMessages<any>(roomId, 500),
         supabase
           .from("internal_chat_member")
           .select(
@@ -437,7 +489,7 @@ export default function HqChatDrawer() {
           )
           .eq("room_id", roomId),
       ]);
-      setMessages(msgRes.data || []);
+      setMessages((prev) => mergeChatMessagesChronologically(prev, latestMsgs));
       setRoomMembers(memRes.data || []);
       refreshChatUnread();
       loadRooms();

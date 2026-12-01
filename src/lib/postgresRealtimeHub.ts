@@ -73,6 +73,7 @@ interface HubChannelEntry {
   teardownTimer: ReturnType<typeof setTimeout> | null;
   retryTimer: ReturnType<typeof setTimeout> | null;
   retryCount: number;
+  hasSubscribedOnce: boolean;
 }
 
 interface GlobalPgHubState {
@@ -84,6 +85,7 @@ interface GlobalPgHubState {
   joinQueue: HubChannelEntry[];
   joinDrainTimer: ReturnType<typeof setTimeout> | null;
   lastJoinDispatchedAt: number;
+  lifecycleHookAttached?: boolean;
 }
 
 const JOIN_MIN_INTERVAL_MS = 120; // 동시 phx_join 폭주 방지 간격
@@ -234,14 +236,23 @@ function mountAndSubscribeChannel(hub: GlobalPgHubState, entry: HubChannelEntry)
     if (entry.channel !== ch) return;
 
     if (status === 'SUBSCRIBED') {
+      const wasReconnect = entry.hasSubscribedOnce;
+      entry.hasSubscribedOnce = true;
       entry.status = 'SUBSCRIBED';
       entry.retryCount = 0;
+      if (wasReconnect && typeof window !== 'undefined') {
+        window.dispatchEvent(
+          new CustomEvent('logica:realtime-resumed', {
+            detail: { table: entry.table },
+          })
+        );
+      }
       return;
     }
 
-    if (status === 'TIMED_OUT' || status === 'CHANNEL_ERROR') {
-      entry.status = 'ERROR';
-      // 여전히 활성 구독자가 존재하면 지수 백오프로 조용히 재구독 (폭주 방지)
+    if (status === 'TIMED_OUT' || status === 'CHANNEL_ERROR' || status === 'CLOSED') {
+      entry.status = status === 'CLOSED' ? 'CLOSED' : 'ERROR';
+      // 모바일 백그라운드 복귀·네트워크 전환 등으로 끊겼을 때 활성 구독자가 있으면 자동 재구독
       if (entry.listeners.size > 0 && entry.retryTimer === null) {
         const delayMs = Math.min(15_000, 1_500 * Math.pow(2, entry.retryCount));
         entry.retryCount = Math.min(entry.retryCount + 1, 4);
@@ -260,8 +271,6 @@ function mountAndSubscribeChannel(hub: GlobalPgHubState, entry: HubChannelEntry)
           }
         }, delayMs);
       }
-    } else if (status === 'CLOSED') {
-      entry.status = 'CLOSED';
     }
   });
 }
@@ -321,6 +330,63 @@ export function subscribePostgresChanges<T = Record<string, any>>(
   }
 
   const hub = getHubState();
+  if (!hub.lifecycleHookAttached && typeof window !== 'undefined') {
+    hub.lifecycleHookAttached = true;
+    const recoverDeadEntries = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      let recoveredAny = false;
+      for (const item of hub.entries.values()) {
+        if (item.listeners.size === 0) continue;
+        const rawState = String((item.channel as unknown as { state?: string })?.state || '');
+        const isDeadChannel =
+          item.status === 'CLOSED' ||
+          item.status === 'ERROR' ||
+          rawState === 'closed' ||
+          rawState === 'errored';
+        if (isDeadChannel) {
+          recoveredAny = true;
+          if (item.retryTimer !== null) {
+            clearTimeout(item.retryTimer);
+            item.retryTimer = null;
+          }
+          item.retryCount = 0;
+          const oldCh = item.channel;
+          item.channel = null;
+          item.status = 'QUEUED';
+          if (oldCh) {
+            Promise.resolve(item.client.removeChannel(oldCh)).catch(() => {});
+          }
+          if (!hub.joinQueue.includes(item)) {
+            hub.joinQueue.push(item);
+          }
+        }
+      }
+      if (recoveredAny) {
+        scheduleJoinDrain(hub);
+      }
+      window.dispatchEvent(
+        new CustomEvent('logica:realtime-resumed', {
+          detail: { reason: 'foreground' },
+        })
+      );
+    };
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        recoverDeadEntries();
+      }
+    });
+    window.addEventListener('online', recoverDeadEntries);
+    window.addEventListener('pageshow', recoverDeadEntries);
+    window.addEventListener('hq:app-visibility-change', (evt: Event) => {
+      const custom = evt as CustomEvent<{ visible?: boolean }>;
+      if (custom.detail?.visible !== false) {
+        recoverDeadEntries();
+      }
+    });
+  }
   const client = options.client ?? defaultSupabase;
   const schema = options.schema ?? 'public';
   const table = options.table;
@@ -346,6 +412,7 @@ export function subscribePostgresChanges<T = Record<string, any>>(
       teardownTimer: null,
       retryTimer: null,
       retryCount: 0,
+      hasSubscribedOnce: false,
     };
     hub.entries.set(key, entry);
     hub.joinQueue.push(entry);
