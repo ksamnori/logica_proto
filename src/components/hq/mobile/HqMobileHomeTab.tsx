@@ -9,7 +9,13 @@ import {
   ATTENDANCE_MODES,
   getRankMeta,
 } from "@/lib/hq/constants";
-import type { HqAttendanceRecord, HqWorkMode } from "@/lib/hq/types";
+import type {
+  HqAttendanceRecord,
+  HqMeetingRsvpStatus,
+  HqWorkMode,
+} from "@/lib/hq/types";
+import HqDashboardUpcomingMeetingsBoard from "@/components/hq/meetings/HqDashboardUpcomingMeetingsBoard";
+import { notifyHqMeetingsMutated } from "@/lib/hq/meetingsRealtime";
 
 export type MobileQuickAction =
   | "OPEN_APPROVALS"
@@ -72,7 +78,28 @@ export default function HqMobileHomeTab({ onAction }: Props) {
     quickCheckIn,
     quickCheckOut,
     refreshAttendanceState,
+    meetings,
+    members,
+    refreshMeetings,
+    dismissMeetingAlert,
   } = useHqShell();
+
+  const handleMeetingRsvpChange = useCallback(
+    async (meetingId: string, rsvp: HqMeetingRsvpStatus) => {
+      try {
+        await hqFetch("/api/hq/meetings", {
+          method: "POST",
+          body: { action: "RSVP", id: meetingId, rsvp },
+        });
+        dismissMeetingAlert();
+        notifyHqMeetingsMutated();
+        await refreshMeetings();
+      } catch (err) {
+        alert(getErrMsg(err, "참석 상태 변경 중 오류가 발생했습니다."));
+      }
+    },
+    [dismissMeetingAlert, refreshMeetings]
+  );
 
   const [selectedMode, setSelectedMode] = useState<HqWorkMode>("OFFICE");
   const [locationNote, setLocationNote] = useState("");
@@ -522,6 +549,15 @@ export default function HqMobileHomeTab({ onAction }: Props) {
           )}
         </section>
       )}
+
+      {/* 2-B. 다가오는 미팅 (7일 이내) — 데스크톱 대시보드와 동일한 참석/미정/불참 응답 & 일시 변경 재확인 */}
+      <HqDashboardUpcomingMeetingsBoard
+        meetings={meetings}
+        me={me}
+        members={members}
+        onRsvpChange={handleMeetingRsvpChange}
+        onOpenMeetingsPage={() => onAction("OPEN_MEETINGS")}
+      />
 
       {/* 3. 모바일 핵심 4대 빠른 실행 그리드 */}
       <section className="grid grid-cols-2 gap-2.5">
