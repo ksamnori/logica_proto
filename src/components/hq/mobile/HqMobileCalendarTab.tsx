@@ -1022,8 +1022,10 @@ export default function HqMobileCalendarTab({
                                   }}
                                   className={`relative flex flex-col items-center pt-1 border-r border-slate-100 last:border-r-0 active:bg-slate-50/90 transition-colors ${
                                     isSelected
-                                      ? "bg-blue-50/50 ring-1 ring-inset ring-brand/25"
-                                      : ""
+                                      ? "bg-blue-50/70 ring-1 ring-inset ring-brand/35"
+                                      : isToday
+                                        ? "bg-amber-50/55 ring-1 ring-inset ring-brand/20"
+                                        : ""
                                   } ${inMonth ? "" : "bg-slate-50/40 opacity-45"}`}
                                 >
                                   <span
@@ -1138,14 +1140,20 @@ export default function HqMobileCalendarTab({
                         <div
                           key={ev.id}
                           onClick={() => clickable && handleAgendaItemClick(ev)}
-                          className={`rounded-xl bg-white border px-3 py-2 transition-all ${
+                          className={`rounded-xl border px-3.5 py-2.5 transition-all ${
                             isTodayItem
-                              ? "border-brand/35 shadow-xs"
-                              : "border-slate-200/90"
+                              ? "bg-gradient-to-r from-blue-50/95 via-indigo-50/45 to-white border-brand/45 border-l-4 border-l-brand shadow-sm ring-1 ring-brand/10"
+                              : "bg-white border-slate-200/90"
                           } ${clickable ? "cursor-pointer active:bg-slate-50" : ""}`}
                         >
                           <div className="flex items-center justify-between gap-2 mb-1">
                             <div className="flex items-center gap-1.5 min-w-0">
+                              {isTodayItem && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-brand text-white text-[11.5px] leading-[16px] font-extrabold shrink-0 shadow-2xs">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-sky-300 animate-pulse" />
+                                  <span>오늘</span>
+                                </span>
+                              )}
                               <span
                                 className={`px-2 py-0.5 rounded-md border text-[12.5px] leading-[16px] font-extrabold shrink-0 ${meta.badgeClass}`}
                               >
@@ -1157,7 +1165,13 @@ export default function HqMobileCalendarTab({
                                 </span>
                               )}
                             </div>
-                            <span className="text-[13.5px] font-bold text-slate-500 shrink-0">
+                            <span
+                              className={`text-[13.5px] shrink-0 ${
+                                isTodayItem
+                                  ? "font-extrabold text-brand"
+                                  : "font-bold text-slate-500"
+                              }`}
+                            >
                               {ev.isMultiDay
                                 ? `${ev.startDate
                                     .slice(5)

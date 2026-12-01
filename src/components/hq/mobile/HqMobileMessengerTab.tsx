@@ -125,6 +125,7 @@ export default function HqMobileMessengerTab({
   const [pinnedByRoom, setPinnedByRoom] = useState<Record<string, string>>({});
   const [pinExpanded, setPinExpanded] = useState(false);
   const [replyTarget, setReplyTarget] = useState<ChatReplyMeta | null>(null);
+  const [activeActionMsgId, setActiveActionMsgId] = useState<string | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
   const [roomInfoOpen, setRoomInfoOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
@@ -430,6 +431,7 @@ export default function HqMobileMessengerTab({
       setActiveRoomName(roomName);
       setMessages([]);
       setReplyTarget(null);
+      setActiveActionMsgId(null);
       setRoomInfoOpen(false);
       setPinExpanded(false);
       setRooms((prev) =>
@@ -539,6 +541,7 @@ export default function HqMobileMessengerTab({
     setActiveRoomName("");
     setTypingStaffName(null);
     setReplyTarget(null);
+    setActiveActionMsgId(null);
     setRoomInfoOpen(false);
     if (activeChannelRef.current) {
       supabase.removeChannel(activeChannelRef.current);
@@ -984,8 +987,11 @@ export default function HqMobileMessengerTab({
           </div>
         )}
 
-        {/* 메시지 목록 */}
-        <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3">
+        {/* 메시지 목록 (빈 영역 터치 시 선택된 메시지 액션 닫기) */}
+        <div
+          onClick={() => setActiveActionMsgId(null)}
+          className="flex-1 overflow-y-auto px-3.5 py-3 space-y-3"
+        >
           {messages.length === 0 ? (
             <div className="py-16 text-center text-[13.5px] font-bold text-slate-400">
               첫 메시지를 보내 대화를 시작해 보세요 💬
@@ -1022,6 +1028,7 @@ export default function HqMobileMessengerTab({
                     rm.last_read_at || "1970-01-01T00:00:00Z"
                   ).getTime() < msgTimeMs
               ).length;
+              const isActionOpen = activeActionMsgId === msg.message_id;
 
               return (
                 <React.Fragment key={msg.message_id || idx}>
@@ -1054,34 +1061,40 @@ export default function HqMobileMessengerTab({
                     )}
 
                     {isMe && (
-                      <div className="text-right text-[11px] leading-tight shrink-0 space-y-0.5">
-                        <div className="flex items-center justify-end gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReplyTarget({
-                                id: msg.message_id,
-                                sender: senderName,
-                                text: getChatMessagePreview(msg.content, 60),
-                              });
-                              chatTextareaRef.current?.focus();
-                            }}
-                            title="답장"
-                            className="px-1 py-0.5 rounded text-slate-400 active:bg-slate-200/70 active:text-slate-700 font-bold"
+                      <div className="text-right text-[11px] leading-tight shrink-0 space-y-1">
+                        {isActionOpen && (
+                          <div
+                            onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 rounded-full bg-white/95 border border-slate-200 shadow-md px-2 py-1 mb-0.5"
                           >
-                            ↩
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleSaveRoomPin(activeRoomId, msg.content)
-                            }
-                            title="공지로 고정"
-                            className="px-1 py-0.5 rounded text-slate-400 active:bg-amber-100 active:text-amber-700"
-                          >
-                            📌
-                          </button>
-                        </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReplyTarget({
+                                  id: msg.message_id,
+                                  sender: senderName,
+                                  text: getChatMessagePreview(msg.content, 60),
+                                });
+                                setActiveActionMsgId(null);
+                                chatTextareaRef.current?.focus();
+                              }}
+                              className="px-1.5 py-0.5 rounded-full text-[11.5px] text-slate-700 active:bg-slate-100 font-extrabold"
+                            >
+                              ↩ 답장
+                            </button>
+                            <span className="text-slate-200">|</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleSaveRoomPin(activeRoomId, msg.content);
+                                setActiveActionMsgId(null);
+                              }}
+                              className="px-1.5 py-0.5 rounded-full text-[11.5px] text-amber-700 active:bg-amber-50 font-extrabold"
+                            >
+                              📌 공지
+                            </button>
+                          </div>
+                        )}
                         {unreadCount > 0 && (
                           <div className="font-extrabold text-amber-600">
                             {unreadCount}
@@ -1094,7 +1107,7 @@ export default function HqMobileMessengerTab({
                     )}
 
                     <div
-                      className={`max-w-[75%] space-y-1 ${
+                      className={`max-w-[75%] flex flex-col space-y-1 ${
                         isMe ? "items-end" : "items-start"
                       }`}
                     >
@@ -1107,11 +1120,17 @@ export default function HqMobileMessengerTab({
                         </div>
                       )}
                       <div
-                        className={`rounded-2xl px-3.5 py-2.5 text-[14.5px] leading-relaxed shadow-xs ${
+                        onClick={(e: React.MouseEvent) => {
+                          e.stopPropagation();
+                          setActiveActionMsgId((prevId) =>
+                            prevId === msg.message_id ? null : msg.message_id
+                          );
+                        }}
+                        className={`rounded-2xl px-3.5 py-2.5 text-[14.5px] leading-relaxed shadow-xs cursor-pointer transition-all ${
                           isMe
                             ? "bg-[#fee500] text-[#191919] font-semibold rounded-br-sm"
                             : "bg-white text-slate-800 border border-slate-200/80 font-medium rounded-bl-sm"
-                        }`}
+                        } ${isActionOpen ? "ring-2 ring-brand/35" : ""}`}
                       >
                         <ChatBubbleBody
                           content={msg.content}
@@ -1122,34 +1141,40 @@ export default function HqMobileMessengerTab({
                     </div>
 
                     {!isMe && (
-                      <div className="text-left text-[11px] leading-tight shrink-0 space-y-0.5">
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReplyTarget({
-                                id: msg.message_id,
-                                sender: senderName,
-                                text: getChatMessagePreview(msg.content, 60),
-                              });
-                              chatTextareaRef.current?.focus();
-                            }}
-                            title="답장"
-                            className="px-1 py-0.5 rounded text-slate-400 active:bg-slate-200/70 active:text-slate-700 font-bold"
+                      <div className="text-left text-[11px] leading-tight shrink-0 space-y-1">
+                        {isActionOpen && (
+                          <div
+                            onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                            className="inline-flex items-center gap-1 rounded-full bg-white/95 border border-slate-200 shadow-md px-2 py-1 mb-0.5"
                           >
-                            ↩
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleSaveRoomPin(activeRoomId, msg.content)
-                            }
-                            title="공지로 고정"
-                            className="px-1 py-0.5 rounded text-slate-400 active:bg-amber-100 active:text-amber-700"
-                          >
-                            📌
-                          </button>
-                        </div>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReplyTarget({
+                                  id: msg.message_id,
+                                  sender: senderName,
+                                  text: getChatMessagePreview(msg.content, 60),
+                                });
+                                setActiveActionMsgId(null);
+                                chatTextareaRef.current?.focus();
+                              }}
+                              className="px-1.5 py-0.5 rounded-full text-[11.5px] text-slate-700 active:bg-slate-100 font-extrabold"
+                            >
+                              ↩ 답장
+                            </button>
+                            <span className="text-slate-200">|</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                handleSaveRoomPin(activeRoomId, msg.content);
+                                setActiveActionMsgId(null);
+                              }}
+                              className="px-1.5 py-0.5 rounded-full text-[11.5px] text-amber-700 active:bg-amber-50 font-extrabold"
+                            >
+                              📌 공지
+                            </button>
+                          </div>
+                        )}
                         {unreadCount > 0 && (
                           <div className="font-extrabold text-amber-600">
                             {unreadCount}

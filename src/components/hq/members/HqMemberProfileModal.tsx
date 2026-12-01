@@ -76,6 +76,7 @@ interface Props {
 }
 
 type ProfileTab =
+  | "profile"
   | "info"
   | "growth"
   | "education"
@@ -356,8 +357,23 @@ export default function HqMemberProfileModal({
   const leftScrollRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    if (!isOpen) return;
+    const handleResize = () => {
+      if (window.innerWidth >= 1024 && activeTab === "profile") {
+        setActiveTab("info");
+      }
+    };
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [isOpen, activeTab]);
+
+  useEffect(() => {
     if (!isOpen || !member) return;
-    setActiveTab("info");
+    const isMobileViewport =
+      typeof window !== "undefined" && window.innerWidth < 1024;
+    setActiveTab(
+      isMobileViewport && !initialSubModal ? "profile" : "info"
+    );
     setStatusMenuOpen(false);
     setEditingBio(false);
     setBioDraft(member.profile_extra?.bio || "");
@@ -943,7 +959,7 @@ export default function HqMemberProfileModal({
                 <button
                   type="button"
                   onClick={() => setPdfDownloadOpen(true)}
-                  className="w-8 h-8 rounded-lg bg-black/25 hover:bg-black/45 text-white flex items-center justify-center transition-colors"
+                  className="hidden lg:flex w-8 h-8 rounded-lg bg-black/25 hover:bg-black/45 text-white items-center justify-center transition-colors"
                   title="프로필 PDF 다운로드"
                 >
                   <svg
@@ -964,7 +980,7 @@ export default function HqMemberProfileModal({
               <button
                 type="button"
                 onClick={() => setIsMaximized((p) => !p)}
-                className="w-8 h-8 rounded-lg bg-black/25 hover:bg-black/45 text-white flex items-center justify-center transition-colors"
+                className="hidden lg:flex w-8 h-8 rounded-lg bg-black/25 hover:bg-black/45 text-white items-center justify-center transition-colors"
                 title={isMaximized ? "기본 크기로 축소" : "넓게 보기"}
               >
                 <svg
@@ -1140,19 +1156,20 @@ export default function HqMemberProfileModal({
               <div className="flex items-center gap-5 text-[13px] font-bold shrink-0">
                 {(
                   [
+                    { key: "profile", label: "프로필", mobileOnly: true },
                     { key: "info", label: "정보" },
                     { key: "growth", label: "성장" },
                     { key: "education", label: "교육" },
                     { key: "payroll", label: "급여" },
                     { key: "documents", label: "문서 · 증명서" },
                     { key: "contracts", label: "계약서" },
-                  ] as { key: ProfileTab; label: string }[]
+                  ] as { key: ProfileTab; label: string; mobileOnly?: boolean }[]
                 ).map((t) => (
                   <button
                     key={t.key}
                     type="button"
                     onClick={() => setActiveTab(t.key)}
-                    className={`pb-3 border-b-2 transition-colors whitespace-nowrap ${
+                    className={`${t.mobileOnly ? "lg:hidden " : ""}pb-3 border-b-2 transition-colors whitespace-nowrap ${
                       activeTab === t.key
                         ? "border-slate-900 text-slate-900"
                         : "border-transparent text-slate-400 hover:text-slate-600"
@@ -1183,6 +1200,162 @@ export default function HqMemberProfileModal({
               ref={leftScrollRef}
               className="flex-1 overflow-y-auto px-6 sm:px-8 py-6 space-y-9 custom-scroll text-[13px]"
             >
+              {activeTab === "profile" && (
+                <div className="lg:hidden space-y-5 text-[13.5px]">
+              <div>
+                <h4 className="text-[15px] font-extrabold text-slate-900 mb-2">
+                  프로필
+                </h4>
+                {editingBio ? (
+                  <div className="space-y-2">
+                    <textarea
+                      rows={3}
+                      value={bioDraft}
+                      onChange={(e) => setBioDraft(e.target.value)}
+                      placeholder="담당 업무나 한줄 소개를 입력해보세요."
+                      className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-800 resize-none"
+                    />
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingBio(false);
+                          setBioDraft(ex.bio || "");
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-500 font-semibold"
+                      >
+                        취소
+                      </button>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={async () => {
+                          await patchMember(
+                            { profile_extra: { bio: bioDraft.trim() } },
+                            "한줄 소개 수정"
+                          );
+                          setEditingBio(false);
+                        }}
+                        className="px-3 py-1 rounded-lg bg-slate-900 text-white font-bold"
+                      >
+                        저장
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!canEditSelfOrHr}
+                    onClick={() => setEditingBio(true)}
+                    className="text-left w-full text-slate-500 hover:text-slate-800 leading-relaxed disabled:cursor-default"
+                  >
+                    {ex.bio || "내 소개 작성하기"}
+                  </button>
+                )}
+              </div>
+
+              <div className="space-y-2.5 text-slate-600 pt-1">
+                <div className="flex items-center gap-2.5">
+                  <span className="text-slate-400 w-4 text-center">📞</span>
+                  <span className="truncate">
+                    {formatIntlPhone(member.phone) || "미등록"}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <span className="text-slate-400 w-4 text-center">✉️</span>
+                  <span className="truncate">{member.email || "미등록"}</span>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <span className="text-slate-400 w-4 text-center">🏢</span>
+                  <span className="truncate">
+                    {member.department !== "미지정"
+                      ? `${member.department} · ${member.job_title}`
+                      : "없음"}
+                  </span>
+                </div>
+                {canSeePrivate && (
+                  <>
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-slate-400 w-4 text-center">📍</span>
+                      <span className="truncate">
+                        {member.address || "주소 미등록"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2.5">
+                      <span className="text-slate-400 w-4 text-center">🎂</span>
+                      <span>
+                        {birthdayShort
+                          ? `${birthdayShort}${
+                              ex.birth_is_lunar ? " (음력)" : ""
+                            }`
+                          : "생일 미등록"}
+                      </span>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {canSeePrivate && (
+                <>
+                  <div className="border-t border-slate-200/80 pt-4 space-y-2.5">
+                    <button
+                      type="button"
+                      onClick={() => scrollToSection("sec-work")}
+                      className="w-full flex items-center justify-between text-slate-600 hover:text-slate-900 group"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span className="text-slate-400">🕒</span>
+                        <span className="text-slate-500">근무한 시간</span>
+                        <span className="font-bold text-slate-900">
+                          {weeklyHours}시간
+                        </span>
+                      </span>
+                      <span className="text-slate-300 group-hover:text-slate-600">
+                        ↗
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => scrollToSection("sec-leave")}
+                      className="w-full flex items-center justify-between text-slate-600 hover:text-slate-900 group"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span className="text-slate-400">🏖️</span>
+                        <span className="text-slate-500">보유한 연차</span>
+                        <span className="font-bold text-slate-900">
+                          {member.annual_leave_remain}일
+                        </span>
+                      </span>
+                      <span className="text-slate-300 group-hover:text-slate-600">
+                        ↗
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* 다음으로 이동... 퀵 앵커 칩 */}
+                  <div className="border-t border-slate-200/80 pt-4">
+                    <div className="text-[11px] font-semibold text-slate-400 mb-2.5">
+                      다음으로 이동...
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {SECTION_ANCHORS.map((anc) => (
+                        <button
+                          key={anc.id}
+                          type="button"
+                          onClick={() => scrollToSection(anc.id)}
+                          className="px-3 py-1.5 rounded-lg bg-slate-100 active:bg-slate-200 text-slate-700 text-[12.5px] font-semibold transition-colors"
+                        >
+                          {anc.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              )}
+                </div>
+              )}
+
               {activeTab === "info" && (
                 <>
                   {/* (1) 인사 정보 (Flex 3행 구조: 조직·직책 / 직무·직군 / 직위·직급) */}
@@ -3825,8 +3998,8 @@ export default function HqMemberProfileModal({
               )}
             </div>
 
-            {/* 우측 Flex 스타일 고정 요약 사이드바 */}
-            <aside className="w-full lg:w-[290px] border-t lg:border-t-0 lg:border-l border-slate-100 px-6 py-6 bg-slate-50/30 overflow-y-auto shrink-0 space-y-5 text-xs">
+            {/* 우측 Flex 스타일 고정 요약 사이드바 (데스크톱 전용, 모바일은 좌측 첫 번째 [프로필] 탭으로 분리) */}
+            <aside className="hidden lg:block lg:w-[290px] lg:border-l border-slate-100 px-6 py-6 bg-slate-50/30 overflow-y-auto shrink-0 space-y-5 text-xs">
               <div>
                 <h4 className="text-[13px] font-extrabold text-slate-900 mb-2">
                   프로필

@@ -79,7 +79,10 @@ export default function ChatBubbleBody({
           <img
             src={parsed.attachment.url}
             alt={parsed.attachment.name || "첨부 이미지"}
-            onClick={() => window.open(parsed.attachment?.url, "_blank")}
+            onClick={(e: React.MouseEvent) => {
+              e.stopPropagation();
+              window.open(parsed.attachment?.url, "_blank");
+            }}
             className="max-w-[210px] sm:max-w-[240px] max-h-[250px] rounded-xl border border-black/10 object-cover cursor-pointer"
           />
           <a
@@ -87,6 +90,7 @@ export default function ChatBubbleBody({
             target="_blank"
             rel="noreferrer"
             download={parsed.attachment.name}
+            onClick={(e: React.MouseEvent) => e.stopPropagation()}
             className={`inline-flex items-center gap-1 text-[11px] font-bold underline ${fileMetaClass}`}
           >
             <span>원본 열기 · 저장</span>
@@ -103,6 +107,7 @@ export default function ChatBubbleBody({
           target="_blank"
           rel="noreferrer"
           download={parsed.attachment.name}
+          onClick={(e: React.MouseEvent) => e.stopPropagation()}
           className={`flex items-center gap-2.5 rounded-xl border px-3 py-2 transition-colors max-w-[260px] ${fileCardClass}`}
         >
           <span className="text-xl shrink-0">
