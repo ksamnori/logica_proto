@@ -557,6 +557,7 @@ export default function HqMobileHomeTab({ onAction }: Props) {
         members={members}
         onRsvpChange={handleMeetingRsvpChange}
         onOpenMeetingsPage={() => onAction("OPEN_MEETINGS")}
+        compact
       />
 
       {/* 3. 모바일 핵심 4대 빠른 실행 그리드 */}

@@ -145,6 +145,8 @@ interface Props {
     rsvp: HqMeetingRsvpStatus
   ) => Promise<void>;
   onOpenMeetingsPage: () => void;
+  /** 모바일용: 카드별 요약 2줄만 보이고 터치 시 상세 정보 펼침 */
+  compact?: boolean;
 }
 
 export default function HqDashboardUpcomingMeetingsBoard({
@@ -153,10 +155,14 @@ export default function HqDashboardUpcomingMeetingsBoard({
   members,
   onRsvpChange,
   onOpenMeetingsPage,
+  compact = false,
 }: Props) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [busyKey, setBusyKey] = useState<string>("");
   const [expandedRosterIds, setExpandedRosterIds] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [expandedCardIds, setExpandedCardIds] = useState<Set<string>>(
     () => new Set()
   );
 
@@ -189,6 +195,15 @@ export default function HqDashboardUpcomingMeetingsBoard({
 
   const toggleRoster = (meetingId: string) => {
     setExpandedRosterIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(meetingId)) next.delete(meetingId);
+      else next.add(meetingId);
+      return next;
+    });
+  };
+
+  const toggleCard = (meetingId: string) => {
+    setExpandedCardIds((prev) => {
       const next = new Set(prev);
       if (next.has(meetingId)) next.delete(meetingId);
       else next.add(meetingId);
@@ -270,6 +285,7 @@ export default function HqDashboardUpcomingMeetingsBoard({
 
           const curVer = m.schedule_version || 1;
           const isRosterOpen = expandedRosterIds.has(m.id);
+          const isCardOpen = !compact || expandedCardIds.has(m.id);
 
           // 참석 / 미정 / 불참 / 미응답 그룹 분류
           const groups: {
@@ -303,7 +319,7 @@ export default function HqDashboardUpcomingMeetingsBoard({
           return (
             <div
               key={m.id}
-              className={`p-4 sm:px-5 sm:py-4 transition-colors ${
+              className={`${compact ? "px-4 py-3" : "p-4 sm:px-5 sm:py-4"} transition-colors ${
                 needsScheduleReconfirm
                   ? "bg-amber-50/35"
                   : needsInitialRsvp
@@ -311,58 +327,125 @@ export default function HqDashboardUpcomingMeetingsBoard({
                     : "bg-white"
               }`}
             >
-              {/* 일시 변경 안내 배너 */}
-              {needsScheduleReconfirm && (
-                <div className="mb-3 rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <div className="flex flex-wrap items-center gap-1.5 font-bold text-amber-900">
-                    <span>⚠️ 미팅 일자·시간이 변경되었습니다!</span>
-                    {m.prev_start_at && (
-                      <span className="text-[11px] font-semibold text-amber-700">
-                        (기존 {formatShortMeetingSchedule(m.prev_start_at, m.prev_end_at)}{" "}
-                        → 변경 {formatShortMeetingSchedule(m.start_at, m.end_at)})
+              {/* 모바일 compact 모드: 2줄 요약 헤더 (터치 시 상세 펼침/접힘) */}
+              {compact && (
+                <button
+                  type="button"
+                  onClick={() => toggleCard(m.id)}
+                  aria-expanded={isCardOpen}
+                  className="w-full flex items-center justify-between gap-2.5 text-left active:opacity-80 transition-opacity"
+                >
+                  <div className="min-w-0 flex-1 space-y-1">
+                    {/* 1줄: 남은 날짜 + 요청/변경 배지 */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold ${
+                          diffDays === 0
+                            ? "bg-rose-600 text-white"
+                            : diffDays <= 2
+                              ? "bg-amber-500 text-white"
+                              : "bg-slate-800 text-white"
+                        }`}
+                      >
+                        {dDayLabel}
                       </span>
-                    )}
+                      {needsScheduleReconfirm && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-extrabold">
+                          🔄 일시 변경 재확인
+                        </span>
+                      )}
+                      {needsInitialRsvp && (
+                        <span className="px-2 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-extrabold">
+                          NEW 참석 확인 요청
+                        </span>
+                      )}
+                      {curVer > 1 && !needsScheduleReconfirm && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
+                          일시 변경 확인됨
+                        </span>
+                      )}
+                    </div>
+                    {/* 2줄: 날짜·시간 + 장소 */}
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                      <span className="font-extrabold text-blue-700">
+                        🕒 {formatShortMeetingSchedule(m.start_at, m.end_at)}
+                      </span>
+                      {m.location_or_url && (
+                        <span className="font-semibold text-slate-500 truncate max-w-full">
+                          · 📍 {m.location_or_url}
+                        </span>
+                      )}
+                    </div>
                   </div>
-                  <span className="text-[11px] font-extrabold text-amber-800">
-                    변경된 일정의 참석 여부를 다시 선택해 주세요
+                  <span
+                    aria-hidden="true"
+                    className={`shrink-0 w-7 h-7 rounded-lg border flex items-center justify-center text-[10px] font-bold transition-colors ${
+                      isCardOpen
+                        ? "bg-slate-800 border-slate-800 text-white"
+                        : "bg-white/90 border-slate-200 text-slate-500"
+                    }`}
+                  >
+                    {isCardOpen ? "▲" : "▼"}
                   </span>
-                </div>
+                </button>
               )}
 
-              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
-                {/* 좌측: 미팅 메타 정보 */}
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span
-                      className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold ${
-                        diffDays === 0
-                          ? "bg-rose-600 text-white"
-                          : diffDays <= 2
-                            ? "bg-amber-500 text-white"
-                            : "bg-slate-800 text-white"
-                      }`}
-                    >
-                      {dDayLabel}
-                    </span>
-                    {needsInitialRsvp && (
-                      <span className="px-2 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-extrabold">
-                        NEW 참석 확인 요청
+              {isCardOpen && (
+                <div className={compact ? "mt-3 pt-3 border-t border-slate-200/70" : ""}>
+                  {/* 일시 변경 안내 배너 */}
+                  {needsScheduleReconfirm && (
+                    <div className="mb-3 rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-1.5 font-bold text-amber-900">
+                        <span>⚠️ 미팅 일자·시간이 변경되었습니다!</span>
+                        {m.prev_start_at && (
+                          <span className="text-[11px] font-semibold text-amber-700">
+                            (기존 {formatShortMeetingSchedule(m.prev_start_at, m.prev_end_at)}{" "}
+                            → 변경 {formatShortMeetingSchedule(m.start_at, m.end_at)})
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[11px] font-extrabold text-amber-800">
+                        변경된 일정의 참석 여부를 다시 선택해 주세요
                       </span>
-                    )}
-                    {curVer > 1 && !needsScheduleReconfirm && (
-                      <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
-                        일시 변경 확인됨
-                      </span>
-                    )}
-                    <span className="text-xs font-extrabold text-blue-700">
-                      🕒 {formatShortMeetingSchedule(m.start_at, m.end_at)}
-                    </span>
-                    {m.location_or_url && (
-                      <span className="text-xs font-semibold text-slate-500 truncate max-w-xs">
-                        · 📍 {m.location_or_url}
-                      </span>
-                    )}
-                  </div>
+                    </div>
+                  )}
+
+                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5">
+                    {/* 좌측: 미팅 메타 정보 */}
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      {!compact && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold ${
+                              diffDays === 0
+                                ? "bg-rose-600 text-white"
+                                : diffDays <= 2
+                                  ? "bg-amber-500 text-white"
+                                  : "bg-slate-800 text-white"
+                            }`}
+                          >
+                            {dDayLabel}
+                          </span>
+                          {needsInitialRsvp && (
+                            <span className="px-2 py-0.5 rounded-md bg-blue-600 text-white text-[10px] font-extrabold">
+                              NEW 참석 확인 요청
+                            </span>
+                          )}
+                          {curVer > 1 && !needsScheduleReconfirm && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] font-bold">
+                              일시 변경 확인됨
+                            </span>
+                          )}
+                          <span className="text-xs font-extrabold text-blue-700">
+                            🕒 {formatShortMeetingSchedule(m.start_at, m.end_at)}
+                          </span>
+                          {m.location_or_url && (
+                            <span className="text-xs font-semibold text-slate-500 truncate max-w-xs">
+                              · 📍 {m.location_or_url}
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                   <div className="flex flex-wrap items-baseline gap-2">
                     <h4 className="text-sm sm:text-[15px] font-extrabold text-slate-900">
@@ -582,6 +665,8 @@ export default function HqDashboardUpcomingMeetingsBoard({
                       )}
                     </div>
                   ))}
+                </div>
+              )}
                 </div>
               )}
             </div>
