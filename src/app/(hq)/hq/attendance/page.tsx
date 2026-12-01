@@ -5063,7 +5063,7 @@ export default function HqAttendancePage() {
               >
                 {/* 24시간 눈금 헤더 */}
                 <div className="flex border-b border-slate-200 bg-white sticky top-0 z-20">
-                  <div className="w-56 shrink-0 px-6 py-2.5 border-r border-slate-100" />
+                  <div className="w-60 shrink-0 px-5 py-2.5 border-r border-slate-100" />
                   <div className="flex-1 relative h-9">
                     <div className="grid grid-cols-24 h-full">
                       {Array.from({ length: 24 }, (_, h) => (
@@ -5114,7 +5114,7 @@ export default function HqAttendancePage() {
                   {showNowLine && (
                     <div
                       style={{
-                        left: `calc(14rem + (100% - 14rem) * ${
+                        left: `calc(15rem + (100% - 15rem) * ${
                           nowMinutesOfDay / 1440
                         })`,
                       }}
@@ -5201,9 +5201,9 @@ export default function HqAttendancePage() {
                         key={ymd}
                         className="flex h-[74px] transition-colors group hover:bg-slate-50/45"
                       >
-                        {/* 좌측 일자 + 인정근무 시간 배지(휴게 부족 ⚠️ / 변경 파란색) + [조정] + [!] + [◐] + [+] */}
+                        {/* 좌측 일자 + 인정근무 시간 배지(휴게 부족 ⚠️ / 변경 파란색) + 우측 액션([조정] · [!] · [◐] · [+]) */}
                         <div
-                          className={`w-56 shrink-0 px-6 flex items-center justify-between border-r bg-white ${
+                          className={`w-60 shrink-0 px-5 flex items-center justify-between gap-2 border-r bg-white ${
                             hasBreakShortage
                               ? "border-r-[3px] border-r-[#f59e0b]"
                               : rowDraft
@@ -5295,6 +5295,9 @@ export default function HqAttendancePage() {
                               )}
                             </span>
 
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
                             {hasBreakShortage && canEditSelfWork && me && (
                               <button
                                 type="button"
@@ -5305,14 +5308,12 @@ export default function HqAttendancePage() {
                                   handleAutoAdjustBreakForMemberDate(me, ymd);
                                 }}
                                 title="법정 휴게 시간 자동 배치"
-                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded bg-amber-50 hover:bg-[#f59e0b] text-[#b45309] hover:text-white border border-amber-300/80 text-[10px] font-extrabold transition-all shrink-0 cursor-pointer"
+                                className="hidden group-hover:inline-flex focus:inline-flex items-center justify-center px-1.5 py-0.5 rounded bg-amber-50 hover:bg-[#f59e0b] text-[#b45309] hover:text-white border border-amber-300/80 text-[10px] font-extrabold transition-colors shrink-0 cursor-pointer"
                               >
                                 조정
                               </button>
                             )}
-                          </div>
 
-                          <div className="flex items-center gap-1 shrink-0">
                             {rowEval && (
                               <FlexRowApprovalAlertBadgeAndPopover
                                 item={rowEval}
@@ -6003,7 +6004,7 @@ export default function HqAttendancePage() {
                                             teamAnchorDate
                                           );
                                         }}
-                                        className="opacity-0 group-hover:opacity-100 px-1.5 py-0.5 rounded bg-amber-50 hover:bg-[#f59e0b] text-[#b45309] hover:text-white border border-amber-300/80 text-[10px] font-extrabold transition-all shrink-0 cursor-pointer"
+                                        className="hidden group-hover:inline-flex focus:inline-flex items-center justify-center px-1.5 py-0.5 rounded bg-amber-50 hover:bg-[#f59e0b] text-[#b45309] hover:text-white border border-amber-300/80 text-[10px] font-extrabold transition-colors shrink-0 cursor-pointer"
                                       >
                                         조정
                                       </button>

@@ -15,6 +15,7 @@ import {
   ROOM_PINS_STORAGE_KEY,
   scrollToChatMessageElement,
   uploadChatAttachmentFile,
+  useSyncActiveChatRoomForPush,
 } from "@/lib/hq/chatMessageHelper";
 import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import { fetchHqMessengerDirectory } from "@/lib/hq/messengerDirectoryClient";
@@ -115,6 +116,8 @@ export default function HqMessengerPage() {
       payload: { room_id: roomId, text: cleanText },
     });
   };
+
+  useSyncActiveChatRoomForPush(activeRoomId, Boolean(activeRoomId));
 
   const activeRoomIdRef = useRef<string | null>(null);
   useEffect(() => {

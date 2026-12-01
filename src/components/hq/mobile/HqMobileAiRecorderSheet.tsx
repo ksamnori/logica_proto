@@ -113,8 +113,9 @@ export default function HqMobileAiRecorderSheet({
 
       const formData = new FormData();
       formData.append("media", audioBlob, "hq_meeting_record.webm");
+      formData.append("scope", "hq");
 
-      const sttRes = await fetch("/api/clova-speech", {
+      const sttRes = await fetch("/api/clova-speech?scope=hq", {
         method: "POST",
         headers: session?.access_token
           ? { Authorization: `Bearer ${session.access_token}` }
@@ -155,6 +156,7 @@ export default function HqMobileAiRecorderSheet({
         body: JSON.stringify({
           transcript: textForAi,
           attendees: attendeeStr,
+          scope: "hq",
         }),
       });
       const aiData = await aiRes.json();

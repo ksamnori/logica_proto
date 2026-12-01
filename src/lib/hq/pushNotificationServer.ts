@@ -352,3 +352,121 @@ export async function sendHqPushToMembers(
     };
   }
 }
+
+export const CHAT_ACTIVE_VIEWERS_KEY = "HQ_CHAT_ACTIVE_VIEWERS";
+export const CHAT_ACTIVE_VIEWERS_PATH =
+  "hq_system_config/chat_active_viewers.json";
+const ACTIVE_VIEWER_TTL_MS = 55_000;
+
+export interface HqActiveChatViewerEntry {
+  room_id: string;
+  updated_at_ms: number;
+}
+
+interface StoredActiveChatViewersPayload {
+  viewersByMember: Record<string, HqActiveChatViewerEntry>;
+}
+
+// 동일 서버리스 인스턴스 내 초고속 조회용 메모리 캐시
+const memoryActiveViewers = new Map<string, HqActiveChatViewerEntry>();
+
+export async function updateMemberActiveChatRoom(
+  supabaseAdmin: SupabaseClient,
+  params: { memberId: string; roomId: string | null }
+): Promise<void> {
+  const memberId = String(params.memberId || "").trim();
+  if (!memberId) return;
+
+  const cleanRoomId = params.roomId ? String(params.roomId).trim() : "";
+  const now = Date.now();
+
+  if (cleanRoomId) {
+    memoryActiveViewers.set(memberId, {
+      room_id: cleanRoomId,
+      updated_at_ms: now,
+    });
+  } else {
+    memoryActiveViewers.delete(memberId);
+  }
+
+  const raw = await readHqKvPayload<Partial<StoredActiveChatViewersPayload>>(
+    supabaseAdmin,
+    CHAT_ACTIVE_VIEWERS_KEY,
+    CHAT_ACTIVE_VIEWERS_PATH
+  );
+  const existing =
+    raw && raw.viewersByMember && typeof raw.viewersByMember === "object"
+      ? raw.viewersByMember
+      : {};
+
+  const nextMap: Record<string, HqActiveChatViewerEntry> = {};
+  for (const [mId, entry] of Object.entries(existing)) {
+    if (
+      mId !== memberId &&
+      entry &&
+      typeof entry.room_id === "string" &&
+      typeof entry.updated_at_ms === "number" &&
+      now - entry.updated_at_ms <= ACTIVE_VIEWER_TTL_MS
+    ) {
+      nextMap[mId] = entry;
+    }
+  }
+
+  if (cleanRoomId) {
+    nextMap[memberId] = {
+      room_id: cleanRoomId,
+      updated_at_ms: now,
+    };
+  }
+
+  await writeHqKvPayload(
+    supabaseAdmin,
+    CHAT_ACTIVE_VIEWERS_KEY,
+    { viewersByMember: nextMap },
+    CHAT_ACTIVE_VIEWERS_PATH
+  );
+}
+
+export async function getActiveViewerMemberIdsForRoom(
+  supabaseAdmin: SupabaseClient,
+  roomId: string
+): Promise<Set<string>> {
+  const targetRoom = String(roomId || "").trim();
+  const activeIds = new Set<string>();
+  if (!targetRoom) return activeIds;
+
+  const now = Date.now();
+  memoryActiveViewers.forEach((entry: HqActiveChatViewerEntry, mId: string) => {
+    if (
+      entry.room_id === targetRoom &&
+      now - entry.updated_at_ms <= ACTIVE_VIEWER_TTL_MS
+    ) {
+      activeIds.add(mId);
+    }
+  });
+
+  try {
+    const raw = await readHqKvPayload<Partial<StoredActiveChatViewersPayload>>(
+      supabaseAdmin,
+      CHAT_ACTIVE_VIEWERS_KEY,
+      CHAT_ACTIVE_VIEWERS_PATH
+    );
+    const map = raw?.viewersByMember;
+    if (map && typeof map === "object") {
+      for (const [mId, entry] of Object.entries(map)) {
+        if (
+          entry &&
+          entry.room_id === targetRoom &&
+          typeof entry.updated_at_ms === "number" &&
+          now - entry.updated_at_ms <= ACTIVE_VIEWER_TTL_MS
+        ) {
+          activeIds.add(mId);
+        }
+      }
+    }
+  } catch {
+    // ignore KV read failure and rely on memory map
+  }
+
+  return activeIds;
+}

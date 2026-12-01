@@ -1,12 +1,14 @@
 // src/app/api/hq/push/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import {
+  getActiveViewerMemberIdsForRoom,
   type HqPushDeviceRecord,
   readPushDevicesPayload,
   registerMemberPushDevice,
   resolveFirebaseCredentials,
   sendHqPushToMembers,
   unregisterMemberPushDevice,
+  updateMemberActiveChatRoom,
 } from "@/lib/hq/pushNotificationServer";
 import { apiFail, getSupabaseAdmin, requireHqCaller } from "@/lib/hq/serverAuth";
 
@@ -113,6 +115,20 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    if (action === "SET_ACTIVE_CHAT_ROOM") {
+      const rawRoom = body?.room_id;
+      const roomId =
+        typeof rawRoom === "string" && rawRoom.trim() ? rawRoom.trim() : null;
+      await updateMemberActiveChatRoom(supabaseAdmin, {
+        memberId: caller.userId,
+        roomId,
+      });
+      return NextResponse.json({
+        success: true,
+        data: { active_room_id: roomId },
+      });
+    }
+
     if (action === "NOTIFY_CHAT_ROOM") {
       const roomId = String(body?.room_id || "").trim();
       const rawPreview = String(body?.preview || "").trim();
@@ -123,24 +139,29 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      const [{ data: members }, { data: roomRow }] = await Promise.all([
-        supabaseAdmin
-          .from("internal_chat_member")
-          .select("instructor_id, is_active")
-          .eq("room_id", roomId),
-        supabaseAdmin
-          .from("internal_chat_room")
-          .select("title, room_type")
-          .eq("room_id", roomId)
-          .maybeSingle(),
-      ]);
+      const [{ data: members }, { data: roomRow }, activeViewerIds] =
+        await Promise.all([
+          supabaseAdmin
+            .from("internal_chat_member")
+            .select("instructor_id, is_active")
+            .eq("room_id", roomId),
+          supabaseAdmin
+            .from("internal_chat_room")
+            .select("title, room_type")
+            .eq("room_id", roomId)
+            .maybeSingle(),
+          getActiveViewerMemberIdsForRoom(supabaseAdmin, roomId),
+        ]);
 
+      // 발신자 본인 및 현재 이 대화방을 화면에 띄워 두고 대화 중인 활성 참여자는 푸시 알림 제외!
       const recipientIds = (members || [])
         .filter((m: { instructor_id?: string; is_active?: boolean | null }) =>
           Boolean(m?.instructor_id)
         )
         .map((m: { instructor_id?: string }) => String(m.instructor_id))
-        .filter((id: string) => id !== caller.userId);
+        .filter(
+          (id: string) => id !== caller.userId && !activeViewerIds.has(id)
+        );
 
       if (recipientIds.length === 0) {
         return NextResponse.json({

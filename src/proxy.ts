@@ -37,6 +37,19 @@ export async function proxy(request: NextRequest) {
       iconUrl.pathname = "/favicon-hq.png";
       return NextResponse.rewrite(iconUrl);
     }
+    if (
+      pathname === "/apple-touch-icon.png" ||
+      pathname === "/apple-touch-icon-precomposed.png"
+    ) {
+      const iconUrl = request.nextUrl.clone();
+      iconUrl.pathname = "/apple-touch-icon-hq.png";
+      return NextResponse.rewrite(iconUrl);
+    }
+    if (pathname === "/manifest.json" || pathname === "/site.webmanifest") {
+      const iconUrl = request.nextUrl.clone();
+      iconUrl.pathname = "/manifest-hq.json";
+      return NextResponse.rewrite(iconUrl);
+    }
 
     // public 정적 파일은 그대로 서빙
     if (STATIC_ASSET_EXT.test(pathname) || pathname.startsWith("/fonts/")) {

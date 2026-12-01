@@ -15,6 +15,7 @@ import {
   ROOM_PINS_STORAGE_KEY,
   scrollToChatMessageElement,
   uploadChatAttachmentFile,
+  useSyncActiveChatRoomForPush,
 } from "@/lib/hq/chatMessageHelper";
 import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import { fetchHqMessengerDirectory } from "@/lib/hq/messengerDirectoryClient";
@@ -98,6 +99,8 @@ export default function HqChatDrawer() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const typingTimerRef = useRef<any>(null);
   const hasAutoSelectedTabRef = useRef(false);
+
+  useSyncActiveChatRoomForPush(activeRoomId, chatDrawerOpen);
 
   useEffect(() => {
     activeRoomIdRef.current = activeRoomId;

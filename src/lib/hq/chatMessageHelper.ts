@@ -1,5 +1,8 @@
 // src/lib/hq/chatMessageHelper.ts
+import { useEffect } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { hqFetch } from "@/lib/hq/clientApi";
+import { isHqAndroidApk } from "@/lib/hq/hqAndroidBridge";
 import { supabase } from "@/lib/supabase";
 
 export const ROOM_PINS_STORAGE_KEY = "hq_chat_room_pins_v1";
@@ -280,4 +283,176 @@ export function scrollToChatMessageElement(messageId: string): void {
   window.setTimeout(() => {
     el.classList.remove("ring-2", "ring-amber-400", "rounded-2xl");
   }, 1600);
+}
+
+export function buildAttachmentProxyUrl(
+  rawUrl: string,
+  fileName: string,
+  mode: "download" | "inline" = "download"
+): string {
+  const cleanUrl = rawUrl.split("#")[0];
+  const params = new URLSearchParams({
+    url: cleanUrl,
+    name: fileName || "첨부파일",
+    mode,
+  });
+  return `/api/hq/messenger/download?${params.toString()}`;
+}
+
+export function buildSupabaseDirectDownloadUrl(
+  rawUrl: string,
+  fileName: string
+): string {
+  const cleanUrl = rawUrl.split("#")[0];
+  try {
+    const u = new URL(cleanUrl);
+    u.searchParams.set("download", fileName || "attachment");
+    return u.toString();
+  } catch {
+    return cleanUrl;
+  }
+}
+
+/**
+ * 데스크톱·모바일 웹·안드로이드 APK 전 환경에서 첨부파일 저장/다운로드 수행
+ */
+export async function triggerChatAttachmentDownload(
+  rawUrl: string,
+  fileName: string
+): Promise<void> {
+  if (typeof window === "undefined") return;
+  const proxyUrl = buildAttachmentProxyUrl(rawUrl, fileName, "download");
+  const directDownloadUrl = buildSupabaseDirectDownloadUrl(rawUrl, fileName);
+
+  // 안드로이드 APK WebView 환경: 외부 브라우저/DownloadManager 다운로드 우선 + Web Share 파일 저장 폴백
+  if (isHqAndroidApk()) {
+    try {
+      const a = document.createElement("a");
+      a.href = directDownloadUrl;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      return;
+    } catch {
+      // fall through
+    }
+  }
+
+  try {
+    const res = await fetch(proxyUrl);
+    if (!res.ok) throw new Error("download failed");
+    const blob = await res.blob();
+    const blobUrl = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = blobUrl;
+    link.download = fileName || "첨부파일";
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+  } catch {
+    window.location.assign(proxyUrl);
+  }
+}
+
+/**
+ * 모바일/안드로이드 시스템 공유 시트('내 파일에 저장', '카카오톡', '드라이브' 등) 호출
+ */
+export async function shareChatAttachmentFile(
+  rawUrl: string,
+  fileName: string
+): Promise<boolean> {
+  if (typeof navigator === "undefined" || typeof navigator.share !== "function") {
+    return false;
+  }
+  try {
+    const proxyUrl = buildAttachmentProxyUrl(rawUrl, fileName, "download");
+    const res = await fetch(proxyUrl);
+    if (res.ok) {
+      const blob = await res.blob();
+      const fileObj = new File([blob], fileName || "첨부파일", {
+        type: blob.type || "application/octet-stream",
+      });
+      if (
+        typeof navigator.canShare === "function" &&
+        navigator.canShare({ files: [fileObj] })
+      ) {
+        await navigator.share({
+          title: fileName,
+          files: [fileObj],
+        });
+        return true;
+      }
+    }
+    await navigator.share({
+      title: fileName,
+      url: buildSupabaseDirectDownloadUrl(rawUrl, fileName),
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 현재 사용자가 실제로 열어 보고 있는 활성 메신저 대화방을 서버에 동기화하여
+ * 해당 대화방에서 오가는 메시지가 본인 기기에 중복 푸시 알림으로 울리지 않도록 제어
+ */
+export function useSyncActiveChatRoomForPush(
+  activeRoomId: string | null | undefined,
+  isSurfaceOpen = true
+): void {
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof document === "undefined") {
+      return;
+    }
+
+    const effectiveRoomId =
+      isSurfaceOpen && activeRoomId ? String(activeRoomId).trim() : "";
+
+    const postActiveRoom = (roomIdToReport: string | null) => {
+      void hqFetch("/api/hq/push", {
+        method: "POST",
+        body: {
+          action: "SET_ACTIVE_CHAT_ROOM",
+          room_id: roomIdToReport,
+        },
+      }).catch(() => {});
+    };
+
+    if (!effectiveRoomId) {
+      postActiveRoom(null);
+      return;
+    }
+
+    const syncByVisibility = () => {
+      if (document.visibilityState === "visible") {
+        postActiveRoom(effectiveRoomId);
+      } else {
+        postActiveRoom(null);
+      }
+    };
+
+    syncByVisibility();
+
+    const heartbeat = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        postActiveRoom(effectiveRoomId);
+      }
+    }, 25_000);
+
+    const onPageHide = () => postActiveRoom(null);
+
+    document.addEventListener("visibilitychange", syncByVisibility);
+    window.addEventListener("pagehide", onPageHide);
+
+    return () => {
+      window.clearInterval(heartbeat);
+      document.removeEventListener("visibilitychange", syncByVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+      postActiveRoom(null);
+    };
+  }, [activeRoomId, isSurfaceOpen]);
 }

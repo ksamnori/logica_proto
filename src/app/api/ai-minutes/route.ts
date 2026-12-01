@@ -55,7 +55,12 @@ export async function POST(request: NextRequest) {
     // ----------------------------------------------------
     // 본문 로직
     // ----------------------------------------------------
-    const apiKey = process.env.OPENAI_API_KEY;
+    const { transcript, attendees, scope } = await request.json();
+    const isHqScope = String(scope || "").toLowerCase() === "hq";
+
+    const apiKey = isHqScope
+      ? process.env.HQ_OPENAI_API_KEY || process.env.OPENAI_API_KEY
+      : process.env.OPENAI_API_KEY;
     if (!apiKey) {
       return NextResponse.json(
         { success: false, error: "서버에 OPENAI_API_KEY 환경변수가 설정되지 않았습니다." },
@@ -64,8 +69,6 @@ export async function POST(request: NextRequest) {
     }
 
     const openai = new OpenAI({ apiKey });
-
-    const { transcript, attendees } = await request.json();
 
     if (!transcript) {
       return NextResponse.json(

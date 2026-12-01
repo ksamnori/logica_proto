@@ -32,6 +32,16 @@ interface CapacitorRuntime {
         eventName: string,
         listenerFunc: (event: any) => void
       ) => Promise<CapacitorPluginListenerHandle> | CapacitorPluginListenerHandle;
+      getDeliveredNotifications?: () => Promise<{
+        notifications?: Array<{
+          id: string;
+          tag?: string;
+          data?: Record<string, string>;
+        }>;
+      }>;
+      removeDeliveredNotifications?: (opts: {
+        notifications: Array<{ id: string; tag?: string }>;
+      }) => Promise<void>;
     };
     App?: {
       addListener: (
@@ -289,4 +299,34 @@ export function mountHqAndroidBridge(callbacks: {
       }
     });
   };
+}
+
+export async function dismissDeliveredChatRoomNotifications(
+  roomId: string
+): Promise<void> {
+  if (!roomId || !isHqAndroidApk()) return;
+  try {
+    const pushPlugin = getCapRuntime()?.Plugins?.PushNotifications;
+    if (
+      !pushPlugin?.getDeliveredNotifications ||
+      !pushPlugin?.removeDeliveredNotifications
+    ) {
+      return;
+    }
+    const res = await pushPlugin.getDeliveredNotifications();
+    const matched = (res?.notifications || []).filter(
+      (n: { id: string; tag?: string; data?: Record<string, string> }) =>
+        String(n?.data?.roomId || "") === String(roomId)
+    );
+    if (matched.length > 0) {
+      await pushPlugin.removeDeliveredNotifications({
+        notifications: matched.map((n: { id: string; tag?: string }) => ({
+          id: n.id,
+          tag: n.tag,
+        })),
+      });
+    }
+  } catch {
+    // ignore
+  }
 }

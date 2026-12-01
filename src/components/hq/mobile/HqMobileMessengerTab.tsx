@@ -13,7 +13,9 @@ import {
   ROOM_PINS_STORAGE_KEY,
   scrollToChatMessageElement,
   uploadChatAttachmentFile,
+  useSyncActiveChatRoomForPush,
 } from "@/lib/hq/chatMessageHelper";
+import { dismissDeliveredChatRoomNotifications } from "@/lib/hq/hqAndroidBridge";
 import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import {
   type DirectoryInstructorRow,
@@ -24,6 +26,7 @@ import { supabase } from "@/lib/supabase";
 
 interface Props {
   onChatRoomOpenChange?: (isOpen: boolean) => void;
+  onActiveRoomIdChange?: (roomId: string | null) => void;
   initialOpenRoom?: { roomId: string; roomName?: string; seq: number } | null;
 }
 
@@ -97,6 +100,7 @@ function formatDateDivider(iso: string): string {
 
 export default function HqMobileMessengerTab({
   onChatRoomOpenChange,
+  onActiveRoomIdChange,
   initialOpenRoom,
 }: Props) {
   const {
@@ -147,14 +151,21 @@ export default function HqMobileMessengerTab({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+  useSyncActiveChatRoomForPush(activeRoomId, Boolean(activeRoomId));
+
   useEffect(() => {
     activeRoomIdRef.current = activeRoomId;
     onChatRoomOpenChange?.(Boolean(activeRoomId));
-  }, [activeRoomId, onChatRoomOpenChange]);
+    onActiveRoomIdChange?.(activeRoomId);
+    if (activeRoomId) {
+      void dismissDeliveredChatRoomNotifications(activeRoomId);
+    }
+  }, [activeRoomId, onActiveRoomIdChange, onChatRoomOpenChange]);
 
   useEffect(() => {
     return () => {
       onChatRoomOpenChange?.(false);
+      onActiveRoomIdChange?.(null);
       if (activeChannelRef.current) {
         supabase.removeChannel(activeChannelRef.current);
         activeChannelRef.current = null;

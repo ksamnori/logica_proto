@@ -1,0 +1,24 @@
+{
+  "name": "HQ | 천종현수학연구소 본부",
+  "short_name": "본부 HQ",
+  "description": "(주)천종현수학연구소 출판·연구 본부 모바일 워크스페이스",
+  "start_url": "/hq/m",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [
+    {
+      "src": "/favicon-hq.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-hq-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

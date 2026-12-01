@@ -11,14 +11,17 @@ export const metadata: Metadata = {
     default: "HQ | 천종현수학연구소 본부",
   },
   description: "(주)천종현수학연구소 출판·연구 본부 통합 관리 시스템",
+  manifest: "/manifest-hq.json",
   icons: {
     icon: [
-      { url: "/favicon-hq.svg", type: "image/svg+xml" },
-      { url: "/favicon-hq.png", type: "image/png", sizes: "64x64" },
+      { url: "/favicon-hq.png", type: "image/png", sizes: "192x192" },
+      { url: "/icon-hq-512.png", type: "image/png", sizes: "512x512" },
       { url: "/favicon-hq.ico", sizes: "any" },
     ],
     shortcut: "/favicon-hq.ico",
-    apple: "/favicon-hq.png",
+    apple: [
+      { url: "/apple-touch-icon-hq.png", sizes: "180x180", type: "image/png" },
+    ],
   },
 };
 

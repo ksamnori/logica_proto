@@ -17,6 +17,7 @@ import HqMobileLeaveExpenseTab, {
 import HqMobileMessengerTab from "@/components/hq/mobile/HqMobileMessengerTab";
 import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import {
+  dismissDeliveredChatRoomNotifications,
   exitHqAndroidApp,
   type HqForegroundPushBanner,
   type HqPushNavigationPayload,
@@ -26,6 +27,7 @@ import {
   syncSavedFcmTokenToServer,
   unregisterHqAndroidPushOnLogout,
 } from "@/lib/hq/hqAndroidBridge";
+import { consumeTopHqOverlayBack } from "@/lib/hq/overlayBackStack";
 import { useHqHref } from "@/lib/hq/hqRoutes";
 
 type MobileTabKey =
@@ -71,6 +73,8 @@ export default function HqMobileWorkspacePage() {
     useState<CalendarSubView>("CALENDAR");
   const [openAiRecorder, setOpenAiRecorder] = useState(false);
   const [isChatRoomOpen, setIsChatRoomOpen] = useState(false);
+  const [activeChatRoomId, setActiveChatRoomId] = useState<string | null>(null);
+  const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
   const [pendingChatRoom, setPendingChatRoom] = useState<{
     roomId: string;
     roomName?: string;
@@ -259,19 +263,30 @@ export default function HqMobileWorkspacePage() {
   };
 
   const stateRef = useRef({
+    exitConfirmOpen,
     pushModalOpen,
     profileMenuOpen,
     activeTab,
     isChatRoomOpen,
+    activeChatRoomId,
   });
   useEffect(() => {
     stateRef.current = {
+      exitConfirmOpen,
       pushModalOpen,
       profileMenuOpen,
       activeTab,
       isChatRoomOpen,
+      activeChatRoomId,
     };
-  }, [pushModalOpen, profileMenuOpen, activeTab, isChatRoomOpen]);
+  }, [
+    exitConfirmOpen,
+    pushModalOpen,
+    profileMenuOpen,
+    activeTab,
+    isChatRoomOpen,
+    activeChatRoomId,
+  ]);
 
   useEffect(() => {
     setInAndroidApk(isHqAndroidApk());
@@ -283,6 +298,17 @@ export default function HqMobileWorkspacePage() {
       memberId: me?.instructor_id || null,
       onNavigateFromPush: navigateByPushPayload,
       onForegroundPush: (banner) => {
+        const cur = stateRef.current;
+        // 현재 열려 있는 활성 대화방에서 상대가 보낸 메시지는 푸시 배너 및 상단 알림 제외!
+        if (
+          cur.activeTab === "MESSENGER" &&
+          cur.isChatRoomOpen &&
+          cur.activeChatRoomId &&
+          String(banner.data?.roomId || "") === String(cur.activeChatRoomId)
+        ) {
+          void dismissDeliveredChatRoomNotifications(cur.activeChatRoomId);
+          return;
+        }
         setFgPushBanner(banner);
         if (fgBannerTimerRef.current) {
           window.clearTimeout(fgBannerTimerRef.current);
@@ -292,7 +318,15 @@ export default function HqMobileWorkspacePage() {
         }, 5000);
       },
       onHardwareBack: () => {
+        // 1순위: 이미지 원본 뷰어나 문서 미리보기 모달이 열려 있으면 먼저 닫기
+        if (consumeTopHqOverlayBack()) {
+          return;
+        }
         const cur = stateRef.current;
+        if (cur.exitConfirmOpen) {
+          setExitConfirmOpen(false);
+          return;
+        }
         if (cur.pushModalOpen) {
           setPushModalOpen(false);
           return;
@@ -309,7 +343,8 @@ export default function HqMobileWorkspacePage() {
           setActiveTab("HOME");
           return;
         }
-        exitHqAndroidApp();
+        // 홈 탭에서 뒤로가기를 누르면 종료 확인 팝업 표시
+        setExitConfirmOpen(true);
       },
     });
     return () => {
@@ -339,15 +374,12 @@ export default function HqMobileWorkspacePage() {
             onClick={() => setActiveTab("HOME")}
             className="flex items-center gap-2.5 min-w-0 text-left"
           >
-            <div className="relative w-8 h-8 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-extrabold text-[13.5px] shadow-xs shrink-0 overflow-hidden">
-              <span>HQ</span>
-              {companyLogoUrl && (
-                <img
-                  src={companyLogoUrl}
-                  alt="HQ"
-                  className="absolute inset-0 w-full h-full object-cover bg-white"
-                />
-              )}
+            <div className="relative w-8 h-8 rounded-xl bg-white border border-slate-200/90 flex items-center justify-center shadow-xs shrink-0 overflow-hidden">
+              <img
+                src={companyLogoUrl || "/favicon-hq.png"}
+                alt="HQ"
+                className="w-full h-full object-contain p-0.5 bg-white"
+              />
             </div>
             <div className="min-w-0">
               <div className="text-[16.5px] font-extrabold text-slate-900 leading-tight truncate">
@@ -512,6 +544,51 @@ export default function HqMobileWorkspacePage() {
         </div>
       )}
 
+
+      {/* 홈 화면 뒤로가기 앱 종료 확인 팝업 */}
+      {exitConfirmOpen && (
+        <div
+          onClick={() => setExitConfirmOpen(false)}
+          className="fixed inset-0 z-[210] bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-5 select-none"
+        >
+          <div
+            onClick={(e: React.MouseEvent<HTMLDivElement>) =>
+              e.stopPropagation()
+            }
+            className="w-full max-w-[310px] rounded-3xl bg-white shadow-2xl border border-slate-200 p-6 text-center space-y-4"
+          >
+            <div className="space-y-1.5">
+              <div className="text-[16.5px] font-extrabold text-slate-900">
+                앱을 종료하시겠습니까?
+              </div>
+              <div className="text-[13px] font-medium text-slate-500">
+                종료를 누르면 본부 모바일 앱이 닫힙니다.
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={() => setExitConfirmOpen(false)}
+                className="py-2.5 rounded-2xl border border-slate-200 bg-slate-50 active:bg-slate-100 text-slate-700 text-[14px] font-extrabold cursor-pointer"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExitConfirmOpen(false);
+                  exitHqAndroidApp();
+                }}
+                className="py-2.5 rounded-2xl bg-slate-900 active:bg-slate-950 text-white text-[14px] font-extrabold cursor-pointer"
+              >
+                종료
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Android APK 푸시 알림 상태 · 테스트 모달 */}
       {pushModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
@@ -653,7 +730,10 @@ export default function HqMobileWorkspacePage() {
 
         {activeTab === "MESSENGER" && (
           <HqMobileMessengerTab
-            onChatRoomOpenChange={(open) => setIsChatRoomOpen(open)}
+            onChatRoomOpenChange={(open: boolean) => setIsChatRoomOpen(open)}
+            onActiveRoomIdChange={(rid: string | null) =>
+              setActiveChatRoomId(rid)
+            }
             initialOpenRoom={pendingChatRoom}
           />
         )}
