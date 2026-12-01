@@ -403,6 +403,7 @@ export async function GET(req: NextRequest) {
         ),
         can_view_private: canSeePrivate,
         has_profile_row: Boolean(prof),
+        registered_at: inst.created_at ? String(inst.created_at) : null,
       };
     });
 
@@ -571,6 +572,19 @@ export async function POST(req: NextRequest) {
           address: body?.address || null,
           job_description: body?.job_description || null,
           hr_memo: body?.hr_memo || null,
+          profile_extra: {
+            change_logs: [
+              {
+                at: nowIso,
+                actor_id: caller.userId,
+                actor_name: `${caller.name} (${caller.jobTitle})`,
+                summary: `${department} · ${jobTitle} 입사 정보 생성`,
+                kind: "CREATE",
+                effective_date: hireDate,
+                appointment_label: "신규 입사",
+              },
+            ],
+          },
           updated_at: nowIso,
         },
         { onConflict: "instructor_id" }
@@ -794,6 +808,23 @@ export async function PATCH(req: NextRequest) {
         ? { ...existingProf.profile_extra }
         : {};
 
+    // 인사 발령성 항목(조직·직위·직책·고용·재직 등) 변경 여부 판별을 위한 변경 전 스냅샷
+    const HR_EXTRA_KEYS: (keyof HqProfileExtra)[] = [
+      "use_group_hire_date",
+      "group_hire_date",
+      "hire_type",
+      "hr_appointment_label",
+      "hr_jobs_selected",
+      "hr_job_group",
+      "hr_position",
+      "hr_grade",
+      "org_assignments",
+    ];
+    const normVal = (v: unknown) => JSON.stringify(v ?? null);
+    const hrExtraBefore = new Map(
+      HR_EXTRA_KEYS.map((k) => [k, normVal(prevExtra[k])] as const)
+    );
+
     const incomingExtra =
       body.profile_extra &&
       typeof body.profile_extra === "object" &&
@@ -924,14 +955,58 @@ export async function PATCH(req: NextRequest) {
       const prevLogs = Array.isArray(prevExtra.change_logs)
         ? prevExtra.change_logs
         : [];
+
+      const HR_PROFILE_KEYS = [
+        "employee_no",
+        "department",
+        "rank_code",
+        "job_title",
+        "is_dept_head",
+        "employment_type",
+        "work_status",
+        "hire_date",
+        "resign_date",
+      ];
+      const hrProfileChanged = HR_PROFILE_KEYS.some(
+        (k) =>
+          profilePatch[k] !== undefined &&
+          normVal(profilePatch[k]) !== normVal(existingProf?.[k])
+      );
+      const hrExtraChanged = HR_EXTRA_KEYS.some(
+        (k) => normVal(prevExtra[k]) !== hrExtraBefore.get(k)
+      );
+      const isAppointmentSummary = /^\s*(\[인사발령|인사 정보 변경|부서 일괄 변경)/.test(
+        String(body.change_summary || "")
+      );
+      const isHrChange =
+        hrProfileChanged || hrExtraChanged || isAppointmentSummary;
+
+      const logEffectiveDate =
+        isHrChange && incomingExtra?.hr_effective_date
+          ? String(incomingExtra.hr_effective_date)
+          : undefined;
+      const logAppointmentLabel =
+        isHrChange && incomingExtra?.hr_appointment_label
+          ? String(incomingExtra.hr_appointment_label)
+          : undefined;
+
       prevExtra.change_logs = [
         {
           at: nowIso,
+          actor_id: caller.userId,
           actor_name: `${caller.name} (${caller.jobTitle})`,
           summary: summaryText,
+          kind: (isHrChange ? "HR" : "PROFILE") as "HR" | "PROFILE",
+          ...(logEffectiveDate ? { effective_date: logEffectiveDate } : {}),
+          ...(logAppointmentLabel
+            ? { appointment_label: logAppointmentLabel }
+            : {}),
         },
-        ...prevLogs,
-      ].slice(0, 50);
+        ...prevLogs.filter((l) => l?.kind !== "CREATE"),
+      ]
+        .slice(0, 50)
+        // 최초 '정보 생성' 이력은 50건 제한과 무관하게 항상 보존
+        .concat(prevLogs.filter((l) => l?.kind === "CREATE"));
 
       profilePatch.profile_extra = prevExtra;
     }

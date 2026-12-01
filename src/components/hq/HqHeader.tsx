@@ -178,6 +178,20 @@ export default function HqHeader() {
     }
   };
 
+  const handleQuickReClockIn = async () => {
+    if (!confirm("퇴근 처리를 취소하고 다시 근무를 시작(재출근)하시겠습니까?")) return;
+    setClockBusy(true);
+    try {
+      await quickCheckIn(myTodayAttendance?.work_mode && myTodayAttendance.work_mode !== "LEAVE"
+        ? myTodayAttendance.work_mode
+        : "OFFICE");
+    } catch (err: any) {
+      alert(err?.message || "재출근 처리 중 오류가 발생했습니다.");
+    } finally {
+      setClockBusy(false);
+    }
+  };
+
   const handleLogoutClick = () => {
     if (confirm("본부 워크스페이스에서 로그아웃 하시겠습니까?")) {
       logout();
@@ -295,15 +309,37 @@ export default function HqHeader() {
               퇴근
             </button>
           </div>
+        ) : myTodayAttendance.status === "DONE" ? (
+          <div className="hidden lg:flex items-center gap-1.5 rounded-xl px-2.5 py-1 bg-slate-100">
+            <button
+              type="button"
+              onClick={() => router.push(hqHref("/hq/attendance"))}
+              className="flex items-center gap-1.5 text-slate-600 text-xs font-bold hover:underline"
+            >
+              <span>✅ 퇴근완료</span>
+              {myTodayAttendance.check_out_at && (
+                <span className="text-[11px] text-slate-500">
+                  {formatKstTime(myTodayAttendance.check_out_at)}
+                </span>
+              )}
+            </button>
+            <button
+              type="button"
+              disabled={clockBusy}
+              onClick={handleQuickReClockIn}
+              title="퇴근 처리 후 다시 업무를 시작합니다"
+              className="px-2 py-0.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold transition-colors disabled:opacity-50"
+            >
+              {clockBusy ? "처리중..." : "재출근"}
+            </button>
+          </div>
         ) : (
           <button
             type="button"
             onClick={() => router.push(hqHref("/hq/attendance"))}
             className="hidden lg:flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-bold transition-colors"
           >
-            <span>
-              {myTodayAttendance.status === "DONE" ? "✅ 퇴근완료" : "🌴 휴가·반차"}
-            </span>
+            <span>🌴 휴가·반차</span>
             {myTodayAttendance.check_out_at && (
               <span className="text-[11px] text-slate-500">
                 {formatKstTime(myTodayAttendance.check_out_at)}

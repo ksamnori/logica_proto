@@ -2552,12 +2552,14 @@ export default function HqAttendancePage() {
               activeDrag?.kind === "SEGMENT" &&
               activeDrag?.itemId === seg.id;
 
+            // 다가올 날짜는 일정을 변경·저장했더라도 아직 근무 전이므로 흰색 빈(예정) 박스로 표시
             const isFilled =
-              hasDraft ||
-              hasStoredMultiSched ||
-              ymd < todayStr ||
-              rec?.status === "DONE" ||
-              seg.policy_name !== "근무";
+              ymd <= todayStr &&
+              (hasDraft ||
+                hasStoredMultiSched ||
+                ymd < todayStr ||
+                rec?.status === "DONE" ||
+                seg.policy_name !== "근무");
 
             const boxBorderClass =
               isSelectedSeg || isDraggingSeg
@@ -3668,6 +3670,38 @@ export default function HqAttendancePage() {
                     🔴 퇴근 기록하기
                   </button>
                 </div>
+              ) : myToday.status === "DONE" ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={submitting}
+                    onClick={() => {
+                      if (
+                        !confirm(
+                          "퇴근 처리를 취소하고 다시 근무를 시작(재출근)하시겠습니까?"
+                        )
+                      )
+                        return;
+                      handleQuickCheckIn();
+                    }}
+                    className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black shadow-sm transition-colors disabled:opacity-50"
+                  >
+                    🟢 재출근
+                  </button>
+                  {canEditSelfWork && (
+                    <button
+                      type="button"
+                      onClick={(e) =>
+                        openEntryForDate(me, todayStr, {
+                          anchorEl: e.currentTarget,
+                        })
+                      }
+                      className="px-3.5 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold"
+                    >
+                      ✏️ 오늘 기록 수정
+                    </button>
+                  )}
+                </div>
               ) : canEditSelfWork ? (
                 <button
                   type="button"
@@ -3904,10 +3938,11 @@ export default function HqAttendancePage() {
                             : 0;
 
                     const isPastOrDone =
-                      Boolean(cellDraft) ||
-                      Boolean(storedCellSched) ||
-                      ymd < todayStr ||
-                      rec?.status === "DONE";
+                      ymd <= todayStr &&
+                      (Boolean(cellDraft) ||
+                        Boolean(storedCellSched) ||
+                        ymd < todayStr ||
+                        rec?.status === "DONE");
                     const hasFullLeave =
                       !cellDraft &&
                       ((rec?.work_mode === "LEAVE" &&
@@ -4467,7 +4502,9 @@ export default function HqAttendancePage() {
                                     colEff.breaks
                                   );
                                   const vFill =
-                                    Boolean(colDraft) ||
+                                    ymd > todayStr
+                                      ? 0
+                                      : Boolean(colDraft) ||
                                     Boolean(
                                       colKey &&
                                         recognizedScheduleByMemberDate.get(colKey)

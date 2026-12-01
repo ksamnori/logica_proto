@@ -355,24 +355,7 @@ export default function HqWorkTypeSettingsSection({
         });
       });
 
-    [
-      { name: "천종현", job_label: "경영", avatar_bg: "#9ba8cf" },
-      { name: "김근식", job_label: "관리팀", avatar_bg: "#34d399" },
-      { name: "김동현", job_label: "", avatar_bg: "#4ade80" },
-      { name: "김문수", job_label: "편집", avatar_bg: "#f87171" },
-      { name: "민세리", job_label: "", avatar_bg: "#fb7185" },
-      { name: "박주원", job_label: "", avatar_bg: "#64748b" },
-      { name: "백시연", job_label: "교재 집필", avatar_bg: "#2dd4bf" },
-      { name: "심혜영", job_label: "디자인", avatar_bg: "#38bdf8" },
-      { name: "원호준", job_label: "교재 집필", avatar_bg: "#fb923c" },
-      { name: "이웅행", job_label: "", avatar_bg: "#facc15" },
-      { name: "조원형", job_label: "마케팅", avatar_bg: "#fb923c" },
-      { name: "최수연", job_label: "디자인", avatar_bg: "#fb923c" },
-      { name: "한민서", job_label: "마케팅", avatar_bg: "#a78bfa" },
-    ].forEach((p) => {
-      if (!map.has(p.name)) map.set(p.name, p);
-    });
-
+    // 실제 재직 구성원만 후보로 노출 (하드코딩 더미 구성원 제거)
     return Array.from(map.values());
   }, [members]);
 

@@ -422,25 +422,79 @@ export default function HqMembersPage() {
   const mergedAppointments: HqPersonnelAppointmentItem[] = useMemo(() => {
     const list: HqPersonnelAppointmentItem[] = [...lifecycle.appointments];
 
-    // 구성원 입사 '정보 생성' 및 change_logs 이력 결합
+    // 구성원별 '정보 생성'(입사 등록) + change_logs 의 '인사 정보 변경' 이력 결합
+    const stripActorTitle = (name: string) =>
+      String(name || "").replace(/\s*\([^)]*\)\s*$/, "").trim() || "-";
+    const toKstYmd = (iso: string) => {
+      const t = new Date(iso).getTime();
+      if (!Number.isFinite(t)) return String(iso || "").slice(0, 10);
+      return new Date(t + 9 * 3600 * 1000).toISOString().slice(0, 10);
+    };
+    const LEGACY_HR_SUMMARY_RE =
+      /^\s*(인사 정보 변경|부서 일괄 변경)|소속 부서|직급|직책|고용형태|재직상태|입사일|사번/;
+    const cleanHrSummary = (s: string) => {
+      const m = String(s || "").match(/^\s*인사 정보 변경\s*\((.*)\)\s*$/);
+      return (m ? m[1] : String(s || "")).trim();
+    };
+
     members.forEach((m) => {
+      const logs = Array.isArray(m.profile_extra?.change_logs)
+        ? m.profile_extra!.change_logs!
+        : [];
+
+      // 1) 정보 생성
       if (m.hire_date) {
         const autoId = `seed-create-${m.instructor_id}`;
         if (!list.some((x) => x.id === autoId)) {
+          const createLog = logs.find((l) => l?.kind === "CREATE");
           list.push({
             id: autoId,
             event_type: "정보 생성",
             status: "완료",
-            actor_name: "김근식",
-            acted_at: `${m.hire_date}T09:30:00+09:00`,
-            effective_date: m.hire_date,
+            actor_name: createLog
+              ? stripActorTitle(createLog.actor_name)
+              : "등록자 기록 없음",
+            acted_at:
+              createLog?.at ||
+              m.registered_at ||
+              `${m.hire_date}T09:30:00+09:00`,
+            effective_date: createLog?.effective_date || m.hire_date,
             target_member_id: m.instructor_id,
             target_member_name: m.name,
             appointment_label: "신규 입사",
-            summary: `${m.department} · ${m.job_title} 입사 정보 생성`,
+            summary:
+              createLog?.summary ||
+              `${m.department} · ${m.job_title} 입사 정보 생성`,
           });
         }
       }
+
+      // 2) 인사 정보 변경 (인사 발령 모달로 적용된 건은 발령 기록으로 이미 존재하므로 제외)
+      logs.forEach((log, idx) => {
+        if (!log || log.kind === "CREATE" || log.kind === "PROFILE") return;
+        const summary = String(log.summary || "");
+        if (/^\s*\[인사발령/.test(summary)) return;
+        if (!log.kind && !LEGACY_HR_SUMMARY_RE.test(summary)) return;
+        let body = cleanHrSummary(summary);
+        let label = log.appointment_label || "";
+        const bracket = body.match(/^\[([^\]]+)\]\s*(?:·\s*)?/);
+        if (bracket) {
+          if (!label) label = bracket[1];
+          body = body.slice(bracket[0].length).trim();
+        }
+        list.push({
+          id: `log-hr-${m.instructor_id}-${log.at}-${idx}`,
+          event_type: "인사 정보 변경",
+          status: "완료",
+          actor_name: stripActorTitle(log.actor_name),
+          acted_at: log.at,
+          effective_date: log.effective_date || toKstYmd(log.at),
+          target_member_id: m.instructor_id,
+          target_member_name: m.name,
+          appointment_label: label || undefined,
+          summary: body,
+        });
+      });
     });
 
     const filtered =

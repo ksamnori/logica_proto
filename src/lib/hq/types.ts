@@ -273,6 +273,14 @@ export interface HqProfileChangeLog {
   at: string;
   actor_name: string;
   summary: string;
+  /** 변경 수행자 instructor_id */
+  actor_id?: string;
+  /** CREATE: 구성원 정보 생성(입사 등록), HR: 인사 정보 변경(발령성 항목), PROFILE: 일반 프로필 수정 */
+  kind?: "CREATE" | "HR" | "PROFILE";
+  /** 인사 정보 변경 시 적용(발령) 일자 */
+  effective_date?: string;
+  /** 인사 정보 변경 시 발령 유형 라벨 */
+  appointment_label?: string;
 }
 
 export interface HqMemberOrgAssignment {
@@ -386,6 +394,8 @@ export interface HqMember {
   profile_extra?: HqProfileExtra;
   can_view_private?: boolean;
   has_profile_row: boolean;
+  /** 계정(구성원) 최초 등록 시각 (instructor.created_at) */
+  registered_at?: string | null;
 }
 
 export interface PurchaseLineItem {

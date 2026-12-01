@@ -21,6 +21,12 @@ import {
   writeRecognizedWorkSchedulesServer,
 } from "@/lib/hq/leavesLedgerServer";
 import {
+  buildDeletedScheduleMarker,
+  isLeaveAttendanceRow,
+  repairTodayActualAttendance,
+  syncAttendanceRowForNonPastSchedule,
+} from "@/lib/hq/attendanceScheduleSync";
+import {
   apiFail,
   getSupabaseAdmin,
   type HqCallerInfo,
@@ -458,7 +464,7 @@ export async function GET(req: NextRequest) {
     const maxDate = [rangeEnd, weekEndStr, todayStr].sort()[2];
 
     const supabaseAdmin = getSupabaseAdmin();
-    const [attRes, settingsRes, wmState, instRes, profRes] = await Promise.all([
+    const [attRes, settingsRes, wmState, instRes, profRes, rtLogsByKeyEarly, recSchedByKeyEarly] = await Promise.all([
       supabaseAdmin
         .from("hq_attendance")
         .select("*")
@@ -474,6 +480,12 @@ export async function GET(req: NextRequest) {
       })),
       supabaseAdmin.from("instructor").select("*"),
       supabaseAdmin.from("hq_member_profile").select("*"),
+      readRealtimeWorkLogsServer(supabaseAdmin).catch(
+        () => ({}) as Record<string, HqRealtimeWorkLog>
+      ),
+      readRecognizedWorkSchedulesServer(supabaseAdmin).catch(
+        () => ({}) as Record<string, HqRecognizedDaySchedule>
+      ),
     ]);
 
     const { data, error } = attRes;
@@ -535,6 +547,61 @@ export async function GET(req: NextRequest) {
     (data || []).forEach((r: any) => {
       allRowsMap.set(`${r.instructor_id}__${r.work_date}`, r);
     });
+
+    // 이전 버그(일정 저장 시 퇴근 완료 처리)로 생긴 잘못된 출퇴근 행 정리
+    //  - 다가올 날짜에 편집기 일정 저장으로 만들어진 근무 행 → 삭제(일정은 별도 저장소에 유지)
+    //  - 오늘 아직 오지 않은 퇴근 시각이 찍힌 행 → 근무 중 상태로 복구
+    try {
+      const nowMsRepair = Date.now();
+      const futureBogusIds: string[] = [];
+      const todayRepairs: { id: string; key: string; patch: Record<string, any> }[] = [];
+      allRowsMap.forEach((row: any, key: string) => {
+        if (!row?.attendance_id || isLeaveAttendanceRow(row)) return;
+        if (row.work_date > todayStr) {
+          if (recSchedByKeyEarly[key] && row.check_in_at) {
+            futureBogusIds.push(String(row.attendance_id));
+          }
+          return;
+        }
+        if (row.work_date !== todayStr || !row.check_in_at) return;
+        const rtLog = rtLogsByKeyEarly[key];
+        const outInFuture =
+          row.check_out_at && new Date(row.check_out_at).getTime() > nowMsRepair;
+        const rtSaysWorking =
+          rtLog && rtLog.is_active && row.status === "DONE";
+        if (!outInFuture && !rtSaysWorking) return;
+        const repaired = repairTodayActualAttendance(
+          row,
+          rtLog,
+          todayStr,
+          nowMsRepair
+        );
+        todayRepairs.push({
+          id: String(row.attendance_id),
+          key,
+          patch: { ...repaired, updated_at: nowIso },
+        });
+      });
+      if (futureBogusIds.length > 0) {
+        await supabaseAdmin
+          .from("hq_attendance")
+          .delete()
+          .in("attendance_id", futureBogusIds);
+        const idSet = new Set(futureBogusIds);
+        Array.from(allRowsMap.entries()).forEach(([k, r]) => {
+          if (idSet.has(String(r?.attendance_id))) allRowsMap.delete(k);
+        });
+      }
+      for (const fix of todayRepairs) {
+        await supabaseAdmin
+          .from("hq_attendance")
+          .update(fix.patch)
+          .eq("attendance_id", fix.id);
+        allRowsMap.set(fix.key, { ...allRowsMap.get(fix.key), ...fix.patch });
+      }
+    } catch (repairErr) {
+      console.warn("Attendance bogus row repair warning:", repairErr);
+    }
 
     try {
       const settings = settingsRes?.settings;
@@ -718,7 +785,31 @@ export async function GET(req: NextRequest) {
 
             if (schedWorkMin <= 0) continue;
 
-            const schedEndMin = schedStartMin + schedWorkMin + schedBreakMin;
+            let schedEndMin = schedStartMin + schedWorkMin + schedBreakMin;
+            const mapKey = `${memberId}__${ymd}`;
+            const existing = allRowsMap.get(mapKey);
+
+            // 근무 일정 편집기로 저장된 인정 근무 일정이 있으면 그 시각을 우선 적용,
+            // 일정이 삭제된 날(빈 일정)은 자동 출퇴근 기록을 새로 만들지 않음
+            const storedDaySched = recSchedByKeyEarly[mapKey];
+            if (storedDaySched) {
+              const normalized = normalizeAndCalcRecognizedSchedule(
+                storedDaySched.segments || [],
+                storedDaySched.breaks || [],
+                baseWorkMin
+              );
+              if (normalized.segments.length === 0) {
+                if (!existing) continue;
+              } else {
+                schedStartMin = normalized.segments[0].in_minutes;
+                schedEndMin =
+                  normalized.segments[normalized.segments.length - 1]
+                    .out_minutes;
+                schedWorkMin = normalized.workedMinutes;
+                schedBreakMin = normalized.breakMinutes;
+              }
+            }
+
             const startHm = minutesToHmStr(schedStartMin);
             const endHm = minutesToHmStr(schedEndMin);
             const { checkInIso, checkOutIso } = buildCheckInOutIso(
@@ -726,9 +817,6 @@ export async function GET(req: NextRequest) {
               startHm,
               endHm
             );
-
-            const mapKey = `${memberId}__${ymd}`;
-            const existing = allRowsMap.get(mapKey);
 
             if (!existing) {
               if (!autoEnabled) continue;
@@ -962,8 +1050,8 @@ export async function GET(req: NextRequest) {
 
     try {
       const [rtLogsByKey, recSchedByKey, wfStore, pendingGenRes] = await Promise.all([
-        readRealtimeWorkLogsServer(supabaseAdmin).catch(() => ({})),
-        readRecognizedWorkSchedulesServer(supabaseAdmin).catch(() => ({})),
+        Promise.resolve(rtLogsByKeyEarly),
+        Promise.resolve(recSchedByKeyEarly),
         readWorkflowMetaPayload(supabaseAdmin).catch(() => ({
           docMetaById: {} as Record<string, any>,
           starredByUser: {},
@@ -1524,6 +1612,15 @@ export async function POST(req: NextRequest) {
       const deleteKeys: { instructor_id: string; work_date: string; attendance_id?: string }[] = [];
       const recognizedScheduleUpdates: Record<string, HqRecognizedDaySchedule | null> = {};
       let submittedApprovals = 0;
+      let batchRtLogsCache: Record<string, HqRealtimeWorkLog> | null = null;
+      const getBatchRtLogs = async () => {
+        if (!batchRtLogsCache) {
+          batchRtLogsCache = await readRealtimeWorkLogsServer(supabaseAdmin).catch(
+            () => ({}) as Record<string, HqRealtimeWorkLog>
+          );
+        }
+        return batchRtLogsCache;
+      };
 
       for (const item of items.slice(0, 200)) {
         const targetId = String(item?.instructor_id || caller.userId);
@@ -1698,8 +1795,27 @@ export async function POST(req: NextRequest) {
         }
 
         const schedKey = `${targetId}__${workDate}`;
+        const isNonPastDate = workDate >= todayStr;
 
         if (item?.mode === "DELETE") {
+          // 빈 일정 마커를 남겨 근무 유형 기본(예정) 일정·자동 근무 기록이 다시 생기지 않게 함
+          recognizedScheduleUpdates[schedKey] = buildDeletedScheduleMarker(
+            targetId,
+            workDate,
+            nowIso
+          );
+          if (isNonPastDate) {
+            // 오늘: 실제 출근 체크인 기록은 보존 / 다가올 날짜: 잘못된 행만 정리
+            await syncAttendanceRowForNonPastSchedule(supabaseAdmin, {
+              instructorId: targetId,
+              workDate,
+              todayStr,
+              nowIso,
+              mode: "DELETE",
+              realtimeLogs: await getBatchRtLogs(),
+            });
+            continue;
+          }
           deleteKeys.push({
             instructor_id: targetId,
             work_date: workDate,
@@ -1707,7 +1823,6 @@ export async function POST(req: NextRequest) {
               ? String(item.attendance_id)
               : undefined,
           });
-          recognizedScheduleUpdates[schedKey] = null;
           continue;
         }
 
@@ -1733,6 +1848,17 @@ export async function POST(req: NextRequest) {
 
           // 근무 블록 없이 휴게 블록만 단독 등록한 날은 hq_attendance 행을 비우거나 0분 유지
           if (normalizedSched.segments.length === 0) {
+            if (isNonPastDate) {
+              await syncAttendanceRowForNonPastSchedule(supabaseAdmin, {
+                instructorId: targetId,
+                workDate,
+                todayStr,
+                nowIso,
+                mode: "DELETE",
+                realtimeLogs: await getBatchRtLogs(),
+              });
+              continue;
+            }
             deleteKeys.push({
               instructor_id: targetId,
               work_date: workDate,
@@ -1790,7 +1916,7 @@ export async function POST(req: NextRequest) {
                 ? "DONE"
                 : "WORKING";
 
-        upserts.push({
+        const proposedRow = {
           instructor_id: targetId,
           member_name: String(
             item?.member_name || targetSubject?.name || caller.name
@@ -1810,7 +1936,23 @@ export async function POST(req: NextRequest) {
             null,
           memo: String(item?.memo || "").trim() || null,
           updated_at: nowIso,
-        });
+        };
+
+        if (isNonPastDate) {
+          // 오늘·다가올 날짜는 '일정'만 저장하고 출퇴근(퇴근 완료) 기록을 임의로 만들지 않음
+          await syncAttendanceRowForNonPastSchedule(supabaseAdmin, {
+            instructorId: targetId,
+            workDate,
+            todayStr,
+            nowIso,
+            mode: "UPSERT",
+            proposedRow,
+            realtimeLogs: await getBatchRtLogs(),
+          });
+          continue;
+        }
+
+        upserts.push(proposedRow);
       }
 
       if (deleteKeys.length > 0) {

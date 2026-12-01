@@ -15,6 +15,10 @@ import {
   writeRecognizedWorkSchedulesServer,
 } from "@/lib/hq/leavesLedgerServer";
 import {
+  buildDeletedScheduleMarker,
+  syncAttendanceRowForNonPastSchedule,
+} from "@/lib/hq/attendanceScheduleSync";
+import {
   apiFail,
   getSupabaseAdmin,
   isMissingHqTableError,
@@ -163,8 +167,21 @@ async function applyPostApprovalSideEffects(
     const wp = docMeta?.work_edit_payload;
     if (wp && wp.target_member_id && wp.work_date) {
       const schedKey = `${wp.target_member_id}__${wp.work_date}`;
+      const kstTodayStr = new Date(Date.now() + 9 * 3600 * 1000)
+        .toISOString()
+        .slice(0, 10);
+      const isNonPastWorkDate = wp.work_date >= kstTodayStr;
       if (wp.action_mode === "DELETE") {
-        if (wp.attendance_id) {
+        if (isNonPastWorkDate) {
+          // 오늘: 실제 출근 기록 보존 / 다가올 날짜: 잘못된 행만 정리
+          await syncAttendanceRowForNonPastSchedule(supabaseAdmin, {
+            instructorId: wp.target_member_id,
+            workDate: wp.work_date,
+            todayStr: kstTodayStr,
+            nowIso,
+            mode: "DELETE",
+          });
+        } else if (wp.attendance_id) {
           await supabaseAdmin
             .from("hq_attendance")
             .delete()
@@ -177,12 +194,16 @@ async function applyPostApprovalSideEffects(
             .eq("work_date", wp.work_date);
         }
         try {
+          // 빈 일정 마커로 남겨 기본(예정) 일정이 다시 생기지 않도록 함
           const prevMap = await readRecognizedWorkSchedulesServer(supabaseAdmin);
-          if (prevMap[schedKey]) {
-            const nextMap = { ...prevMap };
-            delete nextMap[schedKey];
-            await writeRecognizedWorkSchedulesServer(supabaseAdmin, nextMap);
-          }
+          await writeRecognizedWorkSchedulesServer(supabaseAdmin, {
+            ...prevMap,
+            [schedKey]: buildDeletedScheduleMarker(
+              wp.target_member_id,
+              wp.work_date,
+              nowIso
+            ),
+          });
         } catch {
           // ignore
         }
@@ -203,28 +224,41 @@ async function applyPostApprovalSideEffects(
           .slice(0, 10);
         const outDate = outHm < inHm ? nextDayYmd : wp.work_date;
 
-        await supabaseAdmin.from("hq_attendance").upsert(
-          {
-            instructor_id: wp.target_member_id,
-            member_name: wp.target_member_name,
-            department: wp.department || "미지정",
-            work_date: wp.work_date,
-            work_mode: wp.after.work_mode || "OFFICE",
-            status: "DONE",
-            check_in_at: `${wp.work_date}T${inHm}:00+09:00`,
-            check_out_at: `${outDate}T${outHm}:00+09:00`,
-            break_minutes: wp.after.break_minutes,
-            worked_minutes: wp.after.worked_minutes,
-            overtime_minutes: wp.after.overtime_minutes,
-            location_note: wp.after.location_note || "본사 편집·연구실",
-            memo:
-              wp.after.memo ||
-              `[승인 완료: ${doc.doc_no}] ${wp.reason_note || wp.triggered_reasons.join(", ")}`,
-            approval_id: doc.approval_id,
-            updated_at: nowIso,
-          },
-          { onConflict: "instructor_id,work_date" }
-        );
+        const approvedRow = {
+          instructor_id: wp.target_member_id,
+          member_name: wp.target_member_name,
+          department: wp.department || "미지정",
+          work_date: wp.work_date,
+          work_mode: wp.after.work_mode || "OFFICE",
+          status: "DONE",
+          check_in_at: `${wp.work_date}T${inHm}:00+09:00`,
+          check_out_at: `${outDate}T${outHm}:00+09:00`,
+          break_minutes: wp.after.break_minutes,
+          worked_minutes: wp.after.worked_minutes,
+          overtime_minutes: wp.after.overtime_minutes,
+          location_note: wp.after.location_note || "본사 편집·연구실",
+          memo:
+            wp.after.memo ||
+            `[승인 완료: ${doc.doc_no}] ${wp.reason_note || wp.triggered_reasons.join(", ")}`,
+          approval_id: doc.approval_id,
+          updated_at: nowIso,
+        };
+
+        if (isNonPastWorkDate) {
+          // 오늘·다가올 날짜 승인은 일정만 확정하고 퇴근 완료 처리하지 않음
+          await syncAttendanceRowForNonPastSchedule(supabaseAdmin, {
+            instructorId: wp.target_member_id,
+            workDate: wp.work_date,
+            todayStr: kstTodayStr,
+            nowIso,
+            mode: "UPSERT",
+            proposedRow: approvedRow,
+          });
+        } else {
+          await supabaseAdmin
+            .from("hq_attendance")
+            .upsert(approvedRow, { onConflict: "instructor_id,work_date" });
+        }
 
         try {
           const prevMap = await readRecognizedWorkSchedulesServer(supabaseAdmin);
