@@ -295,6 +295,9 @@ export interface HqProfileExtra {
   is_ghost?: boolean; // 유령 구성원(스텔스 계정): 로그인·권한은 유지하되 구성원 목록·조직도·근태에서 완전 비노출
   nickname?: string;
   bio?: string;
+  away_active?: boolean;
+  away_reason?: string;
+  away_until?: string;
   personal_email?: string;
   use_group_hire_date?: boolean;
   group_hire_date?: string;

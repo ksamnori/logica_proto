@@ -838,6 +838,9 @@ export async function PATCH(req: NextRequest) {
       const selfEditableKeys: (keyof HqProfileExtra)[] = [
         "nickname",
         "bio",
+        "away_active",
+        "away_reason",
+        "away_until",
         "personal_email",
         "rrn_front",
         "rrn_gender_digit",

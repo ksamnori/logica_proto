@@ -464,15 +464,21 @@ export default function HqMemberProfileModal({
   const healthDependentCount = families.filter((f) => f.health_dependent).length;
 
   const scrollToSection = (secId: string) => {
-    if (activeTab !== "info") {
-      setActiveTab("info");
+    const isMobileScreen =
+      typeof window !== "undefined" && window.innerWidth < 1024;
+    const desiredTab: ProfileTab = isMobileScreen ? "profile" : "info";
+    const domId = isMobileScreen ? `mob-${secId}` : secId;
+    if (activeTab !== desiredTab) {
+      setActiveTab(desiredTab);
       setTimeout(() => {
-        const el = document.getElementById(secId);
+        const el =
+          document.getElementById(domId) || document.getElementById(secId);
         el?.scrollIntoView({ behavior: "smooth", block: "start" });
       }, 60);
       return;
     }
-    const el = document.getElementById(secId);
+    const el =
+      document.getElementById(domId) || document.getElementById(secId);
     el?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
@@ -1068,9 +1074,9 @@ export default function HqMemberProfileModal({
                 </div>
               </div>
 
-              {/* 우측 상태 관리 드롭다운 */}
+              {/* 우측 상태 관리 드롭다운 (데스크톱 전용 — 모바일은 상단 설정 메뉴로 이동) */}
               {canEditSelfOrHr && (
-                <div className="relative pb-1">
+                <div className="hidden lg:block relative pb-1">
                   <button
                     type="button"
                     onClick={() => setStatusMenuOpen((p) => !p)}
@@ -1156,20 +1162,20 @@ export default function HqMemberProfileModal({
               <div className="flex items-center gap-5 text-[13px] font-bold shrink-0">
                 {(
                   [
-                    { key: "profile", label: "프로필", mobileOnly: true },
-                    { key: "info", label: "정보" },
-                    { key: "growth", label: "성장" },
-                    { key: "education", label: "교육" },
-                    { key: "payroll", label: "급여" },
-                    { key: "documents", label: "문서 · 증명서" },
-                    { key: "contracts", label: "계약서" },
-                  ] as { key: ProfileTab; label: string; mobileOnly?: boolean }[]
+                    { key: "profile", label: "프로필", visClass: "lg:hidden " },
+                    { key: "info", label: "정보", visClass: "hidden lg:inline-block " },
+                    { key: "growth", label: "성장", visClass: "" },
+                    { key: "education", label: "교육", visClass: "" },
+                    { key: "payroll", label: "급여", visClass: "" },
+                    { key: "documents", label: "문서 · 증명서", visClass: "" },
+                    { key: "contracts", label: "계약서", visClass: "" },
+                  ] as { key: ProfileTab; label: string; visClass: string }[]
                 ).map((t) => (
                   <button
                     key={t.key}
                     type="button"
                     onClick={() => setActiveTab(t.key)}
-                    className={`${t.mobileOnly ? "lg:hidden " : ""}pb-3 border-b-2 transition-colors whitespace-nowrap ${
+                    className={`${t.visClass}pb-3 border-b-2 transition-colors whitespace-nowrap ${
                       activeTab === t.key
                         ? "border-slate-900 text-slate-900"
                         : "border-transparent text-slate-400 hover:text-slate-600"
@@ -1184,7 +1190,7 @@ export default function HqMemberProfileModal({
                 <button
                   type="button"
                   onClick={() => setEditModal("changelog")}
-                  className="mb-2 px-3 py-1.5 rounded-lg border border-slate-200 hover:border-blue-400 text-[12px] font-semibold text-slate-600 hover:text-blue-600 flex items-center gap-1.5 shrink-0 transition-colors"
+                  className="hidden lg:flex mb-2 px-3 py-1.5 rounded-lg border border-slate-200 hover:border-blue-400 text-[12px] font-semibold text-slate-600 hover:text-blue-600 items-center gap-1.5 shrink-0 transition-colors"
                 >
                   <span>🕒</span>
                   <span>정보 변경 내역</span>
@@ -1200,161 +1206,1133 @@ export default function HqMemberProfileModal({
               ref={leftScrollRef}
               className="flex-1 overflow-y-auto px-6 sm:px-8 py-6 space-y-9 custom-scroll text-[13px]"
             >
-              {activeTab === "profile" && (
-                <div className="lg:hidden space-y-5 text-[13.5px]">
-              <div>
-                <h4 className="text-[15px] font-extrabold text-slate-900 mb-2">
-                  프로필
-                </h4>
-                {editingBio ? (
-                  <div className="space-y-2">
-                    <textarea
-                      rows={3}
-                      value={bioDraft}
-                      onChange={(e) => setBioDraft(e.target.value)}
-                      placeholder="담당 업무나 한줄 소개를 입력해보세요."
-                      className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-800 resize-none"
-                    />
-                    <div className="flex justify-end gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditingBio(false);
-                          setBioDraft(ex.bio || "");
-                        }}
-                        className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-500 font-semibold"
-                      >
-                        취소
-                      </button>
-                      <button
-                        type="button"
-                        disabled={saving}
-                        onClick={async () => {
-                          await patchMember(
-                            { profile_extra: { bio: bioDraft.trim() } },
-                            "한줄 소개 수정"
-                          );
-                          setEditingBio(false);
-                        }}
-                        className="px-3 py-1 rounded-lg bg-slate-900 text-white font-bold"
-                      >
-                        저장
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={!canEditSelfOrHr}
-                    onClick={() => setEditingBio(true)}
-                    className="text-left w-full text-slate-500 hover:text-slate-800 leading-relaxed disabled:cursor-default"
-                  >
-                    {ex.bio || "내 소개 작성하기"}
-                  </button>
-                )}
-              </div>
+              {activeTab === "profile" && (() => {
+                const cleanPhone = formatIntlPhone(member.phone) || "";
+                const cleanEmail = (member.email || "").trim();
+                const cleanDept =
+                  member.department && member.department !== "미지정"
+                    ? member.department
+                    : "";
+                const cleanBio = (ex.bio || "").trim();
+                const cleanAddress = (member.address || "").trim();
+                const cleanBirthday = birthdayShort
+                  ? `${birthdayShort}${ex.birth_is_lunar ? " (음력)" : ""}`
+                  : "";
 
-              <div className="space-y-2.5 text-slate-600 pt-1">
-                <div className="flex items-center gap-2.5">
-                  <span className="text-slate-400 w-4 text-center">📞</span>
-                  <span className="truncate">
-                    {formatIntlPhone(member.phone) || "미등록"}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  <span className="text-slate-400 w-4 text-center">✉️</span>
-                  <span className="truncate">{member.email || "미등록"}</span>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  <span className="text-slate-400 w-4 text-center">🏢</span>
-                  <span className="truncate">
-                    {member.department !== "미지정"
-                      ? `${member.department} · ${member.job_title}`
-                      : "없음"}
-                  </span>
-                </div>
-                {canSeePrivate && (
-                  <>
-                    <div className="flex items-center gap-2.5">
-                      <span className="text-slate-400 w-4 text-center">📍</span>
-                      <span className="truncate">
-                        {member.address || "주소 미등록"}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2.5">
-                      <span className="text-slate-400 w-4 text-center">🎂</span>
-                      <span>
-                        {birthdayShort
-                          ? `${birthdayShort}${
-                              ex.birth_is_lunar ? " (음력)" : ""
-                            }`
-                          : "생일 미등록"}
-                      </span>
-                    </div>
-                  </>
-                )}
-              </div>
+                const hrJobsText =
+                  ex.hr_jobs_selected && ex.hr_jobs_selected.length > 0
+                    ? ex.hr_jobs_selected.join(", ")
+                    : (member.job_description || "").trim();
+                const hrJobGroupText = (ex.hr_job_group || "").trim();
+                const hrPosText = (ex.hr_position || member.job_title || "").trim();
+                const hrGradeText = (ex.hr_grade || "").trim();
+                const subOrgs = (ex.org_assignments || []).filter(
+                  (a) => !a.is_primary
+                );
+                const hasOrgRow =
+                  Boolean(cleanDept) ||
+                  Boolean(member.job_title) ||
+                  subOrgs.length > 0;
+                const hasJobRow = Boolean(hrJobsText) || Boolean(hrJobGroupText);
+                const hasPosRow = Boolean(hrPosText) || Boolean(hrGradeText);
+                const hasHrSection = hasOrgRow || hasJobRow || hasPosRow;
 
-              {canSeePrivate && (
-                <>
-                  <div className="border-t border-slate-200/80 pt-4 space-y-2.5">
-                    <button
-                      type="button"
-                      onClick={() => scrollToSection("sec-work")}
-                      className="w-full flex items-center justify-between text-slate-600 hover:text-slate-900 group"
-                    >
-                      <span className="flex items-center gap-2">
-                        <span className="text-slate-400">🕒</span>
-                        <span className="text-slate-500">근무한 시간</span>
-                        <span className="font-bold text-slate-900">
-                          {weeklyHours}시간
-                        </span>
-                      </span>
-                      <span className="text-slate-300 group-hover:text-slate-600">
-                        ↗
-                      </span>
-                    </button>
+                const cleanHireDate = formatKoreanDate(member.hire_date) || "";
+                const cleanGroupHireDate =
+                  canSeePrivate && ex.use_group_hire_date !== false
+                    ? formatKoreanDate(ex.group_hire_date || member.hire_date) || ""
+                    : "";
+                const cleanHireType = canSeePrivate
+                  ? (ex.hire_type || "").trim()
+                  : "";
+                const hasHireRow =
+                  Boolean(cleanHireDate) ||
+                  Boolean(cleanGroupHireDate) ||
+                  Boolean(cleanHireType);
 
-                    <button
-                      type="button"
-                      onClick={() => scrollToSection("sec-leave")}
-                      className="w-full flex items-center justify-between text-slate-600 hover:text-slate-900 group"
-                    >
-                      <span className="flex items-center gap-2">
-                        <span className="text-slate-400">🏖️</span>
-                        <span className="text-slate-500">보유한 연차</span>
-                        <span className="font-bold text-slate-900">
-                          {member.annual_leave_remain}일
-                        </span>
-                      </span>
-                      <span className="text-slate-300 group-hover:text-slate-600">
-                        ↗
-                      </span>
-                    </button>
-                  </div>
+                const hasRrn =
+                  canSeePrivate && Boolean(ex.rrn_front && ex.rrn_gender_digit);
+                const hasRrnOrBirthRow =
+                  canSeePrivate && (hasRrn || Boolean(cleanBirthday));
+                const cleanNationality = canSeePrivate
+                  ? (ex.nationality || "").trim()
+                  : "";
+                const hasPhoneRow =
+                  Boolean(cleanPhone) ||
+                  Boolean((member.extension_no || "").trim()) ||
+                  (canSeePrivate &&
+                    Boolean((member.emergency_contact || "").trim()));
+                const hasBankRow =
+                  canSeePrivate &&
+                  Boolean(
+                    (member.bank_name || "").trim() &&
+                      (member.bank_account || "").trim()
+                  );
+                const hasMilitaryRow =
+                  canSeePrivate && Boolean((ex.military_status || "").trim());
+                const hasVeteranRow =
+                  canSeePrivate &&
+                  Boolean((ex.veteran_disability_type || "").trim());
 
-                  {/* 다음으로 이동... 퀵 앵커 칩 */}
-                  <div className="border-t border-slate-200/80 pt-4">
-                    <div className="text-[11px] font-semibold text-slate-400 mb-2.5">
-                      다음으로 이동...
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {SECTION_ANCHORS.map((anc) => (
-                        <button
-                          key={anc.id}
-                          type="button"
-                          onClick={() => scrollToSection(anc.id)}
-                          className="px-3 py-1.5 rounded-lg bg-slate-100 active:bg-slate-200 text-slate-700 text-[12.5px] font-semibold transition-colors"
+                const hasLaborSection =
+                  canSeePrivate &&
+                  (laborContractsList.length > 0 ||
+                    Boolean((member.employment_type || "").trim()));
+                const hasWageSection =
+                  canSeePrivate && wageContractsList.length > 0;
+                const hasPayInfoSection =
+                  canSeePrivate && payPaymentInfosList.length > 0;
+                const hasLeaveHistSection =
+                  canSeePrivate && (ex.leave_histories || []).length > 0;
+                const hasAwardSection =
+                  canSeePrivate && (ex.awards || []).length > 0;
+                const hasDisciplineSection =
+                  canSeePrivate && (ex.disciplines || []).length > 0;
+                const hasCareerSection =
+                  canSeePrivate && (ex.careers || []).length > 0;
+                const hasEduSection =
+                  canSeePrivate && (ex.educations || []).length > 0;
+
+                const sp = ex.special_notes_detail || {};
+                const hasCc = Boolean(
+                  sp.childcare_short_work_start || sp.childcare_short_work_end
+                );
+                const hasFg = Boolean(
+                  sp.foreigner_flat_tax_start || sp.foreigner_flat_tax_end
+                );
+                const hasTx = Boolean(
+                  sp.income_tax_reduction_code || sp.income_tax_reduction_start
+                );
+                const hasNotes = Boolean((ex.special_notes || "").trim());
+                const hasSpecialAny = hasCc || hasFg || hasTx || hasNotes;
+                const hasSpecialSection =
+                  canSeePrivate &&
+                  (hasSpecialAny ||
+                    (isHrManager && Boolean((member.hr_memo || "").trim())));
+                const hasFamilySection = canSeePrivate && families.length > 0;
+
+                const visibleMobileAnchors = SECTION_ANCHORS.filter((anc) => {
+                  switch (anc.id) {
+                    case "sec-hr":
+                      return hasHrSection;
+                    case "sec-basic":
+                      return true;
+                    case "sec-labor":
+                      return hasLaborSection;
+                    case "sec-wage":
+                      return hasWageSection;
+                    case "sec-pay-info":
+                      return hasPayInfoSection;
+                    case "sec-work":
+                    case "sec-overtime-comp":
+                    case "sec-leave":
+                    case "sec-holiday":
+                      return canSeePrivate;
+                    case "sec-leave-hist":
+                      return hasLeaveHistSection;
+                    case "sec-award":
+                      return hasAwardSection;
+                    case "sec-discipline":
+                      return hasDisciplineSection;
+                    case "sec-career":
+                      return hasCareerSection;
+                    case "sec-edu":
+                      return hasEduSection;
+                    case "sec-special":
+                      return hasSpecialSection;
+                    case "sec-family":
+                      return hasFamilySection;
+                    default:
+                      return false;
+                  }
+                });
+
+                const hasSummaryContactRows =
+                  Boolean(cleanPhone) ||
+                  Boolean(cleanEmail) ||
+                  Boolean(cleanDept) ||
+                  (canSeePrivate && Boolean(cleanAddress)) ||
+                  (canSeePrivate && Boolean(cleanBirthday));
+
+                return (
+                  <div className="lg:hidden space-y-7 text-[13.5px]">
+                    {/* 상단 프로필 요약 카드 (내용이 있는 항목만 노출) */}
+                    {(cleanBio || editingBio || hasSummaryContactRows || canSeePrivate) && (
+                      <div className="space-y-4 pb-2 border-b border-slate-100">
+                        {(cleanBio || editingBio) && (
+                          <div>
+                            <h4 className="text-[15px] font-extrabold text-slate-900 mb-1.5">
+                              프로필 소개
+                            </h4>
+                            {editingBio ? (
+                              <div className="space-y-2">
+                                <textarea
+                                  rows={3}
+                                  value={bioDraft}
+                                  onChange={(e) => setBioDraft(e.target.value)}
+                                  placeholder="담당 업무나 한줄 소개를 입력해보세요."
+                                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-800 resize-none"
+                                />
+                                <div className="flex justify-end gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingBio(false);
+                                      setBioDraft(ex.bio || "");
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg border border-slate-200 text-slate-500 font-semibold text-xs"
+                                  >
+                                    취소
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={async () => {
+                                      await patchMember(
+                                        {
+                                          profile_extra: {
+                                            bio: bioDraft.trim(),
+                                          },
+                                        },
+                                        "한줄 소개 수정"
+                                      );
+                                      setEditingBio(false);
+                                    }}
+                                    className="px-3 py-1 rounded-lg bg-slate-900 text-white font-bold text-xs"
+                                  >
+                                    저장
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={!canEditSelfOrHr}
+                                onClick={() => setEditingBio(true)}
+                                className="text-left w-full text-slate-600 leading-relaxed disabled:cursor-default"
+                              >
+                                {cleanBio}
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {hasSummaryContactRows && (
+                          <div className="space-y-2 text-slate-700">
+                            {cleanPhone && (
+                              <div className="flex items-center gap-2.5">
+                                <span className="text-slate-400 w-4 text-center">
+                                  📞
+                                </span>
+                                <span className="truncate font-medium">
+                                  {cleanPhone}
+                                </span>
+                              </div>
+                            )}
+                            {cleanEmail && (
+                              <div className="flex items-center gap-2.5">
+                                <span className="text-slate-400 w-4 text-center">
+                                  ✉️
+                                </span>
+                                <span className="truncate">{cleanEmail}</span>
+                              </div>
+                            )}
+                            {cleanDept && (
+                              <div className="flex items-center gap-2.5">
+                                <span className="text-slate-400 w-4 text-center">
+                                  🏢
+                                </span>
+                                <span className="truncate">
+                                  {cleanDept}
+                                  {member.job_title
+                                    ? ` · ${member.job_title}`
+                                    : ""}
+                                </span>
+                              </div>
+                            )}
+                            {canSeePrivate && cleanAddress && (
+                              <div className="flex items-center gap-2.5">
+                                <span className="text-slate-400 w-4 text-center">
+                                  📍
+                                </span>
+                                <span className="truncate">{cleanAddress}</span>
+                              </div>
+                            )}
+                            {canSeePrivate && cleanBirthday && (
+                              <div className="flex items-center gap-2.5">
+                                <span className="text-slate-400 w-4 text-center">
+                                  🎂
+                                </span>
+                                <span>{cleanBirthday}</span>
+                              </div>
+                            )}
+                          </div>
+                        )}
+
+                        {canSeePrivate && (
+                          <div className="grid grid-cols-2 gap-2.5 pt-1">
+                            <button
+                              type="button"
+                              onClick={() => scrollToSection("sec-work")}
+                              className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between text-left"
+                            >
+                              <div>
+                                <div className="text-[11.5px] font-semibold text-slate-400">
+                                  근무한 시간
+                                </div>
+                                <div className="text-[14.5px] font-extrabold text-slate-900 mt-0.5">
+                                  {weeklyHours}시간
+                                </div>
+                              </div>
+                              <span className="text-slate-300">↗</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => scrollToSection("sec-leave")}
+                              className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 flex items-center justify-between text-left"
+                            >
+                              <div>
+                                <div className="text-[11.5px] font-semibold text-slate-400">
+                                  보유한 연차
+                                </div>
+                                <div className="text-[14.5px] font-extrabold text-slate-900 mt-0.5">
+                                  {member.annual_leave_remain}일
+                                </div>
+                              </div>
+                              <span className="text-slate-300">↗</span>
+                            </button>
+                          </div>
+                        )}
+
+                        {canSeePrivate && visibleMobileAnchors.length > 0 && (
+                          <div className="pt-1">
+                            <div className="flex flex-wrap gap-1.5">
+                              {visibleMobileAnchors.map((anc) => (
+                                <button
+                                  key={anc.id}
+                                  type="button"
+                                  onClick={() => scrollToSection(anc.id)}
+                                  className="px-2.5 py-1 rounded-lg bg-slate-100 active:bg-slate-200 text-slate-700 text-[12px] font-semibold transition-colors"
+                                >
+                                  {anc.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* (1) 인사 정보 — 내용이 있는 행만 표시 */}
+                    {hasHrSection && (
+                      <section id="mob-sec-hr" className="scroll-mt-4">
+                        <div className="flex items-center justify-between pb-2.5">
+                          <h4 className="text-[14.5px] font-extrabold text-slate-900">
+                            인사 정보
+                          </h4>
+                          <div className="flex items-center gap-3 text-xs">
+                            {(ex.hr_effective_date || member.hire_date) && (
+                              <span className="text-slate-400 font-medium">
+                                🕒{" "}
+                                {String(
+                                  ex.hr_effective_date || member.hire_date
+                                ).replace(/-/g, ". ")}{" "}
+                                ~ 현재
+                              </span>
+                            )}
+                            {isHrManager && (
+                              <button
+                                type="button"
+                                onClick={() => setEditModal("hr")}
+                                className="text-slate-500 font-bold"
+                              >
+                                ✏️ 변경
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="divide-y divide-slate-100 border-t border-slate-100">
+                          {hasOrgRow && (
+                            <InfoRow icon="品" label="조직 · 직책">
+                              <div className="flex flex-wrap items-center gap-2">
+                                {cleanDept && (
+                                  <>
+                                    <span className="text-slate-400 text-xs">
+                                      주조직
+                                    </span>
+                                    <span className="font-semibold text-slate-800">
+                                      {cleanDept}
+                                    </span>
+                                  </>
+                                )}
+                                {member.job_title && (
+                                  <>
+                                    {cleanDept && (
+                                      <span className="text-slate-300">·</span>
+                                    )}
+                                    <span className="font-semibold text-slate-800">
+                                      {member.job_title}
+                                    </span>
+                                  </>
+                                )}
+                                {member.is_dept_head && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-[#00a84b] text-[10px] font-extrabold">
+                                    조직장
+                                  </span>
+                                )}
+                                {subOrgs.map((sub) => (
+                                  <span
+                                    key={sub.id}
+                                    className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-xs font-semibold"
+                                  >
+                                    겸직: {sub.org_name}
+                                    {sub.title ? ` · ${sub.title}` : ""}
+                                  </span>
+                                ))}
+                              </div>
+                            </InfoRow>
+                          )}
+
+                          {hasJobRow && (
+                            <InfoRow icon="✏️" label="직무 · 직군">
+                              {hrJobsText && (
+                                <>
+                                  <span className="text-slate-400 mr-1.5">
+                                    직무
+                                  </span>
+                                  <span className="font-semibold text-slate-800 mr-4">
+                                    {hrJobsText}
+                                  </span>
+                                </>
+                              )}
+                              {hrJobGroupText && (
+                                <>
+                                  <span className="text-slate-400 mr-1.5">
+                                    직군
+                                  </span>
+                                  <span className="font-semibold text-slate-800">
+                                    {hrJobGroupText}
+                                  </span>
+                                </>
+                              )}
+                            </InfoRow>
+                          )}
+
+                          {hasPosRow && (
+                            <InfoRow icon="🎖️" label="직위 · 직급">
+                              {hrPosText && (
+                                <>
+                                  <span className="text-slate-400 mr-1.5">
+                                    직위
+                                  </span>
+                                  <span className="font-semibold text-slate-800 mr-4">
+                                    {hrPosText}
+                                  </span>
+                                </>
+                              )}
+                              {hrGradeText && (
+                                <>
+                                  <span className="text-slate-400 mr-1.5">
+                                    직급
+                                  </span>
+                                  <span className="font-semibold text-slate-800">
+                                    {hrGradeText}
+                                  </span>
+                                </>
+                              )}
+                            </InfoRow>
+                          )}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* (2) 기본 정보 — 값이 입력된 필드만 노출 */}
+                    <section id="mob-sec-basic" className="scroll-mt-4">
+                      <SectionHeader
+                        title="기본 정보"
+                        actionLabel={canEditSelfOrHr ? "✏️ 변경" : undefined}
+                        onAction={canEditSelfOrHr ? openBasicEdit : undefined}
+                      />
+                      <div className="divide-y divide-slate-100 border-t border-slate-100">
+                        {member.name && (
+                          <InfoRow icon="Aa" label="이름">
+                            <span className="text-slate-400 mr-1.5">본명</span>
+                            <span className="font-semibold text-slate-800 mr-4">
+                              {member.name}
+                            </span>
+                            {ex.nickname && (
+                              <>
+                                <span className="text-slate-400 mr-1.5">
+                                  닉네임
+                                </span>
+                                <span className="text-slate-800">
+                                  {ex.nickname}
+                                </span>
+                              </>
+                            )}
+                          </InfoRow>
+                        )}
+
+                        {(cleanEmail ||
+                          (canSeePrivate && Boolean(ex.personal_email)) ||
+                          Boolean(member.employee_no)) && (
+                          <InfoRow icon="@" label="이메일 · 사번">
+                            <div className="flex flex-wrap items-center gap-y-1">
+                              {cleanEmail && (
+                                <span className="mr-4">
+                                  <span className="text-slate-400 mr-1.5">
+                                    이메일
+                                  </span>
+                                  <span className="text-slate-800">
+                                    {cleanEmail}
+                                  </span>
+                                </span>
+                              )}
+                              {canSeePrivate && ex.personal_email && (
+                                <span className="mr-4">
+                                  <span className="text-slate-400 mr-1.5">
+                                    개인 이메일
+                                  </span>
+                                  <span className="text-slate-800">
+                                    {ex.personal_email}
+                                  </span>
+                                </span>
+                              )}
+                              {member.employee_no && (
+                                <span>
+                                  <span className="text-slate-400 mr-1.5">
+                                    사번
+                                  </span>
+                                  <span className="text-slate-800 font-mono text-xs">
+                                    {member.employee_no}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                          </InfoRow>
+                        )}
+
+                        {hasHireRow && (
+                          <InfoRow icon="🪪" label="입사 정보">
+                            <div className="flex flex-wrap items-center gap-y-1">
+                              {cleanHireDate && (
+                                <span className="mr-3 inline-flex items-center gap-1.5">
+                                  <span className="text-slate-400">입사일</span>
+                                  <span className="font-semibold text-slate-800">
+                                    {cleanHireDate}
+                                  </span>
+                                  {tenureText && (
+                                    <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-bold">
+                                      {tenureText}
+                                    </span>
+                                  )}
+                                </span>
+                              )}
+                              {cleanGroupHireDate && (
+                                <span className="mr-3">
+                                  <span className="text-slate-400 mr-1.5">
+                                    그룹 입사일
+                                  </span>
+                                  <span className="text-slate-800">
+                                    {cleanGroupHireDate}
+                                  </span>
+                                </span>
+                              )}
+                              {cleanHireType && (
+                                <span>
+                                  <span className="text-slate-400 mr-1.5">
+                                    입사 유형
+                                  </span>
+                                  <span className="text-slate-700">
+                                    {cleanHireType}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                          </InfoRow>
+                        )}
+
+                        {hasRrnOrBirthRow && (
+                          <InfoRow icon="🎂" label="주민등록번호 · 생일">
+                            {hasRrn && (
+                              <span className="mr-4">
+                                <span className="text-slate-400 mr-1.5">
+                                  주민등록번호
+                                </span>
+                                <span className="font-mono text-slate-800">
+                                  {ex.rrn_front}-{ex.rrn_gender_digit}******
+                                </span>
+                              </span>
+                            )}
+                            {cleanBirthday && (
+                              <span>
+                                <span className="text-slate-400 mr-1.5">
+                                  생일
+                                </span>
+                                <span className="text-slate-800">
+                                  {cleanBirthday}
+                                </span>
+                              </span>
+                            )}
+                          </InfoRow>
+                        )}
+
+                        {cleanNationality && (
+                          <InfoRow icon="🌐" label="국적">
+                            <span className="text-slate-800">
+                              {cleanNationality}
+                            </span>
+                          </InfoRow>
+                        )}
+
+                        {hasPhoneRow && (
+                          <InfoRow icon="📞" label="휴대전화번호">
+                            {cleanPhone && (
+                              <span className="font-medium text-slate-800 mr-4">
+                                {cleanPhone}
+                              </span>
+                            )}
+                            {member.extension_no && (
+                              <span className="text-slate-500 text-xs mr-4">
+                                내선 {member.extension_no}
+                              </span>
+                            )}
+                            {canSeePrivate && member.emergency_contact && (
+                              <span className="text-slate-400 text-xs">
+                                비상연락망: {member.emergency_contact}
+                              </span>
+                            )}
+                          </InfoRow>
+                        )}
+
+                        {canSeePrivate && cleanAddress && (
+                          <InfoRow icon="📍" label="주소">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-slate-800">
+                                {cleanAddress}
+                              </span>
+                              {ex.postal_code && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[11px] font-mono">
+                                  우 {ex.postal_code}
+                                </span>
+                              )}
+                            </div>
+                          </InfoRow>
+                        )}
+
+                        {hasBankRow && (
+                          <InfoRow icon="🏦" label="급여계좌">
+                            <div className="flex items-center gap-2">
+                              <span className="font-medium text-slate-800">
+                                {member.bank_name} {member.bank_account}
+                              </span>
+                              {member.account_holder && (
+                                <span className="text-xs text-slate-500">
+                                  ({member.account_holder})
+                                </span>
+                              )}
+                            </div>
+                          </InfoRow>
+                        )}
+
+                        {hasMilitaryRow && (
+                          <InfoRow icon="🎖️" label="병역 사항">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-medium text-slate-800">
+                                {ex.military_status}
+                              </span>
+                              {ex.military_branch && (
+                                <span className="text-xs text-slate-500">
+                                  ({ex.military_branch})
+                                </span>
+                              )}
+                            </div>
+                          </InfoRow>
+                        )}
+
+                        {hasVeteranRow && (
+                          <InfoRow icon="🤝" label="장애인 · 국가유공자">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-medium text-slate-800">
+                                {ex.veteran_disability_type}
+                              </span>
+                              {ex.veteran_disability_detail && (
+                                <span className="text-xs text-slate-500">
+                                  ({ex.veteran_disability_detail})
+                                </span>
+                              )}
+                            </div>
+                          </InfoRow>
+                        )}
+                      </div>
+                    </section>
+
+                    {/* (3) 근로 계약 정보 */}
+                    {hasLaborSection && (
+                      <section id="mob-sec-labor" className="scroll-mt-4">
+                        <SectionHeader
+                          title="근로 계약 정보"
+                          actionLabel={isHrManager ? "+ 추가" : undefined}
+                          onAction={
+                            isHrManager ? openAddLaborContract : undefined
+                          }
+                        />
+                        <div className="divide-y divide-slate-100 border-t border-slate-100">
+                          {laborContractsList.length === 0 ? (
+                            <InfoRow icon="✍️" label="고용 형태">
+                              <span className="font-semibold text-slate-800">
+                                {member.employment_type}
+                              </span>
+                            </InfoRow>
+                          ) : (
+                            laborContractsList.map((lc) => {
+                              const periodText = lc.start_date
+                                ? `${formatDotDateShort(lc.start_date)} ~ ${
+                                    lc.end_date
+                                      ? formatDotDateShort(lc.end_date)
+                                      : "기간의 정함 없음"
+                                  }`
+                                : "";
+                              return (
+                                <div
+                                  key={lc.id}
+                                  onClick={() => {
+                                    if (isHrManager) openEditLaborContract(lc);
+                                  }}
+                                  className="py-3 flex flex-wrap items-center gap-2"
+                                >
+                                  <span className="font-bold text-slate-800">
+                                    {lc.employment_type ||
+                                      member.employment_type}
+                                  </span>
+                                  {periodText && (
+                                    <span className="text-xs text-slate-500">
+                                      {periodText}
+                                    </span>
+                                  )}
+                                  {lc.salary_pay_rate !== undefined &&
+                                    lc.salary_pay_rate !== null && (
+                                      <span className="px-2 py-0.5 rounded bg-emerald-50 text-[#00a84b] text-[11px] font-bold">
+                                        급여지급률 {lc.salary_pay_rate}%
+                                      </span>
+                                    )}
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* (4) 임금 계약 정보 */}
+                    {hasWageSection && (
+                      <section id="mob-sec-wage" className="scroll-mt-4">
+                        <SectionHeader
+                          title="임금 계약 정보"
+                          actionLabel={isHrManager ? "+ 추가" : undefined}
+                          onAction={
+                            isHrManager ? openAddWageContract : undefined
+                          }
+                        />
+                        <div className="divide-y divide-slate-100 border-t border-slate-100">
+                          {wageContractsList.map((wc) => {
+                            const incomeLabel = wc.income_type || "근로소득";
+                            const unitLabel = wc.amount_unit || "연봉";
+                            const displayAmt =
+                              wc.contract_amount ??
+                              wc.annual_salary ??
+                              wc.monthly_base ??
+                              0;
+                            const otSummary = formatFixedOvertimeSummary(
+                              wc.fixed_overtime
+                            );
+                            const startStr =
+                              wc.start_date || wc.effective_date || "";
+                            return (
+                              <div
+                                key={wc.id}
+                                onClick={() => {
+                                  if (isHrManager) openEditWageContract(wc);
+                                }}
+                                className="py-3 flex flex-wrap items-center gap-2"
+                              >
+                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-bold">
+                                  {incomeLabel}
+                                </span>
+                                <span className="font-extrabold text-slate-900">
+                                  {incomeLabel === "무보수"
+                                    ? "무보수"
+                                    : `${unitLabel} ${Number(displayAmt).toLocaleString()}원`}
+                                </span>
+                                {otSummary && (
+                                  <span className="px-2 py-0.5 rounded bg-emerald-50 text-[#00a84b] text-[11px] font-bold">
+                                    포괄 {otSummary}
+                                  </span>
+                                )}
+                                {startStr && (
+                                  <span className="text-xs text-slate-400">
+                                    {formatDotDateShort(startStr)} ~
+                                    {wc.end_date
+                                      ? ` ${formatDotDateShort(wc.end_date)}`
+                                      : ""}
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* (4-2) 급여 지급 정보 */}
+                    {hasPayInfoSection && (
+                      <section id="mob-sec-pay-info" className="scroll-mt-4">
+                        <SectionHeader
+                          title="급여 지급 정보"
+                          actionLabel={isHrManager ? "+ 추가" : undefined}
+                          onAction={
+                            isHrManager ? openAddPayPaymentInfo : undefined
+                          }
+                        />
+                        <div className="divide-y divide-slate-100 border-t border-slate-100">
+                          {payPaymentInfosList.map((pi) => (
+                            <div
+                              key={pi.id}
+                              onClick={() => {
+                                if (isHrManager) openEditPayPaymentInfo(pi);
+                              }}
+                              className="py-3 flex flex-wrap items-center gap-2"
+                            >
+                              <span className="font-extrabold text-slate-900">
+                                월 지급액{" "}
+                                {Number(pi.monthly_total || 0).toLocaleString()}
+                                원
+                              </span>
+                              <span className="text-xs text-slate-500">
+                                (연간{" "}
+                                {Number(pi.annual_total || 0).toLocaleString()}
+                                원)
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* (5)~(7) 근무 / 초과근무보상 / 휴가 / 쉬는 날 */}
+                    {canSeePrivate && (
+                      <>
+                        <section id="mob-sec-work" className="scroll-mt-4">
+                          <SectionHeader
+                            title="근무 정보"
+                            actionLabel={isHrManager ? "✏️ 변경" : undefined}
+                            onAction={isHrManager ? openWorkEdit : undefined}
+                          />
+                          <div className="border-t border-slate-100 py-3 flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-slate-800">
+                              {ex.work_schedule_type || "기본 9시"}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200/70 text-[11px] font-bold">
+                              {ex.work_schedule_mode || "고정"}
+                            </span>
+                            <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-bold">
+                              주 {weeklyHours}시간
+                            </span>
+                          </div>
+                        </section>
+
+                        <section
+                          id="mob-sec-overtime-comp"
+                          className="scroll-mt-4"
                         >
-                          {anc.label}
-                        </button>
-                      ))}
-                    </div>
+                          <SectionHeader
+                            title="초과 근무 보상 정보"
+                            actionLabel={isHrManager ? "✏️ 변경" : undefined}
+                            onAction={
+                              isHrManager ? openOvertimeCompEdit : undefined
+                            }
+                          />
+                          <div className="border-t border-slate-100 py-3 flex flex-wrap items-center gap-2">
+                            <span className="font-semibold text-slate-800">
+                              {ex.overtime_comp_policy_name ||
+                                "기본 초과 근무 보상 정책"}
+                            </span>
+                            <span className="text-xs text-slate-500">
+                              {(
+                                ex.overtime_comp_cycle_label ||
+                                "매달 1일 - 매달 31일 (말일)"
+                              ).replace(/\s*~\s*/g, " - ")}
+                            </span>
+                          </div>
+                        </section>
+
+                        <section id="mob-sec-leave" className="scroll-mt-4">
+                          <SectionHeader
+                            title="휴가 정보"
+                            actionLabel={isHrManager ? "✏️ 변경" : undefined}
+                            onAction={
+                              isHrManager ? openLeavePolicyEdit : undefined
+                            }
+                          />
+                          <div className="border-t border-slate-100 py-3 flex flex-wrap items-center gap-1.5">
+                            <span className="font-semibold text-slate-800 mr-1">
+                              {ex.leave_policy_name || "기본 연차 정책"}
+                            </span>
+                            {(
+                              ex.leave_policy_tags || [
+                                "회계일 기준 부여",
+                                "시간 단위 사용",
+                                "연차 촉진 사용",
+                              ]
+                            ).map((tag) => (
+                              <span
+                                key={tag}
+                                className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-semibold"
+                              >
+                                {tag}
+                              </span>
+                            ))}
+                          </div>
+                        </section>
+
+                        <section id="mob-sec-holiday" className="scroll-mt-4">
+                          <SectionHeader title="쉬는 날 정보" />
+                          <div className="border-t border-slate-100 py-3">
+                            {(() => {
+                              const curYear = String(new Date().getFullYear());
+                              const yrList =
+                                shell?.companySettings?.holidays_by_year?.[
+                                  curYear
+                                ] ||
+                                shell?.companySettings?.holidays_by_year?.[
+                                  "2026"
+                                ];
+                              const totalDays = yrList
+                                ? yrList.reduce(
+                                    (s, h) => s + Number(h.days_count ?? 1),
+                                    0
+                                  )
+                                : 14;
+                              return (
+                                <span className="font-semibold text-slate-800">
+                                  기본 공휴일 ({totalDays}일)
+                                </span>
+                              );
+                            })()}
+                          </div>
+                        </section>
+                      </>
+                    )}
+
+                    {/* (8) 휴직 이력 (데이터가 있을 때만 표시) */}
+                    {hasLeaveHistSection && (
+                      <section id="mob-sec-leave-hist" className="scroll-mt-4">
+                        <SectionHeader title="휴직 이력" />
+                        <div className="divide-y divide-slate-100 border-t border-slate-100">
+                          {(ex.leave_histories || []).map((lh) => (
+                            <div
+                              key={lh.id}
+                              className="py-3 flex flex-wrap items-center gap-2"
+                            >
+                              <span className="font-bold text-slate-800">
+                                {lh.leave_kind}
+                              </span>
+                              <span className="text-slate-600">
+                                {formatDotDateShort(lh.start_date)} ~{" "}
+                                {lh.end_date
+                                  ? formatDotDateShort(lh.end_date)
+                                  : "진행중"}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* (9) 수상 (데이터가 있을 때만 표시) */}
+                    {hasAwardSection && (
+                      <section id="mob-sec-award" className="scroll-mt-4">
+                        <SectionHeader title="수상" />
+                        <div className="divide-y divide-slate-100 border-t border-slate-100">
+                          {(ex.awards || []).map((aw) => (
+                            <div
+                              key={aw.id}
+                              className="py-3 flex flex-wrap items-center gap-2"
+                            >
+                              <span className="font-bold text-slate-800">
+                                {aw.title}
+                              </span>
+                              {aw.awarded_date && (
+                                <span className="text-slate-600">
+                                  {formatKoreanDate(aw.awarded_date)}
+                                </span>
+                              )}
+                              {aw.issuer && (
+                                <span className="text-xs text-slate-500">
+                                  {aw.issuer}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* (10) 징계 (데이터가 있을 때만 표시) */}
+                    {hasDisciplineSection && (
+                      <section id="mob-sec-discipline" className="scroll-mt-4">
+                        <SectionHeader title="징계" />
+                        <div className="divide-y divide-slate-100 border-t border-slate-100">
+                          {(ex.disciplines || []).map((ds) => (
+                            <div
+                              key={ds.id}
+                              className="py-3 flex flex-wrap items-center gap-2"
+                            >
+                              <span className="font-bold text-slate-800">
+                                {ds.kind}
+                              </span>
+                              <span className="text-slate-600">
+                                {formatKoreanDate(ds.action_date)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* (11) 경력 정보 (데이터가 있을 때만 표시) */}
+                    {hasCareerSection && (
+                      <section id="mob-sec-career" className="scroll-mt-4">
+                        <SectionHeader title="경력 정보" />
+                        <div className="divide-y divide-slate-100 border-t border-slate-100">
+                          {(ex.careers || []).map((c) => (
+                            <div
+                              key={c.id}
+                              className="py-3 flex flex-wrap items-center gap-2"
+                            >
+                              <span className="font-bold text-slate-800">
+                                {c.company_name}
+                              </span>
+                              <span className="text-slate-600">
+                                {formatKoreanYm(c.start_ym)} –{" "}
+                                {formatKoreanYm(c.end_ym)}
+                              </span>
+                              {c.job_role && (
+                                <span className="text-xs text-slate-500">
+                                  · {c.job_role}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* (12) 학력 정보 (데이터가 있을 때만 표시) */}
+                    {hasEduSection && (
+                      <section id="mob-sec-edu" className="scroll-mt-4">
+                        <SectionHeader title="학력 정보" />
+                        <div className="divide-y divide-slate-100 border-t border-slate-100">
+                          {(ex.educations || []).map((ed) => (
+                            <div
+                              key={ed.id}
+                              className="py-3 flex flex-wrap items-center gap-2"
+                            >
+                              <span className="font-bold text-slate-800">
+                                {ed.school_name}
+                              </span>
+                              {ed.major && (
+                                <span className="text-slate-600">
+                                  {ed.major}
+                                </span>
+                              )}
+                              {ed.graduation_status && (
+                                <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-600 text-[11px] font-bold">
+                                  {ed.graduation_status}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* (13) 특이사항 (데이터가 있을 때만 표시) */}
+                    {hasSpecialSection && (
+                      <section id="mob-sec-special" className="scroll-mt-4">
+                        <SectionHeader title="특이사항" />
+                        <div className="border-t border-slate-100 py-3 flex flex-wrap items-center gap-2">
+                          {hasCc && (
+                            <span className="px-2.5 py-1 rounded-lg bg-emerald-50 text-[#00a84b] text-[11px] font-bold">
+                              육아기 단축 근무{" "}
+                              {formatDotDateShort(sp.childcare_short_work_start)}{" "}
+                              –{" "}
+                              {formatDotDateShort(sp.childcare_short_work_end)}
+                            </span>
+                          )}
+                          {hasFg && (
+                            <span className="px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 text-[11px] font-bold">
+                              외국인 단일 세율{" "}
+                              {formatDotDateShort(sp.foreigner_flat_tax_start)}{" "}
+                              –{" "}
+                              {formatDotDateShort(sp.foreigner_flat_tax_end)}
+                            </span>
+                          )}
+                          {hasTx && (
+                            <span className="px-2.5 py-1 rounded-lg bg-violet-50 text-violet-700 text-[11px] font-bold">
+                              {formatTaxReductionLabel(
+                                sp.income_tax_reduction_code
+                              ) || "소득세 감면"}
+                            </span>
+                          )}
+                          {hasNotes && (
+                            <span className="text-slate-700 font-medium">
+                              {ex.special_notes}
+                            </span>
+                          )}
+                          {isHrManager && member.hr_memo && (
+                            <span className="text-amber-800 font-medium">
+                              🔒 {member.hr_memo}
+                            </span>
+                          )}
+                        </div>
+                      </section>
+                    )}
+
+                    {/* (14) 가족 정보 (데이터가 있을 때만 표시) */}
+                    {hasFamilySection && (
+                      <section
+                        id="mob-sec-family"
+                        className="scroll-mt-4 pb-4"
+                      >
+                        <SectionHeader title="가족 정보" />
+                        <div className="divide-y divide-slate-100 border-t border-slate-100">
+                          {families.map((fm) => (
+                            <div
+                              key={fm.id}
+                              className="py-2.5 flex flex-wrap items-center gap-2"
+                            >
+                              <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[11px] font-bold">
+                                {fm.relation}
+                              </span>
+                              <span className="font-semibold text-slate-800">
+                                {fm.name}
+                              </span>
+                              {(fm.rrn_masked || fm.birth_date) && (
+                                <span className="text-xs text-slate-400 font-mono">
+                                  {fm.rrn_masked || fm.birth_date}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </section>
+                    )}
                   </div>
-                </>
-              )}
-                </div>
-              )}
+                );
+              })()}
 
               {activeTab === "info" && (
                 <>

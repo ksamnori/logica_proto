@@ -243,6 +243,36 @@ export async function sendHqPushToMembers(
       };
     }
 
+    // 구성원별 푸시 알림 수신 설정(메신저 푸시 vs 그 외 업무 푸시) 필터링
+    const eventTypeStr = String(options.data?.eventType || "").toUpperCase();
+    const targetTabStr = String(options.data?.targetTab || "").toUpperCase();
+    const isTestPush = eventTypeStr === "TEST_PUSH";
+    const isMessengerPush =
+      targetTabStr === "MESSENGER" || eventTypeStr === "CHAT_MESSAGE";
+
+    if (!isTestPush) {
+      const prefsMap = await readAllMemberPushPreferences(supabaseAdmin);
+      Array.from(targetSet).forEach((memberId: string) => {
+        const pref = prefsMap[memberId];
+        if (!pref) return;
+        if (isMessengerPush && pref.messenger_push_enabled === false) {
+          targetSet.delete(memberId);
+        } else if (!isMessengerPush && pref.other_push_enabled === false) {
+          targetSet.delete(memberId);
+        }
+      });
+
+      if (targetSet.size === 0) {
+        return {
+          configured: true,
+          targetedDevices: 0,
+          sentCount: 0,
+          prunedCount: 0,
+          errors: [],
+        };
+      }
+    }
+
     const store = await readPushDevicesPayload(supabaseAdmin);
     const targetDevices = store.devices.filter((d) =>
       targetSet.has(String(d.member_id))
@@ -469,4 +499,83 @@ export async function getActiveViewerMemberIdsForRoom(
   }
 
   return activeIds;
+}
+
+export const PUSH_PREFS_SETTING_KEY = "HQ_PUSH_PREFERENCES";
+export const PUSH_PREFS_STORAGE_PATH = "hq_system_config/push_preferences.json";
+
+export interface HqMemberPushPreference {
+  messenger_push_enabled: boolean;
+  other_push_enabled: boolean;
+  updated_at: string;
+}
+
+interface StoredPushPreferencesPayload {
+  prefsByMember: Record<string, HqMemberPushPreference>;
+}
+
+export async function readAllMemberPushPreferences(
+  supabaseAdmin: SupabaseClient
+): Promise<Record<string, HqMemberPushPreference>> {
+  try {
+    const raw = await readHqKvPayload<Partial<StoredPushPreferencesPayload>>(
+      supabaseAdmin,
+      PUSH_PREFS_SETTING_KEY,
+      PUSH_PREFS_STORAGE_PATH
+    );
+    if (raw && raw.prefsByMember && typeof raw.prefsByMember === "object") {
+      return raw.prefsByMember;
+    }
+  } catch {
+    // ignore read error -> default all enabled
+  }
+  return {};
+}
+
+export async function getMemberPushPreference(
+  supabaseAdmin: SupabaseClient,
+  memberId: string
+): Promise<HqMemberPushPreference> {
+  const map = await readAllMemberPushPreferences(supabaseAdmin);
+  const found = map[String(memberId || "").trim()];
+  return {
+    messenger_push_enabled: found?.messenger_push_enabled !== false,
+    other_push_enabled: found?.other_push_enabled !== false,
+    updated_at: found?.updated_at || "",
+  };
+}
+
+export async function updateMemberPushPreference(
+  supabaseAdmin: SupabaseClient,
+  params: {
+    memberId: string;
+    messengerPushEnabled?: boolean;
+    otherPushEnabled?: boolean;
+  }
+): Promise<HqMemberPushPreference> {
+  const key = String(params.memberId || "").trim();
+  const map = await readAllMemberPushPreferences(supabaseAdmin);
+  const prev = map[key];
+  const nextPref: HqMemberPushPreference = {
+    messenger_push_enabled:
+      typeof params.messengerPushEnabled === "boolean"
+        ? params.messengerPushEnabled
+        : prev?.messenger_push_enabled !== false,
+    other_push_enabled:
+      typeof params.otherPushEnabled === "boolean"
+        ? params.otherPushEnabled
+        : prev?.other_push_enabled !== false,
+    updated_at: new Date().toISOString(),
+  };
+  const nextMap: Record<string, HqMemberPushPreference> = {
+    ...map,
+    [key]: nextPref,
+  };
+  await writeHqKvPayload(
+    supabaseAdmin,
+    PUSH_PREFS_SETTING_KEY,
+    { prefsByMember: nextMap },
+    PUSH_PREFS_STORAGE_PATH
+  );
+  return nextPref;
 }

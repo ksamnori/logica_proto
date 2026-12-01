@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   getActiveViewerMemberIdsForRoom,
+  getMemberPushPreference,
   type HqPushDeviceRecord,
   readPushDevicesPayload,
   registerMemberPushDevice,
@@ -9,6 +10,7 @@ import {
   sendHqPushToMembers,
   unregisterMemberPushDevice,
   updateMemberActiveChatRoom,
+  updateMemberPushPreference,
 } from "@/lib/hq/pushNotificationServer";
 import { apiFail, getSupabaseAdmin, requireHqCaller } from "@/lib/hq/serverAuth";
 
@@ -22,7 +24,10 @@ export async function GET(req: NextRequest) {
 
     const supabaseAdmin = getSupabaseAdmin();
     const creds = resolveFirebaseCredentials();
-    const store = await readPushDevicesPayload(supabaseAdmin);
+    const [store, pushPrefs] = await Promise.all([
+      readPushDevicesPayload(supabaseAdmin),
+      getMemberPushPreference(supabaseAdmin, caller.userId),
+    ]);
     const myDevices = store.devices
       .filter((d: HqPushDeviceRecord) => d.member_id === caller.userId)
       .map((d: HqPushDeviceRecord) => ({
@@ -40,6 +45,7 @@ export async function GET(req: NextRequest) {
         project_id: creds?.projectId || null,
         my_device_count: myDevices.length,
         my_devices: myDevices,
+        push_prefs: pushPrefs,
       },
     });
   } catch (e: unknown) {
@@ -112,6 +118,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         data: result,
+      });
+    }
+
+    if (action === "UPDATE_PUSH_PREFS") {
+      const updated = await updateMemberPushPreference(supabaseAdmin, {
+        memberId: caller.userId,
+        messengerPushEnabled:
+          typeof body?.messenger_push_enabled === "boolean"
+            ? body.messenger_push_enabled
+            : undefined,
+        otherPushEnabled:
+          typeof body?.other_push_enabled === "boolean"
+            ? body.other_push_enabled
+            : undefined,
+      });
+      return NextResponse.json({
+        success: true,
+        data: { push_prefs: updated },
       });
     }
 

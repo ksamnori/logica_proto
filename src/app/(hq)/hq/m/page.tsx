@@ -28,6 +28,7 @@ import {
   unregisterHqAndroidPushOnLogout,
 } from "@/lib/hq/hqAndroidBridge";
 import { consumeTopHqOverlayBack } from "@/lib/hq/overlayBackStack";
+import { supabase } from "@/lib/supabase";
 import { useHqHref } from "@/lib/hq/hqRoutes";
 
 type MobileTabKey =
@@ -55,12 +56,49 @@ export default function HqMobileWorkspacePage() {
     approvalAlertActive,
     unreadChatCount,
     openProfileModal,
+    refreshMembers,
     logout,
   } = useHqShell();
 
   const [activeTab, setActiveTab] = useState<MobileTabKey>("HOME");
   const [navLaunchId, setNavLaunchId] = useState(0);
   const [profileMenuOpen, setProfileMenuOpen] = useState(false);
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
+
+  // 우상단 설정(⚙️) 전용 서브 모달 상태
+  const [awayModalOpen, setAwayModalOpen] = useState(false);
+  const [pushPrefsModalOpen, setPushPrefsModalOpen] = useState(false);
+  const [autoReplyModalOpen, setAutoReplyModalOpen] = useState(false);
+  const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [settingsSaving, setSettingsSaving] = useState(false);
+
+  // 1) 부재중 설정 폼
+  const [awayForm, setAwayForm] = useState({
+    away_active: false,
+    away_reason: "회의 중",
+    away_until: "",
+  });
+
+  // 2) 푸시 알림 구분 설정 (메신저 푸시 vs 그 외 업무 푸시)
+  const [pushPrefs, setPushPrefs] = useState({
+    messenger_push_enabled: true,
+    other_push_enabled: true,
+  });
+
+  // 3) 메신저 근무시간 · 자동응답 설정 폼
+  const [autoReplyForm, setAutoReplyForm] = useState({
+    auto_reply_active: false,
+    chat_allow_start: "09:00",
+    chat_allow_end: "18:00",
+    auto_reply_message:
+      "현재 업무 외 시간이거나 부재중입니다. 확인 후 답변드리겠습니다.",
+  });
+
+  // 4) 로그인 비밀번호 변경 폼
+  const [pwForm, setPwForm] = useState({
+    password: "",
+    confirm: "",
+  });
 
   // 탭 간 빠른 실행 초기 상태
   const [openApprovalCreate, setOpenApprovalCreate] = useState(false);
@@ -205,10 +243,22 @@ export default function HqMobileWorkspacePage() {
             updated_at: string;
             token_tail: string;
           }>;
+          push_prefs?: {
+            messenger_push_enabled: boolean;
+            other_push_enabled: boolean;
+          };
         };
       }>("/api/hq/push");
       if (res?.data) {
         setPushStatusInfo(res.data);
+        if (res.data.push_prefs) {
+          setPushPrefs({
+            messenger_push_enabled:
+              res.data.push_prefs.messenger_push_enabled !== false,
+            other_push_enabled:
+              res.data.push_prefs.other_push_enabled !== false,
+          });
+        }
       }
     } catch (err: unknown) {
       setPushActionMsg(
@@ -262,30 +312,216 @@ export default function HqMobileWorkspacePage() {
     }
   };
 
+  // 초기 푸시 수신 설정 로드
+  useEffect(() => {
+    if (!me?.instructor_id) return;
+    void hqFetch<{
+      success: boolean;
+      data?: {
+        push_prefs?: {
+          messenger_push_enabled: boolean;
+          other_push_enabled: boolean;
+        };
+      };
+    }>("/api/hq/push")
+      .then((res) => {
+        if (res?.data?.push_prefs) {
+          setPushPrefs({
+            messenger_push_enabled:
+              res.data.push_prefs.messenger_push_enabled !== false,
+            other_push_enabled:
+              res.data.push_prefs.other_push_enabled !== false,
+          });
+        }
+      })
+      .catch(() => {});
+  }, [me?.instructor_id]);
+
+  const openAwaySettingsModal = () => {
+    setSettingsMenuOpen(false);
+    setAwayForm({
+      away_active: Boolean(me?.profile_extra?.away_active),
+      away_reason: me?.profile_extra?.away_reason || "회의 중",
+      away_until: me?.profile_extra?.away_until || "",
+    });
+    setAwayModalOpen(true);
+  };
+
+  const handleSaveAwaySettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!me?.instructor_id) return;
+    setSettingsSaving(true);
+    try {
+      await hqFetch("/api/hq/members", {
+        method: "PATCH",
+        body: {
+          instructor_id: me.instructor_id,
+          change_summary: awayForm.away_active
+            ? `부재중 설정 (${awayForm.away_reason || "부재중"})`
+            : "부재중 해제",
+          profile_extra: {
+            away_active: awayForm.away_active,
+            away_reason: awayForm.away_reason.trim(),
+            away_until: awayForm.away_until.trim(),
+          },
+        },
+      });
+      await refreshMembers();
+      setAwayModalOpen(false);
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "부재중 설정 저장 실패");
+    } finally {
+      setSettingsSaving(false);
+    }
+  };
+
+  const handleTogglePushPref = async (
+    field: "messenger_push_enabled" | "other_push_enabled",
+    nextVal: boolean
+  ) => {
+    const prevPrefs = { ...pushPrefs };
+    const optimistic = { ...pushPrefs, [field]: nextVal };
+    setPushPrefs(optimistic);
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: {
+          push_prefs?: {
+            messenger_push_enabled: boolean;
+            other_push_enabled: boolean;
+          };
+        };
+      }>("/api/hq/push", {
+        method: "POST",
+        body: {
+          action: "UPDATE_PUSH_PREFS",
+          messenger_push_enabled: optimistic.messenger_push_enabled,
+          other_push_enabled: optimistic.other_push_enabled,
+        },
+      });
+      if (res?.data?.push_prefs) {
+        setPushPrefs({
+          messenger_push_enabled:
+            res.data.push_prefs.messenger_push_enabled !== false,
+          other_push_enabled: res.data.push_prefs.other_push_enabled !== false,
+        });
+      }
+    } catch (err: unknown) {
+      setPushPrefs(prevPrefs);
+      alert(
+        err instanceof Error ? err.message : "푸시 알림 설정 저장에 실패했습니다."
+      );
+    }
+  };
+
+  const openAutoReplySettingsModal = () => {
+    setSettingsMenuOpen(false);
+    setAutoReplyForm({
+      auto_reply_active: Boolean(me?.auto_reply_active),
+      chat_allow_start: me?.chat_allow_start || "09:00",
+      chat_allow_end: me?.chat_allow_end || "18:00",
+      auto_reply_message:
+        me?.auto_reply_message ||
+        "현재 업무 외 시간이거나 부재중입니다. 확인 후 답변드리겠습니다.",
+    });
+    setAutoReplyModalOpen(true);
+  };
+
+  const handleSaveAutoReplySettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!me?.instructor_id) return;
+    setSettingsSaving(true);
+    try {
+      await hqFetch("/api/hq/members", {
+        method: "PATCH",
+        body: {
+          instructor_id: me.instructor_id,
+          change_summary: "메신저 자동응답 설정 변경",
+          auto_reply_active: autoReplyForm.auto_reply_active,
+          chat_allow_start: autoReplyForm.chat_allow_start,
+          chat_allow_end: autoReplyForm.chat_allow_end,
+          auto_reply_message: autoReplyForm.auto_reply_message,
+        },
+      });
+      await refreshMembers();
+      setAutoReplyModalOpen(false);
+    } catch (err: unknown) {
+      alert(
+        err instanceof Error ? err.message : "자동응답 설정 저장에 실패했습니다."
+      );
+    } finally {
+      setSettingsSaving(false);
+    }
+  };
+
+  const handlePasswordChangeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (pwForm.password.length < 6) {
+      alert("새 비밀번호는 최소 6자리 이상이어야 합니다.");
+      return;
+    }
+    if (pwForm.password !== pwForm.confirm) {
+      alert("비밀번호 확인이 일치하지 않습니다.");
+      return;
+    }
+    setSettingsSaving(true);
+    try {
+      const { error } = await supabase.auth.updateUser({
+        password: pwForm.password,
+      });
+      if (error) throw error;
+      alert("✅ 비밀번호가 안전하게 변경되었습니다.");
+      setPwForm({ password: "", confirm: "" });
+      setPasswordModalOpen(false);
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "비밀번호 변경에 실패했습니다.");
+    } finally {
+      setSettingsSaving(false);
+    }
+  };
+
   const stateRef = useRef({
     exitConfirmOpen,
     pushModalOpen,
+    pushPrefsModalOpen,
+    awayModalOpen,
+    autoReplyModalOpen,
+    passwordModalOpen,
+    settingsMenuOpen,
     profileMenuOpen,
     activeTab,
     isChatRoomOpen,
     activeChatRoomId,
+    pushPrefs,
   });
   useEffect(() => {
     stateRef.current = {
       exitConfirmOpen,
       pushModalOpen,
+      pushPrefsModalOpen,
+      awayModalOpen,
+      autoReplyModalOpen,
+      passwordModalOpen,
+      settingsMenuOpen,
       profileMenuOpen,
       activeTab,
       isChatRoomOpen,
       activeChatRoomId,
+      pushPrefs,
     };
   }, [
     exitConfirmOpen,
     pushModalOpen,
+    pushPrefsModalOpen,
+    awayModalOpen,
+    autoReplyModalOpen,
+    passwordModalOpen,
+    settingsMenuOpen,
     profileMenuOpen,
     activeTab,
     isChatRoomOpen,
     activeChatRoomId,
+    pushPrefs,
   ]);
 
   useEffect(() => {
@@ -299,6 +535,21 @@ export default function HqMobileWorkspacePage() {
       onNavigateFromPush: navigateByPushPayload,
       onForegroundPush: (banner) => {
         const cur = stateRef.current;
+        const isMessengerBanner =
+          String(banner.data?.targetTab || "").toUpperCase() === "MESSENGER" ||
+          String(banner.data?.eventType || "").toUpperCase() === "CHAT_MESSAGE";
+        const isTestBanner =
+          String(banner.data?.eventType || "").toUpperCase() === "TEST_PUSH";
+
+        if (!isTestBanner) {
+          if (isMessengerBanner && !cur.pushPrefs.messenger_push_enabled) {
+            return;
+          }
+          if (!isMessengerBanner && !cur.pushPrefs.other_push_enabled) {
+            return;
+          }
+        }
+
         // 현재 열려 있는 활성 대화방에서 상대가 보낸 메시지는 푸시 배너 및 상단 알림 제외!
         if (
           cur.activeTab === "MESSENGER" &&
@@ -327,8 +578,28 @@ export default function HqMobileWorkspacePage() {
           setExitConfirmOpen(false);
           return;
         }
+        if (cur.passwordModalOpen) {
+          setPasswordModalOpen(false);
+          return;
+        }
+        if (cur.autoReplyModalOpen) {
+          setAutoReplyModalOpen(false);
+          return;
+        }
+        if (cur.pushPrefsModalOpen) {
+          setPushPrefsModalOpen(false);
+          return;
+        }
+        if (cur.awayModalOpen) {
+          setAwayModalOpen(false);
+          return;
+        }
         if (cur.pushModalOpen) {
           setPushModalOpen(false);
+          return;
+        }
+        if (cur.settingsMenuOpen) {
+          setSettingsMenuOpen(false);
           return;
         }
         if (cur.profileMenuOpen) {
@@ -354,6 +625,10 @@ export default function HqMobileWorkspacePage() {
       }
     };
   }, [me?.instructor_id, navigateByPushPayload]);
+
+  void inAndroidApk;
+  void inAndroidWeb;
+  void handleDownloadAndroidApk;
 
   const switchToDesktop = () => {
     try {
@@ -410,10 +685,137 @@ export default function HqMobileWorkspacePage() {
               </button>
             )}
 
+            {/* 내 프로필 이미지 좌측 설정(⚙️) 버튼 및 드롭다운 */}
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setProfileMenuOpen((v) => !v)}
+                onClick={() => {
+                  setProfileMenuOpen(false);
+                  setSettingsMenuOpen((v: boolean) => !v);
+                }}
+                aria-label="모바일 설정 열기"
+                className={`relative w-8 h-8 rounded-full border flex items-center justify-center transition-colors ${
+                  settingsMenuOpen
+                    ? "bg-slate-900 border-slate-900 text-white"
+                    : "bg-slate-100 hover:bg-slate-200/80 border-slate-200 text-slate-600"
+                }`}
+              >
+                <svg
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={1.75}
+                  className="w-4.5 h-4.5"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    d="M8.325 3.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 0 0 2.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 0 0 1.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 0 0-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 0 0-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 0 0-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 0 0-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 0 0 1.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065Z"
+                  />
+                  <circle cx="10" cy="10" r="2.5" />
+                </svg>
+                {me?.profile_extra?.away_active && (
+                  <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-amber-500 ring-2 ring-white" />
+                )}
+              </button>
+
+              {settingsMenuOpen && (
+                <>
+                  <div
+                    onClick={() => setSettingsMenuOpen(false)}
+                    className="fixed inset-0 z-30"
+                  />
+                  <div className="absolute right-0 top-full mt-2 w-64 rounded-2xl bg-white border border-slate-200 shadow-xl py-1.5 z-40 text-[13.5px]">
+                    <div className="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between">
+                      <span className="font-extrabold text-slate-900">
+                        환경 · 알림 설정
+                      </span>
+                      {me?.profile_extra?.away_active && (
+                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[11px] font-extrabold">
+                          부재중 ON
+                        </span>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={openAwaySettingsModal}
+                      className="w-full px-3.5 py-2.5 text-left font-bold text-slate-700 hover:bg-slate-50 active:bg-slate-100 flex items-center justify-between gap-2"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span>🌙</span>
+                        <span>부재중 설정</span>
+                      </span>
+                      <span className="text-[11.5px] font-semibold text-slate-400">
+                        {me?.profile_extra?.away_active ? "켜짐" : "꺼짐"}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsMenuOpen(false);
+                        setPushModalOpen(true);
+                        void loadPushStatus();
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left font-bold text-slate-700 hover:bg-slate-50 active:bg-slate-100 flex items-center gap-2"
+                    >
+                      <span>📲</span>
+                      <span>푸시 알림 상태 · 테스트</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsMenuOpen(false);
+                        setPushPrefsModalOpen(true);
+                        void loadPushStatus();
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left font-bold text-slate-700 hover:bg-slate-50 active:bg-slate-100 flex items-center gap-2"
+                    >
+                      <span>🔔</span>
+                      <span>푸시 알림 설정</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={openAutoReplySettingsModal}
+                      className="w-full px-3.5 py-2.5 text-left font-bold text-slate-700 hover:bg-slate-50 active:bg-slate-100 flex items-center justify-between gap-2"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span>💬</span>
+                        <span>메신저 근무시간 자동응답</span>
+                      </span>
+                      {me?.auto_reply_active && (
+                        <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsMenuOpen(false);
+                        setPwForm({ password: "", confirm: "" });
+                        setPasswordModalOpen(true);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left font-bold text-slate-700 hover:bg-slate-50 active:bg-slate-100 flex items-center gap-2 border-t border-slate-100"
+                    >
+                      <span>🔑</span>
+                      <span>로그인 비밀번호 변경</span>
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* 최우측 내 프로필 이미지 버튼 (내 프로필 / PC 데스크톱 버전 보기 / 로그아웃 3개만 표시) */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setSettingsMenuOpen(false);
+                  setProfileMenuOpen((v: boolean) => !v);
+                }}
                 className="w-8 h-8 rounded-full bg-slate-200 border border-slate-300 flex items-center justify-center text-[13.5px] font-extrabold text-slate-700 overflow-hidden"
               >
                 {myAvatarUrl ? (
@@ -433,7 +835,7 @@ export default function HqMobileWorkspacePage() {
                     onClick={() => setProfileMenuOpen(false)}
                     className="fixed inset-0 z-30"
                   />
-                  <div className="absolute right-0 top-full mt-2 w-56 rounded-2xl bg-white border border-slate-200 shadow-xl py-1.5 z-40 text-[13.5px]">
+                  <div className="absolute right-0 top-full mt-2 w-52 rounded-2xl bg-white border border-slate-200 shadow-xl py-1.5 z-40 text-[13.5px]">
                     <div className="px-3.5 py-2 border-b border-slate-100">
                       <div className="font-extrabold text-slate-900">
                         {me?.name} {me?.job_title}
@@ -448,45 +850,18 @@ export default function HqMobileWorkspacePage() {
                         setProfileMenuOpen(false);
                         openProfileModal();
                       }}
-                      className="w-full px-3.5 py-2.5 text-left font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-2"
+                      className="w-full px-3.5 py-2.5 text-left font-bold text-slate-700 hover:bg-slate-50 active:bg-slate-100 flex items-center gap-2"
                     >
                       <span>👤</span>
-                      <span>내 프로필 · 부재중 설정</span>
+                      <span>내 프로필</span>
                     </button>
-                    {inAndroidApk && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileMenuOpen(false);
-                          setPushModalOpen(true);
-                          void loadPushStatus();
-                        }}
-                        className="w-full px-3.5 py-2.5 text-left font-bold text-indigo-700 hover:bg-indigo-50 flex items-center gap-2"
-                      >
-                        <span>📲</span>
-                        <span>푸시 알림 상태 · 테스트</span>
-                      </button>
-                    )}
-                    {inAndroidWeb && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProfileMenuOpen(false);
-                          void handleDownloadAndroidApk();
-                        }}
-                        className="w-full px-3.5 py-2.5 text-left font-bold text-emerald-700 hover:bg-emerald-50 flex items-center gap-2"
-                      >
-                        <span>🤖</span>
-                        <span>안드로이드 앱(APK) 설치</span>
-                      </button>
-                    )}
                     <button
                       type="button"
                       onClick={() => {
                         setProfileMenuOpen(false);
                         switchToDesktop();
                       }}
-                      className="w-full px-3.5 py-2.5 text-left font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-2"
+                      className="w-full px-3.5 py-2.5 text-left font-bold text-slate-700 hover:bg-slate-50 active:bg-slate-100 flex items-center gap-2"
                     >
                       <span>🖥️</span>
                       <span>PC 데스크톱 버전 보기</span>
@@ -502,7 +877,7 @@ export default function HqMobileWorkspacePage() {
                           })();
                         }
                       }}
-                      className="w-full px-3.5 py-2.5 text-left font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 border-t border-slate-100"
+                      className="w-full px-3.5 py-2.5 text-left font-bold text-rose-600 hover:bg-rose-50 active:bg-rose-100 flex items-center gap-2 border-t border-slate-100"
                     >
                       <span>🚪</span>
                       <span>로그아웃</span>
@@ -586,6 +961,468 @@ export default function HqMobileWorkspacePage() {
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+
+      {/* 1) 부재중 설정 모달 */}
+      {awayModalOpen && (
+        <div
+          onClick={() => setAwayModalOpen(false)}
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handleSaveAwaySettings}
+            onClick={(e: React.MouseEvent<HTMLFormElement>) =>
+              e.stopPropagation()
+            }
+            className="w-full max-w-sm rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <div className="text-[15.5px] font-extrabold text-slate-900">
+                  🌙 부재중 설정
+                </div>
+                <div className="text-[12px] text-slate-500 mt-0.5">
+                  자리 비움 · 외근 · 회의 상태를 동료에게 알립니다
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAwayModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold text-[13.5px]"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-[13.5px]">
+              <label className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200/90 cursor-pointer">
+                <div>
+                  <div className="font-extrabold text-slate-900">
+                    부재중 상태 표시
+                  </div>
+                  <div className="text-[12px] text-slate-500 mt-0.5">
+                    활성화 시 내 상태에 부재중 배지가 표시됩니다
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={awayForm.away_active}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                    setAwayForm((prev) => ({
+                      ...prev,
+                      away_active: e.target.checked,
+                    }))
+                  }
+                  className="w-5 h-5 accent-slate-900 rounded"
+                />
+              </label>
+
+              <div className="space-y-1.5">
+                <div className="text-[12.5px] font-bold text-slate-600">
+                  부재 사유 빠른 선택 · 직접 입력
+                </div>
+                <div className="flex flex-wrap gap-1.5 pb-1">
+                  {["회의 중", "외근 중", "식사 · 휴게 중", "연차 · 휴가", "집중 업무 중"].map(
+                    (preset: string) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() =>
+                          setAwayForm((prev) => ({
+                            ...prev,
+                            away_reason: preset,
+                          }))
+                        }
+                        className={`px-2.5 py-1 rounded-full text-[12px] font-bold border transition-colors ${
+                          awayForm.away_reason === preset
+                            ? "bg-slate-900 border-slate-900 text-white"
+                            : "bg-white border-slate-200 text-slate-600"
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    )
+                  )}
+                </div>
+                <input
+                  type="text"
+                  value={awayForm.away_reason}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                    setAwayForm((prev) => ({
+                      ...prev,
+                      away_reason: e.target.value,
+                    }))
+                  }
+                  placeholder="부재중 상태 문구 입력"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-[13.5px] font-medium text-slate-900 outline-none focus:border-slate-900"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-[12.5px] font-bold text-slate-600">
+                  복귀 예정 안내 (선택)
+                </div>
+                <input
+                  type="text"
+                  value={awayForm.away_until}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                    setAwayForm((prev) => ({
+                      ...prev,
+                      away_until: e.target.value,
+                    }))
+                  }
+                  placeholder="예: 오후 3시 복귀 예정"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-[13.5px] font-medium text-slate-900 outline-none focus:border-slate-900"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setAwayModalOpen(false)}
+                  className="py-2.5 rounded-xl border border-slate-200 font-bold text-slate-600"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  disabled={settingsSaving}
+                  className="py-2.5 rounded-xl bg-slate-900 text-white font-extrabold disabled:opacity-50"
+                >
+                  {settingsSaving ? "저장 중..." : "저장"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 2) 푸시 알림 설정 모달 (메신저 푸시 vs 그 외 업무 푸시 분리) */}
+      {pushPrefsModalOpen && (
+        <div
+          onClick={() => setPushPrefsModalOpen(false)}
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e: React.MouseEvent<HTMLDivElement>) =>
+              e.stopPropagation()
+            }
+            className="w-full max-w-sm rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <div className="text-[15.5px] font-extrabold text-slate-900">
+                  🔔 푸시 알림 설정
+                </div>
+                <div className="text-[12px] text-slate-500 mt-0.5">
+                  메신저 알림과 그 외 업무 알림을 구분하여 설정합니다
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPushPrefsModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold text-[13.5px]"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-[13.5px]">
+              {/* 메신저 푸시 토글 */}
+              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                    <span>💬</span>
+                    <span>메신저 푸시 알림</span>
+                  </div>
+                  <div className="text-[12px] text-slate-500 mt-0.5 leading-snug">
+                    1:1 대화 및 그룹 채팅방 새 메시지 수신 알림
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={pushPrefs.messenger_push_enabled}
+                  onClick={() =>
+                    void handleTogglePushPref(
+                      "messenger_push_enabled",
+                      !pushPrefs.messenger_push_enabled
+                    )
+                  }
+                  className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+                    pushPrefs.messenger_push_enabled
+                      ? "bg-indigo-600"
+                      : "bg-slate-300"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
+                      pushPrefs.messenger_push_enabled
+                        ? "translate-x-5"
+                        : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {/* 그 외 업무 푸시 토글 */}
+              <div className="p-4 rounded-2xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                    <span>📋</span>
+                    <span>그 외 업무 푸시 알림</span>
+                  </div>
+                  <div className="text-[12px] text-slate-500 mt-0.5 leading-snug">
+                    전자결재 승인·반려, 미팅 일정 초대·변경, 근무 관련 알림
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={pushPrefs.other_push_enabled}
+                  onClick={() =>
+                    void handleTogglePushPref(
+                      "other_push_enabled",
+                      !pushPrefs.other_push_enabled
+                    )
+                  }
+                  className={`relative w-12 h-7 rounded-full transition-colors shrink-0 ${
+                    pushPrefs.other_push_enabled
+                      ? "bg-indigo-600"
+                      : "bg-slate-300"
+                  }`}
+                >
+                  <span
+                    className={`absolute top-0.5 left-0.5 w-6 h-6 rounded-full bg-white shadow-xs transition-transform ${
+                      pushPrefs.other_push_enabled
+                        ? "translate-x-5"
+                        : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+
+              <div className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPushPrefsModalOpen(false)}
+                  className="w-full py-2.5 rounded-xl bg-slate-900 text-white font-extrabold"
+                >
+                  확인
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 3) 메신저 근무시간 · 자동응답 설정 모달 */}
+      {autoReplyModalOpen && (
+        <div
+          onClick={() => setAutoReplyModalOpen(false)}
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handleSaveAutoReplySettings}
+            onClick={(e: React.MouseEvent<HTMLFormElement>) =>
+              e.stopPropagation()
+            }
+            className="w-full max-w-sm rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <div className="text-[15.5px] font-extrabold text-slate-900">
+                  💬 메신저 근무시간 자동응답
+                </div>
+                <div className="text-[12px] text-slate-500 mt-0.5">
+                  업무 외 시간 메시지 수신 시 자동 안내 문구 발송
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setAutoReplyModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold text-[13.5px]"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-[13.5px]">
+              <label className="flex items-center justify-between p-3.5 rounded-2xl bg-slate-50 border border-slate-200/90 cursor-pointer">
+                <span className="font-extrabold text-slate-900">
+                  업무 외 시간 자동응답 활성화
+                </span>
+                <input
+                  type="checkbox"
+                  checked={autoReplyForm.auto_reply_active}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                    setAutoReplyForm((prev) => ({
+                      ...prev,
+                      auto_reply_active: e.target.checked,
+                    }))
+                  }
+                  className="w-5 h-5 accent-slate-900 rounded"
+                />
+              </label>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <div className="text-[12px] font-bold text-slate-600">
+                    업무 시작 시각
+                  </div>
+                  <input
+                    type="time"
+                    value={autoReplyForm.chat_allow_start}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                      setAutoReplyForm((prev) => ({
+                        ...prev,
+                        chat_allow_start: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold text-slate-800"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="text-[12px] font-bold text-slate-600">
+                    업무 종료 시각
+                  </div>
+                  <input
+                    type="time"
+                    value={autoReplyForm.chat_allow_end}
+                    onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                      setAutoReplyForm((prev) => ({
+                        ...prev,
+                        chat_allow_end: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-semibold text-slate-800"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-[12px] font-bold text-slate-600">
+                  자동응답 안내 문구
+                </div>
+                <textarea
+                  rows={3}
+                  value={autoReplyForm.auto_reply_message}
+                  onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) =>
+                    setAutoReplyForm((prev) => ({
+                      ...prev,
+                      auto_reply_message: e.target.value,
+                    }))
+                  }
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 resize-none text-slate-800 leading-relaxed"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setAutoReplyModalOpen(false)}
+                  className="py-2.5 rounded-xl border border-slate-200 font-bold text-slate-600"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  disabled={settingsSaving}
+                  className="py-2.5 rounded-xl bg-slate-900 text-white font-extrabold disabled:opacity-50"
+                >
+                  {settingsSaving ? "저장 중..." : "저장"}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* 4) 로그인 비밀번호 변경 모달 */}
+      {passwordModalOpen && (
+        <div
+          onClick={() => setPasswordModalOpen(false)}
+          className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handlePasswordChangeSubmit}
+            onClick={(e: React.MouseEvent<HTMLFormElement>) =>
+              e.stopPropagation()
+            }
+            className="w-full max-w-sm rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div className="text-[15.5px] font-extrabold text-slate-900">
+                🔑 로그인 비밀번호 변경
+              </div>
+              <button
+                type="button"
+                onClick={() => setPasswordModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold text-[13.5px]"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-[13.5px]">
+              <div className="space-y-1">
+                <div className="text-[12px] font-bold text-slate-600">
+                  새 비밀번호 (6자리 이상)
+                </div>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={pwForm.password}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                    setPwForm((prev) => ({
+                      ...prev,
+                      password: e.target.value,
+                    }))
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-[12px] font-bold text-slate-600">
+                  새 비밀번호 확인
+                </div>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={pwForm.confirm}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                    setPwForm((prev) => ({
+                      ...prev,
+                      confirm: e.target.value,
+                    }))
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setPasswordModalOpen(false)}
+                  className="py-2.5 rounded-xl border border-slate-200 font-bold text-slate-600"
+                >
+                  취소
+                </button>
+                <button
+                  type="submit"
+                  disabled={settingsSaving}
+                  className="py-2.5 rounded-xl bg-slate-900 text-white font-extrabold disabled:opacity-50"
+                >
+                  {settingsSaving ? "변경 중..." : "비밀번호 변경"}
+                </button>
+              </div>
+            </div>
+          </form>
         </div>
       )}
 
