@@ -9,6 +9,7 @@ import {
   DEFAULT_WORK_FORM_POLICIES,
 } from "@/lib/hq/defaultApprovalPolicies";
 import { resolvePolicyApprovalLine } from "@/lib/hq/defaultWorkflowForms";
+import { resolveMemberDisplayPosition } from "@/lib/hq/orgTreeHelper";
 import {
   formatMinutesToKoreanAmPm,
   resolveWorkRuleForMember,
@@ -87,6 +88,20 @@ export interface InlineWorkPopoverTarget {
   };
   baselineSegments: HqRecognizedWorkSegment[];
   baselineBreaks: HqRecognizedBreakBlock[];
+  ruleBreakStart?: number | null;
+  ruleBreakEnd?: number | null;
+}
+
+export interface StatutoryBreakShortageItem {
+  key: string;
+  memberId: string;
+  memberName: string;
+  workDate: string;
+  workedMinutes: number;
+  activeBreakMinutes: number;
+  requiredBreakMinutes: number;
+  shortageMinutes: number;
+  wasBreakExcluded: boolean;
 }
 
 export interface EvaluatedDraftApprovalItem {
@@ -103,7 +118,7 @@ export interface EvaluatedDraftApprovalItem {
     approver_rank: HqRankCode;
     approver_title: string;
   }[];
-  ccMembers: { id: string; name: string; dept: string }[];
+  ccMembers: { id: string; name: string; dept: string; position?: string }[];
   payload: HqWorkEditApprovalPayload;
 }
 
@@ -138,17 +153,97 @@ export function formatGrossSpanKorean(
 // 다중 근무 블록(Segments) + 다중 휴게 블록(Breaks) 정밀 시간·연장 계산 유틸
 // ============================================================================
 
+export function isBreakContainedInSegment(
+  seg: Pick<HqRecognizedWorkSegment, "in_minutes" | "out_minutes">,
+  brk: Pick<HqRecognizedBreakBlock, "start_minutes" | "end_minutes">
+): boolean {
+  return (
+    brk.end_minutes > brk.start_minutes &&
+    brk.start_minutes >= seg.in_minutes &&
+    brk.end_minutes <= seg.out_minutes
+  );
+}
+
+export function getActiveBreaksForSegments(
+  segments: Pick<HqRecognizedWorkSegment, "in_minutes" | "out_minutes">[],
+  breaks: HqRecognizedBreakBlock[]
+): HqRecognizedBreakBlock[] {
+  const valid = [...(breaks || [])]
+    .filter((b: HqRecognizedBreakBlock) => b.end_minutes > b.start_minutes)
+    .sort(
+      (a: HqRecognizedBreakBlock, b: HqRecognizedBreakBlock) =>
+        a.start_minutes - b.start_minutes
+    );
+  if (!segments || segments.length === 0) {
+    return valid;
+  }
+  return valid.filter((b: HqRecognizedBreakBlock) =>
+    segments.some((s: Pick<HqRecognizedWorkSegment, "in_minutes" | "out_minutes">) =>
+      isBreakContainedInSegment(s, b)
+    )
+  );
+}
+
+export function restoreRuleBreakIfNewlyCovered(params: {
+  prevSegments: Pick<HqRecognizedWorkSegment, "in_minutes" | "out_minutes">[];
+  nextSegments: Pick<HqRecognizedWorkSegment, "in_minutes" | "out_minutes">[];
+  currentBreaks: HqRecognizedBreakBlock[];
+  ruleBreakStart?: number | null;
+  ruleBreakEnd?: number | null;
+}): HqRecognizedBreakBlock[] {
+  const {
+    prevSegments,
+    nextSegments,
+    currentBreaks,
+    ruleBreakStart,
+    ruleBreakEnd,
+  } = params;
+  if (currentBreaks && currentBreaks.length > 0) {
+    return currentBreaks;
+  }
+  if (
+    ruleBreakStart === null ||
+    ruleBreakStart === undefined ||
+    ruleBreakEnd === null ||
+    ruleBreakEnd === undefined ||
+    ruleBreakEnd <= ruleBreakStart
+  ) {
+    return currentBreaks;
+  }
+  const candidate = {
+    start_minutes: ruleBreakStart,
+    end_minutes: ruleBreakEnd,
+  };
+  const wasCovered = (prevSegments || []).some(
+    (s: Pick<HqRecognizedWorkSegment, "in_minutes" | "out_minutes">) =>
+      isBreakContainedInSegment(s, candidate)
+  );
+  const isNowCovered = (nextSegments || []).some(
+    (s: Pick<HqRecognizedWorkSegment, "in_minutes" | "out_minutes">) =>
+      isBreakContainedInSegment(s, candidate)
+  );
+  if (!wasCovered && isNowCovered) {
+    return [
+      {
+        id: `brk-rule-${ruleBreakStart}-${ruleBreakEnd}`,
+        start_minutes: ruleBreakStart,
+        end_minutes: ruleBreakEnd,
+      },
+    ];
+  }
+  return currentBreaks;
+}
+
 export function getBreaksOverlappingSegment(
   seg: Pick<HqRecognizedWorkSegment, "in_minutes" | "out_minutes">,
   breaks: HqRecognizedBreakBlock[]
 ): HqRecognizedBreakBlock[] {
   return [...(breaks || [])]
-    .filter(
-      (b) =>
-        Math.min(seg.out_minutes, b.end_minutes) >
-        Math.max(seg.in_minutes, b.start_minutes)
-    )
-    .sort((a, b) => a.start_minutes - b.start_minutes);
+    .filter((b: HqRecognizedBreakBlock) => isBreakContainedInSegment(seg, b))
+    .sort(
+      (a: HqRecognizedBreakBlock, b: HqRecognizedBreakBlock) =>
+        a.start_minutes - b.start_minutes
+    );
 }
 
 export function calcSegmentOverlappingBreaks(
@@ -159,12 +254,18 @@ export function calcSegmentOverlappingBreaks(
   overlapMinutes: number;
 } {
   const clipped = (breaks || [])
-    .map((b) => ({
+    .filter((b: HqRecognizedBreakBlock) => isBreakContainedInSegment(seg, b))
+    .map((b: HqRecognizedBreakBlock) => ({
       start_minutes: Math.max(seg.in_minutes, b.start_minutes),
       end_minutes: Math.min(seg.out_minutes, b.end_minutes),
     }))
-    .filter((w) => w.end_minutes > w.start_minutes)
-    .sort((a, b) => a.start_minutes - b.start_minutes);
+    .filter((w: { start_minutes: number; end_minutes: number }) => w.end_minutes > w.start_minutes)
+    .sort(
+      (
+        a: { start_minutes: number; end_minutes: number },
+        b: { start_minutes: number; end_minutes: number }
+      ) => a.start_minutes - b.start_minutes
+    );
 
   const mergedWindows: { start_minutes: number; end_minutes: number }[] = [];
   for (const c of clipped) {
@@ -627,6 +728,314 @@ export function calcDraftNetWorkedMinutes(draft: DraftWorkEdit): number {
   return Math.max(0, gross - Math.max(0, draft.breakMinutes));
 }
 
+/**
+ * 근로기준법 제54조(4시간 근무 시 30분 이상, 8시간 근무 시 1시간 이상 휴게) 기준 휴게 부족 진단
+ */
+export function calcStatutoryBreakShortage(params: {
+  segments: HqRecognizedWorkSegment[];
+  breaks: HqRecognizedBreakBlock[];
+  baselineBreaks?: HqRecognizedBreakBlock[];
+  ruleDailyMinutes?: number;
+}): {
+  workedMinutes: number;
+  activeBreakMinutes: number;
+  requiredBreakMinutes: number;
+  shortageMinutes: number;
+  wasBreakExcluded: boolean;
+  activeBreaks: HqRecognizedBreakBlock[];
+} {
+  const {
+    segments,
+    breaks,
+    baselineBreaks = [],
+    ruleDailyMinutes = 480,
+  } = params;
+  if (!segments || segments.length === 0) {
+    return {
+      workedMinutes: 0,
+      activeBreakMinutes: 0,
+      requiredBreakMinutes: 0,
+      shortageMinutes: 0,
+      wasBreakExcluded: false,
+      activeBreaks: [],
+    };
+  }
+  const activeBreaks = getActiveBreaksForSegments(segments, breaks);
+  const summary = calcDayScheduleSummary(
+    segments,
+    activeBreaks,
+    ruleDailyMinutes
+  );
+  const workedMinutes = summary.workedMinutes;
+  const activeBreakMinutes = summary.breakMinutes;
+  const requiredBreakMinutes = Math.floor(workedMinutes / 240) * 30;
+  const shortageMinutes = Math.max(0, requiredBreakMinutes - activeBreakMinutes);
+  const validAllBreaks = (breaks || []).filter(
+    (b: HqRecognizedBreakBlock) => b.end_minutes > b.start_minutes
+  );
+  const validBaseBreaks = (baselineBreaks || []).filter(
+    (b: HqRecognizedBreakBlock) => b.end_minutes > b.start_minutes
+  );
+  const wasBreakExcluded =
+    validAllBreaks.length > activeBreaks.length ||
+    (validBaseBreaks.length > 0 && activeBreaks.length === 0);
+
+  return {
+    workedMinutes,
+    activeBreakMinutes,
+    requiredBreakMinutes,
+    shortageMinutes,
+    wasBreakExcluded,
+    activeBreaks,
+  };
+}
+
+/**
+ * Flex [조정] / [일괄 조정]: 부족한 법정 휴게 시간을 근무 블록 도중에 자동 배치
+ */
+export function buildAutoAdjustedBreaksForSegments(params: {
+  segments: HqRecognizedWorkSegment[];
+  existingBreaks: HqRecognizedBreakBlock[];
+  ruleBreakStart?: number | null;
+  ruleBreakEnd?: number | null;
+}): HqRecognizedBreakBlock[] {
+  const { segments, existingBreaks, ruleBreakStart, ruleBreakEnd } = params;
+  if (!segments || segments.length === 0) return [];
+
+  let workingBreaks = [...getActiveBreaksForSegments(segments, existingBreaks)];
+
+  for (let iter = 0; iter < 4; iter += 1) {
+    const diag = calcStatutoryBreakShortage({
+      segments,
+      breaks: workingBreaks,
+    });
+    if (diag.shortageMinutes <= 0) break;
+
+    const neededDur =
+      diag.shortageMinutes >= 60
+        ? 60
+        : Math.max(15, Math.ceil(diag.shortageMinutes / 15) * 15);
+
+    // 가장 실근무 시간이 긴 블록을 우선 선택
+    const sortedSegs = [...segments].sort(
+      (a: HqRecognizedWorkSegment, b: HqRecognizedWorkSegment) =>
+        calcSegmentNetWorkedMinutes(b, workingBreaks) -
+        calcSegmentNetWorkedMinutes(a, workingBreaks)
+    );
+
+    let placed: { start_minutes: number; end_minutes: number } | null = null;
+
+    const isSlotFree = (s: number, e: number, segIn: number, segOut: number) =>
+      s >= segIn &&
+      e <= segOut &&
+      e > s &&
+      !workingBreaks.some(
+        (b: HqRecognizedBreakBlock) =>
+          Math.min(e, b.end_minutes) > Math.max(s, b.start_minutes)
+      );
+
+    for (const seg of sortedSegs) {
+      const segSpan = seg.out_minutes - seg.in_minutes;
+      if (segSpan <= neededDur) continue;
+
+      const innerMin =
+        segSpan >= neededDur + 30 ? seg.in_minutes + 15 : seg.in_minutes;
+      const innerMax =
+        segSpan >= neededDur + 30 ? seg.out_minutes - 15 : seg.out_minutes;
+
+      // 1순위: 근무 규칙 기본 휴게 시각이 블록 내부 도중에 들어오면 우선 사용
+      if (
+        ruleBreakStart !== null &&
+        ruleBreakStart !== undefined &&
+        ruleBreakEnd !== null &&
+        ruleBreakEnd !== undefined &&
+        ruleBreakStart >= innerMin &&
+        ruleBreakStart + neededDur <= innerMax &&
+        isSlotFree(
+          ruleBreakStart,
+          ruleBreakStart + neededDur,
+          innerMin,
+          innerMax
+        )
+      ) {
+        placed = {
+          start_minutes: ruleBreakStart,
+          end_minutes: ruleBreakStart + neededDur,
+        };
+        break;
+      }
+
+      // 2순위: 근무 블록 정중앙(15분 단위 스냅) 기준으로 좌우 탐색
+      const rawMid = seg.in_minutes + Math.floor((segSpan - neededDur) / 2);
+      const midSnap = Math.round(rawMid / 15) * 15;
+      for (let offset = 0; offset <= segSpan; offset += 15) {
+        const candidates =
+          offset === 0 ? [midSnap] : [midSnap + offset, midSnap - offset];
+        for (const cStart of candidates) {
+          const cEnd = cStart + neededDur;
+          if (isSlotFree(cStart, cEnd, innerMin, innerMax)) {
+            placed = { start_minutes: cStart, end_minutes: cEnd };
+            break;
+          }
+        }
+        if (placed) break;
+      }
+      if (placed) break;
+
+      // 3순위: 블록 전체 범위 스캔
+      for (
+        let cStart = seg.in_minutes;
+        cStart + neededDur <= seg.out_minutes;
+        cStart += 15
+      ) {
+        if (
+          isSlotFree(
+            cStart,
+            cStart + neededDur,
+            seg.in_minutes,
+            seg.out_minutes
+          )
+        ) {
+          placed = { start_minutes: cStart, end_minutes: cStart + neededDur };
+          break;
+        }
+      }
+      if (placed) break;
+    }
+
+    if (!placed) break;
+
+    workingBreaks = [
+      ...workingBreaks,
+      {
+        id: `brk-auto-${Date.now()}-${iter}`,
+        start_minutes: placed.start_minutes,
+        end_minutes: placed.end_minutes,
+      },
+    ].sort(
+      (a: HqRecognizedBreakBlock, b: HqRecognizedBreakBlock) =>
+        a.start_minutes - b.start_minutes
+    );
+  }
+
+  return workingBreaks;
+}
+
+const WEEKDAY_SHORT_KO = ["일", "월", "화", "수", "목", "금", "토"];
+
+export function formatKoreanDateWithDow(
+  ymd: string,
+  includeYear = true
+): string {
+  const parts = (ymd || "").split("-").map(Number);
+  if (parts.length !== 3 || parts.some((n: number) => Number.isNaN(n))) {
+    return ymd;
+  }
+  const [y, m, d] = parts;
+  const dt = new Date(y, m - 1, d);
+  const dow = WEEKDAY_SHORT_KO[dt.getDay()] || "";
+  return includeYear
+    ? `${y}년 ${m}월 ${d}일 (${dow})`
+    : `${m}월 ${d}일 (${dow})`;
+}
+
+export function formatTriggeredReasonsSummary(reasons: string[]): string {
+  if (!reasons || reasons.length === 0) return "근무 변경";
+  if (reasons.length === 1) return reasons[0];
+  return `${reasons[0]} 외 ${reasons.length - 1}건`;
+}
+
+export function calcPayloadOvertimeAndNightDetails(params: {
+  segments: HqRecognizedWorkSegment[];
+  breaks: HqRecognizedBreakBlock[];
+  ruleDailyMinutes: number;
+}): {
+  overtimeMinutes: number;
+  overtimeRangeLabel: string | null;
+  nightMinutes: number;
+  nightRangeLabel: string | null;
+} {
+  const { segments, breaks, ruleDailyMinutes } = params;
+  const sortedSegs = [...(segments || [])].sort(
+    (a: HqRecognizedWorkSegment, b: HqRecognizedWorkSegment) =>
+      a.in_minutes - b.in_minutes
+  );
+  const activeBreaks = getActiveBreaksForSegments(sortedSegs, breaks);
+  const otMeta = computeSegmentsOvertimeMeta(
+    sortedSegs,
+    activeBreaks,
+    ruleDailyMinutes
+  );
+
+  let overtimeMinutes = 0;
+  const otSpans: string[] = [];
+  for (const seg of sortedSegs) {
+    const m = otMeta[seg.id];
+    if (m && m.overtimeMin > 0 && m.overtimeStartMin !== null) {
+      overtimeMinutes += m.overtimeMin;
+      const endLabel =
+        seg.out_minutes === 1440
+          ? "오전 12:00"
+          : formatMinutesToKoreanAmPm(seg.out_minutes);
+      otSpans.push(
+        `${formatMinutesToKoreanAmPm(m.overtimeStartMin)} – ${endLabel}`
+      );
+    }
+  }
+
+  // 야간 근무 구간: 00:00~06:00 (0~360), 22:00~24:00 (1320~1440)
+  const nightZones: { s: number; e: number }[] = [
+    { s: 0, e: 360 },
+    { s: 1320, e: 1440 },
+  ];
+  let nightMinutes = 0;
+  const rawNightWindows: { s: number; e: number }[] = [];
+
+  for (const seg of sortedSegs) {
+    const { mergedWindows } = calcSegmentOverlappingBreaks(seg, activeBreaks);
+    const workSubs: { s: number; e: number }[] = [];
+    let cursor = seg.in_minutes;
+    for (const brk of mergedWindows) {
+      if (brk.start_minutes > cursor) {
+        workSubs.push({ s: cursor, e: brk.start_minutes });
+      }
+      cursor = Math.max(cursor, brk.end_minutes);
+    }
+    if (cursor < seg.out_minutes) {
+      workSubs.push({ s: cursor, e: seg.out_minutes });
+    }
+
+    for (const zone of nightZones) {
+      const zs = Math.max(seg.in_minutes, zone.s);
+      const ze = Math.min(seg.out_minutes, zone.e);
+      if (ze > zs) {
+        rawNightWindows.push({ s: zs, e: ze });
+      }
+      for (const sub of workSubs) {
+        const ns = Math.max(sub.s, zone.s);
+        const ne = Math.min(sub.e, zone.e);
+        if (ne > ns) {
+          nightMinutes += ne - ns;
+        }
+      }
+    }
+  }
+
+  const nightSpans = rawNightWindows.map((w: { s: number; e: number }) => {
+    const endLabel =
+      w.e === 1440 ? "오전 12:00" : formatMinutesToKoreanAmPm(w.e);
+    return `${formatMinutesToKoreanAmPm(w.s)} – ${endLabel}`;
+  });
+
+  return {
+    overtimeMinutes,
+    overtimeRangeLabel: otSpans.length > 0 ? otSpans.join(", ") : null,
+    nightMinutes,
+    nightRangeLabel:
+      nightMinutes > 0 && nightSpans.length > 0 ? nightSpans.join(", ") : null,
+  };
+}
+
 export function isScheduleIdenticalToBaseline(params: {
   segments: HqRecognizedWorkSegment[];
   breaks: HqRecognizedBreakBlock[];
@@ -969,6 +1378,7 @@ export function evaluateDraftsApprovalSummary(params: {
   drafts: DraftWorkEdit[];
   todayStr: string;
   weeklyTotalMinutes: number;
+  legalOvertimeDraftKeys?: Set<string>;
   me: HqMember | null;
   members: HqMember[];
   orgNodes?: HqOrgChartNode[] | null;
@@ -983,6 +1393,7 @@ export function evaluateDraftsApprovalSummary(params: {
     drafts,
     todayStr,
     weeklyTotalMinutes,
+    legalOvertimeDraftKeys,
     me,
     members,
     orgNodes,
@@ -1074,8 +1485,12 @@ export function evaluateDraftsApprovalSummary(params: {
         pushTrigger("wk-night", "야간 근무", Boolean(cr?.reason_required));
       }
 
-      // 5) 법정근로시간 초과 (wk-legal-over: 주 40h 초과)
-      if (weeklyTotalMinutes > 2400) {
+      // 5) 법정근로시간 초과 (wk-legal-over: 주 누적 40h를 실제로 초과시킨 날짜에 한해 트리거)
+      const triggersLegalOver = legalOvertimeDraftKeys
+        ? legalOvertimeDraftKeys.has(d.key)
+        : weeklyTotalMinutes > 2400 &&
+          netMin > (d.baselineSnapshot.workedMinutes || 0);
+      if (triggersLegalOver) {
         const cr = condMap.get("wk-legal-over");
         pushTrigger(
           "wk-legal-over",
@@ -1134,11 +1549,25 @@ export function evaluateDraftsApprovalSummary(params: {
           });
         }
       });
-      line.ccMembers.forEach((c) => {
+      line.ccMembers.forEach((c: { id: string; name: string; dept: string }) => {
         const ck = c.id || c.name;
         if (!seenCcKeys.has(ck)) {
           seenCcKeys.add(ck);
-          mergedCc.push(c);
+          const matchedCcMember =
+            members.find(
+              (m: HqMember) =>
+                (c.id && m.instructor_id === c.id) || m.name === c.name
+            ) ||
+            (me && ((c.id && me.instructor_id === c.id) || me.name === c.name)
+              ? me
+              : undefined);
+          const resolvedPos = matchedCcMember
+            ? resolveMemberDisplayPosition(matchedCcMember)
+            : "";
+          mergedCc.push({
+            ...c,
+            position: resolvedPos || undefined,
+          });
         }
       });
     });
@@ -1155,17 +1584,26 @@ export function evaluateDraftsApprovalSummary(params: {
     );
     void _memberRule;
 
-    const beforeBreaks = (d.baselineSnapshot.breaks || []).map((b) => ({
-      start_minutes: b.start_minutes,
-      end_minutes: b.end_minutes,
-    }));
-    const afterBreaks =
+    const activeBaselineBreaks = getActiveBreaksForSegments(
+      d.baselineSnapshot.segments || [],
+      d.baselineSnapshot.breaks || []
+    );
+    const beforeBreaks = activeBaselineBreaks.map(
+      (b: HqRecognizedBreakBlock) => ({
+        start_minutes: b.start_minutes,
+        end_minutes: b.end_minutes,
+      })
+    );
+    const activeAfterBreakBlocks =
       d.actionMode === "UPSERT"
-        ? (d.breaks || []).map((b) => ({
-            start_minutes: b.start_minutes,
-            end_minutes: b.end_minutes,
-          }))
+        ? getActiveBreaksForSegments(d.segments || [], d.breaks || [])
         : [];
+    const afterBreaks = activeAfterBreakBlocks.map(
+      (b: HqRecognizedBreakBlock) => ({
+        start_minutes: b.start_minutes,
+        end_minutes: b.end_minutes,
+      })
+    );
 
     results.push({
       draftKey: d.key,
@@ -1894,7 +2332,14 @@ export function FlexInlineWorkPopover({
               out_minutes: clampedOut,
             },
           ];
-      commitNextSchedule(nextSegments, effectiveDay.breaks);
+      const restoredBreaks = restoreRuleBreakIfNewlyCovered({
+        prevSegments: effectiveDay.segments,
+        nextSegments,
+        currentBreaks: effectiveDay.breaks,
+        ruleBreakStart: target.ruleBreakStart,
+        ruleBreakEnd: target.ruleBreakEnd,
+      });
+      commitNextSchedule(nextSegments, restoredBreaks);
     }
   };
 
@@ -2432,23 +2877,31 @@ export function FlexDraftFloatingBar({
   drafts,
   approvalCount,
   warningItems,
+  breakShortageCount = 0,
   approvalPanelOpen,
+  warningPanelOpen = false,
   submitting,
   onToggleApprovalPanel,
+  onToggleWarningPanel,
   onCancelAll,
   onSubmitAll,
 }: {
   drafts: DraftWorkEdit[];
   approvalCount: number;
   warningItems: string[];
+  breakShortageCount?: number;
   approvalPanelOpen: boolean;
+  warningPanelOpen?: boolean;
   submitting: boolean;
   onToggleApprovalPanel: () => void;
+  onToggleWarningPanel?: () => void;
   onCancelAll: () => void;
   onSubmitAll: () => void;
 }) {
   const [warnOpen, setWarnOpen] = useState(false);
   if (drafts.length === 0) return null;
+
+  const totalWarnCount = breakShortageCount + warningItems.length;
 
   return (
     <div
@@ -2498,29 +2951,37 @@ export function FlexDraftFloatingBar({
         <button
           type="button"
           onClick={() => {
-            if (warningItems.length > 0) setWarnOpen((v) => !v);
+            if (onToggleWarningPanel) {
+              onToggleWarningPanel();
+            } else if (totalWarnCount > 0) {
+              setWarnOpen((v: boolean) => !v);
+            }
           }}
-          className="px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 font-bold text-slate-600 hover:bg-slate-50 transition-colors"
+          className={`px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 font-bold transition-colors ${
+            warningPanelOpen
+              ? "bg-slate-100 text-slate-900"
+              : "text-slate-600 hover:bg-slate-50"
+          }`}
         >
           <span>확인 필요</span>
           <span
             className={`min-w-[18px] h-[18px] px-1 rounded-full text-[11px] font-extrabold inline-flex items-center justify-center tabular-nums ${
-              warningItems.length > 0
-                ? "bg-rose-500 text-white"
+              totalWarnCount > 0
+                ? "bg-[#f59e0b] text-white"
                 : "bg-slate-100 text-slate-400"
             }`}
           >
-            {warningItems.length}
+            {totalWarnCount}
           </span>
         </button>
 
-        {warnOpen && warningItems.length > 0 && (
+        {!onToggleWarningPanel && warnOpen && warningItems.length > 0 && (
           <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-2.5 w-72 rounded-2xl bg-white shadow-2xl border border-slate-200 p-3.5 space-y-1.5 text-[11px] text-slate-700">
             <div className="font-extrabold text-rose-600">
               ⚠️ 확인이 필요한 항목 ({warningItems.length})
             </div>
             <ul className="list-disc pl-4 space-y-1 text-slate-600">
-              {warningItems.map((w, i) => (
+              {warningItems.map((w: string, i: number) => (
                 <li key={i}>{w}</li>
               ))}
             </ul>
@@ -2564,6 +3025,7 @@ export function FlexApprovalSidePanel({
   evaluatedItems,
   reasonByKey,
   onChangeReason,
+  onOpenPreview,
   onClose,
 }: {
   rangeStart: string;
@@ -2571,6 +3033,7 @@ export function FlexApprovalSidePanel({
   evaluatedItems: EvaluatedDraftApprovalItem[];
   reasonByKey: Record<string, string>;
   onChangeReason: (draftKey: string, val: string) => void;
+  onOpenPreview?: (item: EvaluatedDraftApprovalItem) => void;
   onClose: () => void;
 }) {
   const formattedRange = useMemo(() => {
@@ -2589,7 +3052,14 @@ export function FlexApprovalSidePanel({
     >
       <div className="px-6 pt-5 pb-4 flex items-start justify-between border-b border-slate-100">
         <div>
-          <h3 className="text-sm font-extrabold text-slate-900">승인 · 참조</h3>
+          <h3 className="text-sm font-extrabold text-slate-900">
+            승인 · 참조
+            {evaluatedItems.length > 0 && (
+              <span className="ml-1 text-[#2563eb] tabular-nums">
+                {evaluatedItems.length}
+              </span>
+            )}
+          </h3>
           <p className="text-[11px] font-medium text-slate-400 mt-1">
             {formattedRange}
           </p>
@@ -2631,28 +3101,34 @@ export function FlexApprovalSidePanel({
         </div>
       ) : (
         <div className="flex-1 overflow-y-auto p-5 space-y-3.5 text-xs">
-          {evaluatedItems.map((ev) => (
+          {evaluatedItems.map((ev: EvaluatedDraftApprovalItem) => (
             <div
               key={ev.draftKey}
-              className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2.5"
+              className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/60 space-y-2.5 hover:border-slate-300 transition-colors"
             >
               <div className="flex items-center justify-between gap-2">
-                <span className="font-extrabold text-slate-900">
-                  {ev.workDate}
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
+                <button
+                  type="button"
+                  onClick={() => onOpenPreview?.(ev)}
+                  className="font-extrabold text-slate-900 hover:text-[#2563eb] text-left transition-colors"
+                >
+                  {formatKoreanDateWithDow(ev.workDate, true)}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenPreview?.(ev)}
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold transition-colors ${
                     ev.requiresApproval
-                      ? "bg-amber-100 text-amber-800"
-                      : "bg-slate-200 text-slate-700"
+                      ? "bg-amber-100 text-amber-800 hover:bg-amber-200/80"
+                      : "bg-[#2563eb] text-white hover:bg-[#1d4ed8]"
                   }`}
                 >
-                  {ev.requiresApproval ? "승인 필요" : "참조 알림"}
-                </span>
+                  {ev.requiresApproval ? "+ 승인" : "+ 참조"}
+                </button>
               </div>
 
               <div className="flex flex-wrap gap-1">
-                {ev.triggeredReasons.map((r) => (
+                {ev.triggeredReasons.map((r: string) => (
                   <span
                     key={r}
                     className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10.5px] font-bold text-slate-700"
@@ -2666,7 +3142,12 @@ export function FlexApprovalSidePanel({
                 <div className="text-[11px] text-slate-600">
                   <span className="font-bold text-slate-400 mr-1.5">승인자</span>
                   <span className="font-semibold text-slate-800">
-                    {ev.steps.map((s) => s.approver_name).join(" → ")}
+                    {ev.steps
+                      .map(
+                        (s: EvaluatedDraftApprovalItem["steps"][number]) =>
+                          s.approver_name
+                      )
+                      .join(" → ")}
                   </span>
                 </div>
               )}
@@ -2675,7 +3156,12 @@ export function FlexApprovalSidePanel({
                 <div className="text-[11px] text-slate-600">
                   <span className="font-bold text-slate-400 mr-1.5">참조자</span>
                   <span className="font-semibold text-slate-700">
-                    {ev.ccMembers.map((c) => c.name).join(", ")}
+                    {ev.ccMembers
+                      .map(
+                        (c: EvaluatedDraftApprovalItem["ccMembers"][number]) =>
+                          c.name
+                      )
+                      .join(", ")}
                   </span>
                 </div>
               )}
@@ -2683,7 +3169,9 @@ export function FlexApprovalSidePanel({
               <div>
                 <input
                   value={reasonByKey[ev.draftKey] || ""}
-                  onChange={(e) => onChangeReason(ev.draftKey, e.target.value)}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                    onChangeReason(ev.draftKey, e.target.value)
+                  }
                   placeholder={
                     ev.reasonRequired
                       ? "사유를 입력해 주세요 (필수)"
@@ -2697,6 +3185,1015 @@ export function FlexApprovalSidePanel({
         </div>
       )}
     </aside>
+  );
+}
+
+/**
+ * 3-B. 우측 [확인 필요] 패널 (Flex 휴게 시간 부족 일괄 조정 / 개별 마우스오버 [조정] 버튼 100% 재현)
+ */
+export function FlexWarningSidePanel({
+  rangeStart,
+  rangeEnd,
+  shortageItems,
+  otherWarnings,
+  showMemberName = false,
+  onAdjustOne,
+  onAdjustAll,
+  onClose,
+}: {
+  rangeStart: string;
+  rangeEnd: string;
+  shortageItems: StatutoryBreakShortageItem[];
+  otherWarnings: string[];
+  showMemberName?: boolean;
+  onAdjustOne: (item: StatutoryBreakShortageItem) => void;
+  onAdjustAll: () => void;
+  onClose: () => void;
+}) {
+  const formattedRange = useMemo(() => {
+    const fmt = (ymd: string, includeYear: boolean) => {
+      const [y, m, d] = ymd.split("-").map(Number);
+      return includeYear ? `${y}년 ${m}월 ${d}일` : `${m}월 ${d}일`;
+    };
+    const sameYear = rangeStart.slice(0, 4) === rangeEnd.slice(0, 4);
+    return `${fmt(rangeStart, true)} – ${fmt(rangeEnd, !sameYear)}`;
+  }, [rangeStart, rangeEnd]);
+
+  const totalCount = shortageItems.length + otherWarnings.length;
+
+  return (
+    <aside
+      data-flex-draft-bar="true"
+      className="w-[300px] shrink-0 border-l border-slate-200 bg-white flex flex-col select-none"
+    >
+      <div className="px-6 pt-5 pb-4 flex items-start justify-between border-b border-slate-100">
+        <div>
+          <h3 className="text-sm font-extrabold text-slate-900">
+            확인 필요
+            {totalCount > 0 && (
+              <span className="ml-1.5 text-[#f59e0b] tabular-nums">
+                {totalCount}
+              </span>
+            )}
+          </h3>
+          <p className="text-[11px] font-medium text-slate-400 mt-1">
+            {formattedRange}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-6 h-6 rounded-full bg-slate-200/80 hover:bg-slate-300 text-slate-500 flex items-center justify-center text-[11px] font-bold transition-colors"
+        >
+          ✕
+        </button>
+      </div>
+
+      {totalCount === 0 ? (
+        <div className="flex-1 px-6 py-8 flex flex-col items-center justify-center text-center">
+          <div className="space-y-1.5">
+            <div className="text-xs font-extrabold text-slate-500">
+              확인이 필요한 일정이 없어요.
+            </div>
+            <p className="text-[11px] font-medium text-slate-400">
+              법정 휴게 및 근로시간 기준을 모두 충족했어요.
+            </p>
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+          {shortageItems.length > 0 && (
+            <div className="space-y-3">
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12.5px] font-extrabold text-slate-800">
+                    휴게 시간 부족
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onAdjustAll}
+                    className="text-[11.5px] font-bold text-[#0066ff] hover:text-[#0052cc] hover:underline transition-colors cursor-pointer"
+                  >
+                    일괄 조정
+                  </button>
+                </div>
+                <p className="text-[11px] text-slate-400 leading-relaxed">
+                  근로기준법상, 4시간 근무마다 최소 30분 이상 휴게해야 해요.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                {shortageItems.map((item: StatutoryBreakShortageItem) => (
+                  <div
+                    key={item.key}
+                    className="group px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white hover:border-slate-300 hover:shadow-2xs flex items-center justify-between gap-2 transition-all"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <svg
+                        viewBox="0 0 20 20"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth={1.9}
+                        className="w-4 h-4 text-[#f59e0b] shrink-0"
+                      >
+                        <path
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495ZM10 7v3.5m0 2.5h.008"
+                        />
+                      </svg>
+                      <span className="font-extrabold text-slate-800 truncate">
+                        {showMemberName ? `${item.memberName} · ` : ""}
+                        {formatKoreanDateWithDow(item.workDate, false)}
+                      </span>
+                      <span className="text-[11px] font-semibold text-slate-400 shrink-0">
+                        {item.shortageMinutes}분 부족
+                      </span>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => onAdjustOne(item)}
+                      className="opacity-0 group-hover:opacity-100 focus:opacity-100 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-[#0066ff] hover:text-white text-slate-700 text-[11px] font-extrabold shrink-0 transition-all cursor-pointer"
+                    >
+                      조정
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {otherWarnings.length > 0 && (
+            <div className="space-y-2 pt-2 border-t border-slate-100">
+              <div className="text-[12px] font-extrabold text-rose-600">
+                추가 확인 사항
+              </div>
+              <div className="space-y-1.5">
+                {otherWarnings.map((w: string, idx: number) => (
+                  <div
+                    key={idx}
+                    className="px-3 py-2 rounded-xl border border-rose-100 bg-rose-50/50 text-[11px] font-medium text-slate-700 leading-relaxed"
+                  >
+                    {w}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </aside>
+  );
+}
+
+/**
+ * 3-C. 좌측 시간 배지(⚠️ 9:00 등) 마우스오버 다크 툴팁 (Screenshot image_d0ccde.png 100% 재현)
+ */
+export function FlexWorkBadgeDarkTooltip({
+  workedMinutes,
+  shortageMinutes,
+  wasBreakExcluded,
+  anchorRect,
+}: {
+  workedMinutes: number;
+  shortageMinutes: number;
+  wasBreakExcluded: boolean;
+  anchorRect: { top: number; bottom: number; left: number; width: number };
+}) {
+  const winH = typeof window !== "undefined" ? window.innerHeight : 900;
+  const openAbove = anchorRect.top > 130 || anchorRect.bottom + 130 > winH;
+  const left = Math.max(12, anchorRect.left - 24);
+
+  return (
+    <div
+      style={{
+        position: "fixed",
+        left: `${left}px`,
+        ...(openAbove
+          ? { bottom: `${Math.max(12, winH - anchorRect.top + 8)}px` }
+          : { top: `${anchorRect.bottom + 8}px` }),
+      }}
+      className="pointer-events-none z-[195] w-[264px] rounded-[10px] bg-[#2f343d] text-white px-3.5 py-3 shadow-[0_14px_34px_rgba(15,23,42,0.34)] text-xs select-none space-y-2.5"
+    >
+      <div className="flex items-center justify-between">
+        <span className="inline-flex items-center gap-1.5 font-bold text-slate-200">
+          <PolicySvgIcon kind="WORK" className="w-3.5 h-3.5 text-slate-300" />
+          <span>근무</span>
+        </span>
+        <span className="font-extrabold text-white tabular-nums">
+          {formatDurationKoreanCompact(workedMinutes)}
+        </span>
+      </div>
+
+      {shortageMinutes > 0 && (
+        <div className="flex items-start gap-2 text-[11.5px] leading-snug text-slate-100">
+          <svg
+            viewBox="0 0 20 20"
+            fill="currentColor"
+            className="w-4 h-4 text-[#fbbf24] shrink-0 mt-0.5"
+          >
+            <path
+              fillRule="evenodd"
+              d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495ZM10 6a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 10 6Zm0 9a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"
+              clipRule="evenodd"
+            />
+          </svg>
+          <span>
+            4시간 근무 시, 최소 30분의 휴게 시간이 필요해요. (휴게{" "}
+            {shortageMinutes}분 부족)
+          </span>
+        </div>
+      )}
+
+      {wasBreakExcluded && (
+        <div className="flex items-center gap-2 text-[11.5px] text-slate-200 pt-0.5">
+          <span className="w-3.5 h-3.5 rounded-full bg-slate-400/80 text-[#2f343d] text-[9.5px] font-black inline-flex items-center justify-center shrink-0">
+            i
+          </span>
+          <span>휴게 시간은 제외되었어요.</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * 3-D. 타임라인 행 좌측 [!] 승인·참조 알림 아이콘 + 다크 호버 툴팁 + [+ 참조 / + 승인] 클릭 팝오버
+ * (Screenshots image_d0cce7.png & image_d0cd1c.png 100% 재현)
+ */
+export function FlexRowApprovalAlertBadgeAndPopover({
+  item,
+  onOpenPreview,
+}: {
+  item: EvaluatedDraftApprovalItem;
+  onOpenPreview: (item: EvaluatedDraftApprovalItem) => void;
+}) {
+  const btnRef = useRef<HTMLButtonElement | null>(null);
+  const popRef = useRef<HTMLDivElement | null>(null);
+  const [hovered, setHovered] = useState(false);
+  const [open, setOpen] = useState(false);
+  const [rect, setRect] = useState<{
+    top: number;
+    bottom: number;
+    left: number;
+    width: number;
+  } | null>(null);
+
+  const syncRect = () => {
+    if (!btnRef.current) return;
+    const r = btnRef.current.getBoundingClientRect();
+    setRect({ top: r.top, bottom: r.bottom, left: r.left, width: r.width });
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    const onDocDown = (e: MouseEvent) => {
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (btnRef.current?.contains(target)) return;
+      if (popRef.current?.contains(target)) return;
+      setOpen(false);
+    };
+    const onScroll = () => setOpen(false);
+    document.addEventListener("mousedown", onDocDown);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("mousedown", onDocDown);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [open]);
+
+  const summaryTitle = formatTriggeredReasonsSummary(item.triggeredReasons);
+  const dateLabel = formatKoreanDateWithDow(item.workDate, true);
+  const winH = typeof window !== "undefined" ? window.innerHeight : 900;
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        onMouseEnter={() => {
+          syncRect();
+          setHovered(true);
+        }}
+        onMouseLeave={() => setHovered(false)}
+        onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+          e.stopPropagation();
+          syncRect();
+          setHovered(false);
+          setOpen((v: boolean) => !v);
+        }}
+        className={`w-[18px] h-[18px] rounded-full text-white text-[11px] font-black inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
+          open
+            ? "bg-[#6f86f7]"
+            : "bg-[#3459e6] hover:bg-[#2546c9]"
+        }`}
+        aria-label="새로운 승인 · 참조 확인"
+      >
+        !
+      </button>
+
+      {hovered && !open && rect && (
+        <div
+          style={{
+            position: "fixed",
+            left: `${Math.max(12, rect.left + rect.width / 2 - 86)}px`,
+            bottom: `${Math.max(12, winH - rect.top + 8)}px`,
+          }}
+          className="pointer-events-none z-[195] rounded-[8px] bg-[#2f343d] text-white px-3 py-2 shadow-[0_10px_28px_rgba(15,23,42,0.3)] text-[11.5px] whitespace-nowrap select-none"
+        >
+          <span className="font-extrabold">1건</span>의 새로운 승인 · 참조가
+          있어요.
+        </div>
+      )}
+
+      {open && rect && (
+        <div
+          ref={popRef}
+          data-flex-draft-bar="true"
+          style={{
+            position: "fixed",
+            left: `${Math.max(12, rect.left - 4)}px`,
+            top:
+              rect.bottom + 88 > winH
+                ? `${Math.max(12, rect.top - 78)}px`
+                : `${rect.bottom + 6}px`,
+          }}
+          onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+            e.stopPropagation();
+            setOpen(false);
+            onOpenPreview(item);
+          }}
+          className="z-[200] min-w-[236px] rounded-2xl bg-white shadow-[0_12px_36px_rgba(15,23,42,0.16)] border border-slate-200/90 px-4 py-3.5 cursor-pointer hover:border-slate-300 transition-colors select-none"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <span className="text-[13px] font-extrabold text-slate-800">
+              {summaryTitle}
+            </span>
+            <button
+              type="button"
+              onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+                e.stopPropagation();
+                setOpen(false);
+                onOpenPreview(item);
+              }}
+              className="px-2 py-0.5 rounded-[6px] bg-[#2563eb] hover:bg-[#1d4ed8] text-white text-[11px] font-extrabold inline-flex items-center gap-0.5 shrink-0 transition-colors cursor-pointer"
+            >
+              <span>+</span>
+              <span>{item.requiresApproval ? "승인" : "참조"}</span>
+            </button>
+          </div>
+          <div className="text-[11.5px] font-medium text-slate-400 mt-1">
+            {dateLabel}
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
+/**
+ * 3-E. [+ 참조 / + 승인] 클릭 시 열리는 플렉스 [근무 미리보기] 모달
+ * (Screenshots image_d0d005.png, image_d0d0a4.png, image_d0d0c4.png 100% 재현)
+ */
+export function FlexWorkApprovalPreviewModal({
+  item,
+  reasonValue,
+  saving = false,
+  onChangeReason,
+  onSave,
+  onClose,
+}: {
+  item: EvaluatedDraftApprovalItem | null;
+  reasonValue: string;
+  saving?: boolean;
+  onChangeReason: (val: string) => void;
+  onSave: () => void;
+  onClose: () => void;
+}) {
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [sidebarBtnHovered, setSidebarBtnHovered] = useState(false);
+  const [compareBefore, setCompareBefore] = useState(false);
+
+  if (!item) return null;
+
+  const wp = item.payload;
+  const after = wp.after;
+  const before = wp.before;
+
+  const afterSegments: HqRecognizedWorkSegment[] =
+    Array.isArray(after.segments) && after.segments.length > 0
+      ? after.segments
+      : after.exists
+        ? [
+            {
+              id: "seg-after-0",
+              work_mode: after.work_mode,
+              policy_name: after.policy_name,
+              in_minutes: after.in_minutes,
+              out_minutes: after.out_minutes,
+            },
+          ]
+        : [];
+
+  const beforeSegments: HqRecognizedWorkSegment[] =
+    Array.isArray(before.segments) && before.segments.length > 0
+      ? before.segments
+      : before.exists
+        ? [
+            {
+              id: "seg-before-0",
+              work_mode: before.work_mode,
+              policy_name: before.policy_name,
+              in_minutes: before.in_minutes,
+              out_minutes: before.out_minutes,
+            },
+          ]
+        : [];
+
+  const afterBreakBlocks: HqRecognizedBreakBlock[] = (after.breaks || []).map(
+    (b: { start_minutes: number; end_minutes: number }, idx: number) => ({
+      id: `brk-after-${idx}`,
+      start_minutes: b.start_minutes,
+      end_minutes: b.end_minutes,
+    })
+  );
+
+  const beforeBreakBlocks: HqRecognizedBreakBlock[] = (before.breaks || []).map(
+    (b: { start_minutes: number; end_minutes: number }, idx: number) => ({
+      id: `brk-before-${idx}`,
+      start_minutes: b.start_minutes,
+      end_minutes: b.end_minutes,
+    })
+  );
+
+  const inferredRuleDailyMin = Math.max(
+    0,
+    after.worked_minutes - after.overtime_minutes
+  ) || 480;
+
+  const spanDetails = calcPayloadOvertimeAndNightDetails({
+    segments: afterSegments,
+    breaks: afterBreakBlocks,
+    ruleDailyMinutes: inferredRuleDailyMin,
+  });
+
+  const fullDateTitle = formatKoreanDateWithDow(item.workDate, true);
+  const shortDateLabel = formatKoreanDateWithDow(item.workDate, false);
+  const reasonSummary = formatTriggeredReasonsSummary(item.triggeredReasons);
+
+  const fmtBreakDesc = (
+    totalBreakMin: number,
+    brks: HqRecognizedBreakBlock[]
+  ): string => {
+    if (totalBreakMin <= 0 || brks.length === 0) return "없음";
+    const dur = formatDurationKoreanCompact(totalBreakMin);
+    const ranges = brks
+      .map(
+        (b: HqRecognizedBreakBlock) =>
+          `${formatMinutesToKoreanAmPm(b.start_minutes)} – ${formatMinutesToKoreanAmPm(b.end_minutes)}`
+      )
+      .join(", ");
+    return `${dur} (${ranges})`;
+  };
+
+  const renderTimelineTrack = (
+    segs: HqRecognizedWorkSegment[],
+    brks: HqRecognizedBreakBlock[],
+    ruleDailyMin: number,
+    tagLabel?: string
+  ) => {
+    const activeBrks = getActiveBreaksForSegments(segs, brks);
+    const otMeta = computeSegmentsOvertimeMeta(segs, activeBrks, ruleDailyMin);
+
+    return (
+      <div className="relative h-[66px] border-b border-slate-100 last:border-b-0">
+        {tagLabel && (
+          <span className="absolute left-2 top-1.5 z-20 px-1.5 py-0.5 rounded bg-slate-100 text-[9.5px] font-bold text-slate-500">
+            {tagLabel}
+          </span>
+        )}
+        <div className="grid grid-cols-24 h-full pointer-events-none">
+          {Array.from({ length: 24 }, (_: unknown, h: number) => (
+            <div
+              key={h}
+              className={`h-full border-r ${
+                h === 11
+                  ? "border-r-slate-300 border-dashed"
+                  : "border-r-slate-100"
+              } ${h === 23 ? "border-r-0" : ""}`}
+            />
+          ))}
+        </div>
+
+        {segs.length === 0 ? (
+          <div className="absolute inset-0 flex items-center justify-center text-[11px] font-semibold text-slate-400">
+            등록된 근무 일정 없음
+          </div>
+        ) : (
+          <>
+            {segs.map((seg: HqRecognizedWorkSegment) => {
+              const span = Math.max(15, seg.out_minutes - seg.in_minutes);
+              const leftPct = Math.max(
+                0,
+                Math.min(99, (seg.in_minutes / 1440) * 100)
+              );
+              const widthPct = Math.max(
+                1.5,
+                Math.min(100 - leftPct, (span / 1440) * 100)
+              );
+              const segBrks = getBreaksOverlappingSegment(seg, activeBrks);
+              const meta = otMeta[seg.id];
+              const hasOt = Boolean(meta && meta.overtimeMin > 0);
+              const vis = getWorkPolicyVisual(seg.policy_name, seg.work_mode);
+
+              return (
+                <div
+                  key={seg.id}
+                  style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                  className="absolute top-[16px] z-10"
+                >
+                  <div
+                    className={`relative h-[24px] rounded-[4px] border overflow-hidden flex items-center px-1.5 ${vis.fillClass} ${vis.solidBorderClass}`}
+                  >
+                    {hasOt && meta && (
+                      <span
+                        style={{
+                          left: `${meta.overtimeLeftPct}%`,
+                          width: `${meta.overtimeWidthPct}%`,
+                        }}
+                        className="pointer-events-none absolute top-0 h-[3px] bg-[#f05638]"
+                      />
+                    )}
+                    <span className={vis.badgeTextClass}>
+                      <PolicySvgIcon kind={vis.kind} className="w-3.5 h-3.5" />
+                    </span>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[9.5px] mt-0.5 whitespace-nowrap">
+                    <span className="text-slate-600 font-semibold">
+                      {formatMinutesToKoreanAmPm(seg.in_minutes)}{" "}
+                      <span className="text-slate-400 font-normal">
+                        {segBrks.length > 0
+                          ? `휴게 ${segBrks.length}건`
+                          : "휴게 없음"}
+                      </span>
+                    </span>
+                    {span >= 180 && (
+                      <span
+                        className={
+                          hasOt
+                            ? "text-[#e85d3f] font-bold"
+                            : "text-slate-500 font-medium"
+                        }
+                      >
+                        {seg.out_minutes === 1440
+                          ? "오전 12:00"
+                          : formatMinutesToKoreanAmPm(seg.out_minutes)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+
+            {activeBrks.map((b: HqRecognizedBreakBlock) => {
+              const dur = Math.max(15, b.end_minutes - b.start_minutes);
+              const bLeft = Math.max(
+                0,
+                Math.min(99, (b.start_minutes / 1440) * 100)
+              );
+              const bWidth = Math.max(
+                0.8,
+                Math.min(100 - bLeft, (dur / 1440) * 100)
+              );
+              return (
+                <div
+                  key={b.id}
+                  style={{ left: `${bLeft}%`, width: `${bWidth}%` }}
+                  className="absolute top-[19px] h-[18px] rounded-[3px] bg-white/95 border border-slate-200 px-1 flex items-center text-slate-400 z-20 pointer-events-none"
+                >
+                  <PolicySvgIcon kind="BREAK" className="w-2.5 h-2.5" />
+                </div>
+              );
+            })}
+          </>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div
+      data-flex-draft-bar="true"
+      onClick={onClose}
+      className="fixed inset-0 z-[230] bg-slate-900/35 backdrop-blur-[1px] flex items-center justify-center p-4 select-none"
+    >
+      <div
+        onClick={(e: React.MouseEvent<HTMLDivElement>) => e.stopPropagation()}
+        className={`bg-white rounded-[22px] shadow-[0_24px_64px_rgba(15,23,42,0.24)] border border-slate-200/80 w-full max-h-[90vh] flex overflow-hidden transition-all duration-200 ${
+          sidebarOpen ? "max-w-[840px]" : "max-w-[536px]"
+        }`}
+      >
+        {/* 좌측 메인 미리보기 영역 */}
+        <div className="flex-1 min-w-0 flex flex-col overflow-y-auto">
+          {/* 상단 헤더 */}
+          <div className="px-7 pt-6 pb-3 flex items-center justify-between">
+            <span className="px-3 py-1 rounded-full bg-[#6347ff] text-white text-[11.5px] font-extrabold tracking-tight">
+              미리보기
+            </span>
+
+            <div className="flex items-center gap-2 relative">
+              <div className="relative">
+                <button
+                  type="button"
+                  onMouseEnter={() => setSidebarBtnHovered(true)}
+                  onMouseLeave={() => setSidebarBtnHovered(false)}
+                  onClick={() => setSidebarOpen((v: boolean) => !v)}
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
+                    sidebarOpen
+                      ? "bg-slate-200/80 text-slate-800"
+                      : "hover:bg-slate-100 text-slate-500"
+                  }`}
+                  aria-label="승인 · 참조 열기"
+                >
+                  <svg
+                    viewBox="0 0 20 20"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={1.7}
+                    className="w-4 h-4"
+                  >
+                    <rect x="2.5" y="3.5" width="15" height="13" rx="2" />
+                    <path d="M11.5 3.5v13" />
+                    {sidebarOpen && (
+                      <rect
+                        x="11.5"
+                        y="3.5"
+                        width="6"
+                        height="13"
+                        fill="currentColor"
+                        stroke="none"
+                      />
+                    )}
+                  </svg>
+                </button>
+
+                {sidebarBtnHovered && (
+                  <div className="pointer-events-none absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-3 py-1.5 rounded-lg bg-[#2f343d] text-white text-[11.5px] font-bold whitespace-nowrap shadow-lg z-30">
+                    승인 · 참조
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-6 h-6 rounded-full bg-slate-200/80 hover:bg-slate-300 text-slate-500 flex items-center justify-center text-[11px] font-bold transition-colors cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+
+          {/* 타이틀 & 메타 정보 */}
+          <div className="px-7 pt-2 pb-5 space-y-5">
+            <div className="text-[22px] leading-[1.34] font-extrabold text-slate-900 tracking-tight">
+              <div>{fullDateTitle}</div>
+              <div>({reasonSummary})</div>
+            </div>
+
+            <div className="flex items-center text-[13px]">
+              <span className="w-28 shrink-0 inline-flex items-center gap-2 text-slate-400 font-semibold">
+                <svg
+                  viewBox="0 0 20 20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth={1.6}
+                  className="w-4 h-4 text-slate-400"
+                >
+                  <rect x="3" y="4" width="14" height="13" rx="2" />
+                  <path d="M3 8h14M7 2.5v3M13 2.5v3" strokeLinecap="round" />
+                </svg>
+                <span>근무일</span>
+              </span>
+              <span className="font-semibold text-slate-800">
+                {shortDateLabel}
+              </span>
+            </div>
+
+            {(spanDetails.overtimeMinutes > 0 ||
+              spanDetails.nightMinutes > 0 ||
+              item.triggeredReasons.includes("휴일 근무")) && (
+              <div className="pt-4 border-t border-slate-100 space-y-2.5 text-[13px]">
+                {spanDetails.overtimeMinutes > 0 &&
+                  spanDetails.overtimeRangeLabel && (
+                    <div className="flex items-center">
+                      <span className="w-28 shrink-0 inline-flex items-center gap-2 text-slate-400 font-semibold">
+                        <svg
+                          viewBox="0 0 20 20"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={1.6}
+                          className="w-4 h-4 text-slate-400"
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="M10.5 2.75c.4 2.4-1.6 3.7-1.6 5.8 0 1.2.9 2.2 2.1 2.2 1.4 0 2.1-1.1 2.2-2.3 1.7 1.2 2.8 3.1 2.8 5.2 0 3.1-2.5 5.6-6 5.6s-6-2.5-6-5.7c0-3.4 2.6-6.2 6.5-10.8Z"
+                          />
+                        </svg>
+                        <span>연장 근무</span>
+                      </span>
+                      <span className="font-semibold text-slate-800 tabular-nums">
+                        {spanDetails.overtimeRangeLabel}
+                        <span className="ml-2 text-slate-400 font-medium">
+                          {formatDurationKoreanCompact(
+                            spanDetails.overtimeMinutes
+                          )}
+                        </span>
+                      </span>
+                    </div>
+                  )}
+
+                {spanDetails.nightMinutes > 0 &&
+                  spanDetails.nightRangeLabel && (
+                    <div className="flex items-center">
+                      <span className="w-28 shrink-0 inline-flex items-center gap-2 text-slate-400 font-semibold">
+                        <svg
+                          viewBox="0 0 20 20"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth={1.6}
+                          className="w-4 h-4 text-slate-400"
+                        >
+                          <path
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            d="M15.8 12.6A6.5 6.5 0 0 1 7.4 4.2a6.5 6.5 0 1 0 8.4 8.4Z"
+                          />
+                        </svg>
+                        <span>야간 근무</span>
+                      </span>
+                      <span className="font-semibold text-slate-800 tabular-nums">
+                        {spanDetails.nightRangeLabel}
+                        <span className="ml-2 text-slate-400 font-medium">
+                          {formatDurationKoreanCompact(spanDetails.nightMinutes)}
+                        </span>
+                      </span>
+                    </div>
+                  )}
+              </div>
+            )}
+
+            {/* 근무 미리보기 카드 */}
+            <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
+              <div className="px-4 py-3 flex items-center justify-between border-b border-slate-100">
+                <span className="text-[13px] font-extrabold text-slate-800">
+                  근무 미리보기
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCompareBefore((v: boolean) => !v)}
+                  className={`px-2.5 py-1 rounded-lg border text-[11.5px] font-bold inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    compareBefore
+                      ? "border-slate-800 bg-slate-900 text-white"
+                      : "border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
+                  }`}
+                >
+                  <svg
+                    viewBox="0 0 16 16"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth={1.5}
+                    className="w-3.5 h-3.5"
+                  >
+                    <rect x="2" y="2.5" width="12" height="11" rx="1.5" />
+                    <path d="M2 8h12" />
+                  </svg>
+                  <span>이전 기록 비교</span>
+                </button>
+              </div>
+
+              {/* 24시간 눈금 헤더 */}
+              <div className="grid grid-cols-24 border-b border-slate-100 h-7 bg-slate-50/40">
+                {Array.from({ length: 24 }, (_: unknown, h: number) => (
+                  <div key={h} className="relative h-full">
+                    {h > 0 && (
+                      <span className="absolute -left-2.5 bottom-1 text-[9.5px] text-slate-400 font-medium tabular-nums whitespace-nowrap">
+                        {h === 12 ? "정오" : h > 12 ? h - 12 : h}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              {compareBefore &&
+                renderTimelineTrack(
+                  beforeSegments,
+                  beforeBreakBlocks,
+                  inferredRuleDailyMin,
+                  "변경 전"
+                )}
+              {renderTimelineTrack(
+                afterSegments,
+                afterBreakBlocks,
+                inferredRuleDailyMin,
+                compareBefore ? "변경 후" : undefined
+              )}
+
+              {/* 하단 요약 테이블 */}
+              <div className="px-4 py-3.5 space-y-2 text-[12.5px] border-t border-slate-100">
+                <div className="flex items-center">
+                  <span className="w-24 shrink-0 text-slate-400 font-semibold">
+                    근무 시간
+                  </span>
+                  <span className="font-semibold text-slate-800">
+                    총 {formatDurationKoreanCompact(after.worked_minutes)}
+                  </span>
+                </div>
+
+                {after.overtime_minutes > 0 && (
+                  <div className="flex items-center">
+                    <span className="w-24 shrink-0 text-slate-400 font-semibold">
+                      연장 근무
+                    </span>
+                    <span className="font-semibold text-slate-800">
+                      {formatDurationKoreanCompact(after.overtime_minutes)}
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex items-center">
+                  <span className="w-24 shrink-0 text-slate-400 font-semibold">
+                    휴게 시간
+                  </span>
+                  <span className="font-semibold text-slate-800">
+                    {fmtBreakDesc(after.break_minutes, afterBreakBlocks)}
+                  </span>
+                </div>
+
+                {afterSegments.length > 0 && (
+                  <div className="pt-2.5 mt-1 border-t border-slate-100 space-y-1.5">
+                    {afterSegments.map((seg: HqRecognizedWorkSegment) => (
+                      <div key={seg.id} className="flex items-center">
+                        <span className="w-24 shrink-0 text-slate-400 font-semibold">
+                          {seg.policy_name || "근무"}
+                        </span>
+                        <span className="font-medium text-slate-700 tabular-nums">
+                          {formatMinutesToKoreanAmPm(seg.in_minutes)} –{" "}
+                          {seg.out_minutes === 1440
+                            ? "오전 12:00"
+                            : formatMinutesToKoreanAmPm(seg.out_minutes)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 사유 입력 (승인 필요 또는 사유 필수인 경우) */}
+            {(item.requiresApproval || item.reasonRequired) && (
+              <div>
+                <input
+                  value={reasonValue}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                    onChangeReason(e.target.value)
+                  }
+                  placeholder={
+                    item.reasonRequired
+                      ? "승인 요청 사유를 입력해 주세요 (필수)"
+                      : "승인 요청 사유 입력 (선택)"
+                  }
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50/50 focus:bg-white focus:border-slate-400 text-[12.5px] text-slate-800 placeholder:text-slate-400 outline-none transition-colors"
+                />
+              </div>
+            )}
+
+            {/* 하단 저장하기 버튼 */}
+            <div className="pt-1 pb-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={onSave}
+                className="w-full py-3 rounded-xl bg-gradient-to-r from-[#00c73c] via-[#00c86c] to-[#00bfa5] hover:brightness-95 text-white text-[13.5px] font-extrabold flex items-center justify-center gap-1.5 shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+              >
+                <svg
+                  viewBox="0 0 20 20"
+                  fill="currentColor"
+                  className="w-3.5 h-3.5"
+                >
+                  <path d="m5.433 13.917 1.262-3.155A4 4 0 0 1 7.58 9.42l6.92-6.918a2.121 2.121 0 0 1 3 3l-6.92 6.918c-.383.383-.84.685-1.343.886l-3.154 1.262a.5.5 0 0 1-.65-.65Z" />
+                </svg>
+                <span>{saving ? "저장 중..." : "저장하기"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* 우측 [승인 · 참조] 사이드바 (Screenshot image_d0d0c4.png 100% 재현) */}
+        {sidebarOpen && (
+          <aside className="w-[290px] shrink-0 border-l border-slate-100 bg-white px-6 py-6 flex flex-col gap-6 overflow-y-auto">
+            <h4 className="text-[14px] font-extrabold text-slate-900">
+              승인 · 참조
+            </h4>
+
+            {item.steps.length > 0 && (
+              <div className="space-y-3.5">
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[12px] font-bold text-slate-400">
+                    승인
+                  </span>
+                  <span className="flex-1 h-px bg-slate-100" />
+                </div>
+
+                <div className="space-y-3">
+                  {item.steps.map(
+                    (s: EvaluatedDraftApprovalItem["steps"][number]) => (
+                      <div
+                        key={s.approver_id}
+                        className="flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="w-9 h-9 rounded-xl bg-[#9aaef4] text-white text-xs font-extrabold inline-flex items-center justify-center shrink-0">
+                            {s.approver_name.slice(-2)}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-extrabold text-slate-900 truncate">
+                              {s.approver_name}
+                            </div>
+                            {s.approver_title && (
+                              <div className="text-[11px] font-medium text-slate-400 truncate">
+                                {s.approver_title}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <span className="px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 text-[11px] font-bold shrink-0">
+                          승인
+                        </span>
+                      </div>
+                    )
+                  )}
+                </div>
+              </div>
+            )}
+
+            {item.ccMembers.length > 0 && (
+              <div className="space-y-3.5">
+                <div className="flex items-center gap-2.5">
+                  <span className="text-[12px] font-bold text-slate-400">
+                    참조
+                  </span>
+                  <span className="flex-1 h-px bg-slate-100" />
+                </div>
+
+                <div className="space-y-3">
+                  {item.ccMembers.map(
+                    (c: EvaluatedDraftApprovalItem["ccMembers"][number]) => (
+                      <div
+                        key={c.id || c.name}
+                        className="flex items-center justify-between gap-2"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="w-9 h-9 rounded-xl bg-[#9aaef4] text-white text-xs font-extrabold inline-flex items-center justify-center shrink-0">
+                            {c.name.slice(-2)}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-[13px] font-extrabold text-slate-900 truncate">
+                              {c.name}
+                            </div>
+                            {(c.position || c.dept) && (
+                              <div className="text-[11px] font-medium text-slate-400 truncate">
+                                {c.position || c.dept}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <span className="px-2.5 py-1 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 shrink-0">
+                          <svg
+                            viewBox="0 0 16 16"
+                            fill="currentColor"
+                            className="w-3 h-3 text-slate-500"
+                          >
+                            <path d="M8 2a4 4 0 0 0-4 4v2.382l-.894 1.789A.5.5 0 0 0 3.553 11h8.894a.5.5 0 0 0 .447-.724L12 8.382V6a4 4 0 0 0-4-4Zm-1.5 10a1.5 1.5 0 0 0 3 0h-3Z" />
+                          </svg>
+                          <span>참조</span>
+                        </span>
+                      </div>
+                    )
+                  )}
+                </div>
+              </div>
+            )}
+          </aside>
+        )}
+      </div>
+    </div>
   );
 }
 

@@ -18,11 +18,14 @@ import {
   RecurringScheduleModal,
 } from "@/components/hq/attendance/HqAttendanceModals";
 import {
+  buildAutoAdjustedBreaksForSegments,
   buildDraftWorkEditFromSchedule,
   calcDayScheduleSummary,
   calcDraftNetWorkedMinutes,
+  calcStatutoryBreakShortage,
   computeSegmentsOvertimeMeta,
   type DraftWorkEdit,
+  type EvaluatedDraftApprovalItem,
   evaluateDraftsApprovalSummary,
   findNextFreeBreakSlot,
   findNextFreeSegmentSlot,
@@ -33,7 +36,12 @@ import {
   FlexRealtimeHoverTooltip,
   FlexRealtimeRecordEditModal,
   FlexRowAddPopover,
+  FlexRowApprovalAlertBadgeAndPopover,
+  FlexWarningSidePanel,
+  FlexWorkApprovalPreviewModal,
+  FlexWorkBadgeDarkTooltip,
   formatDurationKoreanCompact,
+  getActiveBreaksForSegments,
   getBreaksOverlappingSegment,
   getWorkPolicyVisual,
   type InlineWorkPopoverTarget,
@@ -41,6 +49,8 @@ import {
   minutesToHm24,
   PolicySvgIcon,
   resolveNearestNonOverlappingSlot,
+  restoreRuleBreakIfNewlyCovered,
+  type StatutoryBreakShortageItem,
 } from "@/components/hq/attendance/HqFlexInlineWorkEditor";
 import { ATTENDANCE_MODES } from "@/lib/hq/constants";
 import { hqFetch } from "@/lib/hq/clientApi";
@@ -358,6 +368,17 @@ export default function HqAttendancePage() {
     {}
   );
   const [approvalPanelOpen, setApprovalPanelOpen] = useState(false);
+  const [warningPanelOpen, setWarningPanelOpen] = useState(false);
+  const [previewModalDraftKey, setPreviewModalDraftKey] = useState<
+    string | null
+  >(null);
+  const [hoveredWorkBadgeTip, setHoveredWorkBadgeTip] = useState<{
+    key: string;
+    workedMinutes: number;
+    shortageMinutes: number;
+    wasBreakExcluded: boolean;
+    rect: { top: number; bottom: number; left: number; width: number };
+  } | null>(null);
   const [approvalReasonByKey, setApprovalReasonByKey] = useState<
     Record<string, string>
   >({});
@@ -914,6 +935,139 @@ export default function HqAttendancePage() {
     myRule,
   ]);
 
+  // 주간 누적 40시간(2400분)을 시간순으로 실제로 초과시킨 날짜 초안 키 산출
+  const legalOvertimeDraftKeys = useMemo(() => {
+    const out = new Set<string>();
+    if (draftList.length === 0) return out;
+
+    const groups = new Map<
+      string,
+      { member: HqMember | null; cycleStart: string; drafts: DraftWorkEdit[] }
+    >();
+
+    draftList.forEach((d: DraftWorkEdit) => {
+      const targetM =
+        activeMembers.find(
+          (m: HqMember) => m.instructor_id === d.memberId
+        ) ||
+        (me && me.instructor_id === d.memberId ? me : null);
+      const mRule = resolveMemberWorkRule(
+        targetM?.name || d.memberName,
+        targetM?.profile_extra?.work_schedule_type
+      );
+      const cycleStart = getCycleStartOfYmd(
+        d.workDate,
+        mRule.cycle_start_day
+      );
+      const gk = `${d.memberId}__${cycleStart}`;
+      const existingGroup = groups.get(gk);
+      if (existingGroup) {
+        existingGroup.drafts.push(d);
+      } else {
+        groups.set(gk, { member: targetM, cycleStart, drafts: [d] });
+      }
+    });
+
+    groups.forEach((grp) => {
+      const mRule = resolveMemberWorkRule(
+        grp.member?.name || grp.drafts[0]?.memberName,
+        grp.member?.profile_extra?.work_schedule_type
+      );
+      const memberId = grp.drafts[0].memberId;
+      const cycleDates = buildDateList(
+        grp.cycleStart,
+        addDaysYmd(grp.cycleStart, 6)
+      );
+
+      let runningCum = 0;
+      const dayMinByDate: Record<string, number> = {};
+      const cumAfterByDate: Record<string, number> = {};
+
+      cycleDates.forEach((ymd: string) => {
+        const key = `${memberId}__${ymd}`;
+        const d = draftEdits[key];
+        const stored = recognizedScheduleByMemberDate.get(key);
+        const rec = recordByMemberDate.get(key);
+        const dowKo = WEEKDAY_KO[parseYmdLocal(ymd).getDay()];
+        const isHol = holidayMap.has(ymd);
+        const isWorkDay = mRule.work_days.includes(dowKo) && !isHol;
+        const dayCustom =
+          mRule.per_day_custom_enabled && mRule.per_day_schedule?.[dowKo]
+            ? mRule.per_day_schedule[dowKo]
+            : null;
+        const ruleDailyMin =
+          Number(
+            dayCustom ? dayCustom.work_hours : mRule.daily_work_hours ?? 8
+          ) *
+            60 +
+          Number(
+            dayCustom ? dayCustom.work_minutes : mRule.daily_work_minutes ?? 0
+          );
+
+        let m = 0;
+        if (d) {
+          m = d.actionMode === "DELETE" ? 0 : calcDraftNetWorkedMinutes(d);
+        } else if (stored) {
+          m = calcDayScheduleSummary(
+            stored.segments,
+            stored.breaks,
+            ruleDailyMin
+          ).workedMinutes;
+        } else if (rec) {
+          if (rec.status === "WORKING") {
+            m = ruleDailyMin;
+          } else if (rec.status === "LEAVE" && rec.work_mode === "LEAVE") {
+            m = ruleDailyMin;
+          } else {
+            m = Number(rec.worked_minutes || 0);
+          }
+        } else if (isWorkDay) {
+          m = ruleDailyMin;
+        }
+
+        dayMinByDate[ymd] = m;
+        runningCum += m;
+        cumAfterByDate[ymd] = runningCum;
+      });
+
+      if (runningCum <= 2400) return;
+
+      // 1순위: 시간순 누적 근로시간이 40시간(2400분)을 넘어선 당일 및 이후 근무 초안
+      const chronologicalExcess = grp.drafts.filter(
+        (d: DraftWorkEdit) =>
+          d.actionMode === "UPSERT" &&
+          (dayMinByDate[d.workDate] || 0) > 0 &&
+          (cumAfterByDate[d.workDate] || 0) > 2400
+      );
+
+      if (chronologicalExcess.length > 0) {
+        chronologicalExcess.forEach((d: DraftWorkEdit) => out.add(d.key));
+        return;
+      }
+
+      // 2순위: 주 후반 날짜는 미편집이고 앞선 요일 근무시간 연장으로 주 40h를 초과시킨 경우, 순근무시간이 늘어난 초안만 지정
+      grp.drafts.forEach((d: DraftWorkEdit) => {
+        if (
+          d.actionMode === "UPSERT" &&
+          calcDraftNetWorkedMinutes(d) > (d.baselineSnapshot.workedMinutes || 0)
+        ) {
+          out.add(d.key);
+        }
+      });
+    });
+
+    return out;
+  }, [
+    activeMembers,
+    draftEdits,
+    draftList,
+    holidayMap,
+    me,
+    recognizedScheduleByMemberDate,
+    recordByMemberDate,
+    resolveMemberWorkRule,
+  ]);
+
   // 플렉스 근무 설정(승인·참조 조건 + 근무 정책) 기반 변경 일정 승인·참조 평가
   const evaluatedApprovals = useMemo(
     () =>
@@ -921,6 +1075,7 @@ export default function HqAttendancePage() {
         drafts: draftList,
         todayStr,
         weeklyTotalMinutes: myPeriodStats.totalEffectiveMin,
+        legalOvertimeDraftKeys,
         me,
         members: activeMembers,
         orgNodes: companySettings?.extra_settings?.org_chart_nodes,
@@ -939,6 +1094,7 @@ export default function HqAttendancePage() {
       companySettings?.extra_settings?.substitute_approvals,
       companySettings?.extra_settings?.work_condition_rules,
       draftList,
+      legalOvertimeDraftKeys,
       me,
       myPeriodStats.totalEffectiveMin,
       todayStr,
@@ -946,6 +1102,52 @@ export default function HqAttendancePage() {
       workRules,
     ]
   );
+
+  const evaluatedApprovalByDraftKey = useMemo(() => {
+    const map = new Map<string, EvaluatedDraftApprovalItem>();
+    evaluatedApprovals.forEach((ev: EvaluatedDraftApprovalItem) => {
+      map.set(ev.draftKey, ev);
+    });
+    return map;
+  }, [evaluatedApprovals]);
+
+  const previewModalItem = useMemo(
+    () =>
+      previewModalDraftKey
+        ? evaluatedApprovalByDraftKey.get(previewModalDraftKey) || null
+        : null,
+    [evaluatedApprovalByDraftKey, previewModalDraftKey]
+  );
+
+  // 근로기준법 휴게 시간 부족 초안 목록 (우측 [확인 필요] 패널 및 일괄 조정용)
+  const breakShortageItems = useMemo<StatutoryBreakShortageItem[]>(() => {
+    const items: StatutoryBreakShortageItem[] = [];
+    draftList.forEach((d: DraftWorkEdit) => {
+      if (d.actionMode !== "UPSERT" || d.segments.length === 0) return;
+      const diag = calcStatutoryBreakShortage({
+        segments: d.segments,
+        breaks: d.breaks,
+        baselineBreaks: d.baselineSnapshot.breaks,
+        ruleDailyMinutes: d.ruleDailyMinutes,
+      });
+      if (diag.shortageMinutes > 0) {
+        items.push({
+          key: d.key,
+          memberId: d.memberId,
+          memberName: d.memberName,
+          workDate: d.workDate,
+          workedMinutes: diag.workedMinutes,
+          activeBreakMinutes: diag.activeBreakMinutes,
+          requiredBreakMinutes: diag.requiredBreakMinutes,
+          shortageMinutes: diag.shortageMinutes,
+          wasBreakExcluded: diag.wasBreakExcluded,
+        });
+      }
+    });
+    return items.sort((a: StatutoryBreakShortageItem, b: StatutoryBreakShortageItem) =>
+      a.workDate.localeCompare(b.workDate)
+    );
+  }, [draftList]);
 
   const draftWarnings = useMemo(() => {
     const warns: string[] = [];
@@ -1399,6 +1601,8 @@ export default function HqAttendancePage() {
         anchorRect,
         baselineSegments: base.segments,
         baselineBreaks: base.breaks,
+        ruleBreakStart: base.b1Start,
+        ruleBreakEnd: base.b1End,
       });
     },
     [canEditTargetWork, getBaselineDaySchedule]
@@ -1542,11 +1746,90 @@ export default function HqAttendancePage() {
     (member: HqMember, ymd: string, breakId: string) => {
       if (!canEditTargetWork(member)) return;
       const { segments, breaks } = getEffectiveDaySchedule(member, ymd);
-      const nextBreaks = breaks.filter((b) => b.id !== breakId);
+      const nextBreaks = breaks.filter(
+        (b: HqRecognizedBreakBlock) => b.id !== breakId
+      );
       commitScheduleForMemberDate(member, ymd, segments, nextBreaks);
     },
     [canEditTargetWork, commitScheduleForMemberDate, getEffectiveDaySchedule]
   );
+
+  // Flex [조정]: 특정 일자 근무 블록에 법정 휴게 시간 자동 배치
+  const handleAutoAdjustBreakForMemberDate = useCallback(
+    (targetMember: HqMember | null, ymd: string) => {
+      const member = targetMember || me;
+      if (!member || !canEditTargetWork(member)) return;
+      const { base, segments, breaks } = getEffectiveDaySchedule(member, ymd);
+      if (segments.length === 0) return;
+      const nextBreaks = buildAutoAdjustedBreaksForSegments({
+        segments,
+        existingBreaks: breaks,
+        ruleBreakStart: base.b1Start,
+        ruleBreakEnd: base.b1End,
+      });
+      setHoveredWorkBadgeTip(null);
+      commitScheduleForMemberDate(member, ymd, segments, nextBreaks);
+    },
+    [
+      canEditTargetWork,
+      commitScheduleForMemberDate,
+      getEffectiveDaySchedule,
+      me,
+    ]
+  );
+
+  // Flex [일괄 조정]: 휴게 시간이 부족한 모든 초안에 법정 휴게 시간 일괄 자동 배치
+  const handleAutoAdjustAllBreakShortages = useCallback(() => {
+    if (breakShortageItems.length === 0) return;
+    setHoveredWorkBadgeTip(null);
+    setDraftEdits((prev: Record<string, DraftWorkEdit>) => {
+      const nextMap: Record<string, DraftWorkEdit> = { ...prev };
+      breakShortageItems.forEach((item: StatutoryBreakShortageItem) => {
+        const curDraft = nextMap[item.key];
+        if (!curDraft || curDraft.actionMode !== "UPSERT") return;
+        const targetM =
+          members.find(
+            (m: HqMember) => m.instructor_id === curDraft.memberId
+          ) || (me && me.instructor_id === curDraft.memberId ? me : null);
+        const base = targetM
+          ? getBaselineDaySchedule(targetM, curDraft.workDate)
+          : null;
+        const adjustedBreaks = buildAutoAdjustedBreaksForSegments({
+          segments: curDraft.segments,
+          existingBreaks: curDraft.breaks,
+          ruleBreakStart: base?.b1Start,
+          ruleBreakEnd: base?.b1End,
+        });
+        if (
+          base &&
+          isScheduleIdenticalToBaseline({
+            segments: curDraft.segments,
+            breaks: adjustedBreaks,
+            baselineSegments: base.segments,
+            baselineBreaks: base.breaks,
+          }) &&
+          (base.hadExistingRecord || base.wasScheduledWorkday)
+        ) {
+          delete nextMap[item.key];
+        } else {
+          nextMap[item.key] = buildDraftWorkEditFromSchedule({
+            key: curDraft.key,
+            memberId: curDraft.memberId,
+            memberName: curDraft.memberName,
+            department: curDraft.department,
+            workDate: curDraft.workDate,
+            attendanceId: curDraft.attendanceId,
+            wasScheduledWorkday: curDraft.wasScheduledWorkday,
+            ruleDailyMinutes: curDraft.ruleDailyMinutes,
+            segments: curDraft.segments,
+            breaks: adjustedBreaks,
+            baselineSnapshot: curDraft.baselineSnapshot,
+          });
+        }
+      });
+      return nextMap;
+    });
+  }, [breakShortageItems, getBaselineDaySchedule, me, members]);
 
   const openRowAddMenuForDate = useCallback(
     (targetMember: HqMember | null, ymd: string, btnEl: HTMLElement) => {
@@ -1733,12 +2016,18 @@ export default function HqAttendancePage() {
           );
         }
 
-        const nextSegments = origSegments.map((s) =>
+        const nextSegments = origSegments.map((s: HqRecognizedWorkSegment) =>
           s.id === origSeg.id
             ? { ...s, in_minutes: nextIn, out_minutes: nextOut }
             : s
         );
-        const nextBreaks = origBreaks;
+        const nextBreaks = restoreRuleBreakIfNewlyCovered({
+          prevSegments: origSegments,
+          nextSegments,
+          currentBreaks: origBreaks,
+          ruleBreakStart: base.b1Start,
+          ruleBreakEnd: base.b1End,
+        });
 
         setActiveDrag({
           dayKey: base.key,
@@ -1936,15 +2225,106 @@ export default function HqAttendancePage() {
     setBreakListPopover(null);
     setRowAddMenu(null);
     setApprovalPanelOpen(false);
+    setWarningPanelOpen(false);
+    setPreviewModalDraftKey(null);
   }, []);
+
+  const buildSubmissionItemFromDraft = (
+    d: DraftWorkEdit,
+    ev?: EvaluatedDraftApprovalItem
+  ) => {
+    const activeBreaks =
+      d.actionMode === "UPSERT"
+        ? getActiveBreaksForSegments(d.segments, d.breaks)
+        : [];
+    return {
+      mode: d.actionMode,
+      instructor_id: d.memberId,
+      member_name: d.memberName,
+      department: d.department,
+      work_date: d.workDate,
+      attendance_id: d.attendanceId,
+      work_mode: d.workMode,
+      check_in_time: minutesToHm24(d.inMinutes),
+      check_out_time: minutesToHm24(d.outMinutes),
+      break_minutes: d.breakMinutes,
+      rule_daily_minutes: d.ruleDailyMinutes,
+      segments: d.segments,
+      breaks: activeBreaks,
+      location_note: d.locationNote,
+      memo: d.memo,
+      requires_approval: Boolean(ev?.requiresApproval),
+      approval_steps: ev?.steps || [],
+      cc_member_ids: (ev?.ccMembers || [])
+        .map((c: EvaluatedDraftApprovalItem["ccMembers"][number]) => c.id)
+        .filter(Boolean),
+      cc_member_names: (ev?.ccMembers || [])
+        .map((c: EvaluatedDraftApprovalItem["ccMembers"][number]) => c.name)
+        .filter(Boolean),
+      work_edit_payload: ev?.payload || null,
+    };
+  };
+
+  const handleSaveSingleDraftFromPreview = async (draftKey: string) => {
+    const targetDraft = draftEdits[draftKey];
+    if (!targetDraft) {
+      setPreviewModalDraftKey(null);
+      return;
+    }
+    const ev = evaluatedApprovalByDraftKey.get(draftKey);
+    if (ev?.reasonRequired && !(approvalReasonByKey[draftKey] || "").trim()) {
+      alert("승인 요청 사유 입력이 필수인 일정입니다. 사유를 입력해 주세요.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const item = buildSubmissionItemFromDraft(targetDraft, ev);
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { submittedApprovals?: number };
+        submittedApprovals?: number;
+      }>("/api/hq/attendance", {
+        method: "POST",
+        body: {
+          action: "BATCH_MANUAL_UPSERT",
+          items: [item],
+        },
+      });
+
+      setPreviewModalDraftKey(null);
+      setDraftEdits((prev: Record<string, DraftWorkEdit>) => {
+        const copy = { ...prev };
+        delete copy[draftKey];
+        return copy;
+      });
+      await Promise.all([loadAttendance(), refreshAttendanceState()]);
+      if (typeof window !== "undefined") {
+        window.dispatchEvent(new Event("hq:approval-updated"));
+      }
+      const submittedCount =
+        res?.data?.submittedApprovals ?? res?.submittedApprovals ?? 0;
+      if (submittedCount > 0) {
+        alert("승인 요청이 상신되었습니다.");
+      }
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : "근무 일정 저장에 실패했습니다.";
+      alert(msg);
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   const handleSubmitAllDrafts = async () => {
     if (draftList.length === 0) return;
 
     const missingReason = evaluatedApprovals.find(
-      (ev) => ev.reasonRequired && !(approvalReasonByKey[ev.draftKey] || "").trim()
+      (ev: EvaluatedDraftApprovalItem) =>
+        ev.reasonRequired && !(approvalReasonByKey[ev.draftKey] || "").trim()
     );
     if (missingReason) {
+      setWarningPanelOpen(false);
       setApprovalPanelOpen(true);
       alert(
         `${missingReason.workDate} 일정(${missingReason.triggeredReasons.join(
@@ -1956,37 +2336,16 @@ export default function HqAttendancePage() {
 
     setSubmitting(true);
     try {
-      const evMap = new Map(evaluatedApprovals.map((e) => [e.draftKey, e]));
+      const evMap = new Map(
+        evaluatedApprovals.map((e: EvaluatedDraftApprovalItem) => [
+          e.draftKey,
+          e,
+        ])
+      );
 
-      const items = draftList.map((d) => {
-        const ev = evMap.get(d.key);
-        return {
-          mode: d.actionMode,
-          instructor_id: d.memberId,
-          member_name: d.memberName,
-          department: d.department,
-          work_date: d.workDate,
-          attendance_id: d.attendanceId,
-          work_mode: d.workMode,
-          check_in_time: minutesToHm24(d.inMinutes),
-          check_out_time: minutesToHm24(d.outMinutes),
-          break_minutes: d.breakMinutes,
-          rule_daily_minutes: d.ruleDailyMinutes,
-          segments: d.segments,
-          breaks: d.breaks,
-          location_note: d.locationNote,
-          memo: d.memo,
-          requires_approval: Boolean(ev?.requiresApproval),
-          approval_steps: ev?.steps || [],
-          cc_member_ids: (ev?.ccMembers || [])
-            .map((c) => c.id)
-            .filter(Boolean),
-          cc_member_names: (ev?.ccMembers || [])
-            .map((c) => c.name)
-            .filter(Boolean),
-          work_edit_payload: ev?.payload || null,
-        };
-      });
+      const items = draftList.map((d: DraftWorkEdit) =>
+        buildSubmissionItemFromDraft(d, evMap.get(d.key))
+      );
 
       const res = await hqFetch<{
         success: boolean;
@@ -2006,6 +2365,8 @@ export default function HqAttendancePage() {
       setBreakListPopover(null);
       setRowAddMenu(null);
       setApprovalPanelOpen(false);
+      setWarningPanelOpen(false);
+      setPreviewModalDraftKey(null);
       await Promise.all([loadAttendance(), refreshAttendanceState()]);
       if (typeof window !== "undefined") {
         window.dispatchEvent(new Event("hq:approval-updated"));
@@ -2805,8 +3166,9 @@ export default function HqAttendancePage() {
             );
           })}
 
-          {/* 휴게 블록 레이어 (다중 휴게 지원 + 드래그 이동 & 좌우 리사이즈) */}
-          {breaks.map((brk) => {
+          {/* 휴게 블록 레이어 (근무 블록 범위 내에 포함된 활성 휴게만 노출 — 다시 포함 범위로 이동 시 자동 복원) */}
+          {getActiveBreaksForSegments(segments, breaks).map(
+            (brk: HqRecognizedBreakBlock) => {
             const bDur = Math.max(15, brk.end_minutes - brk.start_minutes);
             const bLeftPct = Math.max(
               0,
@@ -2932,9 +3294,9 @@ export default function HqAttendancePage() {
                   </span>
                 </div>
 
-                {!isInsideAnySeg && (
+                {!isInsideAnySeg && segments.length === 0 && (
                   <div
-                    onClick={(e) => {
+                    onClick={(e: React.MouseEvent<HTMLDivElement>) => {
                       e.stopPropagation();
                       if (!canEditThisMember) return;
                       openItemPopover(
@@ -2953,7 +3315,8 @@ export default function HqAttendancePage() {
                 )}
               </div>
             );
-          })}
+          }
+          )}
         </>
       );
     }
@@ -4057,14 +4420,23 @@ export default function HqAttendancePage() {
                               <div className="text-right">
                                 <button
                                   type="button"
-                                  onMouseEnter={(e) => {
-                                    if (cellEff.breaks.length > 0) {
+                                  onMouseEnter={(
+                                    e: React.MouseEvent<HTMLButtonElement>
+                                  ) => {
+                                    const activeMoBreaks =
+                                      getActiveBreaksForSegments(
+                                        cellEff.segments,
+                                        cellEff.breaks
+                                      );
+                                    if (activeMoBreaks.length > 0) {
                                       showBreakTip(
                                         `${cellKey || ymd}__mo_brk`,
-                                        cellEff.breaks.map((b) => ({
-                                          startMin: b.start_minutes,
-                                          endMin: b.end_minutes,
-                                        })),
+                                        activeMoBreaks.map(
+                                          (b: HqRecognizedBreakBlock) => ({
+                                            startMin: b.start_minutes,
+                                            endMin: b.end_minutes,
+                                          })
+                                        ),
                                         e.currentTarget
                                       );
                                     }
@@ -4095,8 +4467,16 @@ export default function HqAttendancePage() {
                                   }}
                                   className="text-[10px] text-slate-400 hover:text-slate-700 transition-colors"
                                 >
-                                  {cellEff.breaks.length > 0
-                                    ? `휴게 ${cellEff.breaks.length}건`
+                                  {getActiveBreaksForSegments(
+                                    cellEff.segments,
+                                    cellEff.breaks
+                                  ).length > 0
+                                    ? `휴게 ${
+                                        getActiveBreaksForSegments(
+                                          cellEff.segments,
+                                          cellEff.breaks
+                                        ).length
+                                      }건`
                                     : "휴게 없음"}
                                 </button>
                               </div>
@@ -4683,7 +5063,7 @@ export default function HqAttendancePage() {
               >
                 {/* 24시간 눈금 헤더 */}
                 <div className="flex border-b border-slate-200 bg-white sticky top-0 z-20">
-                  <div className="w-52 shrink-0 px-7 py-2.5 border-r border-slate-100" />
+                  <div className="w-56 shrink-0 px-6 py-2.5 border-r border-slate-100" />
                   <div className="flex-1 relative h-9">
                     <div className="grid grid-cols-24 h-full">
                       {Array.from({ length: 24 }, (_, h) => (
@@ -4734,7 +5114,7 @@ export default function HqAttendancePage() {
                   {showNowLine && (
                     <div
                       style={{
-                        left: `calc(13rem + (100% - 13rem) * ${
+                        left: `calc(14rem + (100% - 14rem) * ${
                           nowMinutesOfDay / 1440
                         })`,
                       }}
@@ -4792,22 +5172,47 @@ export default function HqAttendancePage() {
                           isWorkDay ||
                           (ymd < todayStr && canEditMyRt))
                     );
+                    const rowEff = me ? getEffectiveDaySchedule(me, ymd) : null;
+                    const rowBreakDiag =
+                      rowEff && rowEff.segments.length > 0
+                        ? calcStatutoryBreakShortage({
+                            segments: rowEff.segments,
+                            breaks: rowEff.breaks,
+                            baselineBreaks: rowEff.base.breaks,
+                            ruleDailyMinutes: ruleDailyMin,
+                          })
+                        : null;
+                    const hasBreakShortage = Boolean(
+                      rowDraft &&
+                        rowBreakDiag &&
+                        rowBreakDiag.shortageMinutes > 0
+                    );
+                    const showBadgeDarkTooltip = Boolean(
+                      rowBreakDiag &&
+                        (hasBreakShortage ||
+                          (rowDraft && rowBreakDiag.wasBreakExcluded))
+                    );
+                    const rowEval = rowKey
+                      ? evaluatedApprovalByDraftKey.get(rowKey)
+                      : undefined;
 
                     return (
                       <div
                         key={ymd}
                         className="flex h-[74px] transition-colors group hover:bg-slate-50/45"
                       >
-                        {/* 좌측 일자 + 인정근무 시간 배지(초과 시 🔥) + [◐ 실시간기록] + [+ 메뉴] 버튼 */}
+                        {/* 좌측 일자 + 인정근무 시간 배지(휴게 부족 ⚠️ / 변경 파란색) + [조정] + [!] + [◐] + [+] */}
                         <div
-                          className={`w-52 shrink-0 px-7 flex items-center justify-between border-r bg-white ${
-                            rowDraft
-                              ? "border-r-[3px] border-r-[#0066ff]"
-                              : "border-r-slate-100 group-hover:bg-slate-50/70"
+                          className={`w-56 shrink-0 px-6 flex items-center justify-between border-r bg-white ${
+                            hasBreakShortage
+                              ? "border-r-[3px] border-r-[#f59e0b]"
+                              : rowDraft
+                                ? "border-r-[3px] border-r-[#0066ff]"
+                                : "border-r-slate-100 group-hover:bg-slate-50/70"
                           }`}
                         >
-                          <div className="flex items-center gap-2">
-                            <div className="flex items-center gap-1.5 w-11">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className="flex items-center gap-1.5 w-11 shrink-0">
                               <span
                                 className={`text-xs font-extrabold tabular-nums ${
                                   isToday
@@ -4831,28 +5236,98 @@ export default function HqAttendancePage() {
                             </div>
 
                             <span
-                              className={`px-2 py-0.5 rounded text-[11px] font-bold tabular-nums inline-flex items-center gap-0.5 transition-colors ${
-                                rowDraft
-                                  ? "bg-[#0066ff] text-white font-extrabold shadow-2xs"
-                                  : isOvertimeRow
-                                    ? "bg-[#fff1eb] text-[#c2410c] font-extrabold"
-                                    : displayMin > 0
-                                      ? "bg-slate-100 text-slate-700"
-                                      : "bg-slate-100 text-slate-300"
+                              onMouseEnter={(
+                                e: React.MouseEvent<HTMLSpanElement>
+                              ) => {
+                                if (!showBadgeDarkTooltip || !rowBreakDiag)
+                                  return;
+                                const r =
+                                  e.currentTarget.getBoundingClientRect();
+                                setHoveredWorkBadgeTip({
+                                  key: rowKey || ymd,
+                                  workedMinutes: displayMin,
+                                  shortageMinutes: hasBreakShortage
+                                    ? rowBreakDiag.shortageMinutes
+                                    : 0,
+                                  wasBreakExcluded:
+                                    rowBreakDiag.wasBreakExcluded,
+                                  rect: {
+                                    top: r.top,
+                                    bottom: r.bottom,
+                                    left: r.left,
+                                    width: r.width,
+                                  },
+                                });
+                              }}
+                              onMouseLeave={() =>
+                                setHoveredWorkBadgeTip((prev) =>
+                                  prev?.key === (rowKey || ymd) ? null : prev
+                                )
+                              }
+                              className={`px-2 py-0.5 rounded text-[11px] font-bold tabular-nums inline-flex items-center gap-1 transition-colors shrink-0 ${
+                                hasBreakShortage
+                                  ? "bg-[#f59e0b] text-white font-extrabold shadow-2xs"
+                                  : rowDraft
+                                    ? "bg-[#0066ff] text-white font-extrabold shadow-2xs"
+                                    : isOvertimeRow
+                                      ? "bg-[#fff1eb] text-[#c2410c] font-extrabold"
+                                      : displayMin > 0
+                                        ? "bg-slate-100 text-slate-700"
+                                        : "bg-slate-100 text-slate-300"
                               }`}
                             >
+                              {hasBreakShortage && (
+                                <svg
+                                  viewBox="0 0 20 20"
+                                  fill="currentColor"
+                                  className="w-3 h-3 text-white shrink-0"
+                                >
+                                  <path
+                                    fillRule="evenodd"
+                                    d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495ZM10 6a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 10 6Zm0 9a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"
+                                    clipRule="evenodd"
+                                  />
+                                </svg>
+                              )}
                               <span>{formatHmColon(displayMin)}</span>
-                              {isOvertimeRow && (
+                              {!hasBreakShortage && isOvertimeRow && (
                                 <span className="text-[10px]">🔥</span>
                               )}
                             </span>
+
+                            {hasBreakShortage && canEditSelfWork && me && (
+                              <button
+                                type="button"
+                                onClick={(
+                                  e: React.MouseEvent<HTMLButtonElement>
+                                ) => {
+                                  e.stopPropagation();
+                                  handleAutoAdjustBreakForMemberDate(me, ymd);
+                                }}
+                                title="법정 휴게 시간 자동 배치"
+                                className="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded bg-amber-50 hover:bg-[#f59e0b] text-[#b45309] hover:text-white border border-amber-300/80 text-[10px] font-extrabold transition-all shrink-0 cursor-pointer"
+                              >
+                                조정
+                              </button>
+                            )}
                           </div>
 
-                          <div className="flex items-center gap-0.5">
+                          <div className="flex items-center gap-1 shrink-0">
+                            {rowEval && (
+                              <FlexRowApprovalAlertBadgeAndPopover
+                                item={rowEval}
+                                onOpenPreview={(
+                                  evItem: EvaluatedDraftApprovalItem
+                                ) => setPreviewModalDraftKey(evItem.draftKey)}
+                              />
+                            )}
+
                             {canEditMyRt && ymd <= todayStr && (
                               <button
                                 type="button"
-                                onClick={(e) => {
+                                onClick={(
+                                  e: React.MouseEvent<HTMLButtonElement>
+                                ) => {
                                   e.stopPropagation();
                                   if (me) openRealtimeEditForDate(me, ymd);
                                 }}
@@ -4870,7 +5345,9 @@ export default function HqAttendancePage() {
                             {canShowRowPlus && (
                               <button
                                 type="button"
-                                onClick={(e) => {
+                                onClick={(
+                                  e: React.MouseEvent<HTMLButtonElement>
+                                ) => {
                                   e.stopPropagation();
                                   if (me) {
                                     openRowAddMenuForDate(
@@ -4893,7 +5370,11 @@ export default function HqAttendancePage() {
                         <div
                           data-timeline-track={rowKey}
                           className={`flex-1 relative ${
-                            rowDraft ? "bg-[#f5f9ff]/65" : ""
+                            hasBreakShortage
+                              ? "bg-[#fffbeb]/75"
+                              : rowDraft
+                                ? "bg-[#f5f9ff]/65"
+                                : ""
                           }`}
                         >
                           <div className="grid grid-cols-24 h-full pointer-events-none">
@@ -4926,10 +5407,36 @@ export default function HqAttendancePage() {
               rangeEnd={activeQueryRange.end}
               evaluatedItems={evaluatedApprovals}
               reasonByKey={approvalReasonByKey}
-              onChangeReason={(k, val) =>
-                setApprovalReasonByKey((prev) => ({ ...prev, [k]: val }))
+              onChangeReason={(k: string, val: string) =>
+                setApprovalReasonByKey((prev: Record<string, string>) => ({
+                  ...prev,
+                  [k]: val,
+                }))
+              }
+              onOpenPreview={(evItem: EvaluatedDraftApprovalItem) =>
+                setPreviewModalDraftKey(evItem.draftKey)
               }
               onClose={() => setApprovalPanelOpen(false)}
+            />
+          )}
+
+          {warningPanelOpen && draftList.length > 0 && (
+            <FlexWarningSidePanel
+              rangeStart={activeQueryRange.start}
+              rangeEnd={activeQueryRange.end}
+              shortageItems={breakShortageItems}
+              otherWarnings={draftWarnings}
+              onAdjustOne={(item: StatutoryBreakShortageItem) => {
+                const targetM =
+                  members.find(
+                    (m: HqMember) => m.instructor_id === item.memberId
+                  ) || me;
+                if (targetM) {
+                  handleAutoAdjustBreakForMemberDate(targetM, item.workDate);
+                }
+              }}
+              onAdjustAll={handleAutoAdjustAllBreakShortages}
+              onClose={() => setWarningPanelOpen(false)}
             />
           )}
         </div>
@@ -5412,20 +5919,111 @@ export default function HqAttendancePage() {
                             </div>
 
                             <div className="flex items-center gap-1 shrink-0">
-                              <span
-                                className={`px-2 py-0.5 rounded text-[11px] font-bold tabular-nums inline-flex items-center gap-0.5 shrink-0 ${
-                                  rowDraft
-                                    ? "bg-[#0066ff] text-white font-extrabold"
-                                    : isOvertimeRow
-                                      ? "bg-[#fff1eb] text-[#c2410c] font-extrabold"
-                                      : "bg-slate-100 text-slate-700"
-                                }`}
-                              >
-                                <span>{formatHmColon(displayMin)}</span>
-                                {isOvertimeRow && (
-                                  <span className="text-[10px]">🔥</span>
-                                )}
-                              </span>
+                              {(() => {
+                                const tEff = getEffectiveDaySchedule(
+                                  m,
+                                  teamAnchorDate
+                                );
+                                const tDiag =
+                                  tEff.segments.length > 0
+                                    ? calcStatutoryBreakShortage({
+                                        segments: tEff.segments,
+                                        breaks: tEff.breaks,
+                                        baselineBreaks: tEff.base.breaks,
+                                        ruleDailyMinutes: ruleDailyMin,
+                                      })
+                                    : null;
+                                const tShortage = Boolean(
+                                  rowDraft && tDiag && tDiag.shortageMinutes > 0
+                                );
+                                const tEval =
+                                  evaluatedApprovalByDraftKey.get(rowKey);
+
+                                return (
+                                  <>
+                                    <span
+                                      onMouseEnter={(
+                                        e: React.MouseEvent<HTMLSpanElement>
+                                      ) => {
+                                        if (
+                                          !tDiag ||
+                                          (!tShortage &&
+                                            !(rowDraft && tDiag.wasBreakExcluded))
+                                        )
+                                          return;
+                                        const r =
+                                          e.currentTarget.getBoundingClientRect();
+                                        setHoveredWorkBadgeTip({
+                                          key: rowKey,
+                                          workedMinutes: displayMin,
+                                          shortageMinutes: tShortage
+                                            ? tDiag.shortageMinutes
+                                            : 0,
+                                          wasBreakExcluded:
+                                            tDiag.wasBreakExcluded,
+                                          rect: {
+                                            top: r.top,
+                                            bottom: r.bottom,
+                                            left: r.left,
+                                            width: r.width,
+                                          },
+                                        });
+                                      }}
+                                      onMouseLeave={() =>
+                                        setHoveredWorkBadgeTip((prev) =>
+                                          prev?.key === rowKey ? null : prev
+                                        )
+                                      }
+                                      className={`px-2 py-0.5 rounded text-[11px] font-bold tabular-nums inline-flex items-center gap-1 shrink-0 ${
+                                        tShortage
+                                          ? "bg-[#f59e0b] text-white font-extrabold"
+                                          : rowDraft
+                                            ? "bg-[#0066ff] text-white font-extrabold"
+                                            : isOvertimeRow
+                                              ? "bg-[#fff1eb] text-[#c2410c] font-extrabold"
+                                              : "bg-slate-100 text-slate-700"
+                                      }`}
+                                    >
+                                      {tShortage && <span>⚠️</span>}
+                                      <span>{formatHmColon(displayMin)}</span>
+                                      {!tShortage && isOvertimeRow && (
+                                        <span className="text-[10px]">🔥</span>
+                                      )}
+                                    </span>
+
+                                    {tShortage && canEditM && (
+                                      <button
+                                        type="button"
+                                        onClick={(
+                                          e: React.MouseEvent<HTMLButtonElement>
+                                        ) => {
+                                          e.stopPropagation();
+                                          handleAutoAdjustBreakForMemberDate(
+                                            m,
+                                            teamAnchorDate
+                                          );
+                                        }}
+                                        className="opacity-0 group-hover:opacity-100 px-1.5 py-0.5 rounded bg-amber-50 hover:bg-[#f59e0b] text-[#b45309] hover:text-white border border-amber-300/80 text-[10px] font-extrabold transition-all shrink-0 cursor-pointer"
+                                      >
+                                        조정
+                                      </button>
+                                    )}
+
+                                    {tEval && (
+                                      <FlexRowApprovalAlertBadgeAndPopover
+                                        item={tEval}
+                                        onOpenPreview={(
+                                          evItem: EvaluatedDraftApprovalItem
+                                        ) =>
+                                          setPreviewModalDraftKey(
+                                            evItem.draftKey
+                                          )
+                                        }
+                                      />
+                                    )}
+                                  </>
+                                );
+                              })()}
 
                               {canEditMRt && teamAnchorDate <= todayStr && (
                                 <button
@@ -6183,10 +6781,37 @@ export default function HqAttendancePage() {
               rangeEnd={activeQueryRange.end}
               evaluatedItems={evaluatedApprovals}
               reasonByKey={approvalReasonByKey}
-              onChangeReason={(k, val) =>
-                setApprovalReasonByKey((prev) => ({ ...prev, [k]: val }))
+              onChangeReason={(k: string, val: string) =>
+                setApprovalReasonByKey((prev: Record<string, string>) => ({
+                  ...prev,
+                  [k]: val,
+                }))
+              }
+              onOpenPreview={(evItem: EvaluatedDraftApprovalItem) =>
+                setPreviewModalDraftKey(evItem.draftKey)
               }
               onClose={() => setApprovalPanelOpen(false)}
+            />
+          )}
+
+          {canViewAnyOtherMember && warningPanelOpen && draftList.length > 0 && (
+            <FlexWarningSidePanel
+              rangeStart={activeQueryRange.start}
+              rangeEnd={activeQueryRange.end}
+              shortageItems={breakShortageItems}
+              otherWarnings={draftWarnings}
+              showMemberName={true}
+              onAdjustOne={(item: StatutoryBreakShortageItem) => {
+                const targetM =
+                  members.find(
+                    (m: HqMember) => m.instructor_id === item.memberId
+                  ) || me;
+                if (targetM) {
+                  handleAutoAdjustBreakForMemberDate(targetM, item.workDate);
+                }
+              }}
+              onAdjustAll={handleAutoAdjustAllBreakShortages}
+              onClose={() => setWarningPanelOpen(false)}
             />
           )}
         </div>
@@ -6405,13 +7030,47 @@ export default function HqAttendancePage() {
         />
       )}
 
+      {hoveredWorkBadgeTip && !activeDrag && !previewModalItem && (
+        <FlexWorkBadgeDarkTooltip
+          workedMinutes={hoveredWorkBadgeTip.workedMinutes}
+          shortageMinutes={hoveredWorkBadgeTip.shortageMinutes}
+          wasBreakExcluded={hoveredWorkBadgeTip.wasBreakExcluded}
+          anchorRect={hoveredWorkBadgeTip.rect}
+        />
+      )}
+
+      {previewModalItem && (
+        <FlexWorkApprovalPreviewModal
+          item={previewModalItem}
+          reasonValue={approvalReasonByKey[previewModalItem.draftKey] || ""}
+          saving={submitting}
+          onChangeReason={(val: string) =>
+            setApprovalReasonByKey((prev: Record<string, string>) => ({
+              ...prev,
+              [previewModalItem.draftKey]: val,
+            }))
+          }
+          onSave={() => handleSaveSingleDraftFromPreview(previewModalItem.draftKey)}
+          onClose={() => setPreviewModalDraftKey(null)}
+        />
+      )}
+
       <FlexDraftFloatingBar
         drafts={draftList}
         approvalCount={evaluatedApprovals.length}
         warningItems={draftWarnings}
+        breakShortageCount={breakShortageItems.length}
         approvalPanelOpen={approvalPanelOpen}
+        warningPanelOpen={warningPanelOpen}
         submitting={submitting}
-        onToggleApprovalPanel={() => setApprovalPanelOpen((v) => !v)}
+        onToggleApprovalPanel={() => {
+          setWarningPanelOpen(false);
+          setApprovalPanelOpen((v: boolean) => !v);
+        }}
+        onToggleWarningPanel={() => {
+          setApprovalPanelOpen(false);
+          setWarningPanelOpen((v: boolean) => !v);
+        }}
         onCancelAll={handleCancelAllDrafts}
         onSubmitAll={handleSubmitAllDrafts}
       />
