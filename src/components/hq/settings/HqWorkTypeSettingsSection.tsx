@@ -330,12 +330,14 @@ export default function HqWorkTypeSettingsSection({
   const [selectedAddFromLabel, setSelectedAddFromLabel] =
     useState("입사일 부터 적용 중");
 
-  // 구성원 후보 풀 (실제 재직 구성원 + Flex 기본 구성원 병합)
+  // 구성원 후보 풀 — 실제 재직 구성원만 (유령 구성원은 members 에서 이미 제외됨)
+  // 동명이인을 구분할 수 있도록 instructor_id 기준으로 관리하고 부서·직책을 함께 표기
+  const memberLabel = (m: HqMember) =>
+    [m.department && m.department !== "미지정" ? m.department : "", m.job_title]
+      .filter(Boolean)
+      .join(" · ");
+
   const candidatePool = useMemo(() => {
-    const map = new Map<
-      string,
-      { name: string; job_label: string; avatar_bg: string }
-    >();
     const colors = [
       "#fb923c",
       "#34d399",
@@ -345,19 +347,38 @@ export default function HqWorkTypeSettingsSection({
       "#4ade80",
       "#facc15",
     ];
-    members
-      .filter((m) => m.work_status === "재직")
-      .forEach((m, idx) => {
-        map.set(m.name, {
-          name: m.name,
-          job_label: m.job_description || m.department || m.job_title || "",
-          avatar_bg: colors[idx % colors.length],
-        });
-      });
-
-    // 실제 재직 구성원만 후보로 노출 (하드코딩 더미 구성원 제거)
-    return Array.from(map.values());
+    return members
+      .filter((m) => m.work_status === "재직" && !m.is_ghost)
+      .map((m, idx) => ({
+        id: m.instructor_id,
+        name: m.name,
+        job_label: memberLabel(m),
+        avatar_bg: colors[idx % colors.length],
+      }));
   }, [members]);
+
+  // 저장된 적용 구성원 항목을 실제 구성원 정보로 해석 (유령·미등록 구성원은 숨김)
+  const resolveAssignedForDisplay = (list: HqWorkRuleAssignedMember[]) => {
+    const visible = members.filter((m) => !m.is_ghost);
+    const out: HqWorkRuleAssignedMember[] = [];
+    list.forEach((am) => {
+      let live: HqMember | undefined;
+      if (am.member_id) {
+        live = visible.find((m) => m.instructor_id === am.member_id);
+      } else {
+        const sameName = visible.filter((m) => m.name === am.name);
+        live =
+          sameName.find((m) => m.work_status === "재직") || sameName[0];
+      }
+      if (!live) return;
+      out.push({
+        ...am,
+        name: live.name,
+        job_label: memberLabel(live) || am.job_label,
+      });
+    });
+    return out;
+  };
 
   const openEditRuleModal = (
     rule: HqWorkRuleItem,
@@ -502,7 +523,9 @@ export default function HqWorkTypeSettingsSection({
               title="숨긴 근무 유형 보기"
             >
               <span>⋯</span>
-              <span className="w-1.5 h-1.5 rounded-full bg-orange-500 absolute top-2 right-2" />
+              {hiddenRules.length > 0 && (
+                <span className="w-1.5 h-1.5 rounded-full bg-orange-500 absolute top-2 right-2" />
+              )}
             </button>
 
             {canEdit && (
@@ -518,8 +541,8 @@ export default function HqWorkTypeSettingsSection({
               </button>
             )}
 
-            {/* Image 1 우상단 온보딩 툴팁 */}
-            {hideGuideTipOpen && (
+            {/* Image 1 우상단 온보딩 툴팁 — 숨긴 근무 유형이 있을 때만 안내 */}
+            {hideGuideTipOpen && hiddenRules.length > 0 && (
               <div className="absolute right-0 top-12 z-30 w-64 rounded-xl bg-[#1e2329] text-white p-4 shadow-xl text-xs">
                 <div className="font-extrabold mb-1">
                   이제 숨긴 근무 유형을 여기에서 볼 수 있어요.
@@ -618,9 +641,9 @@ export default function HqWorkTypeSettingsSection({
 
           <div className="space-y-2.5">
             {visibleRules.map((rule) => {
-              const activeCount = rule.assigned_members.filter(
-                (m) => m.status === "ACTIVE"
-              ).length;
+              const activeCount = resolveAssignedForDisplay(
+                rule.assigned_members
+              ).filter((m) => m.status === "ACTIVE").length;
               return (
                 <div
                   key={rule.id}
@@ -760,13 +783,16 @@ export default function HqWorkTypeSettingsSection({
       {draft && (() => {
         const weeklyHours = calcWeeklyWorkHours(draft);
         const previewTimes = calcStandardCheckInOutPreview(draft);
-        const activeAssigned = draft.assigned_members.filter(
+        const displayAssigned = resolveAssignedForDisplay(
+          draft.assigned_members
+        );
+        const activeAssigned = displayAssigned.filter(
           (m) => m.status === "ACTIVE"
         );
-        const scheduledAssigned = draft.assigned_members.filter(
+        const scheduledAssigned = displayAssigned.filter(
           (m) => m.status === "SCHEDULED"
         );
-        const pastAssigned = draft.assigned_members.filter(
+        const pastAssigned = displayAssigned.filter(
           (m) => m.status === "PAST"
         );
         const pastDisplayCount =
@@ -2230,7 +2256,7 @@ export default function HqWorkTypeSettingsSection({
                             type="button"
                             onClick={() => {
                               setSelectedAddName(
-                                candidatePool[0]?.name || ""
+                                candidatePool[0]?.id || ""
                               );
                               setSelectedAddStatus("ACTIVE");
                               setSelectedAddFromLabel("입사일 부터 적용 중");
@@ -3754,7 +3780,7 @@ export default function HqWorkTypeSettingsSection({
                         className="w-full px-3 py-2 rounded-xl border border-slate-300 font-bold"
                       >
                         {candidatePool.map((c) => (
-                          <option key={c.name} value={c.name}>
+                          <option key={c.id} value={c.id}>
                             {c.name}
                             {c.job_label ? ` (${c.job_label})` : ""}
                           </option>
@@ -3804,24 +3830,30 @@ export default function HqWorkTypeSettingsSection({
                       type="button"
                       onClick={() => {
                         if (!selectedAddName) return;
+                        const found = candidatePool.find(
+                          (c) => c.id === selectedAddName
+                        );
+                        if (!found) return;
                         if (
-                          draft.assigned_members.some(
+                          resolveAssignedForDisplay(
+                            draft.assigned_members
+                          ).some(
                             (x) =>
-                              x.name === selectedAddName &&
+                              (x.member_id
+                                ? x.member_id === found.id
+                                : x.name === found.name) &&
                               x.status === selectedAddStatus
                           )
                         ) {
                           alert("이미 목록에 포함된 구성원입니다.");
                           return;
                         }
-                        const found = candidatePool.find(
-                          (c) => c.name === selectedAddName
-                        );
                         const added: HqWorkRuleAssignedMember = {
                           id: `wm-${uid()}`,
-                          name: selectedAddName,
-                          job_label: found?.job_label || "",
-                          avatar_bg: found?.avatar_bg || "#9ba8cf",
+                          name: found.name,
+                          member_id: found.id,
+                          job_label: found.job_label || "",
+                          avatar_bg: found.avatar_bg || "#9ba8cf",
                           applied_from_label:
                             selectedAddFromLabel.trim() ||
                             "입사일 부터 적용 중",

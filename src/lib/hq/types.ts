@@ -877,6 +877,8 @@ export interface HqSubstituteApprovalRule {
 export interface HqWorkRuleAssignedMember {
   id: string;
   name: string;
+  /** 실제 구성원 instructor_id (동명이인 구분용) */
+  member_id?: string;
   job_label?: string;
   avatar_bg?: string;
   applied_from_label: string; // 예: "2023년 1월 1일 부터 적용 중" | "입사일 부터 적용 중"
