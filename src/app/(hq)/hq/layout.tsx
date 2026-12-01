@@ -59,7 +59,7 @@ function HqWorkspaceFrame({
         {isBooting ? (
           <div className="flex-1 flex flex-col items-center justify-center gap-3 text-slate-400 px-6 text-center">
             <div className="w-9 h-9 rounded-full border-3 border-slate-300 border-t-brand animate-spin" />
-            <p className="text-xs font-bold text-slate-500">
+            <p className="text-[14px] font-bold text-slate-500">
               본부 모바일 워크스페이스를 불러오는 중입니다...
             </p>
           </div>

@@ -469,7 +469,7 @@ export default function HqMobileApprovalsTab({
             <button
               type="button"
               onClick={() => setFilterScope("MY_TURN")}
-              className={`px-3 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap transition-colors flex items-center gap-1 ${
+              className={`px-3 py-1.5 rounded-full text-[13.5px] font-extrabold whitespace-nowrap transition-colors flex items-center gap-1 ${
                 filterScope === "MY_TURN"
                   ? "bg-slate-900 text-white"
                   : "bg-slate-100 text-slate-600"
@@ -477,7 +477,7 @@ export default function HqMobileApprovalsTab({
             >
               <span>🔔 내 차례</span>
               {myTurnCount > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px]">
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[11.5px]">
                   {myTurnCount}
                 </span>
               )}
@@ -485,7 +485,7 @@ export default function HqMobileApprovalsTab({
             <button
               type="button"
               onClick={() => setFilterScope("MY_DRAFT")}
-              className={`px-3 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap transition-colors ${
+              className={`px-3 py-1.5 rounded-full text-[13.5px] font-extrabold whitespace-nowrap transition-colors ${
                 filterScope === "MY_DRAFT"
                   ? "bg-slate-900 text-white"
                   : "bg-slate-100 text-slate-600"
@@ -496,7 +496,7 @@ export default function HqMobileApprovalsTab({
             <button
               type="button"
               onClick={() => setFilterScope("ALL")}
-              className={`px-3 py-1.5 rounded-full text-xs font-extrabold whitespace-nowrap transition-colors ${
+              className={`px-3 py-1.5 rounded-full text-[13.5px] font-extrabold whitespace-nowrap transition-colors ${
                 filterScope === "ALL"
                   ? "bg-slate-900 text-white"
                   : "bg-slate-100 text-slate-600"
@@ -509,7 +509,7 @@ export default function HqMobileApprovalsTab({
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
-            className="px-3 py-1.5 rounded-xl bg-brand text-white text-xs font-extrabold shadow-xs shrink-0"
+            className="px-3 py-1.5 rounded-xl bg-brand text-white text-[13.5px] font-extrabold shadow-xs shrink-0"
           >
             + 기안
           </button>
@@ -520,20 +520,20 @@ export default function HqMobileApprovalsTab({
           value={keyword}
           onChange={(e) => setKeyword(e.target.value)}
           placeholder="문서 제목, 기안자, 사용처 검색..."
-          className="w-full rounded-xl bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-800 placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-brand/20"
+          className="w-full rounded-xl bg-slate-100 px-3.5 py-2 text-[13.5px] font-semibold text-slate-800 placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-brand/20"
         />
       </div>
 
       {/* 문서 카드 피드 */}
       <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
         {loading ? (
-          <div className="py-16 text-center text-xs font-bold text-slate-400">
+          <div className="py-16 text-center text-[13.5px] font-bold text-slate-400">
             결재 문서를 불러오는 중입니다...
           </div>
         ) : filteredDocs.length === 0 ? (
           <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-2">
             <div className="text-2xl">✨</div>
-            <p className="text-xs font-extrabold text-slate-700">
+            <p className="text-[13.5px] font-extrabold text-slate-700">
               {filterScope === "MY_TURN"
                 ? "현재 내 승인을 기다리는 결재 문서가 없습니다."
                 : "조건에 해당하는 결재 문서가 없습니다."}
@@ -542,7 +542,7 @@ export default function HqMobileApprovalsTab({
               <button
                 type="button"
                 onClick={() => setFilterScope("ALL")}
-                className="text-xs font-bold text-brand underline"
+                className="text-[13.5px] font-bold text-brand underline"
               >
                 전체 문서함 보기 ({docs.length}건)
               </button>
@@ -578,26 +578,26 @@ export default function HqMobileApprovalsTab({
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5 min-w-0">
                     {doc.urgent && (
-                      <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold shrink-0">
+                      <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white text-[11.5px] font-extrabold shrink-0">
                         긴급
                       </span>
                     )}
-                    <span className="text-xs font-bold text-slate-500 truncate">
+                    <span className="text-[13.5px] font-bold text-slate-500 truncate">
                       {formIcon} {formTitle}
                     </span>
                   </div>
                   <span
-                    className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold shrink-0 ${st.className}`}
+                    className={`px-2 py-0.5 rounded-full border text-[11.5px] font-extrabold shrink-0 ${st.className}`}
                   >
                     {myTurn ? "🔔 내 결재 차례" : st.label}
                   </span>
                 </div>
 
-                <div className="text-[14px] font-extrabold text-slate-900 leading-snug line-clamp-2">
+                <div className="text-[15.5px] font-extrabold text-slate-900 leading-snug line-clamp-2">
                   {doc.title}
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11px] text-slate-500">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-[12.5px] text-slate-500">
                   <span>
                     {doc.drafter_name} ({doc.drafter_dept || "본부"}) ·{" "}
                     {formatShortDate(doc.submitted_at)}
@@ -632,10 +632,10 @@ export default function HqMobileApprovalsTab({
           <div className="bg-white rounded-t-3xl max-h-[92dvh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
               <div className="min-w-0">
-                <div className="text-[11px] font-bold text-slate-400">
+                <div className="text-[12.5px] font-bold text-slate-400">
                   {selectedDoc.doc_no}
                 </div>
-                <h3 className="text-sm font-extrabold text-slate-900 truncate">
+                <h3 className="text-[15px] font-extrabold text-slate-900 truncate">
                   {activeWfMeta?.form_title ||
                     APPROVAL_DOC_META[selectedDoc.doc_type]?.label ||
                     "결재 문서"}
@@ -644,7 +644,7 @@ export default function HqMobileApprovalsTab({
               <button
                 type="button"
                 onClick={() => setSelectedDoc(null)}
-                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-extrabold text-sm flex items-center justify-center shrink-0"
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-extrabold text-[15px] flex items-center justify-center shrink-0"
               >
                 ✕
               </button>
@@ -654,29 +654,29 @@ export default function HqMobileApprovalsTab({
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {selectedDoc.urgent && (
-                    <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-extrabold">
+                    <span className="px-2 py-0.5 rounded bg-rose-600 text-white text-[11.5px] font-extrabold">
                       긴급
                     </span>
                   )}
                   <span
-                    className={`px-2 py-0.5 rounded-full border text-[11px] font-extrabold ${
+                    className={`px-2 py-0.5 rounded-full border text-[12.5px] font-extrabold ${
                       STATUS_BADGE[selectedDoc.status]?.className || ""
                     }`}
                   >
                     {STATUS_BADGE[selectedDoc.status]?.label}
                   </span>
                 </div>
-                <h4 className="text-base font-extrabold text-slate-900 leading-snug">
+                <h4 className="text-[17px] font-extrabold text-slate-900 leading-snug">
                   {selectedDoc.title}
                 </h4>
-                <p className="text-xs text-slate-500">
+                <p className="text-[13.5px] text-slate-500">
                   기안: {selectedDoc.drafter_name}{" "}
                   {selectedDoc.drafter_title || ""} ({selectedDoc.drafter_dept}) ·{" "}
                   {formatShortDate(selectedDoc.submitted_at)}
                 </p>
               </div>
 
-              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-2 text-xs">
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-2 text-[13.5px]">
                 {selectedDoc.doc_type === "LEAVE" && (
                   <>
                     <div className="flex justify-between">
@@ -710,7 +710,7 @@ export default function HqMobileApprovalsTab({
                   <>
                     <div className="flex justify-between">
                       <span className="text-slate-500">품의 · 지출 금액</span>
-                      <span className="font-extrabold text-slate-900 text-sm">
+                      <span className="font-extrabold text-slate-900 text-[15px]">
                         {selectedDoc.amount.toLocaleString()}원
                       </span>
                     </div>
@@ -766,10 +766,10 @@ export default function HqMobileApprovalsTab({
 
                 {selectedDoc.content && (
                   <div className="pt-2 border-t border-slate-200">
-                    <div className="text-[11px] font-bold text-slate-400 mb-1">
+                    <div className="text-[12.5px] font-bold text-slate-400 mb-1">
                       상세 사유 · 본문
                     </div>
-                    <p className="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed">
+                    <p className="text-[13.5px] text-slate-700 whitespace-pre-wrap leading-relaxed">
                       {selectedDoc.content}
                     </p>
                   </div>
@@ -777,7 +777,7 @@ export default function HqMobileApprovalsTab({
 
                 {selectedDoc.receipt_url && (
                   <div className="pt-2 border-t border-slate-200">
-                    <div className="text-[11px] font-bold text-slate-400 mb-1.5">
+                    <div className="text-[12.5px] font-bold text-slate-400 mb-1.5">
                       첨부 영수증 · 증빙
                     </div>
                     {(() => {
@@ -796,7 +796,7 @@ export default function HqMobileApprovalsTab({
                             alt="증빙"
                             className="w-full max-h-48 object-contain bg-slate-100"
                           />
-                          <div className="py-1.5 text-center text-[11px] font-bold text-brand">
+                          <div className="py-1.5 text-center text-[12.5px] font-bold text-brand">
                             🔍 터치하여 원본 확대 보기
                           </div>
                         </button>
@@ -808,7 +808,7 @@ export default function HqMobileApprovalsTab({
 
               {/* 결재선 단계 */}
               <div className="space-y-2">
-                <h5 className="text-xs font-extrabold text-slate-800">
+                <h5 className="text-[13.5px] font-extrabold text-slate-800">
                   결재 진행 단계 ({selectedDoc.current_step_order}/
                   {selectedDoc.total_steps})
                 </h5>
@@ -835,7 +835,7 @@ export default function HqMobileApprovalsTab({
                     return (
                       <div
                         key={s.step_id || s.step_order}
-                        className="rounded-xl border border-slate-200 px-3 py-2.5 text-xs space-y-1"
+                        className="rounded-xl border border-slate-200 px-3 py-2.5 text-[13.5px] space-y-1"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-bold text-slate-800">
@@ -845,13 +845,13 @@ export default function HqMobileApprovalsTab({
                             </span>
                           </span>
                           <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${stepBadge}`}
+                            className={`px-2 py-0.5 rounded-full text-[11.5px] font-extrabold ${stepBadge}`}
                           >
                             {stepText}
                           </span>
                         </div>
                         {s.comment && (
-                          <p className="text-[11px] text-slate-600 bg-slate-50 rounded-lg px-2.5 py-1.5">
+                          <p className="text-[12.5px] text-slate-600 bg-slate-50 rounded-lg px-2.5 py-1.5">
                             💬 {s.comment}
                           </p>
                         )}
@@ -863,7 +863,7 @@ export default function HqMobileApprovalsTab({
 
               {/* 의견 · 코멘트 스레드 */}
               <div className="space-y-2">
-                <h5 className="text-xs font-extrabold text-slate-800">
+                <h5 className="text-[13.5px] font-extrabold text-slate-800">
                   의견 · 댓글 ({activeWfMeta?.comments?.length || 0})
                 </h5>
                 {activeWfMeta?.comments && activeWfMeta.comments.length > 0 && (
@@ -871,9 +871,9 @@ export default function HqMobileApprovalsTab({
                     {activeWfMeta.comments.map((c) => (
                       <div
                         key={c.id}
-                        className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-xs"
+                        className="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2 text-[13.5px]"
                       >
-                        <div className="flex items-center justify-between text-[11px] text-slate-500">
+                        <div className="flex items-center justify-between text-[12.5px] text-slate-500">
                           <span className="font-bold text-slate-800">
                             {c.author_name} ({c.author_dept})
                           </span>
@@ -893,13 +893,13 @@ export default function HqMobileApprovalsTab({
                     value={threadInput}
                     onChange={(e) => setThreadInput(e.target.value)}
                     placeholder="문서에 의견이나 질문 남기기..."
-                    className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none focus:border-brand"
+                    className="flex-1 rounded-xl border border-slate-200 px-3 py-2 text-[13.5px] outline-none focus:border-brand"
                   />
                   <button
                     type="button"
                     disabled={postingComment || !threadInput.trim()}
                     onClick={handlePostComment}
-                    className="px-3 py-2 rounded-xl bg-slate-800 text-white text-xs font-bold disabled:opacity-40 shrink-0"
+                    className="px-3 py-2 rounded-xl bg-slate-800 text-white text-[13.5px] font-bold disabled:opacity-40 shrink-0"
                   >
                     등록
                   </button>
@@ -917,14 +917,14 @@ export default function HqMobileApprovalsTab({
                       value={decisionNote}
                       onChange={(e) => setDecisionNote(e.target.value)}
                       placeholder="결재 의견 (반려 시 반려 사유 필수)"
-                      className="w-full rounded-xl bg-slate-100 px-3 py-2 text-xs font-medium text-slate-800 outline-none"
+                      className="w-full rounded-xl bg-slate-100 px-3 py-2 text-[13.5px] font-medium text-slate-800 outline-none"
                     />
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
                         disabled={acting}
                         onClick={() => handleDecision("REJECT")}
-                        className="py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-extrabold text-xs disabled:opacity-50"
+                        className="py-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 font-extrabold text-[13.5px] disabled:opacity-50"
                       >
                         반려하기
                       </button>
@@ -932,7 +932,7 @@ export default function HqMobileApprovalsTab({
                         type="button"
                         disabled={acting}
                         onClick={() => handleDecision("APPROVE")}
-                        className="py-3 rounded-xl bg-emerald-600 text-white font-extrabold text-xs shadow-sm disabled:opacity-50"
+                        className="py-3 rounded-xl bg-emerald-600 text-white font-extrabold text-[13.5px] shadow-sm disabled:opacity-50"
                       >
                         {acting ? "처리 중..." : "✓ 승인하기"}
                       </button>
@@ -945,7 +945,7 @@ export default function HqMobileApprovalsTab({
                     type="button"
                     disabled={acting}
                     onClick={() => handleDecision("CANCEL")}
-                    className="w-full py-3 rounded-xl bg-slate-100 text-slate-700 font-extrabold text-xs"
+                    className="w-full py-3 rounded-xl bg-slate-100 text-slate-700 font-extrabold text-[13.5px]"
                   >
                     상신 회수 (문서 취소)
                   </button>
@@ -966,13 +966,13 @@ export default function HqMobileApprovalsTab({
             className="bg-white rounded-t-3xl max-h-[92dvh] flex flex-col overflow-hidden shadow-2xl"
           >
             <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
-              <h3 className="text-sm font-extrabold text-slate-900">
+              <h3 className="text-[15px] font-extrabold text-slate-900">
                 ✍️ 모바일 간편 결재 기안
               </h3>
               <button
                 type="button"
                 onClick={() => setCreateOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-extrabold text-sm flex items-center justify-center"
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-extrabold text-[15px] flex items-center justify-center"
               >
                 ✕
               </button>
@@ -991,7 +991,7 @@ export default function HqMobileApprovalsTab({
                     key={opt.type}
                     type="button"
                     onClick={() => setDraftType(opt.type)}
-                    className={`py-2.5 px-3 rounded-xl border text-xs font-extrabold text-left ${
+                    className={`py-2.5 px-3 rounded-xl border text-[13.5px] font-extrabold text-left ${
                       draftType === opt.type
                         ? "bg-slate-900 text-white border-slate-900"
                         : "bg-slate-50 text-slate-700 border-slate-200"
@@ -1007,7 +1007,7 @@ export default function HqMobileApprovalsTab({
                       setCreateOpen(false);
                       onJumpToLeaveRequest();
                     }}
-                    className="py-2.5 px-3 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-xs font-extrabold text-left"
+                    className="py-2.5 px-3 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800 text-[13.5px] font-extrabold text-left"
                   >
                     🌴 휴가 신청하기 →
                   </button>
@@ -1015,7 +1015,7 @@ export default function HqMobileApprovalsTab({
               </div>
 
               <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-600">
+                <label className="text-[12.5px] font-bold text-slate-600">
                   제목 *
                 </label>
                 <input
@@ -1029,24 +1029,24 @@ export default function HqMobileApprovalsTab({
                         ? "예: 초등 사고력 2쇄 용지 발주 품의"
                         : "기안 제목을 입력해 주세요"
                   }
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-semibold outline-none focus:border-brand"
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-[13.5px] font-semibold outline-none focus:border-brand"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
+                  <label className="text-[12.5px] font-bold text-slate-600">
                     기준일(시행/지출일)
                   </label>
                   <input
                     type="date"
                     value={draftDate}
                     onChange={(e) => setDraftDate(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold outline-none"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13.5px] font-semibold outline-none"
                   />
                 </div>
                 <div className="flex items-end">
-                  <label className="w-full rounded-xl border border-slate-200 px-3 py-2 flex items-center justify-between text-xs font-bold text-slate-700 cursor-pointer">
+                  <label className="w-full rounded-xl border border-slate-200 px-3 py-2 flex items-center justify-between text-[13.5px] font-bold text-slate-700 cursor-pointer">
                     <span>🚨 긴급 결재</span>
                     <input
                       type="checkbox"
@@ -1062,7 +1062,7 @@ export default function HqMobileApprovalsTab({
                 <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-3">
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-slate-600">
+                      <label className="text-[12.5px] font-bold text-slate-600">
                         금액(원) *
                       </label>
                       <input
@@ -1073,11 +1073,11 @@ export default function HqMobileApprovalsTab({
                           setDraftAmountStr(e.target.value.replace(/[^0-9]/g, ""))
                         }
                         placeholder="0"
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-extrabold outline-none"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13.5px] font-extrabold outline-none"
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-slate-600">
+                      <label className="text-[12.5px] font-bold text-slate-600">
                         거래처 · 가맹점
                       </label>
                       <input
@@ -1085,20 +1085,20 @@ export default function HqMobileApprovalsTab({
                         value={draftMerchant}
                         onChange={(e) => setDraftMerchant(e.target.value)}
                         placeholder="상호명"
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold outline-none"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13.5px] font-semibold outline-none"
                       />
                     </div>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-slate-600">
+                      <label className="text-[12.5px] font-bold text-slate-600">
                         비용 분류
                       </label>
                       <select
                         value={draftCategory}
                         onChange={(e) => setDraftCategory(e.target.value)}
-                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold outline-none"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13.5px] font-semibold outline-none"
                       >
                         {EXPENSE_CATEGORIES.map((c) => (
                           <option key={c} value={c}>
@@ -1110,13 +1110,13 @@ export default function HqMobileApprovalsTab({
 
                     {draftType === "EXPENSE" && (
                       <div className="space-y-1">
-                        <label className="text-[11px] font-bold text-slate-600">
+                        <label className="text-[12.5px] font-bold text-slate-600">
                           결제 수단
                         </label>
                         <select
                           value={draftPayMethod}
                           onChange={(e) => setDraftPayMethod(e.target.value)}
-                          className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold outline-none"
+                          className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13.5px] font-semibold outline-none"
                         >
                           {PAYMENT_METHODS.map((p) => (
                             <option key={p} value={p}>
@@ -1139,16 +1139,16 @@ export default function HqMobileApprovalsTab({
                           setDraftCardLast4(e.target.value.replace(/[^0-9]/g, ""))
                         }
                         placeholder="카드 끝 4자리 (선택)"
-                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold outline-none"
+                        className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13.5px] font-semibold outline-none"
                       />
                     )}
 
                   <div className="space-y-1.5">
-                    <label className="text-[11px] font-bold text-slate-600 block">
+                    <label className="text-[12.5px] font-bold text-slate-600 block">
                       영수증 · 견적서 촬영 첨부
                     </label>
                     <div className="grid grid-cols-2 gap-2">
-                      <label className="py-2 px-3 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-700 text-center cursor-pointer">
+                      <label className="py-2 px-3 rounded-xl bg-white border border-slate-300 text-[13.5px] font-bold text-slate-700 text-center cursor-pointer">
                         📷 카메라 촬영
                         <input
                           type="file"
@@ -1158,7 +1158,7 @@ export default function HqMobileApprovalsTab({
                           className="hidden"
                         />
                       </label>
-                      <label className="py-2 px-3 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-700 text-center cursor-pointer">
+                      <label className="py-2 px-3 rounded-xl bg-white border border-slate-300 text-[13.5px] font-bold text-slate-700 text-center cursor-pointer">
                         🖼️ 앨범·파일 선택
                         <input
                           type="file"
@@ -1169,12 +1169,12 @@ export default function HqMobileApprovalsTab({
                       </label>
                     </div>
                     {uploadingReceipt && (
-                      <p className="text-[11px] font-bold text-brand">
+                      <p className="text-[12.5px] font-bold text-brand">
                         증빙 이미지를 업로드하는 중입니다...
                       </p>
                     )}
                     {draftReceiptPath && !uploadingReceipt && (
-                      <div className="flex items-center justify-between rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-[11px] font-bold text-emerald-800">
+                      <div className="flex items-center justify-between rounded-lg bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 text-[12.5px] font-bold text-emerald-800">
                         <span>✓ 증빙 첨부 완료</span>
                         <button
                           type="button"
@@ -1190,7 +1190,7 @@ export default function HqMobileApprovalsTab({
               )}
 
               <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-600">
+                <label className="text-[12.5px] font-bold text-slate-600">
                   상세 내용 · 사유
                 </label>
                 <textarea
@@ -1198,16 +1198,16 @@ export default function HqMobileApprovalsTab({
                   value={draftContent}
                   onChange={(e) => setDraftContent(e.target.value)}
                   placeholder="기안 배경 및 주요 내용을 입력해 주세요."
-                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-xs font-medium outline-none focus:border-brand resize-none"
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2.5 text-[13.5px] font-medium outline-none focus:border-brand resize-none"
                 />
               </div>
 
               {recommendedLine && (
                 <div className="rounded-2xl bg-blue-50/70 border border-blue-200 p-3 space-y-1.5">
-                  <div className="text-[11px] font-extrabold text-blue-900">
+                  <div className="text-[12.5px] font-extrabold text-blue-900">
                     자동 지정 결재선
                   </div>
-                  <div className="text-[11px] text-blue-700">
+                  <div className="text-[12.5px] text-blue-700">
                     {recommendedLine.delegationReason}
                   </div>
                   {recommendedLine.steps.length > 0 && (
@@ -1215,9 +1215,9 @@ export default function HqMobileApprovalsTab({
                       {recommendedLine.steps.map((s, idx) => (
                         <React.Fragment key={s.approver_id}>
                           {idx > 0 && (
-                            <span className="text-xs text-blue-400">→</span>
+                            <span className="text-[13.5px] text-blue-400">→</span>
                           )}
-                          <span className="px-2.5 py-1 rounded-lg bg-white border border-blue-200 text-[11px] font-bold text-slate-800">
+                          <span className="px-2.5 py-1 rounded-lg bg-white border border-blue-200 text-[12.5px] font-bold text-slate-800">
                             {s.approver_name} {s.approver_title}
                           </span>
                         </React.Fragment>
@@ -1232,7 +1232,7 @@ export default function HqMobileApprovalsTab({
               <button
                 type="submit"
                 disabled={submittingDraft || uploadingReceipt}
-                className="w-full py-3.5 rounded-xl bg-brand text-white font-extrabold text-sm shadow-md disabled:opacity-50"
+                className="w-full py-3.5 rounded-xl bg-brand text-white font-extrabold text-[15px] shadow-md disabled:opacity-50"
               >
                 {submittingDraft ? "상신 중..." : "결재 상신하기"}
               </button>
@@ -1254,7 +1254,7 @@ export default function HqMobileApprovalsTab({
           />
           <button
             type="button"
-            className="mt-4 px-5 py-2 rounded-full bg-white text-slate-900 text-xs font-extrabold"
+            className="mt-4 px-5 py-2 rounded-full bg-white text-slate-900 text-[13.5px] font-extrabold"
           >
             닫기
           </button>

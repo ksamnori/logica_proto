@@ -276,24 +276,24 @@ export default function HqMobileHomeTab({ onAction }: Props) {
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="px-2 py-0.5 rounded-full bg-white/15 text-[11px] font-bold text-blue-100">
+              <span className="px-2 py-0.5 rounded-full bg-white/15 text-[12.5px] font-bold text-blue-100">
                 {me?.department || "본부"} · Lv.{rankMeta.level}
               </span>
               {me && !me.is_ghost && (
-                <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 border border-emerald-300/30 text-[11px] font-bold text-emerald-200">
+                <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 border border-emerald-300/30 text-[12.5px] font-bold text-emerald-200">
                   잔여연차 {me.annual_leave_remain}일
                 </span>
               )}
             </div>
-            <h2 className="text-lg font-extrabold mt-2 tracking-tight">
+            <h2 className="text-[19.5px] font-extrabold mt-2 tracking-tight">
               {me?.name || "구성원"} {me?.job_title || rankMeta.defaultTitle}님 👋
             </h2>
-            <p className="text-xs text-slate-300 mt-0.5">
+            <p className="text-[13.5px] text-slate-300 mt-0.5">
               오늘도 좋은 하루 보내세요!
             </p>
           </div>
           <div className="text-right shrink-0">
-            <div className="text-[11px] text-slate-300 font-semibold">
+            <div className="text-[12.5px] text-slate-300 font-semibold">
               {new Date().toLocaleDateString("ko-KR", {
                 month: "long",
                 day: "numeric",
@@ -305,17 +305,17 @@ export default function HqMobileHomeTab({ onAction }: Props) {
 
         {/* 출퇴근 컨트롤 박스 */}
         {me?.is_ghost ? (
-          <div className="rounded-2xl bg-white/10 border border-white/15 px-4 py-3 text-xs font-bold text-slate-200 flex items-center gap-2">
+          <div className="rounded-2xl bg-white/10 border border-white/15 px-4 py-3 text-[13.5px] font-bold text-slate-200 flex items-center gap-2">
             <span>👻</span>
             <span>유령 모드 계정 (근태 기록 및 사내 목록 비노출)</span>
           </div>
         ) : !myTodayAttendance ? (
           <div className="rounded-2xl bg-white/10 border border-white/15 p-3.5 space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-extrabold text-emerald-200">
+              <span className="text-[13.5px] font-extrabold text-emerald-200">
                 ⏱️ 오늘의 근무 형태 선택 후 출근
               </span>
-              <span className="text-[11px] text-slate-300">
+              <span className="text-[12.5px] text-slate-300">
                 {ATTENDANCE_MODES[selectedMode]?.scheduleText}
               </span>
             </div>
@@ -334,12 +334,12 @@ export default function HqMobileHomeTab({ onAction }: Props) {
                         : "bg-white/5 text-slate-200 border-white/10 active:bg-white/15"
                     }`}
                   >
-                    <div className="text-xs font-extrabold flex items-center gap-1">
+                    <div className="text-[13.5px] font-extrabold flex items-center gap-1">
                       <span>{opt.icon}</span>
                       <span className="truncate">{opt.short}</span>
                     </div>
                     <div
-                      className={`text-[10px] mt-0.5 truncate ${
+                      className={`text-[11.5px] mt-0.5 truncate ${
                         active ? "text-slate-500 font-semibold" : "text-slate-400"
                       }`}
                     >
@@ -360,7 +360,7 @@ export default function HqMobileHomeTab({ onAction }: Props) {
                     ? "외근 장소 입력 (예: 파주 인쇄소 감리)"
                     : "재택 작업 메모 (예: 3학년 사고력 초교 검토)"
                 }
-                className="w-full rounded-xl bg-slate-950/40 border border-white/15 px-3 py-2 text-xs text-white placeholder:text-slate-400 outline-none focus:border-emerald-300"
+                className="w-full rounded-xl bg-slate-950/40 border border-white/15 px-3 py-2 text-[13.5px] text-white placeholder:text-slate-400 outline-none focus:border-emerald-300"
               />
             )}
 
@@ -368,7 +368,7 @@ export default function HqMobileHomeTab({ onAction }: Props) {
               type="button"
               disabled={clockBusy}
               onClick={() => handleCheckIn()}
-              className="w-full py-3 rounded-xl bg-emerald-500 active:bg-emerald-600 text-white font-extrabold text-sm shadow-md transition-colors disabled:opacity-50"
+              className="w-full py-3 rounded-xl bg-emerald-500 active:bg-emerald-600 text-white font-extrabold text-[15px] shadow-md transition-colors disabled:opacity-50"
             >
               {clockBusy
                 ? "출근 기록 중..."
@@ -379,15 +379,15 @@ export default function HqMobileHomeTab({ onAction }: Props) {
           <div className="rounded-2xl bg-white/10 border border-white/15 p-3.5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 min-w-0">
-                <span className="text-lg">{currentModeMeta.icon}</span>
+                <span className="text-[19.5px]">{currentModeMeta.icon}</span>
                 <div className="min-w-0">
-                  <div className="text-xs font-extrabold text-white truncate">
+                  <div className="text-[13.5px] font-extrabold text-white truncate">
                     {myTodayAttendance.location_note === "자동 근무 기록"
                       ? "자동 근무 기록 중"
                       : currentModeMeta.shortLabel}{" "}
                     · {formatKstTime(myTodayAttendance.check_in_at)} 출근
                   </div>
-                  <div className="text-[11px] text-emerald-200 font-semibold truncate">
+                  <div className="text-[12.5px] text-emerald-200 font-semibold truncate">
                     실근무 경과 {formatDurationKo(liveTodayMinutes)}
                     {myTodayAttendance.location_note
                       ? ` · ${myTodayAttendance.location_note}`
@@ -398,7 +398,7 @@ export default function HqMobileHomeTab({ onAction }: Props) {
               <button
                 type="button"
                 onClick={() => setModePickerOpen((v) => !v)}
-                className="px-2.5 py-1.5 rounded-lg bg-white/15 text-[11px] font-bold text-white shrink-0"
+                className="px-2.5 py-1.5 rounded-lg bg-white/15 text-[12.5px] font-bold text-white shrink-0"
               >
                 형태변경▾
               </button>
@@ -406,7 +406,7 @@ export default function HqMobileHomeTab({ onAction }: Props) {
 
             {modePickerOpen && (
               <div className="rounded-xl bg-slate-950/50 border border-white/10 p-2.5 space-y-2">
-                <div className="text-[11px] font-bold text-slate-300">
+                <div className="text-[12.5px] font-bold text-slate-300">
                   근무 중 외근·재택 등으로 즉시 전환
                 </div>
                 <input
@@ -414,7 +414,7 @@ export default function HqMobileHomeTab({ onAction }: Props) {
                   value={locationNote}
                   onChange={(e) => setLocationNote(e.target.value)}
                   placeholder="변경 장소/메모 (선택)"
-                  className="w-full rounded-lg bg-white/10 border border-white/15 px-2.5 py-1.5 text-xs text-white placeholder:text-slate-400 outline-none"
+                  className="w-full rounded-lg bg-white/10 border border-white/15 px-2.5 py-1.5 text-[13.5px] text-white placeholder:text-slate-400 outline-none"
                 />
                 <div className="grid grid-cols-3 gap-1.5">
                   {CHECKIN_MODE_OPTIONS.map((opt) => (
@@ -423,7 +423,7 @@ export default function HqMobileHomeTab({ onAction }: Props) {
                       type="button"
                       disabled={clockBusy}
                       onClick={() => handleSwitchMode(opt.mode)}
-                      className={`px-2 py-1.5 rounded-lg text-[11px] font-bold border ${
+                      className={`px-2 py-1.5 rounded-lg text-[12.5px] font-bold border ${
                         myTodayAttendance.work_mode === opt.mode
                           ? "bg-emerald-500 text-white border-emerald-400"
                           : "bg-white/10 text-slate-200 border-white/10"
@@ -442,13 +442,13 @@ export default function HqMobileHomeTab({ onAction }: Props) {
                 value={checkoutMemo}
                 onChange={(e) => setCheckoutMemo(e.target.value)}
                 placeholder="퇴근 메모 (선택)"
-                className="flex-1 min-w-0 rounded-xl bg-slate-950/35 border border-white/15 px-3 py-2.5 text-xs text-white placeholder:text-slate-400 outline-none"
+                className="flex-1 min-w-0 rounded-xl bg-slate-950/35 border border-white/15 px-3 py-2.5 text-[13.5px] text-white placeholder:text-slate-400 outline-none"
               />
               <button
                 type="button"
                 disabled={clockBusy}
                 onClick={handleCheckOut}
-                className="px-4 py-2.5 rounded-xl bg-white text-slate-900 font-extrabold text-xs shadow-sm shrink-0 disabled:opacity-50"
+                className="px-4 py-2.5 rounded-xl bg-white text-slate-900 font-extrabold text-[13.5px] shadow-sm shrink-0 disabled:opacity-50"
               >
                 {clockBusy ? "처리중..." : "🔵 퇴근하기"}
               </button>
@@ -457,12 +457,12 @@ export default function HqMobileHomeTab({ onAction }: Props) {
         ) : (
           <div className="rounded-2xl bg-white/10 border border-white/15 px-4 py-3 flex items-center justify-between gap-3">
             <div>
-              <div className="text-xs font-extrabold text-emerald-200">
+              <div className="text-[13.5px] font-extrabold text-emerald-200">
                 {myTodayAttendance.status === "DONE"
                   ? "✅ 오늘 퇴근 완료"
                   : "🌴 휴가 · 반차 일정"}
               </div>
-              <div className="text-[11px] text-slate-200 mt-0.5">
+              <div className="text-[12.5px] text-slate-200 mt-0.5">
                 {myTodayAttendance.check_in_at
                   ? `${formatKstTime(myTodayAttendance.check_in_at)} ~ ${formatKstTime(
                       myTodayAttendance.check_out_at
@@ -473,7 +473,7 @@ export default function HqMobileHomeTab({ onAction }: Props) {
             <button
               type="button"
               onClick={() => setModePickerOpen((v) => !v)}
-              className="px-2.5 py-1.5 rounded-lg bg-white/10 text-[11px] font-bold text-slate-200"
+              className="px-2.5 py-1.5 rounded-lg bg-white/10 text-[12.5px] font-bold text-slate-200"
             >
               재출근▾
             </button>
@@ -490,7 +490,7 @@ export default function HqMobileHomeTab({ onAction }: Props) {
                   type="button"
                   disabled={clockBusy}
                   onClick={() => handleCheckIn(opt.mode)}
-                  className="px-2 py-1.5 rounded-lg text-[11px] font-bold bg-white/10 text-slate-100 border border-white/10"
+                  className="px-2 py-1.5 rounded-lg text-[12.5px] font-bold bg-white/10 text-slate-100 border border-white/10"
                 >
                   {opt.icon} {opt.short}
                 </button>
@@ -509,17 +509,17 @@ export default function HqMobileHomeTab({ onAction }: Props) {
               className="w-full rounded-2xl bg-rose-50 border border-rose-200 px-4 py-3 flex items-center justify-between gap-3 text-left shadow-xs active:scale-[0.99] transition-transform"
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="text-lg">🔔</span>
+                <span className="text-[19.5px]">🔔</span>
                 <div className="min-w-0">
-                  <div className="text-xs font-extrabold text-rose-800">
+                  <div className="text-[13.5px] font-extrabold text-rose-800">
                     내 결재 차례 문서 {pendingApprovalCount}건 대기 중
                   </div>
-                  <div className="text-[11px] text-rose-600 truncate">
+                  <div className="text-[12.5px] text-rose-600 truncate">
                     터치하여 바로 검토 후 승인·반려할 수 있습니다
                   </div>
                 </div>
               </div>
-              <span className="text-xs font-extrabold text-rose-700 shrink-0">
+              <span className="text-[13.5px] font-extrabold text-rose-700 shrink-0">
                 열기 →
               </span>
             </button>
@@ -532,17 +532,17 @@ export default function HqMobileHomeTab({ onAction }: Props) {
               className="w-full rounded-2xl bg-[#fffbeb] border border-amber-200 px-4 py-3 flex items-center justify-between gap-3 text-left shadow-xs active:scale-[0.99] transition-transform"
             >
               <div className="flex items-center gap-2.5 min-w-0">
-                <span className="text-lg">💬</span>
+                <span className="text-[19.5px]">💬</span>
                 <div className="min-w-0">
-                  <div className="text-xs font-extrabold text-amber-900">
+                  <div className="text-[13.5px] font-extrabold text-amber-900">
                     안 읽은 사내 메신저 {unreadChatCount}건
                   </div>
-                  <div className="text-[11px] text-amber-700 truncate">
+                  <div className="text-[12.5px] text-amber-700 truncate">
                     본부 및 전국 지점 실시간 대화 확인하기
                   </div>
                 </div>
               </div>
-              <span className="text-xs font-extrabold text-amber-800 shrink-0">
+              <span className="text-[13.5px] font-extrabold text-amber-800 shrink-0">
                 대화방 →
               </span>
             </button>
@@ -567,14 +567,14 @@ export default function HqMobileHomeTab({ onAction }: Props) {
           onClick={() => onAction("REQUEST_LEAVE")}
           className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs text-left flex items-center gap-3 active:bg-slate-50"
         >
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-xl shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center text-[21.5px] shrink-0">
             🌴
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-extrabold text-slate-900">
+            <div className="text-[13.5px] font-extrabold text-slate-900">
               휴가 간편 신청
             </div>
-            <div className="text-[11px] text-slate-500 truncate mt-0.5">
+            <div className="text-[12.5px] text-slate-500 truncate mt-0.5">
               연차·반차·시간차
             </div>
           </div>
@@ -585,14 +585,14 @@ export default function HqMobileHomeTab({ onAction }: Props) {
           onClick={() => onAction("SNAP_EXPENSE")}
           className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs text-left flex items-center gap-3 active:bg-slate-50"
         >
-          <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center text-xl shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center text-[21.5px] shrink-0">
             📸
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-extrabold text-slate-900">
+            <div className="text-[13.5px] font-extrabold text-slate-900">
               영수증 촬영 정산
             </div>
-            <div className="text-[11px] text-slate-500 truncate mt-0.5">
+            <div className="text-[12.5px] text-slate-500 truncate mt-0.5">
               카메라 즉시 등록
             </div>
           </div>
@@ -603,14 +603,14 @@ export default function HqMobileHomeTab({ onAction }: Props) {
           onClick={() => onAction("NEW_APPROVAL")}
           className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs text-left flex items-center gap-3 active:bg-slate-50"
         >
-          <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center text-xl shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center text-[21.5px] shrink-0">
             ✍️
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-extrabold text-slate-900">
+            <div className="text-[13.5px] font-extrabold text-slate-900">
               간편 결재 기안
             </div>
-            <div className="text-[11px] text-slate-500 truncate mt-0.5">
+            <div className="text-[12.5px] text-slate-500 truncate mt-0.5">
               품의·지출 상신
             </div>
           </div>
@@ -621,14 +621,14 @@ export default function HqMobileHomeTab({ onAction }: Props) {
           onClick={() => onAction("START_AI_RECORD")}
           className="bg-white rounded-2xl p-4 border border-slate-200 shadow-xs text-left flex items-center gap-3 active:bg-slate-50"
         >
-          <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center text-xl shrink-0">
+          <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center text-[21.5px] shrink-0">
             🎙️
           </div>
           <div className="min-w-0">
-            <div className="text-xs font-extrabold text-slate-900">
+            <div className="text-[13.5px] font-extrabold text-slate-900">
               AI 회의 녹음
             </div>
-            <div className="text-[11px] text-slate-500 truncate mt-0.5">
+            <div className="text-[12.5px] text-slate-500 truncate mt-0.5">
               화자분리 자동요약
             </div>
           </div>
@@ -638,21 +638,21 @@ export default function HqMobileHomeTab({ onAction }: Props) {
       {/* 4. 오늘의 본부 일정 브리핑 */}
       <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3">
         <div className="flex items-center justify-between">
-          <h3 className="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+          <h3 className="text-[13.5px] font-extrabold text-slate-800 flex items-center gap-1.5">
             <span>📅</span>
             <span>오늘의 본부 일정 · 미팅</span>
           </h3>
           <button
             type="button"
             onClick={() => onAction("OPEN_CALENDAR")}
-            className="text-[11px] font-bold text-brand"
+            className="text-[12.5px] font-bold text-brand"
           >
             전체 캘린더 →
           </button>
         </div>
 
         {todayEvents.length === 0 ? (
-          <p className="text-xs text-slate-400 py-2">
+          <p className="text-[13.5px] text-slate-400 py-2">
             오늘 등록된 공용 일정이나 마감 항목이 없습니다.
           </p>
         ) : (
@@ -669,16 +669,16 @@ export default function HqMobileHomeTab({ onAction }: Props) {
                 className="w-full py-2.5 flex items-center justify-between gap-2 text-left"
               >
                 <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-800 truncate">
+                  <div className="text-[13.5px] font-bold text-slate-800 truncate">
                     {ev.title}
                   </div>
                   {ev.subtitle && (
-                    <div className="text-[11px] text-slate-500 truncate mt-0.5">
+                    <div className="text-[12.5px] text-slate-500 truncate mt-0.5">
                       {ev.subtitle}
                     </div>
                   )}
                 </div>
-                <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-bold shrink-0">
+                <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11.5px] font-bold shrink-0">
                   {ev.timeLabel || "종일"}
                 </span>
               </button>
@@ -690,7 +690,7 @@ export default function HqMobileHomeTab({ onAction }: Props) {
       {/* 5. 오늘 동료 유연근무/휴가 현황 & 이번 주 내 근무 기록 */}
       {remoteOrOutsidePeers.length > 0 && (
         <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-2.5">
-          <h3 className="text-xs font-extrabold text-slate-800">
+          <h3 className="text-[13.5px] font-extrabold text-slate-800">
             👥 오늘 재택 · 외근 · 휴가 동료 ({remoteOrOutsidePeers.length}명)
           </h3>
           <div className="flex flex-wrap gap-1.5">
@@ -700,7 +700,7 @@ export default function HqMobileHomeTab({ onAction }: Props) {
               return (
                 <span
                   key={r.attendance_id || `${r.instructor_id}-${r.work_date}`}
-                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[11px] font-bold ${m.badgeClass}`}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full border text-[12.5px] font-bold ${m.badgeClass}`}
                 >
                   <span>{m.icon}</span>
                   <span>{r.member_name}</span>
@@ -714,7 +714,7 @@ export default function HqMobileHomeTab({ onAction }: Props) {
 
       {!me?.is_ghost && weekRecords.length > 0 && (
         <section className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-2.5">
-          <h3 className="text-xs font-extrabold text-slate-800">
+          <h3 className="text-[13.5px] font-extrabold text-slate-800">
             🕒 이번 주 내 출퇴근 기록
           </h3>
           <div className="divide-y divide-slate-100">
@@ -724,19 +724,19 @@ export default function HqMobileHomeTab({ onAction }: Props) {
               return (
                 <div
                   key={rec.attendance_id || rec.work_date}
-                  className="py-2 flex items-center justify-between gap-2 text-xs"
+                  className="py-2 flex items-center justify-between gap-2 text-[13.5px]"
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <span className="font-bold text-slate-700 w-12 shrink-0">
                       {rec.work_date.slice(5).replace("-", ".")}
                     </span>
                     <span
-                      className={`px-2 py-0.5 rounded-md border text-[10px] font-bold shrink-0 ${modeMeta.badgeClass}`}
+                      className={`px-2 py-0.5 rounded-md border text-[11.5px] font-bold shrink-0 ${modeMeta.badgeClass}`}
                     >
                       {modeMeta.icon} {modeMeta.shortLabel}
                     </span>
                   </div>
-                  <div className="text-[11px] text-slate-500 font-semibold shrink-0">
+                  <div className="text-[12.5px] text-slate-500 font-semibold shrink-0">
                     {rec.work_mode === "LEAVE"
                       ? rec.location_note || "휴가"
                       : `${formatKstTime(rec.check_in_at)} ~ ${

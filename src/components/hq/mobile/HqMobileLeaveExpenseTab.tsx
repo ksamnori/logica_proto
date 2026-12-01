@@ -522,7 +522,7 @@ export default function HqMobileLeaveExpenseTab({
           <button
             type="button"
             onClick={() => setSubMode("LEAVE")}
-            className={`py-2 rounded-lg text-xs font-extrabold transition-all ${
+            className={`py-2 rounded-lg text-[13.5px] font-extrabold transition-all ${
               subMode === "LEAVE"
                 ? "bg-white text-slate-900 shadow-xs"
                 : "text-slate-500"
@@ -533,7 +533,7 @@ export default function HqMobileLeaveExpenseTab({
           <button
             type="button"
             onClick={() => setSubMode("EXPENSE")}
-            className={`py-2 rounded-lg text-xs font-extrabold transition-all ${
+            className={`py-2 rounded-lg text-[13.5px] font-extrabold transition-all ${
               subMode === "EXPENSE"
                 ? "bg-white text-slate-900 shadow-xs"
                 : "text-slate-500"
@@ -549,25 +549,25 @@ export default function HqMobileLeaveExpenseTab({
           <section className="rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white p-5 shadow-md space-y-4">
             <div className="flex items-start justify-between">
               <div>
-                <span className="text-xs font-bold text-emerald-100">
+                <span className="text-[13.5px] font-bold text-emerald-100">
                   올해 사용 가능 잔여 연차
                 </span>
                 <div className="text-3xl font-extrabold mt-1">
                   {me?.annual_leave_remain ?? 0}
-                  <span className="text-base font-bold ml-1">일</span>
+                  <span className="text-[17px] font-bold ml-1">일</span>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setLeaveSheetOpen(true)}
-                className="px-4 py-2.5 rounded-xl bg-white text-emerald-800 font-extrabold text-xs shadow-sm active:scale-95 transition-transform"
+                className="px-4 py-2.5 rounded-xl bg-white text-emerald-800 font-extrabold text-[13.5px] shadow-sm active:scale-95 transition-transform"
               >
                 + 휴가 신청
               </button>
             </div>
 
             <div className="space-y-1.5">
-              <div className="flex justify-between text-[11px] text-emerald-100 font-semibold">
+              <div className="flex justify-between text-[12.5px] text-emerald-100 font-semibold">
                 <span>
                   총 부여 {me?.annual_leave_total ?? 0}일 · 사용{" "}
                   {me?.annual_leave_used ?? 0}일
@@ -601,8 +601,8 @@ export default function HqMobileLeaveExpenseTab({
                 }}
                 className="bg-white rounded-2xl border border-slate-200 py-3 px-2 flex flex-col items-center gap-1 shadow-xs active:bg-slate-50"
               >
-                <span className="text-lg">{q.icon}</span>
-                <span className="text-[11px] font-extrabold text-slate-800">
+                <span className="text-[19.5px]">{q.icon}</span>
+                <span className="text-[12.5px] font-extrabold text-slate-800">
                   {q.label}
                 </span>
               </button>
@@ -610,16 +610,16 @@ export default function HqMobileLeaveExpenseTab({
           </section>
 
           <section className="space-y-2.5">
-            <h3 className="text-xs font-extrabold text-slate-800 px-0.5">
+            <h3 className="text-[13.5px] font-extrabold text-slate-800 px-0.5">
               내 휴가 신청 내역 ({myLeaveDocs.length}건)
             </h3>
 
             {loadingLeaves ? (
-              <div className="py-10 text-center text-xs font-bold text-slate-400">
+              <div className="py-10 text-center text-[13.5px] font-bold text-slate-400">
                 휴가 내역을 불러오는 중입니다...
               </div>
             ) : myLeaveDocs.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center text-xs text-slate-400 font-semibold">
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center text-[13.5px] text-slate-400 font-semibold">
                 신청한 휴가 내역이 없습니다.
               </div>
             ) : (
@@ -651,23 +651,23 @@ export default function HqMobileLeaveExpenseTab({
                     className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-2"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-extrabold text-slate-900">
+                      <span className="text-[13.5px] font-extrabold text-slate-900">
                         {doc.leave_type || "휴가"} · {doc.leave_days}일
                       </span>
                       <span
-                        className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold ${badge.cls}`}
+                        className={`px-2 py-0.5 rounded-full border text-[11.5px] font-extrabold ${badge.cls}`}
                       >
                         {badge.label}
                       </span>
                     </div>
-                    <div className="text-xs font-semibold text-slate-600">
+                    <div className="text-[13.5px] font-semibold text-slate-600">
                       📅 {doc.effective_date || "-"}
                       {doc.end_date && doc.end_date !== doc.effective_date
                         ? ` ~ ${doc.end_date}`
                         : ""}
                     </div>
                     {doc.content && (
-                      <p className="text-[11px] text-slate-500 line-clamp-2">
+                      <p className="text-[12.5px] text-slate-500 line-clamp-2">
                         {doc.content}
                       </p>
                     )}
@@ -676,7 +676,7 @@ export default function HqMobileLeaveExpenseTab({
                         <button
                           type="button"
                           onClick={() => handleCancelLeaveDoc(doc.approval_id)}
-                          className="px-3 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold"
+                          className="px-3 py-1 rounded-lg bg-slate-100 text-slate-600 text-[12.5px] font-bold"
                         >
                           신청 취소
                         </button>
@@ -692,17 +692,17 @@ export default function HqMobileLeaveExpenseTab({
         <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
           <section className="rounded-3xl bg-gradient-to-br from-slate-900 to-slate-800 text-white p-5 shadow-md space-y-3.5">
             <div>
-              <span className="text-[11px] font-bold text-amber-300">
+              <span className="text-[12.5px] font-bold text-amber-300">
                 법인카드 · 개인경비 · 인쇄감리 출장비
               </span>
-              <h3 className="text-base font-extrabold mt-0.5">
+              <h3 className="text-[17px] font-extrabold mt-0.5">
                 결제 직후 영수증을 찍어 바로 정산하세요
               </h3>
             </div>
 
             <div className="grid grid-cols-2 gap-2.5">
-              <label className="py-3.5 px-3 rounded-2xl bg-amber-400 active:bg-amber-500 text-slate-950 font-extrabold text-xs text-center shadow-sm cursor-pointer flex items-center justify-center gap-1.5">
-                <span className="text-base">📷</span>
+              <label className="py-3.5 px-3 rounded-2xl bg-amber-400 active:bg-amber-500 text-slate-950 font-extrabold text-[13.5px] text-center shadow-sm cursor-pointer flex items-center justify-center gap-1.5">
+                <span className="text-[17px]">📷</span>
                 <span>카메라로 촬영</span>
                 <input
                   type="file"
@@ -713,8 +713,8 @@ export default function HqMobileLeaveExpenseTab({
                 />
               </label>
 
-              <label className="py-3.5 px-3 rounded-2xl bg-white/12 active:bg-white/20 border border-white/15 text-white font-extrabold text-xs text-center cursor-pointer flex items-center justify-center gap-1.5">
-                <span className="text-base">🖼️</span>
+              <label className="py-3.5 px-3 rounded-2xl bg-white/12 active:bg-white/20 border border-white/15 text-white font-extrabold text-[13.5px] text-center cursor-pointer flex items-center justify-center gap-1.5">
+                <span className="text-[17px]">🖼️</span>
                 <span>앨범·파일 선택</span>
                 <input
                   type="file"
@@ -728,7 +728,7 @@ export default function HqMobileLeaveExpenseTab({
             <button
               type="button"
               onClick={() => setExpenseSheetOpen(true)}
-              className="w-full py-2 rounded-xl bg-white/8 text-[11px] font-bold text-slate-200 hover:bg-white/15"
+              className="w-full py-2 rounded-xl bg-white/8 text-[12.5px] font-bold text-slate-200 hover:bg-white/15"
             >
               영수증 없이 금액 먼저 수기 입력하기 →
             </button>
@@ -739,17 +739,17 @@ export default function HqMobileLeaveExpenseTab({
               <button
                 type="button"
                 onClick={() => shiftExpenseMonth(-1)}
-                className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs"
+                className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 font-bold text-[13.5px]"
               >
                 ◀
               </button>
-              <span className="text-sm font-extrabold text-slate-900">
+              <span className="text-[15px] font-extrabold text-slate-900">
                 {expenseMonth.replace("-", "년 ")}월 경비 내역
               </span>
               <button
                 type="button"
                 onClick={() => shiftExpenseMonth(1)}
-                className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 font-bold text-xs"
+                className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 font-bold text-[13.5px]"
               >
                 ▶
               </button>
@@ -757,26 +757,26 @@ export default function HqMobileLeaveExpenseTab({
 
             <div className="grid grid-cols-3 gap-2 text-center">
               <div className="rounded-xl bg-slate-50 p-2.5">
-                <div className="text-[10px] font-bold text-slate-400">
+                <div className="text-[11.5px] font-bold text-slate-400">
                   총 청구액
                 </div>
-                <div className="text-xs font-extrabold text-slate-900 mt-0.5">
+                <div className="text-[13.5px] font-extrabold text-slate-900 mt-0.5">
                   {expenseStats.total.toLocaleString()}원
                 </div>
               </div>
               <div className="rounded-xl bg-amber-50 p-2.5">
-                <div className="text-[10px] font-bold text-amber-700">
+                <div className="text-[11.5px] font-bold text-amber-700">
                   정산대기
                 </div>
-                <div className="text-xs font-extrabold text-amber-900 mt-0.5">
+                <div className="text-[13.5px] font-extrabold text-amber-900 mt-0.5">
                   {expenseStats.pending.toLocaleString()}원
                 </div>
               </div>
               <div className="rounded-xl bg-emerald-50 p-2.5">
-                <div className="text-[10px] font-bold text-emerald-700">
+                <div className="text-[11.5px] font-bold text-emerald-700">
                   정산완료
                 </div>
-                <div className="text-xs font-extrabold text-emerald-900 mt-0.5">
+                <div className="text-[13.5px] font-extrabold text-emerald-900 mt-0.5">
                   {expenseStats.settled.toLocaleString()}원
                 </div>
               </div>
@@ -785,11 +785,11 @@ export default function HqMobileLeaveExpenseTab({
 
           <section className="space-y-2.5">
             {loadingExpenses ? (
-              <div className="py-10 text-center text-xs font-bold text-slate-400">
+              <div className="py-10 text-center text-[13.5px] font-bold text-slate-400">
                 경비 내역을 불러오는 중입니다...
               </div>
             ) : expenses.length === 0 ? (
-              <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center text-xs text-slate-400 font-semibold">
+              <div className="bg-white rounded-2xl border border-slate-200 p-6 text-center text-[13.5px] text-slate-400 font-semibold">
                 이번 달 등록된 경비 내역이 없습니다.
               </div>
             ) : (
@@ -808,31 +808,31 @@ export default function HqMobileLeaveExpenseTab({
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="text-[11px] font-bold text-slate-400">
+                        <div className="text-[12.5px] font-bold text-slate-400">
                           {ex.expense_date} · {ex.category}
                         </div>
-                        <div className="text-sm font-extrabold text-slate-900 truncate mt-0.5">
+                        <div className="text-[15px] font-extrabold text-slate-900 truncate mt-0.5">
                           {ex.merchant_name}
                         </div>
                       </div>
                       <span
-                        className={`px-2 py-0.5 rounded-full border text-[10px] font-extrabold shrink-0 ${stBadge}`}
+                        className={`px-2 py-0.5 rounded-full border text-[11.5px] font-extrabold shrink-0 ${stBadge}`}
                       >
                         {ex.settlement_status}
                       </span>
                     </div>
 
-                    <div className="flex items-center justify-between text-xs">
+                    <div className="flex items-center justify-between text-[13.5px]">
                       <span className="text-slate-500 font-semibold">
                         {ex.requester_name} · {ex.payment_method}
                       </span>
-                      <span className="text-sm font-extrabold text-slate-900">
+                      <span className="text-[15px] font-extrabold text-slate-900">
                         {ex.amount.toLocaleString()}원
                       </span>
                     </div>
 
                     {ex.description && (
-                      <p className="text-[11px] text-slate-500 line-clamp-2">
+                      <p className="text-[12.5px] text-slate-500 line-clamp-2">
                         {ex.description}
                       </p>
                     )}
@@ -845,7 +845,7 @@ export default function HqMobileLeaveExpenseTab({
                           <button
                             type="button"
                             onClick={() => setZoomImgUrl(pubReceipt)}
-                            className="text-[11px] font-bold text-brand"
+                            className="text-[12.5px] font-bold text-brand"
                           >
                             🧾 영수증 보기
                           </button>
@@ -858,7 +858,7 @@ export default function HqMobileLeaveExpenseTab({
                             <button
                               type="button"
                               onClick={() => handleQuickSettle(ex.expense_id)}
-                              className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-[11px] font-extrabold"
+                              className="px-3 py-1 rounded-lg bg-emerald-600 text-white text-[12.5px] font-extrabold"
                             >
                               ✓ 정산완료 처리
                             </button>
@@ -882,17 +882,17 @@ export default function HqMobileLeaveExpenseTab({
           >
             <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
               <div>
-                <h3 className="text-sm font-extrabold text-slate-900">
+                <h3 className="text-[15px] font-extrabold text-slate-900">
                   🌴 모바일 휴가 간편 신청
                 </h3>
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[12.5px] text-slate-500">
                   잔여 연차 {me?.annual_leave_remain ?? 0}일 보유
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setLeaveSheetOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-extrabold text-sm flex items-center justify-center"
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-extrabold text-[15px] flex items-center justify-center"
               >
                 ✕
               </button>
@@ -900,7 +900,7 @@ export default function HqMobileLeaveExpenseTab({
 
             <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
               <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-600">
+                <label className="text-[12.5px] font-bold text-slate-600">
                   휴가 종류 선택
                 </label>
                 <div className="grid grid-cols-2 gap-2">
@@ -917,11 +917,11 @@ export default function HqMobileLeaveExpenseTab({
                             : "bg-slate-50 text-slate-700 border-slate-200"
                         }`}
                       >
-                        <span className="text-xs font-extrabold">
+                        <span className="text-[13.5px] font-extrabold">
                           {opt.label}
                         </span>
                         <span
-                          className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          className={`text-[11.5px] font-bold px-1.5 py-0.5 rounded ${
                             active
                               ? "bg-white/20 text-white"
                               : "bg-white text-slate-500"
@@ -937,7 +937,7 @@ export default function HqMobileLeaveExpenseTab({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
+                  <label className="text-[12.5px] font-bold text-slate-600">
                     {selectedLeaveMeta.isSingleDayOnly
                       ? "사용 날짜"
                       : "시작 날짜"}
@@ -951,13 +951,13 @@ export default function HqMobileLeaveExpenseTab({
                         setLeaveEnd(e.target.value);
                       }
                     }}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold outline-none"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13.5px] font-semibold outline-none"
                   />
                 </div>
 
                 {!selectedLeaveMeta.isSingleDayOnly ? (
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold text-slate-600">
+                    <label className="text-[12.5px] font-bold text-slate-600">
                       종료 날짜
                     </label>
                     <input
@@ -965,15 +965,15 @@ export default function HqMobileLeaveExpenseTab({
                       min={leaveStart}
                       value={leaveEnd}
                       onChange={(e) => setLeaveEnd(e.target.value)}
-                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold outline-none"
+                      className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13.5px] font-semibold outline-none"
                     />
                   </div>
                 ) : (
                   <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 flex flex-col justify-center">
-                    <span className="text-[10px] font-bold text-emerald-700">
+                    <span className="text-[11.5px] font-bold text-emerald-700">
                       신청 일수
                     </span>
-                    <span className="text-sm font-extrabold text-emerald-900">
+                    <span className="text-[15px] font-extrabold text-emerald-900">
                       {computedLeaveDays}일
                     </span>
                   </div>
@@ -983,13 +983,13 @@ export default function HqMobileLeaveExpenseTab({
               {leaveKind === "HOURLY" && (
                 <div className="grid grid-cols-2 gap-2.5 rounded-2xl bg-slate-50 border border-slate-200 p-3">
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold text-slate-600">
+                    <label className="text-[12.5px] font-bold text-slate-600">
                       사용 시간 (1~7시간)
                     </label>
                     <select
                       value={hourlyHours}
                       onChange={(e) => setHourlyHours(Number(e.target.value))}
-                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13.5px] font-bold"
                     >
                       {[1, 2, 3, 4, 5, 6, 7].map((h) => (
                         <option key={h} value={h}>
@@ -1004,7 +1004,7 @@ export default function HqMobileLeaveExpenseTab({
                     </select>
                   </div>
                   <div className="space-y-1">
-                    <label className="text-[11px] font-bold text-slate-600">
+                    <label className="text-[12.5px] font-bold text-slate-600">
                       시간대 메모
                     </label>
                     <input
@@ -1012,20 +1012,20 @@ export default function HqMobileLeaveExpenseTab({
                       value={hourlyTimeNote}
                       onChange={(e) => setHourlyTimeNote(e.target.value)}
                       placeholder="예: 15:00~17:00"
-                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold"
+                      className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-[13.5px] font-semibold"
                     />
                   </div>
                 </div>
               )}
 
               <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-600">
+                <label className="text-[12.5px] font-bold text-slate-600">
                   업무 대행자 (선택)
                 </label>
                 <select
                   value={handoverName}
                   onChange={(e) => setHandoverName(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-semibold bg-white outline-none"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-[13.5px] font-semibold bg-white outline-none"
                 >
                   <option value="">지정 안 함</option>
                   {activeColleagues.map((c) => (
@@ -1037,7 +1037,7 @@ export default function HqMobileLeaveExpenseTab({
               </div>
 
               <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-600">
+                <label className="text-[12.5px] font-bold text-slate-600">
                   사유 · 인수인계 메모 (선택)
                 </label>
                 <textarea
@@ -1045,12 +1045,12 @@ export default function HqMobileLeaveExpenseTab({
                   value={leaveReason}
                   onChange={(e) => setLeaveReason(e.target.value)}
                   placeholder="개인 사정, 병원 진료, 마감 후 휴식 등"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium outline-none resize-none"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13.5px] font-medium outline-none resize-none"
                 />
               </div>
 
               {leaveApprovalLine && (
-                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-1 text-[11px]">
+                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-1 text-[12.5px]">
                   <div className="font-extrabold text-slate-800">
                     결재선 안내 · 총 {computedLeaveDays}일{" "}
                     {selectedLeaveMeta.deductAnnual
@@ -1076,7 +1076,7 @@ export default function HqMobileLeaveExpenseTab({
               <button
                 type="submit"
                 disabled={submittingLeave}
-                className="w-full py-3.5 rounded-xl bg-emerald-600 text-white font-extrabold text-sm shadow-md disabled:opacity-50"
+                className="w-full py-3.5 rounded-xl bg-emerald-600 text-white font-extrabold text-[15px] shadow-md disabled:opacity-50"
               >
                 {submittingLeave
                   ? "상신 중..."
@@ -1095,13 +1095,13 @@ export default function HqMobileLeaveExpenseTab({
             className="bg-white rounded-t-3xl max-h-[92dvh] flex flex-col overflow-hidden shadow-2xl"
           >
             <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
-              <h3 className="text-sm font-extrabold text-slate-900">
+              <h3 className="text-[15px] font-extrabold text-slate-900">
                 📸 영수증 경비 전표 등록
               </h3>
               <button
                 type="button"
                 onClick={() => setExpenseSheetOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-extrabold text-sm flex items-center justify-center"
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-extrabold text-[15px] flex items-center justify-center"
               >
                 ✕
               </button>
@@ -1110,7 +1110,7 @@ export default function HqMobileLeaveExpenseTab({
             <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
               <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3 space-y-2">
                 {uploadingReceipt ? (
-                  <div className="py-6 text-center text-xs font-extrabold text-brand">
+                  <div className="py-6 text-center text-[13.5px] font-extrabold text-brand">
                     촬영한 영수증을 업로드하는 중입니다...
                   </div>
                 ) : receiptPreviewUrl ? (
@@ -1120,7 +1120,7 @@ export default function HqMobileLeaveExpenseTab({
                       alt="영수증 미리보기"
                       className="w-full max-h-44 object-contain rounded-xl bg-white border border-slate-200"
                     />
-                    <div className="flex items-center justify-between text-[11px] font-bold">
+                    <div className="flex items-center justify-between text-[12.5px] font-bold">
                       <span className="text-emerald-700">
                         ✓ 영수증 이미지 첨부 완료
                       </span>
@@ -1135,7 +1135,7 @@ export default function HqMobileLeaveExpenseTab({
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 gap-2">
-                    <label className="py-2.5 px-3 rounded-xl bg-slate-900 text-white text-xs font-extrabold text-center cursor-pointer">
+                    <label className="py-2.5 px-3 rounded-xl bg-slate-900 text-white text-[13.5px] font-extrabold text-center cursor-pointer">
                       📷 영수증 촬영
                       <input
                         type="file"
@@ -1145,7 +1145,7 @@ export default function HqMobileLeaveExpenseTab({
                         className="hidden"
                       />
                     </label>
-                    <label className="py-2.5 px-3 rounded-xl bg-white border border-slate-300 text-slate-700 text-xs font-bold text-center cursor-pointer">
+                    <label className="py-2.5 px-3 rounded-xl bg-white border border-slate-300 text-slate-700 text-[13.5px] font-bold text-center cursor-pointer">
                       🖼️ 앨범에서 선택
                       <input
                         type="file"
@@ -1160,7 +1160,7 @@ export default function HqMobileLeaveExpenseTab({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
+                  <label className="text-[12.5px] font-bold text-slate-600">
                     가맹점 · 사용처 *
                   </label>
                   <input
@@ -1168,11 +1168,11 @@ export default function HqMobileLeaveExpenseTab({
                     value={expMerchant}
                     onChange={(e) => setExpMerchant(e.target.value)}
                     placeholder="예: 교보문고, 스타벅스"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-semibold outline-none focus:border-brand"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-[13.5px] font-semibold outline-none focus:border-brand"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
+                  <label className="text-[12.5px] font-bold text-slate-600">
                     결제 금액(원) *
                   </label>
                   <input
@@ -1183,13 +1183,13 @@ export default function HqMobileLeaveExpenseTab({
                       setExpAmountStr(e.target.value.replace(/[^0-9]/g, ""))
                     }
                     placeholder="0"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-extrabold outline-none focus:border-brand"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-[13.5px] font-extrabold outline-none focus:border-brand"
                   />
                 </div>
               </div>
 
               {numericExpAmount > 0 && (
-                <div className="text-[11px] text-slate-500 font-semibold -mt-1.5 px-1">
+                <div className="text-[12.5px] text-slate-500 font-semibold -mt-1.5 px-1">
                   합계 {numericExpAmount.toLocaleString()}원 (추정 부가세{" "}
                   {Math.round(numericExpAmount / 11).toLocaleString()}원 자동산출)
                 </div>
@@ -1197,24 +1197,24 @@ export default function HqMobileLeaveExpenseTab({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
+                  <label className="text-[12.5px] font-bold text-slate-600">
                     지출 일자
                   </label>
                   <input
                     type="date"
                     value={expDate}
                     onChange={(e) => setExpDate(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold outline-none"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13.5px] font-semibold outline-none"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
+                  <label className="text-[12.5px] font-bold text-slate-600">
                     결제 수단
                   </label>
                   <select
                     value={expPayment}
                     onChange={(e) => setExpPayment(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13.5px] font-semibold outline-none"
                   >
                     {PAYMENT_METHODS.map((pm) => (
                       <option key={pm} value={pm}>
@@ -1227,13 +1227,13 @@ export default function HqMobileLeaveExpenseTab({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
+                  <label className="text-[12.5px] font-bold text-slate-600">
                     비용 분류
                   </label>
                   <select
                     value={expCategory}
                     onChange={(e) => setExpCategory(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs font-semibold outline-none"
+                    className="w-full rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-[13.5px] font-semibold outline-none"
                   >
                     {EXPENSE_CATEGORIES.map((c) => (
                       <option key={c} value={c}>
@@ -1243,7 +1243,7 @@ export default function HqMobileLeaveExpenseTab({
                   </select>
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
+                  <label className="text-[12.5px] font-bold text-slate-600">
                     카드 끝 4자리 (선택)
                   </label>
                   <input
@@ -1255,20 +1255,20 @@ export default function HqMobileLeaveExpenseTab({
                       setExpCardLast4(e.target.value.replace(/[^0-9]/g, ""))
                     }
                     placeholder="1234"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold outline-none"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13.5px] font-semibold outline-none"
                   />
                 </div>
               </div>
 
               {EXPENSE_CATEGORY_POLICY[expCategory] && (
-                <div className="rounded-xl bg-amber-50/70 border border-amber-200 px-3 py-2 text-[11px] text-amber-900">
+                <div className="rounded-xl bg-amber-50/70 border border-amber-200 px-3 py-2 text-[12.5px] text-amber-900">
                   💡 <strong>{EXPENSE_CATEGORY_POLICY[expCategory].limitText}</strong>{" "}
                   — {EXPENSE_CATEGORY_POLICY[expCategory].guide}
                 </div>
               )}
 
               <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-600">
+                <label className="text-[12.5px] font-bold text-slate-600">
                   사용 목적 · 참석자 메모
                 </label>
                 <input
@@ -1276,16 +1276,16 @@ export default function HqMobileLeaveExpenseTab({
                   value={expMemo}
                   onChange={(e) => setExpMemo(e.target.value)}
                   placeholder="예: 저자 기획 미팅 다과 (3인)"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-medium outline-none"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-[13.5px] font-medium outline-none"
                 />
               </div>
 
               <label className="rounded-xl bg-blue-50/70 border border-blue-200 px-3 py-2.5 flex items-center justify-between gap-2 cursor-pointer">
                 <div className="min-w-0">
-                  <div className="text-xs font-extrabold text-blue-950">
+                  <div className="text-[13.5px] font-extrabold text-blue-950">
                     지출결의서 전자결재도 함께 상신
                   </div>
-                  <div className="text-[10px] text-blue-700">
+                  <div className="text-[11.5px] text-blue-700">
                     체크 시 승인 완료와 동시에 비용 장부에 자동 반영됩니다
                   </div>
                 </div>
@@ -1302,7 +1302,7 @@ export default function HqMobileLeaveExpenseTab({
               <button
                 type="submit"
                 disabled={savingExpense || uploadingReceipt}
-                className="w-full py-3.5 rounded-xl bg-brand text-white font-extrabold text-sm shadow-md disabled:opacity-50"
+                className="w-full py-3.5 rounded-xl bg-brand text-white font-extrabold text-[15px] shadow-md disabled:opacity-50"
               >
                 {savingExpense
                   ? "저장 중..."
@@ -1327,7 +1327,7 @@ export default function HqMobileLeaveExpenseTab({
           />
           <button
             type="button"
-            className="mt-4 px-5 py-2 rounded-full bg-white text-slate-900 text-xs font-extrabold"
+            className="mt-4 px-5 py-2 rounded-full bg-white text-slate-900 text-[13.5px] font-extrabold"
           >
             닫기
           </button>

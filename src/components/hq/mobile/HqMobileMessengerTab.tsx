@@ -631,15 +631,15 @@ export default function HqMobileMessengerTab({
             <button
               type="button"
               onClick={closeRoom}
-              className="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-700 font-extrabold text-base flex items-center justify-center shrink-0"
+              className="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-700 font-extrabold text-[17px] flex items-center justify-center shrink-0"
             >
               ←
             </button>
             <div className="min-w-0">
-              <div className="text-sm font-extrabold text-slate-900 truncate">
+              <div className="text-[15px] font-extrabold text-slate-900 truncate">
                 {activeRoomName}
               </div>
-              <div className="text-[10px] text-slate-400 font-semibold">
+              <div className="text-[11.5px] text-slate-400 font-semibold">
                 참여자 {roomMembers.length}명
               </div>
             </div>
@@ -648,7 +648,7 @@ export default function HqMobileMessengerTab({
 
         <div className="flex-1 overflow-y-auto px-3.5 py-3 space-y-2.5">
           {messages.length === 0 ? (
-            <div className="py-16 text-center text-xs font-bold text-slate-400">
+            <div className="py-16 text-center text-[13.5px] font-bold text-slate-400">
               첫 메시지를 보내 대화를 시작해 보세요 💬
             </div>
           ) : (
@@ -686,7 +686,7 @@ export default function HqMobileMessengerTab({
                 <React.Fragment key={msg.message_id || idx}>
                   {showDateDivider && msg.created_at && (
                     <div className="flex justify-center my-2">
-                      <span className="px-3 py-0.5 rounded-full bg-slate-900/10 text-[10px] font-bold text-slate-600">
+                      <span className="px-3 py-0.5 rounded-full bg-slate-900/10 text-[11.5px] font-bold text-slate-600">
                         {formatDateDivider(msg.created_at)}
                       </span>
                     </div>
@@ -698,7 +698,7 @@ export default function HqMobileMessengerTab({
                     }`}
                   >
                     {!isMe && (
-                      <div className="w-8 h-8 rounded-full bg-slate-200 border border-slate-300 flex items-center justify-center text-xs font-bold text-slate-600 overflow-hidden shrink-0 self-start mt-0.5">
+                      <div className="w-8 h-8 rounded-full bg-slate-200 border border-slate-300 flex items-center justify-center text-[13.5px] font-bold text-slate-600 overflow-hidden shrink-0 self-start mt-0.5">
                         {senderAvatar ? (
                           <img
                             src={senderAvatar}
@@ -712,7 +712,7 @@ export default function HqMobileMessengerTab({
                     )}
 
                     {isMe && (
-                      <div className="text-right text-[10px] leading-tight shrink-0">
+                      <div className="text-right text-[11.5px] leading-tight shrink-0">
                         {unreadCount > 0 && (
                           <div className="font-extrabold text-amber-600">
                             {unreadCount}
@@ -730,7 +730,7 @@ export default function HqMobileMessengerTab({
                       }`}
                     >
                       {!isMe && (
-                        <div className="text-[11px] font-bold text-slate-600 pl-0.5">
+                        <div className="text-[12.5px] font-bold text-slate-600 pl-0.5">
                           {senderName}{" "}
                           <span className="text-slate-400 font-medium">
                             {senderPos}
@@ -738,7 +738,7 @@ export default function HqMobileMessengerTab({
                         </div>
                       )}
                       <div
-                        className={`rounded-2xl px-3.5 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words shadow-xs ${
+                        className={`rounded-2xl px-3.5 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words shadow-xs ${
                           isMe
                             ? "bg-[#fee500] text-[#191919] font-semibold rounded-br-sm"
                             : "bg-white text-slate-800 border border-slate-200/80 font-medium rounded-bl-sm"
@@ -749,7 +749,7 @@ export default function HqMobileMessengerTab({
                     </div>
 
                     {!isMe && (
-                      <div className="text-left text-[10px] leading-tight shrink-0">
+                      <div className="text-left text-[11.5px] leading-tight shrink-0">
                         {unreadCount > 0 && (
                           <div className="font-extrabold text-amber-600">
                             {unreadCount}
@@ -767,7 +767,7 @@ export default function HqMobileMessengerTab({
           )}
 
           {typingStaffName && (
-            <div className="text-[11px] font-bold text-slate-500 pl-2 animate-pulse">
+            <div className="text-[12.5px] font-bold text-slate-500 pl-2 animate-pulse">
               ✍️ {typingStaffName}님이 입력 중...
             </div>
           )}
@@ -790,13 +790,13 @@ export default function HqMobileMessengerTab({
               }
             }}
             placeholder="메시지를 입력하세요..."
-            className="flex-1 max-h-24 rounded-2xl bg-slate-100 px-3.5 py-2.5 text-xs font-medium text-slate-800 outline-none resize-none"
+            className="flex-1 max-h-24 rounded-2xl bg-slate-100 px-3.5 py-2.5 text-[13.5px] font-medium text-slate-800 outline-none resize-none"
           />
           <button
             type="button"
             disabled={!chatInput.trim()}
             onClick={() => void sendMsg()}
-            className="px-4 py-2.5 rounded-2xl bg-[#fee500] disabled:bg-slate-200 text-[#191919] disabled:text-slate-400 text-xs font-extrabold shrink-0 transition-colors"
+            className="px-4 py-2.5 rounded-2xl bg-[#fee500] disabled:bg-slate-200 text-[#191919] disabled:text-slate-400 text-[13.5px] font-extrabold shrink-0 transition-colors"
           >
             전송
           </button>
@@ -812,7 +812,7 @@ export default function HqMobileMessengerTab({
           <button
             type="button"
             onClick={() => setTab("list")}
-            className={`py-2 rounded-lg text-xs font-extrabold transition-all ${
+            className={`py-2 rounded-lg text-[13.5px] font-extrabold transition-all ${
               tab === "list"
                 ? "bg-white text-slate-900 shadow-xs"
                 : "text-slate-500"
@@ -823,7 +823,7 @@ export default function HqMobileMessengerTab({
           <button
             type="button"
             onClick={() => setTab("new")}
-            className={`py-2 rounded-lg text-xs font-extrabold transition-all ${
+            className={`py-2 rounded-lg text-[13.5px] font-extrabold transition-all ${
               tab === "new"
                 ? "bg-white text-slate-900 shadow-xs"
                 : "text-slate-500"
@@ -837,19 +837,19 @@ export default function HqMobileMessengerTab({
       {tab === "list" ? (
         <div className="flex-1 overflow-y-auto divide-y divide-slate-100 bg-white">
           {loadingRooms ? (
-            <div className="py-16 text-center text-xs font-bold text-slate-400">
+            <div className="py-16 text-center text-[13.5px] font-bold text-slate-400">
               대화방을 불러오는 중입니다...
             </div>
           ) : rooms.length === 0 ? (
             <div className="p-10 text-center space-y-2.5">
               <div className="text-2xl">💬</div>
-              <p className="text-xs font-bold text-slate-500">
+              <p className="text-[13.5px] font-bold text-slate-500">
                 진행 중인 대화가 없습니다.
               </p>
               <button
                 type="button"
                 onClick={() => setTab("new")}
-                className="px-4 py-2 rounded-xl bg-brand text-white text-xs font-extrabold"
+                className="px-4 py-2 rounded-xl bg-brand text-white text-[13.5px] font-extrabold"
               >
                 조직도에서 동료 선택하기
               </button>
@@ -862,7 +862,7 @@ export default function HqMobileMessengerTab({
                 onClick={() => void openRoom(r.room_id, r.displayTitle)}
                 className="w-full px-4 py-3.5 flex items-center gap-3 text-left active:bg-slate-50 transition-colors"
               >
-                <div className="w-11 h-11 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center text-sm font-extrabold text-slate-600 overflow-hidden shrink-0">
+                <div className="w-11 h-11 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center text-[15px] font-extrabold text-slate-600 overflow-hidden shrink-0">
                   {r.displayAvatar ? (
                     <img
                       src={r.displayAvatar}
@@ -880,10 +880,10 @@ export default function HqMobileMessengerTab({
 
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-slate-900 truncate">
+                    <span className="text-[13.5px] font-extrabold text-slate-900 truncate">
                       {r.displayTitle}
                     </span>
-                    <span className="text-[10px] text-slate-400 shrink-0">
+                    <span className="text-[11.5px] text-slate-400 shrink-0">
                       {formatShortTime(
                         r.latestMsg?.created_at ||
                           r.internal_chat_room?.created_at
@@ -891,11 +891,11 @@ export default function HqMobileMessengerTab({
                     </span>
                   </div>
                   <div className="flex items-center justify-between gap-2 mt-1">
-                    <p className="text-xs text-slate-500 truncate">
+                    <p className="text-[13.5px] text-slate-500 truncate">
                       {r.latestMsg?.content || "대화 내용이 없습니다."}
                     </p>
                     {r.unreadCount > 0 && (
-                      <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center shrink-0">
+                      <span className="min-w-[22px] h-[22px] px-1.5 rounded-full bg-rose-600 text-white text-[11.5px] font-extrabold flex items-center justify-center shrink-0">
                         {r.unreadCount > 99 ? "99+" : r.unreadCount}
                       </span>
                     )}
@@ -913,7 +913,7 @@ export default function HqMobileMessengerTab({
               value={searchKeyword}
               onChange={(e) => setSearchKeyword(e.target.value)}
               placeholder="본부 부서 · 전국 가맹점 이름 검색..."
-              className="w-full rounded-xl bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-800 outline-none"
+              className="w-full rounded-xl bg-slate-100 px-3.5 py-2 text-[13.5px] font-semibold text-slate-800 outline-none"
             />
           </div>
 
@@ -948,7 +948,7 @@ export default function HqMobileMessengerTab({
               <button
                 type="button"
                 onClick={() => void handleStartSelectedChat()}
-                className="w-full py-3 rounded-xl bg-brand text-white text-xs font-extrabold shadow-sm"
+                className="w-full py-3 rounded-xl bg-brand text-white text-[13.5px] font-extrabold shadow-sm"
               >
                 {selectedInstIds.length === 1
                   ? "선택한 구성원과 1:1 대화 시작"

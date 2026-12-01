@@ -59,17 +59,17 @@ interface GoogleStatusInfo {
 const CALENDAR_SIZE = {
   normal: {
     maxLanes: 6,
-    lanePx: 18,
-    dayNumPx: 26,
-    overflowPx: 14,
-    minRowPx: 62,
+    lanePx: 20,
+    dayNumPx: 28,
+    overflowPx: 16,
+    minRowPx: 70,
   },
   compact: {
     maxLanes: 1,
-    lanePx: 16,
-    dayNumPx: 22,
-    overflowPx: 13,
-    minRowPx: 40,
+    lanePx: 18,
+    dayNumPx: 24,
+    overflowPx: 15,
+    minRowPx: 45,
   },
 } as const;
 
@@ -637,7 +637,7 @@ export default function HqMobileCalendarTab({
           <button
             type="button"
             onClick={() => setSubView("CALENDAR")}
-            className={`py-2 rounded-lg text-xs font-extrabold transition-all ${
+            className={`py-2 rounded-lg text-[13.5px] font-extrabold transition-all ${
               subView === "CALENDAR"
                 ? "bg-white text-slate-900 shadow-xs"
                 : "text-slate-500"
@@ -648,7 +648,7 @@ export default function HqMobileCalendarTab({
           <button
             type="button"
             onClick={() => setSubView("MEETINGS")}
-            className={`py-2 rounded-lg text-xs font-extrabold transition-all ${
+            className={`py-2 rounded-lg text-[13.5px] font-extrabold transition-all ${
               subView === "MEETINGS"
                 ? "bg-white text-slate-900 shadow-xs"
                 : "text-slate-500"
@@ -669,13 +669,13 @@ export default function HqMobileCalendarTab({
             {!calendarCollapsed && (
               <div className="px-3.5 py-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
-                  <span className="text-sm font-extrabold text-slate-900 whitespace-nowrap">
+                  <span className="text-[15px] font-extrabold text-slate-900 whitespace-nowrap">
                     📅 본부 통합 캘린더
                   </span>
                   {googleStatus.connected && (
                     <span
                       title={googleStatus.calendarTitle}
-                      className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[10px] leading-3 font-extrabold whitespace-nowrap"
+                      className="px-1.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11.5px] leading-4 font-extrabold whitespace-nowrap"
                     >
                       Google 연동
                     </span>
@@ -685,7 +685,7 @@ export default function HqMobileCalendarTab({
                 <button
                   type="button"
                   onClick={openQuickAdd}
-                  className="px-2.5 py-1 rounded-lg bg-slate-900 active:bg-slate-800 text-white text-[11px] font-extrabold shrink-0 transition-colors"
+                  className="px-2.5 py-1 rounded-lg bg-slate-900 active:bg-slate-800 text-white text-[12.5px] font-extrabold shrink-0 transition-colors"
                 >
                   + 일정
                 </button>
@@ -694,7 +694,7 @@ export default function HqMobileCalendarTab({
 
             {/* 2) 월 이동 네비게이션 + 달력 접기/펼치기 */}
             <div className="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between gap-2 bg-white">
-              <h3 className="text-sm font-extrabold text-slate-800 tracking-tight whitespace-nowrap">
+              <h3 className="text-[15px] font-extrabold text-slate-800 tracking-tight whitespace-nowrap">
                 {viewedYear}년 {viewedMonth}월
               </h3>
               <div className="flex items-center gap-1">
@@ -705,7 +705,7 @@ export default function HqMobileCalendarTab({
                     void fetchCalendar(viewedYear, viewedMonth);
                   }}
                   title="일정 동기화 새로고침"
-                  className="w-6 h-6 flex items-center justify-center rounded-md border border-blue-200 bg-blue-50 text-blue-600 text-[11px] font-bold"
+                  className="w-7 h-7 flex items-center justify-center rounded-md border border-blue-200 bg-blue-50 text-blue-600 text-[12.5px] font-bold"
                 >
                   <span className={loadingCal ? "animate-spin inline-block" : ""}>
                     🔄
@@ -718,7 +718,7 @@ export default function HqMobileCalendarTab({
                     setVisibleCount(AGENDA_STEP_COUNT);
                     setCalendarMonth(new Date(viewedYear, viewedMonth - 2, 1));
                   }}
-                  className="w-6 h-6 flex items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 text-[10px] font-bold"
+                  className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 text-[11.5px] font-bold"
                 >
                   ◀
                 </button>
@@ -736,7 +736,7 @@ export default function HqMobileCalendarTab({
                     setSelectedYmd(null);
                     setVisibleCount(AGENDA_STEP_COUNT);
                   }}
-                  className="px-2 h-6 rounded-md border border-slate-300 bg-white text-[11px] font-bold text-slate-700"
+                  className="px-2.5 h-7 rounded-md border border-slate-300 bg-white text-[12.5px] font-bold text-slate-700"
                 >
                   오늘
                 </button>
@@ -747,7 +747,7 @@ export default function HqMobileCalendarTab({
                     setVisibleCount(AGENDA_STEP_COUNT);
                     setCalendarMonth(new Date(viewedYear, viewedMonth, 1));
                   }}
-                  className="w-6 h-6 flex items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 text-[10px] font-bold"
+                  className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 text-[11.5px] font-bold"
                 >
                   ▶
                 </button>
@@ -755,7 +755,7 @@ export default function HqMobileCalendarTab({
                   <button
                     type="button"
                     onClick={openQuickAdd}
-                    className="w-6 h-6 flex items-center justify-center rounded-md bg-slate-900 text-white text-xs font-extrabold"
+                    className="w-7 h-7 flex items-center justify-center rounded-md bg-slate-900 text-white text-[13.5px] font-extrabold"
                   >
                     +
                   </button>
@@ -763,7 +763,7 @@ export default function HqMobileCalendarTab({
                 <button
                   type="button"
                   onClick={() => setCalendarCollapsed((prev) => !prev)}
-                  className="px-1.5 h-6 rounded-md border border-slate-200 bg-white text-[10px] font-bold text-slate-500 whitespace-nowrap"
+                  className="px-2 h-7 rounded-md border border-slate-200 bg-white text-[11.5px] font-bold text-slate-500 whitespace-nowrap"
                 >
                   {calendarCollapsed ? "펼치기 ▼" : "접기 ▲"}
                 </button>
@@ -792,7 +792,7 @@ export default function HqMobileCalendarTab({
                         setGoogleSubFilter(null);
                       }
                     }}
-                    className={`px-2 py-0.5 rounded-md text-[11px] leading-4 font-bold whitespace-nowrap transition-colors ${
+                    className={`px-2 py-0.5 rounded-md text-[12.5px] leading-5 font-bold whitespace-nowrap transition-colors ${
                       filterTab === t.id
                         ? "bg-slate-900 text-white shadow-2xs"
                         : "bg-slate-100 text-slate-600"
@@ -824,7 +824,7 @@ export default function HqMobileCalendarTab({
                           );
                           setVisibleCount(AGENDA_STEP_COUNT);
                         }}
-                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[10px] leading-4 font-bold transition-all ${
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11.5px] leading-5 font-bold transition-all ${
                           active
                             ? `${sm.badgeClass} ring-1 ring-slate-900/20 shadow-2xs`
                             : "bg-slate-50/80 border-slate-200/80 text-slate-600"
@@ -846,7 +846,7 @@ export default function HqMobileCalendarTab({
                 {["일", "월", "화", "수", "목", "금", "토"].map((dow, idx) => (
                   <div
                     key={dow}
-                    className={`py-1 text-center text-[11px] font-extrabold border-r border-slate-100 last:border-r-0 ${
+                    className={`py-1 text-center text-[12.5px] font-extrabold border-r border-slate-100 last:border-r-0 ${
                       idx === 0
                         ? "text-rose-500"
                         : idx === 6
@@ -1027,12 +1027,12 @@ export default function HqMobileCalendarTab({
                                   } ${inMonth ? "" : "bg-slate-50/40 opacity-45"}`}
                                 >
                                   <span
-                                    className={`text-[12px] w-5 h-5 flex items-center justify-center rounded-full ${numColor}`}
+                                    className={`text-[13px] w-7 h-7 flex items-center justify-center rounded-full ${numColor}`}
                                   >
                                     {Number(ymd.slice(8, 10))}
                                   </span>
                                   {overflowByCol[idx] > 0 && (
-                                    <span className="absolute bottom-0 inset-x-0 text-center text-[10px] font-extrabold text-slate-500 leading-[13px]">
+                                    <span className="absolute bottom-0 inset-x-0 text-center text-[11.5px] font-extrabold text-slate-500 leading-[15px]">
                                       +{overflowByCol[idx]}
                                     </span>
                                   )}
@@ -1062,7 +1062,7 @@ export default function HqMobileCalendarTab({
                                       }`,
                                       gridRow: `${lane + 1}`,
                                     }}
-                                    className={`h-[15px] self-center px-1 text-[10px] leading-[15px] font-bold truncate shadow-[0_1px_1px_rgba(15,23,42,0.06)] ${
+                                    className={`h-[17px] self-center px-1 text-[11px] leading-[17px] font-bold truncate shadow-[0_1px_1px_rgba(15,23,42,0.06)] ${
                                       vMeta.barClass
                                     } ${ev.statusLabel ? "opacity-60" : ""} ${
                                       roundL ? "rounded-l-[4px] ml-[2px]" : ""
@@ -1087,7 +1087,7 @@ export default function HqMobileCalendarTab({
             {/* 5) 하단 일정 타임라인 목록 (PC 본부 홈과 동일) */}
             <div className="flex flex-col bg-slate-50/60 p-3">
               <div className="flex items-center justify-between mb-2">
-                <h4 className="text-[13px] font-extrabold text-slate-800">
+                <h4 className="text-[14.5px] font-extrabold text-slate-800">
                   {selectedYmd
                     ? `${formatKoreanDateLabel(selectedYmd)} 일정 (${
                         agendaList.length
@@ -1101,7 +1101,7 @@ export default function HqMobileCalendarTab({
                       setSelectedYmd(null);
                       setVisibleCount(AGENDA_STEP_COUNT);
                     }}
-                    className="text-xs font-bold text-brand"
+                    className="text-[13.5px] font-bold text-brand"
                   >
                     전체 다가오는 일정
                   </button>
@@ -1110,13 +1110,13 @@ export default function HqMobileCalendarTab({
 
               <div className="flex flex-col gap-2">
                 {loadingCal && events.length === 0 ? (
-                  <div className="py-10 text-center text-xs font-bold text-slate-400">
+                  <div className="py-10 text-center text-[13.5px] font-bold text-slate-400">
                     캘린더 일정을 불러오는 중입니다...
                   </div>
                 ) : agendaList.length === 0 ? (
                   <div className="py-10 text-center space-y-1">
-                    <div className="text-xl">🗓️</div>
-                    <p className="text-xs font-bold text-slate-400">
+                    <div className="text-[21.5px]">🗓️</div>
+                    <p className="text-[13.5px] font-bold text-slate-400">
                       {selectedYmd
                         ? "선택한 날짜에 등록된 일정이 없습니다."
                         : "예정된 주요 일정이 없습니다."}
@@ -1147,17 +1147,17 @@ export default function HqMobileCalendarTab({
                           <div className="flex items-center justify-between gap-2 mb-1">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <span
-                                className={`px-2 py-0.5 rounded-md border text-[11px] leading-[14px] font-extrabold shrink-0 ${meta.badgeClass}`}
+                                className={`px-2 py-0.5 rounded-md border text-[12.5px] leading-[16px] font-extrabold shrink-0 ${meta.badgeClass}`}
                               >
                                 {meta.icon} {meta.label}
                               </span>
                               {ev.statusLabel && (
-                                <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10px] leading-[14px] font-extrabold shrink-0">
+                                <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[11.5px] leading-[16px] font-extrabold shrink-0">
                                   {ev.statusLabel}
                                 </span>
                               )}
                             </div>
-                            <span className="text-xs font-bold text-slate-500 shrink-0">
+                            <span className="text-[13.5px] font-bold text-slate-500 shrink-0">
                               {ev.isMultiDay
                                 ? `${ev.startDate
                                     .slice(5)
@@ -1168,11 +1168,11 @@ export default function HqMobileCalendarTab({
                             </span>
                           </div>
 
-                          <div className="text-[13px] leading-5 font-extrabold text-slate-800 truncate">
+                          <div className="text-[14.5px] leading-5 font-extrabold text-slate-800 truncate">
                             {ev.title}
                           </div>
 
-                          <div className="mt-0.5 flex items-center justify-between gap-2 text-xs leading-4 text-slate-500">
+                          <div className="mt-0.5 flex items-center justify-between gap-2 text-[13.5px] leading-5 text-slate-500">
                             <span className="truncate">
                               {ev.subtitle || "-"}
                             </span>
@@ -1197,7 +1197,7 @@ export default function HqMobileCalendarTab({
                                   (prev) => prev + AGENDA_STEP_COUNT
                                 )
                               }
-                              className="flex-1 py-2.5 rounded-xl bg-white border border-slate-200 text-xs font-extrabold text-slate-700"
+                              className="flex-1 py-2.5 rounded-xl bg-white border border-slate-200 text-[13.5px] font-extrabold text-slate-700"
                             >
                               ▼ 일정 더보기 (+
                               {Math.min(AGENDA_STEP_COUNT, remainingAgendaCount)}
@@ -1209,7 +1209,7 @@ export default function HqMobileCalendarTab({
                                 onClick={() =>
                                   setVisibleCount(agendaList.length)
                                 }
-                                className="px-3 py-2.5 rounded-xl bg-slate-100 text-xs font-bold text-slate-600 shrink-0"
+                                className="px-3 py-2.5 rounded-xl bg-slate-100 text-[13.5px] font-bold text-slate-600 shrink-0"
                               >
                                 전체 펼치기
                               </button>
@@ -1219,7 +1219,7 @@ export default function HqMobileCalendarTab({
                           <button
                             type="button"
                             onClick={() => setVisibleCount(AGENDA_STEP_COUNT)}
-                            className="w-full py-2.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-600"
+                            className="w-full py-2.5 rounded-xl bg-white border border-slate-200 text-[13.5px] font-bold text-slate-600"
                           >
                             ▲ 8개만 간단히 보기
                           </button>
@@ -1244,7 +1244,7 @@ export default function HqMobileCalendarTab({
                 setAiTargetMeeting(null);
                 setAiRecorderOpen(true);
               }}
-              className="py-3 px-3 rounded-2xl bg-rose-600 text-white font-extrabold text-xs shadow-sm flex items-center justify-center gap-1.5 active:scale-[0.99]"
+              className="py-3 px-3 rounded-2xl bg-rose-600 text-white font-extrabold text-[13.5px] shadow-sm flex items-center justify-center gap-1.5 active:scale-[0.99]"
             >
               <span>🎙️</span>
               <span>새 회의 AI 녹음</span>
@@ -1253,7 +1253,7 @@ export default function HqMobileCalendarTab({
             <button
               type="button"
               onClick={openCreateMeeting}
-              className="py-3 px-3 rounded-2xl bg-slate-900 text-white font-extrabold text-xs shadow-sm flex items-center justify-center gap-1.5 active:scale-[0.99]"
+              className="py-3 px-3 rounded-2xl bg-slate-900 text-white font-extrabold text-[13.5px] shadow-sm flex items-center justify-center gap-1.5 active:scale-[0.99]"
             >
               <span>+</span>
               <span>새 미팅 일정 등록</span>
@@ -1261,11 +1261,11 @@ export default function HqMobileCalendarTab({
           </div>
 
           {loadingMeetings ? (
-            <div className="py-12 text-center text-xs font-bold text-slate-400">
+            <div className="py-12 text-center text-[13.5px] font-bold text-slate-400">
               미팅 목록을 불러오는 중입니다...
             </div>
           ) : sortedMeetings.length === 0 ? (
-            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-xs text-slate-400 font-semibold">
+            <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-[13.5px] text-slate-400 font-semibold">
               등록된 사내 미팅이 없습니다.
             </div>
           ) : (
@@ -1289,21 +1289,21 @@ export default function HqMobileCalendarTab({
                     onClick={() => setViewingMeeting(mtg)}
                     className="space-y-1 cursor-pointer"
                   >
-                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-500">
+                    <div className="flex items-center justify-between gap-2 text-[12.5px] font-bold text-slate-500">
                       <span>
                         📅 {formatMeetingWhen(mtg.start_at, mtg.end_at)}
                       </span>
                       <span>참석 {attendingCount}명</span>
                     </div>
-                    <h4 className="text-sm font-extrabold text-slate-900">
+                    <h4 className="text-[15px] font-extrabold text-slate-900">
                       {mtg.title}
                     </h4>
-                    <div className="text-[11px] text-slate-500">
+                    <div className="text-[12.5px] text-slate-500">
                       📍 {mtg.location_or_url || "장소 미정"} · 주최{" "}
                       {mtg.organizer_name}
                     </div>
                     {mtg.summary_notes && (
-                      <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-brand text-[10px] font-extrabold">
+                      <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-brand text-[11.5px] font-extrabold">
                         📝 회의록·요약 등록됨 (터치하여 열람)
                       </div>
                     )}
@@ -1318,7 +1318,7 @@ export default function HqMobileCalendarTab({
                             key={btn.key}
                             type="button"
                             onClick={() => handleRsvp(mtg.id, btn.key)}
-                            className={`px-2.5 py-1 rounded-lg border text-[11px] font-extrabold transition-colors ${
+                            className={`px-2.5 py-1 rounded-lg border text-[12.5px] font-extrabold transition-colors ${
                               isMine
                                 ? btn.activeClass
                                 : "bg-slate-50 text-slate-600 border-slate-200"
@@ -1336,7 +1336,7 @@ export default function HqMobileCalendarTab({
                         setAiTargetMeeting(mtg);
                         setAiRecorderOpen(true);
                       }}
-                      className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-extrabold shrink-0"
+                      className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[12.5px] font-extrabold shrink-0"
                     >
                       🎙️ 녹음요약
                     </button>
@@ -1361,17 +1361,17 @@ export default function HqMobileCalendarTab({
           <div className="bg-white rounded-t-3xl max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
               <div>
-                <h3 className="text-sm font-extrabold">
+                <h3 className="text-[15px] font-extrabold">
                   📅 본부 일정 빠른 등록
                 </h3>
-                <p className="text-[11px] text-slate-300 mt-0.5">
+                <p className="text-[12.5px] text-slate-300 mt-0.5">
                   구글 공유 캘린더 일정 또는 사내 미팅·휴가를 바로 등록합니다.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setAddOpen(false)}
-                className="w-7 h-7 rounded-lg bg-white/10 text-white font-bold text-sm"
+                className="w-7 h-7 rounded-lg bg-white/10 text-white font-bold text-[15px]"
               >
                 ✕
               </button>
@@ -1385,7 +1385,7 @@ export default function HqMobileCalendarTab({
                   setSubView("MEETINGS");
                   openCreateMeeting();
                 }}
-                className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700"
+                className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-[13.5px] font-bold text-slate-700"
               >
                 💬 사내 미팅 · 회의록 잡기 →
               </button>
@@ -1396,7 +1396,7 @@ export default function HqMobileCalendarTab({
                     setAddOpen(false);
                     onJumpToLeaveRequest();
                   }}
-                  className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700"
+                  className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-[13.5px] font-bold text-slate-700"
                 >
                   🌴 내 휴가 신청 →
                 </button>
@@ -1407,9 +1407,9 @@ export default function HqMobileCalendarTab({
               {googleStatus.connected ? (
                 <form
                   onSubmit={handleCreateGoogleEvent}
-                  className="p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-3.5 text-xs"
+                  className="p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-3.5 text-[13.5px]"
                 >
-                  <div className="text-[11px] font-extrabold text-purple-700 bg-purple-50 border border-purple-200 rounded-xl px-3 py-2">
+                  <div className="text-[12.5px] font-extrabold text-purple-700 bg-purple-50 border border-purple-200 rounded-xl px-3 py-2">
                     📆 Google 캘린더({googleStatus.calendarTitle})에 일정을 바로 등록합니다.
                   </div>
 
@@ -1538,13 +1538,13 @@ export default function HqMobileCalendarTab({
                   <button
                     type="submit"
                     disabled={savingEvent}
-                    className="w-full py-3 rounded-xl bg-brand text-white font-extrabold text-sm disabled:opacity-50"
+                    className="w-full py-3 rounded-xl bg-brand text-white font-extrabold text-[15px] disabled:opacity-50"
                   >
                     {savingEvent ? "등록 중..." : "Google 캘린더에 등록"}
                   </button>
                 </form>
               ) : (
-                <div className="p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-3 text-xs text-slate-600">
+                <div className="p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-3 text-[13.5px] text-slate-600">
                   <p className="leading-relaxed">
                     현재 Google 캘린더 외부 연동이 설정되어 있지 않습니다. 사내 휴가·재택·하판 마감·미팅 일정은 자동으로 표시되며, 외부 Google 캘린더 연결은 PC 버전 [설정 &gt; 연결 설정]에서 등록할 수 있습니다.
                   </p>
@@ -1560,19 +1560,19 @@ export default function HqMobileCalendarTab({
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex flex-col justify-end">
           <div className="bg-white rounded-t-3xl max-h-[88dvh] flex flex-col overflow-hidden shadow-2xl">
             <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
-              <h3 className="text-sm font-extrabold text-slate-900 truncate">
+              <h3 className="text-[15px] font-extrabold text-slate-900 truncate">
                 {viewingMeeting.title}
               </h3>
               <button
                 type="button"
                 onClick={() => setViewingMeeting(null)}
-                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-extrabold text-sm flex items-center justify-center"
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-extrabold text-[15px] flex items-center justify-center"
               >
                 ✕
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+            <div className="flex-1 overflow-y-auto p-4 space-y-4 text-[13.5px]">
               <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5">
                 <div className="font-bold text-slate-800">
                   📅 {formatMeetingWhen(viewingMeeting.start_at, viewingMeeting.end_at)}
@@ -1592,7 +1592,7 @@ export default function HqMobileCalendarTab({
                     {viewingMeeting.attendees.map((a, idx) => (
                       <span
                         key={`${a.member_id}-${idx}`}
-                        className={`px-2.5 py-1 rounded-full border text-[11px] font-bold ${
+                        className={`px-2.5 py-1 rounded-full border text-[12.5px] font-bold ${
                           a.rsvp === "ATTENDING"
                             ? "bg-emerald-50 text-emerald-700 border-emerald-200"
                             : a.rsvp === "DECLINED"
@@ -1634,7 +1634,7 @@ export default function HqMobileCalendarTab({
                       setAiTargetMeeting(target);
                       setAiRecorderOpen(true);
                     }}
-                    className="text-[11px] font-extrabold text-rose-600"
+                    className="text-[12.5px] font-extrabold text-rose-600"
                   >
                     🎙️ 음성 녹음 추가 →
                   </button>
@@ -1662,13 +1662,13 @@ export default function HqMobileCalendarTab({
             className="bg-white rounded-t-3xl max-h-[90dvh] flex flex-col overflow-hidden shadow-2xl"
           >
             <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between shrink-0">
-              <h3 className="text-sm font-extrabold text-slate-900">
+              <h3 className="text-[15px] font-extrabold text-slate-900">
                 🤝 새 본부 미팅 등록
               </h3>
               <button
                 type="button"
                 onClick={() => setMtgCreateOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-extrabold text-sm flex items-center justify-center"
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-extrabold text-[15px] flex items-center justify-center"
               >
                 ✕
               </button>
@@ -1676,7 +1676,7 @@ export default function HqMobileCalendarTab({
 
             <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
               <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-600">
+                <label className="text-[12.5px] font-bold text-slate-600">
                   미팅 제목 *
                 </label>
                 <input
@@ -1684,7 +1684,7 @@ export default function HqMobileCalendarTab({
                   value={mTitle}
                   onChange={(e) => setMTitle(e.target.value)}
                   placeholder="예: 상반기 신간 편집 공정 주간회의"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-xs font-semibold outline-none focus:border-brand"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-[13.5px] font-semibold outline-none focus:border-brand"
                 />
               </div>
 
@@ -1700,7 +1700,7 @@ export default function HqMobileCalendarTab({
               />
 
               <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-600">
+                <label className="text-[12.5px] font-bold text-slate-600">
                   장소 · 화상링크
                 </label>
                 <input
@@ -1708,12 +1708,12 @@ export default function HqMobileCalendarTab({
                   value={mLoc}
                   onChange={(e) => setMLoc(e.target.value)}
                   placeholder="본사 회의실 / Google Meet"
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold outline-none"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13.5px] font-semibold outline-none"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-slate-600">
+                <label className="text-[12.5px] font-bold text-slate-600">
                   참석 구성원 선택 ({mAttendeeIds.length}명)
                 </label>
                 <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto rounded-xl bg-slate-50 border border-slate-200 p-2.5">
@@ -1730,7 +1730,7 @@ export default function HqMobileCalendarTab({
                               : [...prev, mem.instructor_id]
                           )
                         }
-                        className={`px-2.5 py-1 rounded-full text-[11px] font-bold border ${
+                        className={`px-2.5 py-1 rounded-full text-[12.5px] font-bold border ${
                           checked
                             ? "bg-brand text-white border-brand"
                             : "bg-white text-slate-600 border-slate-200"
@@ -1744,7 +1744,7 @@ export default function HqMobileCalendarTab({
               </div>
 
               <div className="space-y-1">
-                <label className="text-[11px] font-bold text-slate-600">
+                <label className="text-[12.5px] font-bold text-slate-600">
                   안건 메모
                 </label>
                 <textarea
@@ -1752,7 +1752,7 @@ export default function HqMobileCalendarTab({
                   value={mAgenda}
                   onChange={(e) => setMAgenda(e.target.value)}
                   placeholder="논의할 주요 안건을 입력해 주세요."
-                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs outline-none resize-none"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13.5px] outline-none resize-none"
                 />
               </div>
             </div>
@@ -1761,7 +1761,7 @@ export default function HqMobileCalendarTab({
               <button
                 type="submit"
                 disabled={savingMtg}
-                className="w-full py-3.5 rounded-xl bg-brand text-white font-extrabold text-sm shadow-md disabled:opacity-50"
+                className="w-full py-3.5 rounded-xl bg-brand text-white font-extrabold text-[15px] shadow-md disabled:opacity-50"
               >
                 {savingMtg ? "등록 중..." : "미팅 일정 저장하기"}
               </button>

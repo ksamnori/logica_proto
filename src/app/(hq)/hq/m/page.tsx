@@ -324,13 +324,13 @@ export default function HqMobileWorkspacePage() {
     <div className="flex-1 flex flex-col min-h-0 w-full max-w-lg mx-auto bg-[#F5F7FA] sm:shadow-xl sm:border-x sm:border-slate-200 relative overflow-hidden">
       {/* 상단 모바일 헤더 (채팅방 내부 진입 시 공간 확보를 위해 숨김) */}
       {!(activeTab === "MESSENGER" && isChatRoomOpen) && (
-        <header className="h-14 bg-white border-b border-slate-200 px-4 flex items-center justify-between gap-2 shrink-0 z-20">
+        <header className="h-[60px] bg-white border-b border-slate-200 px-4 flex items-center justify-between gap-2 shrink-0 z-20">
           <button
             type="button"
             onClick={() => setActiveTab("HOME")}
             className="flex items-center gap-2.5 min-w-0 text-left"
           >
-            <div className="relative w-8 h-8 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-extrabold text-xs shadow-xs shrink-0 overflow-hidden">
+            <div className="relative w-8 h-8 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-extrabold text-[13.5px] shadow-xs shrink-0 overflow-hidden">
               <span>HQ</span>
               {companyLogoUrl && (
                 <img
@@ -341,10 +341,10 @@ export default function HqMobileWorkspacePage() {
               )}
             </div>
             <div className="min-w-0">
-              <div className="text-[15px] font-extrabold text-slate-900 leading-tight truncate">
+              <div className="text-[16.5px] font-extrabold text-slate-900 leading-tight truncate">
                 {companySettings?.company_name || "(주)천종현수학연구소"}
               </div>
-              <div className="text-[11px] font-semibold text-slate-500 leading-tight truncate mt-0.5">
+              <div className="text-[12.5px] font-semibold text-slate-500 leading-tight truncate mt-0.5">
                 {TAB_HEADER_TITLES[activeTab]}
               </div>
             </div>
@@ -358,7 +358,7 @@ export default function HqMobileWorkspacePage() {
                   setOpenApprovalCreate(false);
                   setActiveTab("APPROVALS");
                 }}
-                className={`px-2.5 py-1 rounded-full text-[11px] font-extrabold flex items-center gap-1 ${
+                className={`px-2.5 py-1 rounded-full text-[12.5px] font-extrabold flex items-center gap-1 ${
                   approvalAlertActive
                     ? "bg-rose-600 text-white animate-pulse"
                     : "bg-rose-50 text-rose-700 border border-rose-200"
@@ -373,7 +373,7 @@ export default function HqMobileWorkspacePage() {
               <button
                 type="button"
                 onClick={() => setProfileMenuOpen((v) => !v)}
-                className="w-8 h-8 rounded-full bg-slate-200 border border-slate-300 flex items-center justify-center text-xs font-extrabold text-slate-700 overflow-hidden"
+                className="w-8 h-8 rounded-full bg-slate-200 border border-slate-300 flex items-center justify-center text-[13.5px] font-extrabold text-slate-700 overflow-hidden"
               >
                 {myAvatarUrl ? (
                   <img
@@ -392,12 +392,12 @@ export default function HqMobileWorkspacePage() {
                     onClick={() => setProfileMenuOpen(false)}
                     className="fixed inset-0 z-30"
                   />
-                  <div className="absolute right-0 top-full mt-2 w-52 rounded-2xl bg-white border border-slate-200 shadow-xl py-1.5 z-40 text-xs">
+                  <div className="absolute right-0 top-full mt-2 w-56 rounded-2xl bg-white border border-slate-200 shadow-xl py-1.5 z-40 text-[13.5px]">
                     <div className="px-3.5 py-2 border-b border-slate-100">
                       <div className="font-extrabold text-slate-900">
                         {me?.name} {me?.job_title}
                       </div>
-                      <div className="text-[11px] text-slate-400 mt-0.5">
+                      <div className="text-[12.5px] text-slate-400 mt-0.5">
                         {me?.department || "본부"}
                       </div>
                     </div>
@@ -483,11 +483,11 @@ export default function HqMobileWorkspacePage() {
               onClick={() => navigateByPushPayload(fgPushBanner.data)}
               className="flex-1 min-w-0 text-left"
             >
-              <div className="text-xs font-extrabold truncate">
+              <div className="text-[13.5px] font-extrabold truncate">
                 {fgPushBanner.title}
               </div>
               {fgPushBanner.body && (
-                <div className="text-[11px] text-slate-200 line-clamp-2 mt-0.5">
+                <div className="text-[12.5px] text-slate-200 line-clamp-2 mt-0.5">
                   {fgPushBanner.body}
                 </div>
               )}
@@ -495,7 +495,7 @@ export default function HqMobileWorkspacePage() {
             <button
               type="button"
               onClick={() => setFgPushBanner(null)}
-              className="text-slate-400 hover:text-white text-xs font-bold px-1"
+              className="text-slate-400 hover:text-white text-[13.5px] font-bold px-1"
             >
               ✕
             </button>
@@ -509,22 +509,22 @@ export default function HqMobileWorkspacePage() {
           <div className="w-full max-w-sm rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
-                <div className="text-sm font-extrabold text-slate-900">
+                <div className="text-[15px] font-extrabold text-slate-900">
                   📲 안드로이드 네이티브 푸시 설정
                 </div>
-                <div className="text-[11px] text-slate-500 mt-0.5">
+                <div className="text-[12.5px] text-slate-500 mt-0.5">
                   결재 · 사내 메신저 · 미팅 초대 실시간 알림
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setPushModalOpen(false)}
-                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold text-xs"
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold text-[13.5px]"
               >
                 ✕
               </button>
             </div>
-            <div className="p-5 space-y-3 text-xs">
+            <div className="p-5 space-y-3 text-[13.5px]">
               <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1.5">
                 <div className="flex items-center justify-between">
                   <span className="font-bold text-slate-500">서버 FCM 연동</span>
@@ -553,13 +553,13 @@ export default function HqMobileWorkspacePage() {
               {pushStatusInfo?.my_devices &&
                 pushStatusInfo.my_devices.length > 0 && (
                   <div className="space-y-1.5">
-                    <div className="text-[11px] font-bold text-slate-500">
+                    <div className="text-[12.5px] font-bold text-slate-500">
                       등록된 내 안드로이드 기기
                     </div>
                     {pushStatusInfo.my_devices.map((dev, i) => (
                       <div
                         key={i}
-                        className="rounded-xl border border-slate-200 px-3 py-2 flex items-center justify-between text-[11px]"
+                        className="rounded-xl border border-slate-200 px-3 py-2 flex items-center justify-between text-[12.5px]"
                       >
                         <span className="font-bold text-slate-700 truncate">
                           {dev.device_label}
@@ -573,7 +573,7 @@ export default function HqMobileWorkspacePage() {
                 )}
 
               {pushActionMsg && (
-                <div className="rounded-xl bg-indigo-50 border border-indigo-100 px-3 py-2.5 text-[11px] font-semibold text-indigo-900 leading-relaxed">
+                <div className="rounded-xl bg-indigo-50 border border-indigo-100 px-3 py-2.5 text-[12.5px] font-semibold text-indigo-900 leading-relaxed">
                   {pushActionMsg}
                 </div>
               )}
@@ -697,16 +697,16 @@ export default function HqMobileWorkspacePage() {
                   active ? "text-brand" : "text-slate-400 active:text-slate-600"
                 }`}
               >
-                <span className="text-[19px] leading-none relative">
+                <span className="text-[20px] leading-none relative">
                   {item.icon}
                   {item.badge > 0 && (
-                    <span className="absolute -top-1 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-extrabold flex items-center justify-center ring-2 ring-white">
+                    <span className="absolute -top-1 -right-2.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-600 text-white text-[10.5px] font-extrabold flex items-center justify-center ring-2 ring-white">
                       {item.badge > 99 ? "99+" : item.badge}
                     </span>
                   )}
                 </span>
                 <span
-                  className={`text-[10px] ${
+                  className={`text-[11.5px] ${
                     active ? "font-extrabold text-slate-900" : "font-semibold"
                   }`}
                 >

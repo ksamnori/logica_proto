@@ -343,14 +343,14 @@ export default function HqMobileAiRecorderSheet({
       <div className="bg-white rounded-t-3xl max-h-[92dvh] flex flex-col overflow-hidden shadow-2xl">
         <div className="bg-slate-900 text-white px-4 py-3.5 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <span className="text-lg">🎙️</span>
+            <span className="text-[19.5px]">🎙️</span>
             <div className="min-w-0">
-              <h3 className="text-sm font-extrabold truncate">
+              <h3 className="text-[15px] font-extrabold truncate">
                 {targetMeeting
                   ? `${targetMeeting.title}`
                   : "새 회의 AI 음성 녹음"}
               </h3>
-              <p className="text-[10px] text-slate-300">
+              <p className="text-[11.5px] text-slate-300">
                 Clova 화자 분리 STT · 핵심 결정사항 자동 요약
               </p>
             </div>
@@ -358,7 +358,7 @@ export default function HqMobileAiRecorderSheet({
           <button
             type="button"
             onClick={onClose}
-            className="w-8 h-8 rounded-full bg-white/15 text-white font-extrabold text-sm flex items-center justify-center shrink-0"
+            className="w-8 h-8 rounded-full bg-white/15 text-white font-extrabold text-[15px] flex items-center justify-center shrink-0"
           >
             ✕
           </button>
@@ -374,7 +374,7 @@ export default function HqMobileAiRecorderSheet({
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
                     <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-rose-600" />
                   </span>
-                  <span className="text-lg font-extrabold text-rose-600 tracking-wider">
+                  <span className="text-[19.5px] font-extrabold text-rose-600 tracking-wider">
                     {formatTime(recordingTime)}
                   </span>
                 </div>
@@ -387,7 +387,7 @@ export default function HqMobileAiRecorderSheet({
                     />
                   ))}
                 </div>
-                <p className="text-xs font-bold text-slate-500">
+                <p className="text-[13.5px] font-bold text-slate-500">
                   스마트폰을 회의 테이블 중앙에 두면 화자 분리 정확도가 높아집니다
                 </p>
               </>
@@ -396,7 +396,7 @@ export default function HqMobileAiRecorderSheet({
                 <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center text-2xl">
                   🎙️
                 </div>
-                <p className="text-xs font-bold text-slate-600 leading-relaxed">
+                <p className="text-[13.5px] font-bold text-slate-600 leading-relaxed">
                   녹음 시작을 누르고 회의를 진행하세요.
                   <br />
                   종료 즉시 참석자별 대화 분리와 요약본이 생성됩니다.
@@ -409,7 +409,7 @@ export default function HqMobileAiRecorderSheet({
                 type="button"
                 disabled={isAnalyzing || isRequestingMic}
                 onClick={startRecording}
-                className="px-6 py-3 rounded-full bg-rose-600 text-white font-extrabold text-xs shadow-sm disabled:opacity-50"
+                className="px-6 py-3 rounded-full bg-rose-600 text-white font-extrabold text-[13.5px] shadow-sm disabled:opacity-50"
               >
                 {isRequestingMic
                   ? "마이크 연결 중..."
@@ -421,7 +421,7 @@ export default function HqMobileAiRecorderSheet({
               <button
                 type="button"
                 onClick={stopRecording}
-                className="px-6 py-3 rounded-full bg-slate-900 text-white font-extrabold text-xs shadow-sm animate-pulse"
+                className="px-6 py-3 rounded-full bg-slate-900 text-white font-extrabold text-[13.5px] shadow-sm animate-pulse"
               >
                 ■ 녹음 종료 및 AI 분석 시작
               </button>
@@ -429,7 +429,7 @@ export default function HqMobileAiRecorderSheet({
           </div>
 
           {uiError && (
-            <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs font-bold text-rose-700">
+            <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-[13.5px] font-bold text-rose-700">
               ⚠️ {uiError}
             </div>
           )}
@@ -437,7 +437,7 @@ export default function HqMobileAiRecorderSheet({
           {isAnalyzing && (
             <div className="rounded-2xl bg-blue-50 border border-blue-200 p-6 text-center space-y-2">
               <div className="w-7 h-7 mx-auto rounded-full border-3 border-blue-200 border-t-brand animate-spin" />
-              <p className="text-xs font-extrabold text-brand">
+              <p className="text-[13.5px] font-extrabold text-brand">
                 화자 분리 및 회의 핵심 내용을 요약하고 있습니다...
               </p>
             </div>
@@ -448,7 +448,7 @@ export default function HqMobileAiRecorderSheet({
             <div className="space-y-3">
               {!targetMeeting && (
                 <div className="space-y-1">
-                  <label className="text-[11px] font-bold text-slate-600">
+                  <label className="text-[12.5px] font-bold text-slate-600">
                     저장할 본부 미팅 제목
                   </label>
                   <input
@@ -456,26 +456,26 @@ export default function HqMobileAiRecorderSheet({
                     value={newMeetingTitle}
                     onChange={(e) => setNewMeetingTitle(e.target.value)}
                     placeholder="미입력 시 오늘 날짜 제목으로 자동 저장"
-                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs font-semibold outline-none focus:border-brand"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-[13.5px] font-semibold outline-none focus:border-brand"
                   />
                 </div>
               )}
 
               <div className="rounded-2xl bg-blue-50/70 border border-blue-200 p-3.5 space-y-1.5">
-                <h4 className="text-xs font-extrabold text-blue-900">
+                <h4 className="text-[13.5px] font-extrabold text-blue-900">
                   📋 회의 요약
                 </h4>
-                <p className="text-xs text-slate-700 leading-relaxed font-medium">
+                <p className="text-[13.5px] text-slate-700 leading-relaxed font-medium">
                   {aiResult.summary}
                 </p>
               </div>
 
               {aiResult.decisions && aiResult.decisions.length > 0 && (
                 <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3.5 space-y-1.5">
-                  <h4 className="text-xs font-extrabold text-emerald-900">
+                  <h4 className="text-[13.5px] font-extrabold text-emerald-900">
                     🎯 결정 · 합의 사항
                   </h4>
-                  <ul className="space-y-1 text-xs text-slate-700 font-medium">
+                  <ul className="space-y-1 text-[13.5px] text-slate-700 font-medium">
                     {aiResult.decisions.map((d, i) => (
                       <li key={i}>• {d}</li>
                     ))}
@@ -485,13 +485,13 @@ export default function HqMobileAiRecorderSheet({
 
               {sttTranscript.length > 0 && (
                 <div className="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-2">
-                  <h4 className="text-xs font-extrabold text-slate-700">
+                  <h4 className="text-[13.5px] font-extrabold text-slate-700">
                     🗣️ 화자 분리 대화 기록 ({sttTranscript.length}구간)
                   </h4>
                   <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
                     {sttTranscript.map((turn, idx) => (
-                      <div key={idx} className="text-xs">
-                        <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 font-extrabold text-slate-700 text-[10px] mr-1.5">
+                      <div key={idx} className="text-[13.5px]">
+                        <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 font-extrabold text-slate-700 text-[11.5px] mr-1.5">
                           {turn.speaker}
                         </span>
                         <span className="text-slate-600">{turn.text}</span>
@@ -510,7 +510,7 @@ export default function HqMobileAiRecorderSheet({
               type="button"
               disabled={saving}
               onClick={handleSaveToHqMeeting}
-              className="w-full py-3.5 rounded-xl bg-brand text-white font-extrabold text-sm shadow-md disabled:opacity-50"
+              className="w-full py-3.5 rounded-xl bg-brand text-white font-extrabold text-[15px] shadow-md disabled:opacity-50"
             >
               {saving
                 ? "본부 회의록에 저장 중..."
