@@ -1,0 +1,351 @@
+// src/lib/hq/pushNotificationServer.ts
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { google } from "googleapis";
+import { readHqKvPayload, writeHqKvPayload } from "./hqKvStoreServer";
+
+export const PUSH_DEVICES_SETTING_KEY = "HQ_PUSH_DEVICES";
+export const PUSH_DEVICES_STORAGE_PATH = "hq_system_config/push_devices.json";
+export const HQ_ANDROID_NOTIFICATION_CHANNEL_ID = "hq_default_high";
+
+export interface HqPushDeviceRecord {
+  token: string;
+  member_id: string;
+  member_name: string;
+  platform: "android";
+  device_label: string;
+  app_version?: string;
+  updated_at: string;
+}
+
+interface StoredPushDevicesPayload {
+  devices: HqPushDeviceRecord[];
+}
+
+interface FirebaseServiceCredentials {
+  projectId: string;
+  clientEmail: string;
+  privateKey: string;
+}
+
+let cachedAccessToken: { token: string; expiresAtMs: number; cacheKey: string } | null =
+  null;
+
+export function resolveFirebaseCredentials(): FirebaseServiceCredentials | null {
+  const rawJson = (process.env.FIREBASE_SERVICE_ACCOUNT_JSON || "").trim();
+  if (rawJson) {
+    try {
+      const decoded = rawJson.startsWith("{")
+        ? rawJson
+        : Buffer.from(rawJson, "base64").toString("utf-8");
+      const parsed = JSON.parse(decoded) as {
+        project_id?: string;
+        client_email?: string;
+        private_key?: string;
+      };
+      const projectId = String(parsed.project_id || "").trim();
+      const clientEmail = String(parsed.client_email || "").trim();
+      const privateKey = String(parsed.private_key || "").replace(/\\n/g, "\n").trim();
+      if (projectId && clientEmail && privateKey) {
+        return { projectId, clientEmail, privateKey };
+      }
+    } catch {
+      // fall through to individual env vars
+    }
+  }
+
+  const projectId = (process.env.FIREBASE_PROJECT_ID || "").trim();
+  const clientEmail = (
+    process.env.FIREBASE_CLIENT_EMAIL ||
+    process.env.GOOGLE_CLIENT_EMAIL ||
+    ""
+  ).trim();
+  const privateKey = (
+    process.env.FIREBASE_PRIVATE_KEY ||
+    process.env.GOOGLE_PRIVATE_KEY ||
+    ""
+  )
+    .replace(/\\n/g, "\n")
+    .trim();
+
+  if (projectId && clientEmail && privateKey) {
+    return { projectId, clientEmail, privateKey };
+  }
+  return null;
+}
+
+async function getFcmAccessToken(creds: FirebaseServiceCredentials): Promise<string> {
+  const cacheKey = `${creds.projectId}:${creds.clientEmail}`;
+  const now = Date.now();
+  if (
+    cachedAccessToken &&
+    cachedAccessToken.cacheKey === cacheKey &&
+    cachedAccessToken.expiresAtMs - 120_000 > now
+  ) {
+    return cachedAccessToken.token;
+  }
+
+  const jwt = new google.auth.JWT({
+    email: creds.clientEmail,
+    key: creds.privateKey,
+    scopes: ["https://www.googleapis.com/auth/firebase.messaging"],
+  });
+  const tokens = await jwt.authorize();
+  if (!tokens.access_token) {
+    throw new Error("FCM OAuth2 액세스 토큰 발급에 실패했습니다.");
+  }
+
+  cachedAccessToken = {
+    token: tokens.access_token,
+    expiresAtMs: tokens.expiry_date || now + 50 * 60 * 1000,
+    cacheKey,
+  };
+  return tokens.access_token;
+}
+
+export async function readPushDevicesPayload(
+  supabaseAdmin: SupabaseClient
+): Promise<StoredPushDevicesPayload> {
+  const raw = await readHqKvPayload<{ devices?: HqPushDeviceRecord[] }>(
+    supabaseAdmin,
+    PUSH_DEVICES_SETTING_KEY,
+    PUSH_DEVICES_STORAGE_PATH
+  );
+  if (!raw || !Array.isArray(raw.devices)) {
+    return { devices: [] };
+  }
+  return {
+    devices: raw.devices.filter(
+      (d) => d && typeof d.token === "string" && d.token.trim().length > 10
+    ),
+  };
+}
+
+export async function writePushDevicesPayload(
+  supabaseAdmin: SupabaseClient,
+  payload: StoredPushDevicesPayload
+): Promise<void> {
+  await writeHqKvPayload(
+    supabaseAdmin,
+    PUSH_DEVICES_SETTING_KEY,
+    payload,
+    PUSH_DEVICES_STORAGE_PATH
+  );
+}
+
+export async function registerMemberPushDevice(
+  supabaseAdmin: SupabaseClient,
+  params: {
+    memberId: string;
+    memberName: string;
+    token: string;
+    deviceLabel?: string;
+    appVersion?: string;
+  }
+): Promise<{ totalForMember: number }> {
+  const cleanToken = params.token.trim();
+  if (!cleanToken) return { totalForMember: 0 };
+
+  const store = await readPushDevicesPayload(supabaseAdmin);
+  const nowIso = new Date().toISOString();
+
+  // 동일 토큰이 이전 계정으로 등록돼 있었다면 현재 로그인 계정으로 교체
+  const withoutCurrent = store.devices.filter((d) => d.token !== cleanToken);
+  withoutCurrent.unshift({
+    token: cleanToken,
+    member_id: params.memberId,
+    member_name: params.memberName,
+    platform: "android",
+    device_label: (params.deviceLabel || "Android APK").slice(0, 140),
+    app_version: params.appVersion || "1.0.0",
+    updated_at: nowIso,
+  });
+
+  // 구성원당 최근 활성 기기 최대 5대 유지
+  const perMemberCount = new Map<string, number>();
+  const trimmed: HqPushDeviceRecord[] = [];
+  for (const dev of withoutCurrent) {
+    const cnt = perMemberCount.get(dev.member_id) || 0;
+    if (cnt >= 5) continue;
+    perMemberCount.set(dev.member_id, cnt + 1);
+    trimmed.push(dev);
+  }
+
+  await writePushDevicesPayload(supabaseAdmin, { devices: trimmed });
+  return { totalForMember: perMemberCount.get(params.memberId) || 1 };
+}
+
+export async function unregisterMemberPushDevice(
+  supabaseAdmin: SupabaseClient,
+  params: { memberId: string; token?: string }
+): Promise<void> {
+  const store = await readPushDevicesPayload(supabaseAdmin);
+  const cleanToken = (params.token || "").trim();
+  const next = store.devices.filter((d) => {
+    if (cleanToken) return d.token !== cleanToken;
+    return d.member_id !== params.memberId;
+  });
+  if (next.length !== store.devices.length) {
+    await writePushDevicesPayload(supabaseAdmin, { devices: next });
+  }
+}
+
+export interface SendHqPushOptions {
+  targetMemberIds: string[];
+  excludeMemberId?: string;
+  allowSelf?: boolean;
+  title: string;
+  body: string;
+  data?: Record<string, string>;
+}
+
+export interface SendHqPushResult {
+  configured: boolean;
+  targetedDevices: number;
+  sentCount: number;
+  prunedCount: number;
+  errors: string[];
+}
+
+export async function sendHqPushToMembers(
+  supabaseAdmin: SupabaseClient,
+  options: SendHqPushOptions
+): Promise<SendHqPushResult> {
+  try {
+    const creds = resolveFirebaseCredentials();
+    if (!creds) {
+      return {
+        configured: false,
+        targetedDevices: 0,
+        sentCount: 0,
+        prunedCount: 0,
+        errors: ["FIREBASE_SERVICE_ACCOUNT_JSON 미설정"],
+      };
+    }
+
+    const targetSet = new Set(
+      (options.targetMemberIds || [])
+        .map((id) => String(id || "").trim())
+        .filter(Boolean)
+    );
+    if (!options.allowSelf && options.excludeMemberId) {
+      targetSet.delete(String(options.excludeMemberId).trim());
+    }
+    if (targetSet.size === 0) {
+      return {
+        configured: true,
+        targetedDevices: 0,
+        sentCount: 0,
+        prunedCount: 0,
+        errors: [],
+      };
+    }
+
+    const store = await readPushDevicesPayload(supabaseAdmin);
+    const targetDevices = store.devices.filter((d) =>
+      targetSet.has(String(d.member_id))
+    );
+    if (targetDevices.length === 0) {
+      return {
+        configured: true,
+        targetedDevices: 0,
+        sentCount: 0,
+        prunedCount: 0,
+        errors: [],
+      };
+    }
+
+    const accessToken = await getFcmAccessToken(creds);
+    const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(
+      creds.projectId
+    )}/messages:send`;
+
+    const stringifiedData: Record<string, string> = {};
+    for (const [k, v] of Object.entries(options.data || {})) {
+      if (v !== undefined && v !== null) {
+        stringifiedData[k] = String(v);
+      }
+    }
+
+    const deadTokens = new Set<string>();
+    const errors: string[] = [];
+    let sentCount = 0;
+
+    await Promise.all(
+      targetDevices.map(async (dev) => {
+        try {
+          const res = await fetch(endpoint, {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              "Content-Type": "application/json",
+            },
+            body: JSON.stringify({
+              message: {
+                token: dev.token,
+                notification: {
+                  title: options.title,
+                  body: options.body,
+                },
+                data: {
+                  ...stringifiedData,
+                  title: options.title,
+                  body: options.body,
+                },
+                android: {
+                  priority: "HIGH",
+                  notification: {
+                    channel_id: HQ_ANDROID_NOTIFICATION_CHANNEL_ID,
+                    sound: "default",
+                    default_vibrate_timings: true,
+                  },
+                },
+              },
+            }),
+          });
+
+          if (res.ok) {
+            sentCount += 1;
+            return;
+          }
+
+          const errText = await res.text();
+          if (
+            res.status === 404 ||
+            errText.includes("UNREGISTERED") ||
+            errText.includes("registration-token-not-registered")
+          ) {
+            deadTokens.add(dev.token);
+          } else {
+            errors.push(`HTTP ${res.status}: ${errText.slice(0, 160)}`);
+          }
+        } catch (err: unknown) {
+          errors.push(err instanceof Error ? err.message : String(err));
+        }
+      })
+    );
+
+    if (deadTokens.size > 0) {
+      const remaining = store.devices.filter((d) => !deadTokens.has(d.token));
+      await writePushDevicesPayload(supabaseAdmin, { devices: remaining }).catch(
+        () => {}
+      );
+    }
+
+    return {
+      configured: true,
+      targetedDevices: targetDevices.length,
+      sentCount,
+      prunedCount: deadTokens.size,
+      errors,
+    };
+  } catch (err: unknown) {
+    console.warn("[HQ Push] 발송 처리 중 예외 (무시됨):", err);
+    return {
+      configured: Boolean(resolveFirebaseCredentials()),
+      targetedDevices: 0,
+      sentCount: 0,
+      prunedCount: 0,
+      errors: [err instanceof Error ? err.message : String(err)],
+    };
+  }
+}

@@ -1,7 +1,7 @@
 // src/app/(hq)/hq/m/page.tsx
 "use client";
 
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import HqMobileApprovalsTab from "@/components/hq/mobile/HqMobileApprovalsTab";
@@ -15,7 +15,17 @@ import HqMobileLeaveExpenseTab, {
   type LeaveExpenseSubMode,
 } from "@/components/hq/mobile/HqMobileLeaveExpenseTab";
 import HqMobileMessengerTab from "@/components/hq/mobile/HqMobileMessengerTab";
-import { resolveStoragePublicUrl } from "@/lib/hq/clientApi";
+import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
+import {
+  exitHqAndroidApp,
+  type HqForegroundPushBanner,
+  type HqPushNavigationPayload,
+  isAndroidMobileBrowser,
+  isHqAndroidApk,
+  mountHqAndroidBridge,
+  syncSavedFcmTokenToServer,
+  unregisterHqAndroidPushOnLogout,
+} from "@/lib/hq/hqAndroidBridge";
 import { useHqHref } from "@/lib/hq/hqRoutes";
 
 type MobileTabKey =
@@ -61,6 +71,31 @@ export default function HqMobileWorkspacePage() {
     useState<CalendarSubView>("CALENDAR");
   const [openAiRecorder, setOpenAiRecorder] = useState(false);
   const [isChatRoomOpen, setIsChatRoomOpen] = useState(false);
+  const [pendingChatRoom, setPendingChatRoom] = useState<{
+    roomId: string;
+    roomName?: string;
+    seq: number;
+  } | null>(null);
+
+  // Android 하이브리드 앱(APK) 런타임 · 푸시 알림 상태
+  const [inAndroidApk, setInAndroidApk] = useState(false);
+  const [inAndroidWeb, setInAndroidWeb] = useState(false);
+  const [fgPushBanner, setFgPushBanner] =
+    useState<HqForegroundPushBanner | null>(null);
+  const [pushModalOpen, setPushModalOpen] = useState(false);
+  const [pushStatusLoading, setPushStatusLoading] = useState(false);
+  const [pushStatusInfo, setPushStatusInfo] = useState<{
+    fcm_configured: boolean;
+    project_id: string | null;
+    my_device_count: number;
+    my_devices: Array<{
+      device_label: string;
+      updated_at: string;
+      token_tail: string;
+    }>;
+  } | null>(null);
+  const [pushActionMsg, setPushActionMsg] = useState<string | null>(null);
+  const fgBannerTimerRef = useRef<number | null>(null);
 
   const companyLogoUrl = resolveStoragePublicUrl(
     companySettings?.logo_image_url
@@ -108,6 +143,173 @@ export default function HqMobileWorkspacePage() {
         break;
     }
   }, []);
+
+  const navigateByPushPayload = useCallback(
+    (payload: HqPushNavigationPayload) => {
+      setFgPushBanner(null);
+      setNavLaunchId((n) => n + 1);
+      const tab = String(payload?.targetTab || "").toUpperCase();
+      if (tab === "APPROVALS") {
+        setOpenApprovalCreate(false);
+        setActiveTab("APPROVALS");
+        return;
+      }
+      if (tab === "LEAVE_EXPENSE") {
+        setLeaveExpenseSheet(null);
+        setActiveTab("LEAVE_EXPENSE");
+        return;
+      }
+      if (tab === "CALENDAR" || tab === "MEETINGS") {
+        setCalendarSubView(
+          tab === "MEETINGS" || payload?.subView === "MEETINGS"
+            ? "MEETINGS"
+            : "CALENDAR"
+        );
+        setOpenAiRecorder(false);
+        setActiveTab("CALENDAR");
+        return;
+      }
+      if (tab === "MESSENGER") {
+        setActiveTab("MESSENGER");
+        if (payload?.roomId) {
+          setPendingChatRoom({
+            roomId: String(payload.roomId),
+            roomName: payload.roomName ? String(payload.roomName) : undefined,
+            seq: Date.now(),
+          });
+        }
+        return;
+      }
+      setActiveTab("HOME");
+    },
+    []
+  );
+
+  const loadPushStatus = useCallback(async () => {
+    setPushStatusLoading(true);
+    setPushActionMsg(null);
+    try {
+      await syncSavedFcmTokenToServer();
+      const res = await hqFetch<{
+        fcm_configured: boolean;
+        project_id: string | null;
+        my_device_count: number;
+        my_devices: Array<{
+          device_label: string;
+          updated_at: string;
+          token_tail: string;
+        }>;
+      }>("/api/hq/push");
+      setPushStatusInfo(res);
+    } catch (err: unknown) {
+      setPushActionMsg(
+        err instanceof Error ? err.message : "푸시 상태를 불러오지 못했습니다."
+      );
+    } finally {
+      setPushStatusLoading(false);
+    }
+  }, []);
+
+  const handleSendTestPush = async () => {
+    setPushStatusLoading(true);
+    setPushActionMsg(null);
+    try {
+      await syncSavedFcmTokenToServer();
+      const res = await hqFetch<{ sentCount: number }>("/api/hq/push", {
+        method: "POST",
+        body: JSON.stringify({ action: "TEST_PUSH" }),
+      });
+      setPushActionMsg(
+        `✅ 테스트 푸시를 발송했습니다 (${res.sentCount}대 수신 요청). 상단 알림창을 확인해 보세요!`
+      );
+      await loadPushStatus();
+    } catch (err: unknown) {
+      setPushActionMsg(
+        `⚠️ ${err instanceof Error ? err.message : "테스트 발송 실패"}`
+      );
+    } finally {
+      setPushStatusLoading(false);
+    }
+  };
+
+  const handleDownloadAndroidApk = async () => {
+    const apkUrl =
+      process.env.NEXT_PUBLIC_HQ_ANDROID_APK_URL || "/downloads/hq-mobile.apk";
+    try {
+      const check = await fetch(apkUrl, { method: "HEAD" });
+      if (!check.ok) {
+        alert(
+          "아직 서버(/public/downloads/hq-mobile.apk)에 APK 파일이 업로드되지 않았습니다.\nhq-android-apk 폴더에서 빌드 후 배포하거나 관리자에게 설치 파일을 요청해 주세요."
+        );
+        return;
+      }
+      window.location.href = apkUrl;
+    } catch {
+      window.location.href = apkUrl;
+    }
+  };
+
+  const stateRef = useRef({
+    pushModalOpen,
+    profileMenuOpen,
+    activeTab,
+    isChatRoomOpen,
+  });
+  useEffect(() => {
+    stateRef.current = {
+      pushModalOpen,
+      profileMenuOpen,
+      activeTab,
+      isChatRoomOpen,
+    };
+  }, [pushModalOpen, profileMenuOpen, activeTab, isChatRoomOpen]);
+
+  useEffect(() => {
+    setInAndroidApk(isHqAndroidApk());
+    setInAndroidWeb(isAndroidMobileBrowser());
+  }, []);
+
+  useEffect(() => {
+    const cleanup = mountHqAndroidBridge({
+      memberId: me?.instructor_id || null,
+      onNavigateFromPush: navigateByPushPayload,
+      onForegroundPush: (banner) => {
+        setFgPushBanner(banner);
+        if (fgBannerTimerRef.current) {
+          window.clearTimeout(fgBannerTimerRef.current);
+        }
+        fgBannerTimerRef.current = window.setTimeout(() => {
+          setFgPushBanner(null);
+        }, 5000);
+      },
+      onHardwareBack: () => {
+        const cur = stateRef.current;
+        if (cur.pushModalOpen) {
+          setPushModalOpen(false);
+          return;
+        }
+        if (cur.profileMenuOpen) {
+          setProfileMenuOpen(false);
+          return;
+        }
+        if (cur.activeTab === "MESSENGER" && cur.isChatRoomOpen) {
+          window.dispatchEvent(new CustomEvent("hq:android-back"));
+          return;
+        }
+        if (cur.activeTab !== "HOME") {
+          setActiveTab("HOME");
+          return;
+        }
+        exitHqAndroidApp();
+      },
+    });
+    return () => {
+      cleanup();
+      if (fgBannerTimerRef.current) {
+        window.clearTimeout(fgBannerTimerRef.current);
+      }
+    };
+  }, [me?.instructor_id, navigateByPushPayload]);
 
   const switchToDesktop = () => {
     try {
@@ -210,6 +412,33 @@ export default function HqMobileWorkspacePage() {
                       <span>👤</span>
                       <span>내 프로필 · 부재중 설정</span>
                     </button>
+                    {inAndroidApk && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          setPushModalOpen(true);
+                          void loadPushStatus();
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left font-bold text-indigo-700 hover:bg-indigo-50 flex items-center gap-2"
+                      >
+                        <span>📲</span>
+                        <span>푸시 알림 상태 · 테스트</span>
+                      </button>
+                    )}
+                    {inAndroidWeb && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setProfileMenuOpen(false);
+                          void handleDownloadAndroidApk();
+                        }}
+                        className="w-full px-3.5 py-2.5 text-left font-bold text-emerald-700 hover:bg-emerald-50 flex items-center gap-2"
+                      >
+                        <span>🤖</span>
+                        <span>안드로이드 앱(APK) 설치</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -226,7 +455,10 @@ export default function HqMobileWorkspacePage() {
                       onClick={() => {
                         setProfileMenuOpen(false);
                         if (confirm("로그아웃 하시겠습니까?")) {
-                          void logout();
+                          void (async () => {
+                            await unregisterHqAndroidPushOnLogout();
+                            await logout();
+                          })();
                         }
                       }}
                       className="w-full px-3.5 py-2.5 text-left font-bold text-rose-600 hover:bg-rose-50 flex items-center gap-2 border-t border-slate-100"
@@ -240,6 +472,133 @@ export default function HqMobileWorkspacePage() {
             </div>
           </div>
         </header>
+      )}
+
+      {/* 앱 실행 중 도착한 포그라운드 푸시 인앱 토스트 배너 */}
+      {fgPushBanner && (
+        <div className="absolute top-3 left-3 right-3 z-50">
+          <div className="rounded-2xl bg-slate-900/95 text-white px-4 py-3 shadow-2xl border border-slate-700 flex items-start justify-between gap-3">
+            <button
+              type="button"
+              onClick={() => navigateByPushPayload(fgPushBanner.data)}
+              className="flex-1 min-w-0 text-left"
+            >
+              <div className="text-xs font-extrabold truncate">
+                {fgPushBanner.title}
+              </div>
+              {fgPushBanner.body && (
+                <div className="text-[11px] text-slate-200 line-clamp-2 mt-0.5">
+                  {fgPushBanner.body}
+                </div>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFgPushBanner(null)}
+              className="text-slate-400 hover:text-white text-xs font-bold px-1"
+            >
+              ✕
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Android APK 푸시 알림 상태 · 테스트 모달 */}
+      {pushModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <div className="text-sm font-extrabold text-slate-900">
+                  📲 안드로이드 네이티브 푸시 설정
+                </div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  결재 · 사내 메신저 · 미팅 초대 실시간 알림
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPushModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold text-xs"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-5 space-y-3 text-xs">
+              <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-500">서버 FCM 연동</span>
+                  <span
+                    className={`font-extrabold ${
+                      pushStatusInfo?.fcm_configured
+                        ? "text-emerald-600"
+                        : "text-amber-600"
+                    }`}
+                  >
+                    {pushStatusLoading
+                      ? "확인 중..."
+                      : pushStatusInfo?.fcm_configured
+                      ? `연결됨 (${pushStatusInfo.project_id})`
+                      : "환경변수 설정 대기"}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-500">내 등록 기기 수</span>
+                  <span className="font-extrabold text-slate-900">
+                    {pushStatusInfo?.my_device_count ?? 0}대
+                  </span>
+                </div>
+              </div>
+
+              {pushStatusInfo?.my_devices &&
+                pushStatusInfo.my_devices.length > 0 && (
+                  <div className="space-y-1.5">
+                    <div className="text-[11px] font-bold text-slate-500">
+                      등록된 내 안드로이드 기기
+                    </div>
+                    {pushStatusInfo.my_devices.map((dev, i) => (
+                      <div
+                        key={i}
+                        className="rounded-xl border border-slate-200 px-3 py-2 flex items-center justify-between text-[11px]"
+                      >
+                        <span className="font-bold text-slate-700 truncate">
+                          {dev.device_label}
+                        </span>
+                        <span className="text-slate-400 font-mono shrink-0 ml-2">
+                          …{dev.token_tail}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+              {pushActionMsg && (
+                <div className="rounded-xl bg-indigo-50 border border-indigo-100 px-3 py-2.5 text-[11px] font-semibold text-indigo-900 leading-relaxed">
+                  {pushActionMsg}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={pushStatusLoading}
+                  onClick={() => void loadPushStatus()}
+                  className="py-2.5 rounded-xl border border-slate-200 font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                >
+                  토큰 재동기화
+                </button>
+                <button
+                  type="button"
+                  disabled={pushStatusLoading}
+                  onClick={() => void handleSendTestPush()}
+                  className="py-2.5 rounded-xl bg-indigo-600 text-white font-extrabold hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  테스트 푸시 발송
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* 메인 탭 뷰포트 */}
@@ -286,6 +645,7 @@ export default function HqMobileWorkspacePage() {
         {activeTab === "MESSENGER" && (
           <HqMobileMessengerTab
             onChatRoomOpenChange={(open) => setIsChatRoomOpen(open)}
+            initialOpenRoom={pendingChatRoom}
           />
         )}
       </div>

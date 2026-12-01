@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { readHqKvPayload, writeHqKvPayload } from "@/lib/hq/hqKvStoreServer";
+import { sendHqPushToMembers } from "@/lib/hq/pushNotificationServer";
 import {
   apiFail,
   getSupabaseAdmin,
@@ -222,6 +223,33 @@ export async function POST(req: NextRequest) {
             summary_notes: summaryNotes,
             updated_at: nowIso,
           };
+
+          const prevIds = new Set(
+            (prev.attendees || [])
+              .map((a) => String(a.member_id || "").trim())
+              .filter(Boolean)
+          );
+          const notifyIds = mergedAttendees
+            .map((a) => String(a.member_id || "").trim())
+            .filter((id) => id && (isScheduleChanged || !prevIds.has(id)));
+          if (notifyIds.length > 0) {
+            void sendHqPushToMembers(supabaseAdmin, {
+              targetMemberIds: notifyIds,
+              excludeMemberId: caller.userId,
+              title: isScheduleChanged
+                ? "📅 미팅 일정 변경 알림"
+                : "📅 새 미팅 참석 요청",
+              body: `${caller.name}: ${title}`,
+              data: {
+                targetTab: "MEETINGS",
+                subView: "MEETINGS",
+                meetingId: prev.id,
+                eventType: isScheduleChanged
+                  ? "MEETING_RESCHEDULED"
+                  : "MEETING_INVITED",
+              },
+            });
+          }
         }
       } else {
         const initialAttendees: HqMeetingAttendee[] = rawAttendees.map((att) => {
@@ -255,6 +283,24 @@ export async function POST(req: NextRequest) {
           updated_at: nowIso,
         };
         payload.meetings.unshift(created);
+
+        const invitedIds = initialAttendees
+          .map((a) => String(a.member_id || "").trim())
+          .filter(Boolean);
+        if (invitedIds.length > 0) {
+          void sendHqPushToMembers(supabaseAdmin, {
+            targetMemberIds: invitedIds,
+            excludeMemberId: caller.userId,
+            title: "📅 새 미팅 초대",
+            body: `${caller.name}: ${title}`,
+            data: {
+              targetTab: "MEETINGS",
+              subView: "MEETINGS",
+              meetingId: created.id,
+              eventType: "MEETING_CREATED",
+            },
+          });
+        }
       }
 
       await writeMeetingsPayload(supabaseAdmin, payload);

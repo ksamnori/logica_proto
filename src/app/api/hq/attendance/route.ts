@@ -9,6 +9,7 @@ import {
   resolveMemberPermissions,
 } from "@/lib/hq/hqPermissionEngine";
 import { notifySlackIfEnabled } from "@/lib/hq/integrationServer";
+import { sendHqPushToMembers } from "@/lib/hq/pushNotificationServer";
 import {
   isNonPositionSystemLabel,
   resolveMemberDisplayPosition,
@@ -1786,6 +1787,40 @@ export async function POST(req: NextRequest) {
                 await writeWorkflowMetaPayload(supabaseAdmin, wfStore);
               } catch {
                 // ignore meta write error
+              }
+
+              const step1Approvers = stepRows
+                .filter((s) => s.step_order === 1 && s.approver_id)
+                .map((s) => String(s.approver_id));
+              if (step1Approvers.length > 0) {
+                void sendHqPushToMembers(supabaseAdmin, {
+                  targetMemberIds: step1Approvers,
+                  excludeMemberId: caller.userId,
+                  title: "⏱️ 근무 승인 요청",
+                  body: `${caller.name}: ${reasonSummary} (${workDate})`,
+                  data: {
+                    targetTab: "APPROVALS",
+                    approvalId: String(createdDoc.approval_id),
+                    eventType: "WORK_APPROVAL_REQUESTED",
+                  },
+                });
+              }
+
+              const workCcIds: string[] = Array.isArray(item?.cc_member_ids)
+                ? item.cc_member_ids.map(String).filter(Boolean)
+                : [];
+              if (workCcIds.length > 0) {
+                void sendHqPushToMembers(supabaseAdmin, {
+                  targetMemberIds: workCcIds,
+                  excludeMemberId: caller.userId,
+                  title: "📌 근무 승인 참조 도착",
+                  body: `${caller.name}: ${reasonSummary} (${workDate})`,
+                  data: {
+                    targetTab: "APPROVALS",
+                    approvalId: String(createdDoc.approval_id),
+                    eventType: "WORK_APPROVAL_CC",
+                  },
+                });
               }
 
               submittedApprovals += 1;

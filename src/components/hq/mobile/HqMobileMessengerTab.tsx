@@ -5,7 +5,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { RealtimeChannel } from "@supabase/supabase-js";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import HqOrgAccordionTree from "@/components/hq/messenger/HqOrgAccordionTree";
-import { resolveStoragePublicUrl } from "@/lib/hq/clientApi";
+import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import {
   type DirectoryInstructorRow,
   fetchHqMessengerDirectory,
@@ -15,6 +15,7 @@ import { supabase } from "@/lib/supabase";
 
 interface Props {
   onChatRoomOpenChange?: (isOpen: boolean) => void;
+  initialOpenRoom?: { roomId: string; roomName?: string; seq: number } | null;
 }
 
 interface ChatMessageItem {
@@ -85,7 +86,10 @@ function formatDateDivider(iso: string): string {
   });
 }
 
-export default function HqMobileMessengerTab({ onChatRoomOpenChange }: Props) {
+export default function HqMobileMessengerTab({
+  onChatRoomOpenChange,
+  initialOpenRoom,
+}: Props) {
   const {
     instId,
     me,
@@ -398,7 +402,7 @@ export default function HqMobileMessengerTab({ onChatRoomOpenChange }: Props) {
     }
   };
 
-  const closeRoom = () => {
+  const closeRoom = useCallback(() => {
     setActiveRoomId(null);
     setActiveRoomName("");
     setTypingStaffName(null);
@@ -407,7 +411,28 @@ export default function HqMobileMessengerTab({ onChatRoomOpenChange }: Props) {
       activeChannelRef.current = null;
     }
     void fetchRooms();
-  };
+  }, [fetchRooms]);
+
+  useEffect(() => {
+    const onBack = () => {
+      if (activeRoomIdRef.current) {
+        closeRoom();
+      }
+    };
+    window.addEventListener("hq:android-back", onBack);
+    return () => window.removeEventListener("hq:android-back", onBack);
+  }, [closeRoom]);
+
+  useEffect(() => {
+    if (!initialOpenRoom?.roomId || !instId) return;
+    const matched = rooms.find(
+      (r) => String(r.room_id) === String(initialOpenRoom.roomId)
+    );
+    const title =
+      initialOpenRoom.roomName || matched?.displayTitle || "대화방";
+    void openRoom(String(initialOpenRoom.roomId), title);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initialOpenRoom?.seq, instId]);
 
   const startDirectWith = async (target: DirectoryInstructorItem) => {
     if (!target || !instId) return;
@@ -584,6 +609,14 @@ export default function HqMobileMessengerTab({ onChatRoomOpenChange }: Props) {
           .update({ last_read_at: new Date().toISOString() })
           .eq("room_id", activeRoomId)
           .eq("instructor_id", instId);
+        void hqFetch("/api/hq/push", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "NOTIFY_CHAT_ROOM",
+            room_id: activeRoomId,
+            preview: text,
+          }),
+        }).catch(() => {});
       }
     } catch {
       alert("메시지 전송에 실패했습니다.");

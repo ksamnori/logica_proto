@@ -7,7 +7,7 @@ import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import HqMessengerLeftHub from "@/components/hq/messenger/HqMessengerLeftHub";
 import HqOrgAccordionTree from "@/components/hq/messenger/HqOrgAccordionTree";
-import { resolveStoragePublicUrl } from "@/lib/hq/clientApi";
+import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import { fetchHqMessengerDirectory } from "@/lib/hq/messengerDirectoryClient";
 
 const ROOM_PINS_STORAGE_KEY = "hq_chat_room_pins_v1";
@@ -566,6 +566,14 @@ export default function HqMessengerPage() {
           .update({ last_read_at: new Date().toISOString() })
           .eq("room_id", activeRoomId)
           .eq("instructor_id", instId);
+        void hqFetch("/api/hq/push", {
+          method: "POST",
+          body: JSON.stringify({
+            action: "NOTIFY_CHAT_ROOM",
+            room_id: activeRoomId,
+            preview: text,
+          }),
+        }).catch(() => {});
         loadRooms();
       }
     } catch (e: any) {

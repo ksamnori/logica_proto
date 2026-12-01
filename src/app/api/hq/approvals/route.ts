@@ -6,6 +6,7 @@ import {
   notifySlackIfEnabled,
   syncApprovalDocToGoogleCalendar,
 } from "@/lib/hq/integrationServer";
+import { sendHqPushToMembers } from "@/lib/hq/pushNotificationServer";
 import {
   isNonPositionSystemLabel,
   resolveMemberDisplayPosition,
@@ -852,6 +853,42 @@ export async function POST(req: NextRequest) {
 
     if (instantComplete) {
       await applyPostApprovalSideEffects(supabaseAdmin, createdDoc, caller.name);
+    } else {
+      const firstStepApprovers = stepRows
+        .filter((s) => s.step_order === 1 && s.approver_id)
+        .map((s) => String(s.approver_id));
+      if (firstStepApprovers.length > 0) {
+        void sendHqPushToMembers(supabaseAdmin, {
+          targetMemberIds: firstStepApprovers,
+          excludeMemberId: caller.userId,
+          title: `${body?.urgent ? "🚨 [긴급] " : "✍️ "}새 결재 요청`,
+          body: `${caller.name}: ${title}`,
+          data: {
+            targetTab: "APPROVALS",
+            approvalId: String(createdDoc.approval_id),
+            eventType: "APPROVAL_REQUESTED",
+          },
+        });
+      }
+    }
+
+    const ccIdsForPush = Array.isArray(rawMeta?.cc_member_ids)
+      ? rawMeta.cc_member_ids.map(String).filter(Boolean)
+      : [];
+    if (ccIdsForPush.length > 0) {
+      void sendHqPushToMembers(supabaseAdmin, {
+        targetMemberIds: ccIdsForPush,
+        excludeMemberId: caller.userId,
+        title: Boolean(body?.is_auto_delegated)
+          ? "📌 자동 전결 참조 문서"
+          : "📌 결재 참조 문서 도착",
+        body: `${caller.name}: ${title}`,
+        data: {
+          targetTab: "APPROVALS",
+          approvalId: String(createdDoc.approval_id),
+          eventType: "APPROVAL_CC",
+        },
+      });
     }
 
     return NextResponse.json({
@@ -1010,6 +1047,20 @@ export async function PATCH(req: NextRequest) {
         })
         .eq("approval_id", approvalId);
 
+      if (doc.drafter_id) {
+        void sendHqPushToMembers(supabaseAdmin, {
+          targetMemberIds: [String(doc.drafter_id)],
+          excludeMemberId: caller.userId,
+          title: "↩️ 결재 문서 반려 알림",
+          body: `${caller.name} 님이 [${doc.title}] 문서를 반려했습니다: ${comment}`,
+          data: {
+            targetTab: "APPROVALS",
+            approvalId,
+            eventType: "APPROVAL_REJECTED",
+          },
+        });
+      }
+
       return NextResponse.json({ success: true, data: { status: "REJECTED" } });
     }
 
@@ -1036,6 +1087,20 @@ export async function PATCH(req: NextRequest) {
         .eq("approval_id", approvalId);
 
       await applyPostApprovalSideEffects(supabaseAdmin, doc, caller.name);
+
+      if (doc.drafter_id) {
+        void sendHqPushToMembers(supabaseAdmin, {
+          targetMemberIds: [String(doc.drafter_id)],
+          excludeMemberId: caller.userId,
+          title: "✅ 결재 최종 승인 완료",
+          body: `[${doc.title}] 문서가 최종 승인되었습니다.`,
+          data: {
+            targetTab: "APPROVALS",
+            approvalId,
+            eventType: "APPROVAL_APPROVED",
+          },
+        });
+      }
 
       return NextResponse.json({ success: true, data: { status: "APPROVED" } });
     }
@@ -1065,6 +1130,23 @@ export async function PATCH(req: NextRequest) {
         updated_at: nowIso,
       })
       .eq("approval_id", approvalId);
+
+    const nextStepRow = steps.find(
+      (s: any) => Number(s.step_order) === nextOrder
+    );
+    if (nextStepRow?.approver_id) {
+      void sendHqPushToMembers(supabaseAdmin, {
+        targetMemberIds: [String(nextStepRow.approver_id)],
+        excludeMemberId: caller.userId,
+        title: "✍️ 결재 차례 알림",
+        body: `${doc.drafter_name}: ${doc.title} (${nextOrder}단계 승인 요청)`,
+        data: {
+          targetTab: "APPROVALS",
+          approvalId,
+          eventType: "APPROVAL_NEXT_STEP",
+        },
+      });
+    }
 
     return NextResponse.json({
       success: true,
