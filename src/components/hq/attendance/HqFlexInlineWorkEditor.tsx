@@ -1524,7 +1524,7 @@ export function evaluateDraftsApprovalSummary(params: {
 
     const mergedSteps: EvaluatedDraftApprovalItem["steps"] = [];
     const seenStepIds = new Set<string>();
-    const mergedCc: { id: string; name: string; dept: string }[] = [];
+    const mergedCc: EvaluatedDraftApprovalItem["ccMembers"] = [];
     const seenCcKeys = new Set<string>();
 
     triggeredPolicyIds.forEach((tr) => {
