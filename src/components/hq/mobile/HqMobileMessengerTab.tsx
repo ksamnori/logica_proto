@@ -182,9 +182,10 @@ export default function HqMobileMessengerTab({
       data: { pinsByRoom?: Record<string, string> };
     }>("/api/hq/messenger")
       .then((res) => {
-        if (res?.data?.pinsByRoom) {
+        const serverPins = res?.data?.pinsByRoom;
+        if (serverPins) {
           setPinnedByRoom((prev) => {
-            const merged = { ...prev, ...res.data.pinsByRoom };
+            const merged: Record<string, string> = { ...prev, ...serverPins };
             try {
               localStorage.setItem(
                 ROOM_PINS_STORAGE_KEY,

@@ -1,6 +1,7 @@
 // src/app/api/hq/push/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import {
+  type HqPushDeviceRecord,
   readPushDevicesPayload,
   registerMemberPushDevice,
   resolveFirebaseCredentials,
@@ -21,8 +22,8 @@ export async function GET(req: NextRequest) {
     const creds = resolveFirebaseCredentials();
     const store = await readPushDevicesPayload(supabaseAdmin);
     const myDevices = store.devices
-      .filter((d) => d.member_id === caller.userId)
-      .map((d) => ({
+      .filter((d: HqPushDeviceRecord) => d.member_id === caller.userId)
+      .map((d: HqPushDeviceRecord) => ({
         platform: d.platform,
         device_label: d.device_label,
         app_version: d.app_version || "1.0.0",
@@ -139,7 +140,7 @@ export async function POST(req: NextRequest) {
           Boolean(m?.instructor_id)
         )
         .map((m: { instructor_id?: string }) => String(m.instructor_id))
-        .filter((id) => id !== caller.userId);
+        .filter((id: string) => id !== caller.userId);
 
       if (recipientIds.length === 0) {
         return NextResponse.json({

@@ -319,8 +319,9 @@ export default function HqChatDrawer() {
       data: { pinsByRoom?: Record<string, string> };
     }>("/api/hq/messenger")
       .then((res) => {
-        if (res?.data?.pinsByRoom) {
-          setPinnedByRoom((prev) => ({ ...prev, ...res.data.pinsByRoom }));
+        const serverPins = res?.data?.pinsByRoom;
+        if (serverPins) {
+          setPinnedByRoom((prev) => ({ ...prev, ...serverPins }));
         }
       })
       .catch(() => {});
@@ -601,7 +602,7 @@ export default function HqChatDrawer() {
       if (error) throw error;
       if (newMsg) {
         setMessages((prev) =>
-          prev.find((m) => m.message_id === newMsg.message_id)
+          prev.find((m: any) => m.message_id === newMsg.message_id)
             ? prev
             : [...prev, newMsg]
         );
@@ -653,7 +654,7 @@ export default function HqChatDrawer() {
         if (error) throw error;
         if (newMsg) {
           setMessages((prev) =>
-            prev.find((m) => m.message_id === newMsg.message_id)
+            prev.find((m: any) => m.message_id === newMsg.message_id)
               ? prev
               : [...prev, newMsg]
           );

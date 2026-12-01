@@ -854,9 +854,14 @@ export async function POST(req: NextRequest) {
     if (instantComplete) {
       await applyPostApprovalSideEffects(supabaseAdmin, createdDoc, caller.name);
     } else {
-      const firstStepApprovers = stepRows
-        .filter((s) => s.step_order === 1 && s.approver_id)
-        .map((s) => String(s.approver_id));
+      const firstStepApprovers: string[] = (
+        Array.isArray(stepRows) ? stepRows : []
+      )
+        .filter(
+          (s: { step_order?: number; approver_id?: string }) =>
+            s.step_order === 1 && Boolean(s.approver_id)
+        )
+        .map((s: { approver_id?: string }) => String(s.approver_id));
       if (firstStepApprovers.length > 0) {
         void sendHqPushToMembers(supabaseAdmin, {
           targetMemberIds: firstStepApprovers,
@@ -872,8 +877,8 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    const ccIdsForPush = Array.isArray(rawMeta?.cc_member_ids)
-      ? rawMeta.cc_member_ids.map(String).filter(Boolean)
+    const ccIdsForPush: string[] = Array.isArray(rawMeta?.cc_member_ids)
+      ? rawMeta.cc_member_ids.map((id: unknown) => String(id)).filter(Boolean)
       : [];
     if (ccIdsForPush.length > 0) {
       void sendHqPushToMembers(supabaseAdmin, {

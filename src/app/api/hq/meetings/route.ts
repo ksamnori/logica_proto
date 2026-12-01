@@ -226,12 +226,14 @@ export async function POST(req: NextRequest) {
 
           const prevIds = new Set(
             (prev.attendees || [])
-              .map((a) => String(a.member_id || "").trim())
+              .map((a: HqMeetingAttendee) => String(a.member_id || "").trim())
               .filter(Boolean)
           );
-          const notifyIds = mergedAttendees
-            .map((a) => String(a.member_id || "").trim())
-            .filter((id) => id && (isScheduleChanged || !prevIds.has(id)));
+          const notifyIds: string[] = mergedAttendees
+            .map((a: HqMeetingAttendee) => String(a.member_id || "").trim())
+            .filter(
+              (id: string) => Boolean(id) && (isScheduleChanged || !prevIds.has(id))
+            );
           if (notifyIds.length > 0) {
             void sendHqPushToMembers(supabaseAdmin, {
               targetMemberIds: notifyIds,
@@ -284,8 +286,8 @@ export async function POST(req: NextRequest) {
         };
         payload.meetings.unshift(created);
 
-        const invitedIds = initialAttendees
-          .map((a) => String(a.member_id || "").trim())
+        const invitedIds: string[] = initialAttendees
+          .map((a: HqMeetingAttendee) => String(a.member_id || "").trim())
           .filter(Boolean);
         if (invitedIds.length > 0) {
           void sendHqPushToMembers(supabaseAdmin, {

@@ -1789,9 +1789,14 @@ export async function POST(req: NextRequest) {
                 // ignore meta write error
               }
 
-              const step1Approvers = stepRows
-                .filter((s) => s.step_order === 1 && s.approver_id)
-                .map((s) => String(s.approver_id));
+              const step1Approvers: string[] = (
+                Array.isArray(stepRows) ? stepRows : []
+              )
+                .filter(
+                  (s: { step_order?: number; approver_id?: string }) =>
+                    s.step_order === 1 && Boolean(s.approver_id)
+                )
+                .map((s: { approver_id?: string }) => String(s.approver_id));
               if (step1Approvers.length > 0) {
                 void sendHqPushToMembers(supabaseAdmin, {
                   targetMemberIds: step1Approvers,
@@ -1807,7 +1812,7 @@ export async function POST(req: NextRequest) {
               }
 
               const workCcIds: string[] = Array.isArray(item?.cc_member_ids)
-                ? item.cc_member_ids.map(String).filter(Boolean)
+                ? item.cc_member_ids.map((id: unknown) => String(id)).filter(Boolean)
                 : [];
               if (workCcIds.length > 0) {
                 void sendHqPushToMembers(supabaseAdmin, {

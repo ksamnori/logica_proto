@@ -89,17 +89,19 @@ async function getFcmAccessToken(creds: FirebaseServiceCredentials): Promise<str
     key: creds.privateKey,
     scopes: ["https://www.googleapis.com/auth/firebase.messaging"],
   });
-  const tokens = await jwt.authorize();
-  if (!tokens.access_token) {
+  const tokenRes = await jwt.getAccessToken();
+  const accessToken =
+    typeof tokenRes === "string" ? tokenRes : tokenRes?.token || "";
+  if (!accessToken) {
     throw new Error("FCM OAuth2 액세스 토큰 발급에 실패했습니다.");
   }
 
   cachedAccessToken = {
-    token: tokens.access_token,
-    expiresAtMs: tokens.expiry_date || now + 50 * 60 * 1000,
+    token: accessToken,
+    expiresAtMs: now + 50 * 60 * 1000,
     cacheKey,
   };
-  return tokens.access_token;
+  return accessToken;
 }
 
 export async function readPushDevicesPayload(
@@ -115,7 +117,8 @@ export async function readPushDevicesPayload(
   }
   return {
     devices: raw.devices.filter(
-      (d) => d && typeof d.token === "string" && d.token.trim().length > 10
+      (d: HqPushDeviceRecord) =>
+        Boolean(d) && typeof d.token === "string" && d.token.trim().length > 10
     ),
   };
 }

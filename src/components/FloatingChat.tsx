@@ -1202,20 +1202,6 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
 
     setIsStaffUploading(true);
     try {
-      const fileExt = file.name.split('.').pop()?.toLowerCase();
-      const isImage = ['png', 'jpg', 'jpeg', 'gif'].includes(fileExt || '');
-      const fileName = `internal_chat_${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
-      const filePath = `chat_images/${instId}/${fileName}`;
-
-      const { error: uploadError } = await supabase.storage
-        .from('system_images')
-        .upload(filePath, file);
-
-      if (uploadError) throw uploadError;
-
-      const { data } = supabase.storage.from('system_images').getPublicUrl(filePath);
-      const publicUrl = data.publicUrl;
-
       const att = await uploadChatAttachmentFile(file, instId);
       const contentString = buildChatMessageContent({
         attachment: att,
@@ -1468,7 +1454,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                                 onClick={() =>
                                   setParentReplyTarget({
                                     id: String(msg.message_id),
-                                    sender: msg.sender_type === "instructor" ? myName : activeParentName,
+                                    sender: msg.sender_type === "instructor" ? (localStorage.getItem("logica_instructor_name") || "선생님") : activeParentName,
                                     text: getChatMessagePreview(msg.content, 50),
                                   })
                                 }
@@ -1708,7 +1694,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                                   onClick={() =>
                                     setStaffReplyTarget({
                                       id: String(msg.message_id),
-                                      sender: msg.sender_id === instId ? myName : (senderInfo?.name || "선생님"),
+                                      sender: msg.sender_id === instId ? (localStorage.getItem("logica_instructor_name") || "선생님") : (senderInfo?.name || "선생님"),
                                       text: getChatMessagePreview(msg.content, 50),
                                     })
                                   }

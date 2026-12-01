@@ -276,21 +276,6 @@ export default function ChatWidget({ parentId, authToken }: { parentId: string, 
 
     setIsUploading(true);
     try {
-      const fileExt = file.name.split('.').pop()?.toLowerCase();
-      const isImage = ['png', 'jpg', 'jpeg', 'gif'].includes(fileExt || '');
-      const fileName = `chat_${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
-      const filePath = `chat_images/${parentId}/${fileName}`;
-
-      // 🌟 파일 업로드도 authSupabase로 진행 (Storage 정책 통과용)
-      const { error: uploadError } = await authSupabase.storage
-        .from('system_images')
-        .upload(filePath, file);
-
-      if (uploadError) throw uploadError;
-
-      const { data } = authSupabase.storage.from('system_images').getPublicUrl(filePath);
-      const publicUrl = data.publicUrl;
-
       const att = await uploadChatAttachmentFile(file, parentId, authSupabase);
       const contentString = buildChatMessageContent({
         attachment: att,

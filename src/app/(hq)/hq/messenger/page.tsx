@@ -73,9 +73,10 @@ export default function HqMessengerPage() {
       data: { pinsByRoom?: Record<string, string> };
     }>("/api/hq/messenger")
       .then((res) => {
-        if (res?.data?.pinsByRoom) {
+        const serverPins = res?.data?.pinsByRoom;
+        if (serverPins) {
           setPinnedByRoom((prev) => {
-            const merged = { ...prev, ...res.data.pinsByRoom };
+            const merged: Record<string, string> = { ...prev, ...serverPins };
             try {
               localStorage.setItem(
                 ROOM_PINS_STORAGE_KEY,
@@ -640,7 +641,7 @@ export default function HqMessengerPage() {
       if (error) throw error;
       if (newMsg) {
         setMessages((prev) =>
-          prev.find((m) => m.message_id === newMsg.message_id)
+          prev.find((m: any) => m.message_id === newMsg.message_id)
             ? prev
             : [...prev, newMsg]
         );
@@ -692,7 +693,7 @@ export default function HqMessengerPage() {
         if (error) throw error;
         if (newMsg) {
           setMessages((prev) =>
-            prev.find((m) => m.message_id === newMsg.message_id)
+            prev.find((m: any) => m.message_id === newMsg.message_id)
               ? prev
               : [...prev, newMsg]
           );
