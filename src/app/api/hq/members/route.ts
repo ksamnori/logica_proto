@@ -25,6 +25,8 @@ import {
   type LeaveLedgerDocLite,
 } from "@/lib/hq/leaveBalanceEngine";
 import { readLeavesLedgerServer } from "@/lib/hq/leavesLedgerServer";
+import { isPhoneAlreadyRegistered } from "@/lib/hq/hqSignupVerification";
+import { buildHqVirtualEmail } from "@/lib/virtualEmail";
 import { resolveMemberDisplayPosition } from "@/lib/hq/orgTreeHelper";
 import type {
   HqMember,
@@ -164,6 +166,7 @@ function sanitizeExtraForViewer(
     growth_goals: Array.isArray(src.growth_goals) ? src.growth_goals : [],
     trainings: Array.isArray(src.trainings) ? src.trainings : [],
     change_logs: Array.isArray(src.change_logs) ? src.change_logs : [],
+    signup_request: src.signup_request,
   };
 }
 
@@ -221,7 +224,9 @@ export async function GET(req: NextRequest) {
                 ? "퇴직"
                 : inst.status === "휴직"
                   ? "휴직"
-                  : "재직";
+                  : inst.status === "가입대기"
+                    ? "가입대기"
+                    : "재직";
             const isInstHqTenant = Boolean(
               inst.tenant_id && caller.hqTenantIds.has(String(inst.tenant_id))
             );
@@ -334,12 +339,14 @@ export async function GET(req: NextRequest) {
       const remainLeave = ledgerSummary.availableRemainDays;
 
       const workStatus: HqWorkStatus =
-        (prof?.work_status as HqWorkStatus) ||
-        (inst.status === "퇴사" || inst.status === "퇴직"
-          ? "퇴직"
-          : inst.status === "휴직"
-            ? "휴직"
-            : "재직");
+        inst.status === "가입대기"
+          ? "가입대기"
+          : (prof?.work_status as HqWorkStatus) ||
+            (inst.status === "퇴사" || inst.status === "퇴직"
+              ? "퇴직"
+              : inst.status === "휴직"
+                ? "휴직"
+                : "재직");
 
       const tId = inst.tenant_id ? String(inst.tenant_id) : null;
       const isHqTenant = Boolean(tId && caller.hqTenantIds.has(tId));
@@ -419,12 +426,21 @@ export async function GET(req: NextRequest) {
 
     const meProfile =
       allMembers.find((m) => m.instructor_id === caller.userId) || null;
+    // 셀프 가입 후 승인 전(가입대기) 계정은 모든 구성원 목록에서 제외하고,
+    // 최고관리자·인사관리자에게만 '가입 대기' 목록으로 별도 전달
+    const pendingMembers =
+      caller.isHqAdmin || caller.isHrManager || caller.isDevSuperAdmin
+        ? allMembers.filter((m) => m.work_status === "가입대기")
+        : [];
+    const activeAllMembers = allMembers.filter(
+      (m) => m.work_status !== "가입대기"
+    );
     // 유령 구성원(is_ghost)은 일반 구성원 디렉토리·조직도·대시보드·메신저 명단에서 완전 제외하되,
     // 최고관리자·인사관리자의 '구성원 관리' 탭에서는 상태 확인 및 숨김 해제가 가능하도록 별도 전달
-    const visibleMembers = allMembers.filter((m) => !m.is_ghost);
+    const visibleMembers = activeAllMembers.filter((m) => !m.is_ghost);
     const ghostMembers =
       caller.isDevSuperAdmin || caller.isHrManager
-        ? allMembers.filter((m) => m.is_ghost && m.is_hq_tenant)
+        ? activeAllMembers.filter((m) => m.is_ghost && m.is_hq_tenant)
         : [];
 
     return NextResponse.json({
@@ -439,6 +455,8 @@ export async function GET(req: NextRequest) {
         isHqAdmin: caller.isHqAdmin,
         members: visibleMembers,
         ghostMembers,
+        pendingMembers,
+        canApproveSignup: caller.isHqAdmin || caller.isDevSuperAdmin,
       },
     });
   } catch (e: any) {
@@ -491,12 +509,17 @@ export async function POST(req: NextRequest) {
     }
 
     const formattedPhone = `${cleanPhone.slice(0, 3)}-${cleanPhone.slice(3, 7)}-${cleanPhone.slice(7, 11)}`;
-    const authEmail = `${cleanPhone}@logica.com`;
+    const authEmail = buildHqVirtualEmail(cleanPhone);
     const displayEmail = String(body?.email || "").trim() || authEmail;
 
     const supabaseAdmin = getSupabaseAdmin();
     const hqTenantId =
       Array.from(caller.hqTenantIds)[0] || FALLBACK_HQ_TENANT_ID;
+
+    // 기존 @logica.com 계정과 신규 @logicaclass.com 계정이 같은 번호로 중복 생성되지 않도록 사전 확인
+    if (await isPhoneAlreadyRegistered(supabaseAdmin, cleanPhone)) {
+      return apiFail("이미 등록된 연락처(계정)입니다.");
+    }
 
     const { data: createdAuth, error: authErr } =
       await supabaseAdmin.auth.admin.createUser({
@@ -619,6 +642,21 @@ export async function PATCH(req: NextRequest) {
     }
 
     const supabaseAdmin = getSupabaseAdmin();
+
+    // 가입대기 구성원은 일반 수정이 아닌 '가입 승인/반려' 절차로만 처리
+    {
+      const { data: pendingCheck } = await supabaseAdmin
+        .from("instructor")
+        .select("status")
+        .eq("instructor_id", targetId)
+        .maybeSingle();
+      if (pendingCheck?.status === "가입대기") {
+        return apiFail(
+          "가입 대기 중인 구성원입니다. 구성원 관리 > 가입 대기 탭에서 가입 승인 또는 반려해 주세요.",
+          400
+        );
+      }
+    }
     const nowIso = new Date().toISOString();
 
     const instPatch: Record<string, any> = {};

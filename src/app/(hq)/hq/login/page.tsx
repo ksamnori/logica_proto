@@ -4,6 +4,7 @@
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { isVirtualEmail, signInWithVirtualId } from "@/lib/virtualEmail";
 import { FALLBACK_HQ_TENANT_ID } from "@/lib/hq/constants";
 import { useHqHref } from "@/lib/hq/hqRoutes";
 import { isHqSubdomainHost } from "@/lib/hq/hqRouteUtils";
@@ -134,21 +135,22 @@ export default function HqLoginPage() {
         );
       }
 
-      let authEmail = "";
+      let loginKey = "";
       if (rawId.includes("@")) {
-        authEmail = rawId;
+        loginKey = rawId;
       } else if (isPhoneInput) {
-        const cleanPhone = rawId.replace(/[^0-9]/g, "");
-        authEmail = `${cleanPhone}@logica.com`;
+        loginKey = rawId.replace(/[^0-9]/g, "");
       } else {
-        authEmail = `${rawId}@logica.com`;
+        loginKey = rawId;
       }
 
-      const { data: authData, error: authError } =
-        await supabase.auth.signInWithPassword({
-          email: authEmail,
-          password: formData.password,
-        });
+      // 본부(@1000math.com) → 학원(@logicaclass.com) → 기존(@logica.com) 순으로 자동 시도
+      const { data: authData, error: authError } = await signInWithVirtualId(
+        supabase,
+        loginKey,
+        formData.password,
+        "HQ"
+      );
 
       if (authError || !authData.user) {
         const failRes = await fetch("/api/hq/auth/login-policy", {
@@ -193,6 +195,13 @@ export default function HqLoginPage() {
       if (instData.status === "퇴사" || instData.status === "퇴직") {
         await supabase.auth.signOut().catch(() => {});
         throw new Error("퇴직 처리된 계정은 접속할 수 없습니다.");
+      }
+
+      if (instData.status === "가입대기") {
+        await supabase.auth.signOut().catch(() => {});
+        throw new Error(
+          "가입 승인 대기 중입니다. 최고 관리자가 승인하면 가입하신 휴대폰 번호로 안내 문자가 발송됩니다."
+        );
       }
 
       if (instData.status === "휴직" && !policy.allow_on_leave_login) {
@@ -264,7 +273,7 @@ export default function HqLoginPage() {
           identifier: rawId,
           user_id: authData.user.id,
           user_name: instData.name,
-          user_email: authData.user.email || authEmail,
+          user_email: authData.user.email || loginKey,
           department: instData.department || "",
         }),
       }).catch(() => {});
@@ -289,7 +298,7 @@ export default function HqLoginPage() {
     if (/^[0-9-]+$/.test(typed) && typed.length >= 3) {
       setResetMethod("SMS");
       setResetPhone(formatPhoneIfDigits(typed));
-    } else if (typed.includes("@") && !typed.toLowerCase().endsWith("@logica.com")) {
+    } else if (typed.includes("@") && !isVirtualEmail(typed)) {
       setResetMethod("EMAIL");
       setResetEmail(typed);
     } else {

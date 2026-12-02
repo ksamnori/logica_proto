@@ -18,7 +18,15 @@ import {
 } from "@/lib/hq/companySettingsServer";
 import { DEFAULT_ORG_CHART_NODES } from "@/lib/hq/defaultCompanySettings";
 import { buildFlatOrgTreeOptions } from "@/lib/hq/orgTreeHelper";
-import type { HqRankCode } from "@/lib/hq/types";
+import {
+  cleanPhoneDigits,
+  confirmSignupVerificationCode,
+  HqSignupVerifyError,
+  sendSignupVerificationCode,
+  verifySignupPhoneToken,
+} from "@/lib/hq/hqSignupVerification";
+import type { HqRankCode, HqWorkStatus } from "@/lib/hq/types";
+import { buildHqVirtualEmail } from "@/lib/virtualEmail";
 
 export const runtime = "nodejs";
 
@@ -124,10 +132,43 @@ export async function GET() {
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
+    const action = String(body?.action || "SIGNUP").toUpperCase();
+
+    // 1) 휴대폰 본인인증 — SMS 인증번호 발송
+    if (action === "SEND_CODE") {
+      const supabaseAdmin = getSupabaseAdmin();
+      const cleanPhone = cleanPhoneDigits(body?.phone);
+      try {
+        const r = await sendSignupVerificationCode(supabaseAdmin, cleanPhone);
+        return NextResponse.json({ success: true, data: r });
+      } catch (err) {
+        if (err instanceof HqSignupVerifyError) return apiFail(err.message, err.status);
+        throw err;
+      }
+    }
+
+    // 2) 휴대폰 본인인증 — 인증번호 확인 → 인증 토큰 발급
+    if (action === "VERIFY_CODE") {
+      const supabaseAdmin = getSupabaseAdmin();
+      const cleanPhone = cleanPhoneDigits(body?.phone);
+      try {
+        const r = await confirmSignupVerificationCode(
+          supabaseAdmin,
+          cleanPhone,
+          String(body?.code || "")
+        );
+        return NextResponse.json({ success: true, data: r });
+      } catch (err) {
+        if (err instanceof HqSignupVerifyError) return apiFail(err.message, err.status);
+        throw err;
+      }
+    }
+
     const name = String(body?.name || "").trim();
     const rawPhone = String(body?.phone || "").trim();
     const cleanPhone = rawPhone.replace(/[^0-9]/g, "");
     const password = String(body?.password || "").trim();
+    const passwordConfirm = String(body?.password_confirm ?? "").trim();
     const department = String(body?.department || "").trim();
 
     if (!name || !cleanPhone || !password || !department) {
@@ -139,9 +180,29 @@ export async function POST(req: NextRequest) {
     if (password.length < 6) {
       return apiFail("비밀번호는 최소 6자리 이상이어야 합니다.");
     }
+    if (password !== passwordConfirm) {
+      return apiFail("비밀번호와 비밀번호 확인이 일치하지 않습니다.");
+    }
+
+    // 본인인증(SMS)으로 소유가 확인된 번호만 가입 허용
+    let phoneVerifiedAt: string;
+    try {
+      phoneVerifiedAt = verifySignupPhoneToken(
+        String(body?.verification_token || ""),
+        cleanPhone
+      );
+    } catch (err) {
+      if (err instanceof HqSignupVerifyError) return apiFail(err.message, err.status);
+      throw err;
+    }
 
     const supabaseAdmin = getSupabaseAdmin();
     const { hqTenantId, hasTopAdmin } = await checkHasTopAdmin(supabaseAdmin);
+
+    // 최고 관리자가 이미 있으면 '가입대기'로 등록 → 최고 관리자 승인 후 로그인 가능
+    // (최초 1인 최고 관리자 부트스트랩 가입은 승인자가 없으므로 즉시 활성)
+    const requiresApproval = hasTopAdmin;
+    const initialStatus: HqWorkStatus = requiresApproval ? "가입대기" : "재직";
 
     const requestedRank: HqRankCode =
       body?.rank_code && body.rank_code in HQ_RANKS
@@ -165,7 +226,7 @@ export async function POST(req: NextRequest) {
       3,
       7
     )}-${cleanPhone.slice(7, 11)}`;
-    const authEmail = `${cleanPhone}@logica.com`;
+    const authEmail = buildHqVirtualEmail(cleanPhone);
 
     const { data: createdAuth, error: authErr } =
       await supabaseAdmin.auth.admin.createUser({
@@ -192,6 +253,7 @@ export async function POST(req: NextRequest) {
       await readCompanySettingsServer(supabaseAdmin);
 
     // 가입 시 직접 입력한 신규 조직명이 조직도에 없다면 조직도(대표 하위)에 자동 등록
+    // (승인이 필요한 가입 신청은 최고 관리자 승인 시점에 등록)
     const curOrgNodes =
       companySettings.extra_settings?.org_chart_nodes &&
       companySettings.extra_settings.org_chart_nodes.length > 0
@@ -199,6 +261,7 @@ export async function POST(req: NextRequest) {
         : DEFAULT_ORG_CHART_NODES;
 
     if (
+      !requiresApproval &&
       department &&
       department !== "미지정" &&
       !curOrgNodes.some((n) => n.name === department)
@@ -259,7 +322,7 @@ export async function POST(req: NextRequest) {
           : "ADMIN",
       tenant_id: hqTenantId,
       department,
-      status: "재직",
+      status: initialStatus,
     });
 
     if (instErr) {
@@ -283,7 +346,7 @@ export async function POST(req: NextRequest) {
               rankCode === "CEO"),
           employment_type:
             rankCode === "CEO" || rankCode === "DIRECTOR" ? "임원" : "정규직",
-          work_status: "재직",
+          work_status: initialStatus,
           hire_date: today,
           annual_leave_total: 15.0,
           annual_leave_used: 0.0,
@@ -291,6 +354,15 @@ export async function POST(req: NextRequest) {
           profile_extra: {
             hr_effective_date: today,
             hr_position: jobTitle,
+            signup_request: {
+              requested_at: new Date().toISOString(),
+              phone_verified_at: phoneVerifiedAt,
+              requested_department: department,
+              requested_job_title: jobTitle,
+              ...(requiresApproval
+                ? {}
+                : { approved_at: new Date().toISOString(), approved_by: "최초 최고관리자 자동 승인" }),
+            },
             org_assignments: [
               {
                 id: `org-asg-${Date.now()}`,
@@ -315,7 +387,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      data: { instructor_id: newUid },
+      data: { instructor_id: newUid, pending: requiresApproval },
     });
   } catch (e: any) {
     console.error("HQ signup POST error:", e);

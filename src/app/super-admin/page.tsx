@@ -4,6 +4,7 @@
 import { useState, useEffect } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase"; 
+import { buildAcademyVirtualEmail, buildHqVirtualEmail } from "@/lib/virtualEmail";
 import { formatPhone, normalizeGrade, phoneVariants } from "@/lib/normalize";
 import { hashPin } from "@/app/actions/studentAuth";
 import { deleteStudentCompletely } from "@/app/actions/consultation";
@@ -370,9 +371,17 @@ export default function AdminDashboardPage() {
   const registerInstructor = async () => {
     const targetTenantId = isStrictSuperAdmin ? iTenantId : myTenantId;
     if (!targetTenantId) return alert("소속 지점을 선택해주세요!");
-    if (!iEmail || !iPw || !iName) return alert("이메일, 비밀번호, 이름은 필수입니다!");
-    if (!iEmail.includes('@')) return alert("올바른 이메일 형식을 입력해주세요.");
+    const trimmedId = iEmail.trim();
+    if (!trimmedId || !iPw || !iName) return alert("아이디(이메일), 비밀번호, 이름은 필수입니다!");
     if (iPw.length < 6) return alert("비밀번호는 최소 6자리 이상이어야 합니다.");
+
+    const targetTenant = tenants.find((t) => t.tenant_id === targetTenantId);
+    const isTargetHq = String(targetTenant?.tenant_type || "").toUpperCase() === "HQ";
+    const resolvedEmail = trimmedId.includes("@")
+      ? trimmedId
+      : isTargetHq
+        ? buildHqVirtualEmail(trimmedId)
+        : buildAcademyVirtualEmail(trimmedId);
 
     setIsInstructorSubmitting(true);
 
@@ -386,9 +395,9 @@ export default function AdminDashboardPage() {
     else if (iPosition === '테스트/체험') assignedRole = 'GUEST';
 
     try {
-      const { data: authData, error: authError } = await supabaseAnon.auth.signUp({ email: iEmail, password: iPw });
+      const { data: authData, error: authError } = await supabaseAnon.auth.signUp({ email: resolvedEmail, password: iPw });
       if (authError) {
-        if (authError.message.includes('User already registered')) alert("❌ 이미 사용 중인 이메일입니다. 다른 이메일을 입력해 주세요.");
+        if (authError.message.includes('User already registered')) alert("❌ 이미 사용 중인 아이디(이메일)입니다. 다른 아이디를 입력해 주세요.");
         else alert(`❌ Auth 계정 생성 실패: ${authError.message}`);
         setIsInstructorSubmitting(false);
         return; 
@@ -401,10 +410,10 @@ export default function AdminDashboardPage() {
          return;
       }
 
-      const fallbackLoginId = iEmail.split('@')[0];
+      const fallbackLoginId = resolvedEmail.split('@')[0];
       const { error: dbError } = await supabase.from('instructor').insert([{
         instructor_id: newUserId, login_id: fallbackLoginId, name: iName, position: iPosition,
-        role: assignedRole, email: iEmail, phone: iPhone || null, status: '재직', tenant_id: targetTenantId 
+        role: assignedRole, email: resolvedEmail, phone: iPhone || null, status: '재직', tenant_id: targetTenantId 
       }]);
 
       if (dbError) {
@@ -414,7 +423,7 @@ export default function AdminDashboardPage() {
         return;
       }
       
-      alert(`🎉 [${iName}] 선생님(${iPosition}) 등록 성공!\n이제 가입하신 이메일(${iEmail})과 설정하신 비밀번호로 로그인 가능합니다.`);
+      alert(`🎉 [${iName}] 선생님(${iPosition}) 등록 성공!\n로그인 ID: ${fallbackLoginId} (${resolvedEmail})`);
       setIEmail(""); setIPw(""); setIName(""); setIPhone("");
     } catch (error) { alert("등록 중 알 수 없는 에러가 발생했습니다."); } 
     finally { setIsInstructorSubmitting(false); }
@@ -744,7 +753,7 @@ export default function AdminDashboardPage() {
                     </select>
                   </div>
 
-                  <div><label className="block text-sm font-bold text-slate-700 mb-1">로그인 이메일 계정 *</label><input type="email" value={iEmail} onChange={(e) => setIEmail(e.target.value)} className="w-full px-4 py-2 rounded-lg border border-slate-300 focus:outline-none focus:border-[#002864]" placeholder="email@example.com" /></div>
+                  <div><label className="block text-sm font-bold text-slate-700 mb-1">로그인 아이디 (또는 이메일) *</label><input type="text" value={iEmail} onChange={(e) => setIEmail(e.target.value)} className="w-full px-4 py-2 rounded-lg border border-slate-300 focus:outline-none focus:border-[#002864]" placeholder="아이디만 입력 시 @logicaclass.com 자동 부여" /></div>
                   <div><label className="block text-sm font-bold text-slate-700 mb-1">초기 비밀번호 (6자리 이상) *</label><input type="password" value={iPw} onChange={(e) => setIPw(e.target.value)} className="w-full px-4 py-2 rounded-lg border border-slate-300 focus:outline-none focus:border-[#002864]" placeholder="비밀번호 입력" /></div>
                   <div><label className="block text-sm font-bold text-slate-700 mb-1">이름 *</label><input type="text" value={iName} onChange={(e) => setIName(e.target.value)} className="w-full px-4 py-2 rounded-lg border border-slate-300 focus:outline-none focus:border-[#002864]" placeholder="예: 김로지" /></div>
                   <div>

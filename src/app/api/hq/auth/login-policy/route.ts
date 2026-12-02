@@ -15,6 +15,7 @@ import {
   getSupabaseAdmin,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
+import { buildHqVirtualEmail } from "@/lib/virtualEmail";
 
 export const runtime = "nodejs";
 
@@ -147,7 +148,7 @@ export async function POST(req: NextRequest) {
       await appendHqAuditLog(supabaseAdmin, req, {
         activity_type: "인증",
         user_name: key,
-        user_email: key.includes("@") ? key : `${key}@logica.com`,
+        user_email: key.includes("@") ? key : buildHqVirtualEmail(key),
         event_type: "생성",
         info_type: "-",
         description: isNowLocked

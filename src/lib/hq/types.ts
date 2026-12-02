@@ -8,7 +8,7 @@ export type HqRankCode =
   | "CEO"
   | "SUPER_ADMIN";
 
-export type HqWorkStatus = "재직" | "휴직" | "퇴직";
+export type HqWorkStatus = "재직" | "휴직" | "퇴직" | "가입대기";
 
 export type HqApprovalDocType = "GENERAL" | "LEAVE" | "PURCHASE" | "EXPENSE";
 
@@ -354,6 +354,17 @@ export interface HqProfileExtra {
     { url: string; file_name: string; uploaded_at: string }
   >;
   change_logs?: HqProfileChangeLog[];
+  /** 셀프 회원가입 신청 정보 (최고 관리자 승인 전 '가입대기') */
+  signup_request?: HqSignupRequestInfo;
+}
+
+export interface HqSignupRequestInfo {
+  requested_at: string;
+  phone_verified_at?: string;
+  requested_department?: string;
+  requested_job_title?: string;
+  approved_at?: string;
+  approved_by?: string;
 }
 
 export interface HqMember {

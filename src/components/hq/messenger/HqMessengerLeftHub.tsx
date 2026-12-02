@@ -18,6 +18,13 @@ import type {
   HqNoticeItem,
   HqOrgChartNode,
 } from "@/lib/hq/types";
+import type {
+  HqChatImportantItem,
+  HqChatNoticeHistoryItem,
+} from "@/lib/hq/messengerHubTypes";
+import HqTeamHubPanel, {
+  type TeamHubTabKey,
+} from "@/components/hq/messenger/HqTeamHubPanel";
 
 interface LeaveLite {
   drafter_id: string;
@@ -46,13 +53,28 @@ interface Props {
   orgNodes?: HqOrgChartNode[] | null;
   canAccessMenu: (path: string) => boolean;
   pinnedText: string;
-  onSavePinnedText: (text: string) => void;
+  onSavePinnedText: (text: string, sourceMessageId?: string) => void;
   msgSearchOpen: boolean;
   msgSearchQuery: string;
   msgMatchCount: number;
   onToggleMsgSearch: () => void;
   onChangeMsgSearch: (q: string) => void;
   onQuickStartDirect?: (inst: any) => void;
+  /** 팀 허브 격상 여부 및 확장 데이터 */
+  isTeamHub?: boolean;
+  teamHubTab?: TeamHubTabKey;
+  onChangeTeamHubTab?: (tab: TeamHubTabKey) => void;
+  noticeHistory?: HqChatNoticeHistoryItem[];
+  onDeleteNoticeHistory?: (noticeId: string) => void;
+  importantItems?: HqChatImportantItem[];
+  onToggleImportant?: (item: {
+    message_id: string;
+    content: string;
+    sender_id: string;
+    sender_name: string;
+    message_created_at: string;
+  }) => void;
+  onOpenNoticeHistoryModal?: () => void;
 }
 
 const URL_REGEX = /https?:\/\/[^\s<>"')]+/gi;
@@ -131,6 +153,14 @@ export default function HqMessengerLeftHub({
   onToggleMsgSearch,
   onChangeMsgSearch,
   onQuickStartDirect,
+  isTeamHub = false,
+  teamHubTab = "FILES",
+  onChangeTeamHubTab,
+  noticeHistory = [],
+  onDeleteNoticeHistory,
+  importantItems = [],
+  onToggleImportant,
+  onOpenNoticeHistoryModal,
 }: Props) {
   const router = useRouter();
   const hqHref = useHqHref();
@@ -393,6 +423,7 @@ export default function HqMessengerLeftHub({
         avatar,
         hm,
         status,
+        rawInst: instById.get(id) || rawInst,
       };
     });
 
@@ -514,6 +545,30 @@ export default function HqMessengerLeftHub({
       enrichedParticipants.find((p) => !p.isMe) || enrichedParticipants[0]
     );
   }, [activeRoomId, enrichedParticipants, roomType]);
+
+  // 팀 허브로 격상된 방을 열었을 때는 참여 멤버 현황을 접어두고 네이트온 팀룸 스타일 6탭 워크스페이스로 전환
+  if (isTeamHub && activeRoomId) {
+    return (
+      <HqTeamHubPanel
+        activeRoomId={activeRoomId}
+        activeRoomName={activeRoomName}
+        messages={messages}
+        participants={enrichedParticipants}
+        myInstId={myInstId}
+        myName={myMember?.name || ""}
+        pinnedText={pinnedText}
+        noticeHistory={noticeHistory}
+        importantItems={importantItems}
+        activeTab={teamHubTab}
+        onChangeTab={(tab) => onChangeTeamHubTab?.(tab)}
+        onSavePinnedText={onSavePinnedText}
+        onDeleteNoticeHistory={(nid) => onDeleteNoticeHistory?.(nid)}
+        onToggleImportant={(item) => onToggleImportant?.(item)}
+        onRefreshContext={loadHubContextData}
+        onQuickStartDirect={onQuickStartDirect}
+      />
+    );
+  }
 
   return (
     <>
@@ -879,7 +934,18 @@ export default function HqMessengerLeftHub({
                           <p className="text-xs text-slate-800 font-semibold leading-relaxed whitespace-pre-wrap break-words line-clamp-4">
                             {pinnedText}
                           </p>
-                          <div className="flex justify-end">
+                          <div className="flex items-center justify-between gap-2">
+                            {noticeHistory.length > 1 && onOpenNoticeHistoryModal ? (
+                              <button
+                                type="button"
+                                onClick={onOpenNoticeHistoryModal}
+                                className="text-[11px] font-bold text-slate-600 hover:text-brand hover:underline"
+                              >
+                                📋 이전 공지 ({noticeHistory.length}건)
+                              </button>
+                            ) : (
+                              <span />
+                            )}
                             <button
                               type="button"
                               onClick={() => {

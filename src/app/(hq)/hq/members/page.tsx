@@ -125,6 +125,8 @@ export default function HqMembersPage() {
     me,
     members,
     ghostMembers,
+    pendingMembers,
+    canApproveSignup,
     companySettings,
     isDevSuperAdmin,
     isHrManager,
@@ -152,8 +154,9 @@ export default function HqMembersPage() {
 
   // 2) 구성원 관리 탭 상태 (스크린샷 203626 ~ 203655)
   const [manageSubTab, setManageSubTab] = useState<
-    "ALL" | "ONBOARDING" | "OFFBOARDING" | "INVITE"
+    "ALL" | "SIGNUP" | "ONBOARDING" | "OFFBOARDING" | "INVITE"
   >("ALL");
+  const [signupBusyId, setSignupBusyId] = useState<string | null>(null);
   const [manageKeyword, setManageKeyword] = useState("");
   const [manageSearchOpen, setManageSearchOpen] = useState(false);
   const [asOfDate, setAsOfDate] = useState(todayIso);
@@ -320,6 +323,7 @@ export default function HqMembersPage() {
       재직: 0,
       휴직: 0,
       퇴직: 0,
+      가입대기: 0,
     };
     manageSourceMembers.forEach((m) => {
       if (m.work_status in counts) {
@@ -632,6 +636,60 @@ export default function HqMembersPage() {
     }
   };
 
+  const handleSignupDecision = async (
+    m: HqMember,
+    decision: "APPROVE" | "REJECT"
+  ) => {
+    if (!canApproveSignup) return;
+    if (decision === "APPROVE") {
+      if (
+        !confirm(
+          `${m.name}님의 가입을 승인하고 재직 상태로 전환하시겠습니까?\n승인 안내 문자가 ${m.phone || "가입 번호"}로 발송됩니다.`
+        )
+      )
+        return;
+    } else if (
+      !confirm(
+        `${m.name}님의 가입 신청을 반려하시겠습니까?\n신청 계정이 삭제되며 되돌릴 수 없습니다.`
+      )
+    ) {
+      return;
+    }
+    const notifySms =
+      decision === "REJECT"
+        ? confirm("반려 안내 문자를 신청자에게 발송할까요?")
+        : true;
+
+    setSignupBusyId(m.instructor_id);
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { smsSent?: boolean; smsError?: string };
+      }>("/api/hq/members/signup-requests", {
+        method: "POST",
+        body: {
+          action: decision,
+          instructor_id: m.instructor_id,
+          notify_sms: notifySms,
+        },
+      });
+      await refreshMembers();
+      if (decision === "APPROVE") {
+        alert(
+          res?.data?.smsSent
+            ? `${m.name}님의 가입이 승인되었습니다. 승인 안내 문자를 발송했습니다.`
+            : `${m.name}님의 가입이 승인되었습니다.\n(문자 발송 실패: ${res?.data?.smsError || "알 수 없는 오류"})`
+        );
+      } else {
+        alert(`${m.name}님의 가입 신청을 반려했습니다.`);
+      }
+    } catch (err: any) {
+      alert(err?.message || "가입 처리 중 오류가 발생했습니다.");
+    } finally {
+      setSignupBusyId(null);
+    }
+  };
+
   const handleBulkDepartmentUpdate = async () => {
     if (bulkSelectedIds.length === 0 || !bulkTargetDept.trim()) {
       alert("변경할 구성원과 이동할 부서를 선택해주세요.");
@@ -765,6 +823,11 @@ export default function HqMembersPage() {
                   }`}
                 >
                   구성원 관리
+                  {pendingMembers.length > 0 && (
+                    <span className="ml-1.5 align-middle px-2 py-0.5 rounded-full bg-amber-500 text-white text-[11px] font-extrabold">
+                      가입대기 {pendingMembers.length}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -1120,6 +1183,7 @@ export default function HqMembersPage() {
                 {(
                   [
                     { key: "ALL", label: "전체" },
+                    { key: "SIGNUP", label: "가입 대기" },
                     { key: "ONBOARDING", label: "입사" },
                     { key: "OFFBOARDING", label: "퇴사" },
                     { key: "INVITE", label: "초대 현황" },
@@ -1129,13 +1193,18 @@ export default function HqMembersPage() {
                     key={t.key}
                     type="button"
                     onClick={() => setManageSubTab(t.key)}
-                    className={`py-3 border-b-2 transition-colors ${
+                    className={`py-3 border-b-2 transition-colors flex items-center gap-1.5 ${
                       manageSubTab === t.key
                         ? "border-slate-900 text-slate-900 font-extrabold"
                         : "border-transparent text-slate-400 hover:text-slate-700 font-semibold"
                     }`}
                   >
                     {t.label}
+                    {t.key === "SIGNUP" && pendingMembers.length > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold">
+                        {pendingMembers.length}
+                      </span>
+                    )}
                   </button>
                 ))}
               </div>
@@ -1168,6 +1237,96 @@ export default function HqMembersPage() {
                 </button>
               </div>
             </div>
+
+            {/* 2-0: 가입 대기 (셀프 가입 신청 → 최고 관리자 승인) */}
+            {manageSubTab === "SIGNUP" && (
+              <div className="flex-1 overflow-auto custom-scroll">
+                <div className="px-8 py-3 border-b border-slate-100 text-xs text-slate-500 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    휴대폰 본인인증(SMS)을 완료한 가입 신청 목록입니다. 재직 상태를{" "}
+                    <b className="text-slate-800">재직</b>으로 바꾸면 가입이 승인되고, 가입한
+                    번호로 승인 안내 문자가 발송됩니다.
+                  </span>
+                  {!canApproveSignup && (
+                    <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-500 font-bold">
+                      🔒 가입 승인·반려는 최고 관리자만 가능합니다
+                    </span>
+                  )}
+                </div>
+                {pendingMembers.length === 0 ? (
+                  <div className="py-20 text-center text-sm text-slate-400">
+                    가입 승인을 기다리는 신청이 없습니다.
+                  </div>
+                ) : (
+                  <table className="w-full min-w-[900px] text-left border-collapse text-xs">
+                    <thead className="sticky top-0 bg-[#f9fafb] border-b border-slate-200 text-[11px] font-semibold text-slate-500 z-10">
+                      <tr>
+                        <th className="py-2.5 pl-8 pr-3 min-w-[160px]">이름</th>
+                        <th className="py-2.5 px-3 min-w-[150px]">휴대폰 (로그인 ID)</th>
+                        <th className="py-2.5 px-3 min-w-[140px]">신청 조직</th>
+                        <th className="py-2.5 px-3 min-w-[110px]">신청 직위·직책</th>
+                        <th className="py-2.5 px-3 min-w-[150px]">신청 일시</th>
+                        <th className="py-2.5 pl-3 pr-8 min-w-[200px]">재직 상태 (가입 승인)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {pendingMembers.map((m) => {
+                        const req = m.profile_extra?.signup_request;
+                        const busy = signupBusyId === m.instructor_id;
+                        return (
+                          <tr key={m.instructor_id} className="hover:bg-amber-50/30">
+                            <td className="py-3 pl-8 pr-3">
+                              <div className="flex items-center gap-2.5">
+                                {renderMemberAvatar(m)}
+                                <span className="font-bold text-slate-900">{m.name}</span>
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 whitespace-nowrap">
+                              <div className="font-mono text-slate-700">{m.phone || "-"}</div>
+                              {req?.phone_verified_at && (
+                                <div className="text-[10.5px] text-emerald-600 font-bold">
+                                  ✓ 본인인증 완료
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 text-slate-700">
+                              {req?.requested_department || m.department}
+                            </td>
+                            <td className="py-3 px-3 text-slate-700">
+                              {req?.requested_job_title || m.job_title}
+                            </td>
+                            <td className="py-3 px-3 text-slate-500 whitespace-nowrap">
+                              {req?.requested_at
+                                ? formatKoreanDateTime(req.requested_at)
+                                : formatDotDate(m.hire_date)}
+                            </td>
+                            <td className="py-3 pl-3 pr-8">
+                              <select
+                                value="가입대기"
+                                disabled={!canApproveSignup || busy}
+                                onChange={(e) =>
+                                  handleSignupDecision(
+                                    m,
+                                    e.target.value as "APPROVE" | "REJECT"
+                                  )
+                                }
+                                className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-[11.5px] font-bold text-amber-800 focus:outline-none disabled:opacity-60"
+                              >
+                                <option value="가입대기">
+                                  {busy ? "처리 중..." : "가입대기"}
+                                </option>
+                                <option value="APPROVE">재직 (가입 승인)</option>
+                                <option value="REJECT">반려 (가입 거절)</option>
+                              </select>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
+              </div>
+            )}
 
             {/* 2-A: 전체 스프레드시트 테이블 (스크린샷 203626 동일) */}
             {manageSubTab === "ALL" && (

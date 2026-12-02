@@ -4,6 +4,7 @@
 import { useState, useEffect } from "react"; 
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { signInWithVirtualId } from "@/lib/virtualEmail";
 
 export default function LoginPage() {
   const router = useRouter(); 
@@ -48,12 +49,13 @@ export default function LoginPage() {
       document.cookie = "sb-access-token=; path=/; max-age=0;"; 
       document.cookie = "logica_tenant_id=; path=/; max-age=0;"; 
 
-      const targetEmail = loginId.includes('@') ? loginId : `${loginId}@logica.com`;
-
-      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-        email: targetEmail,
-        password: loginPw,
-      });
+      // 아이디만 입력 시 학원(@logicaclass.com) → 본부(@1000math.com) → 기존(@logica.com) 순으로 자동 시도
+      const { data: authData, error: authError } = await signInWithVirtualId(
+        supabase,
+        loginId,
+        loginPw,
+        "ACADEMY"
+      );
 
       if (authError) {
         alert("계정 정보 또는 비밀번호가 틀렸습니다.");
@@ -80,6 +82,13 @@ export default function LoginPage() {
 
       if (dbError || !instructorData) {
         alert("강사 정보를 불러오는데 실패했습니다.");
+        setIsLoading(false);
+        return;
+      }
+
+      if (instructorData.status === "가입대기") {
+        await supabase.auth.signOut().catch(() => {});
+        alert("가입 승인 대기 중인 계정입니다. 최고 관리자 승인 후 이용할 수 있습니다.");
         setIsLoading(false);
         return;
       }
@@ -192,12 +201,13 @@ export default function LoginPage() {
       document.cookie = "sb-access-token=; path=/; max-age=0;"; 
       document.cookie = "logica_tenant_id=; path=/; max-age=0;"; 
 
-      const targetEmail = loginId.includes('@') ? loginId : `${loginId}@logica.com`;
-
-      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-        email: targetEmail,
-        password: loginPw,
-      });
+      // 아이디만 입력 시 학원(@logicaclass.com) → 본부(@1000math.com) → 기존(@logica.com) 순으로 자동 시도
+      const { data: authData, error: authError } = await signInWithVirtualId(
+        supabase,
+        loginId,
+        loginPw,
+        "ACADEMY"
+      );
 
       if (authError) {
         alert("계정 정보 또는 비밀번호가 틀렸습니다.");
@@ -224,6 +234,13 @@ export default function LoginPage() {
 
       if (dbError || !instructorData) {
         alert("강사 정보를 불러오는데 실패했습니다.");
+        setIsLoading(false);
+        return;
+      }
+
+      if (instructorData.status === "가입대기") {
+        await supabase.auth.signOut().catch(() => {});
+        alert("가입 승인 대기 중인 계정입니다. 최고 관리자 승인 후 이용할 수 있습니다.");
         setIsLoading(false);
         return;
       }

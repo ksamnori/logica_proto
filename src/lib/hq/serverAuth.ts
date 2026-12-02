@@ -144,6 +144,18 @@ export async function requireHqCaller(
   }
 
   const inst = instRes.data;
+
+  // 셀프 가입 후 최고 관리자 승인 전(가입대기) 계정은 본부 API 접근 차단
+  if (
+    String(inst.status || "") === "가입대기" ||
+    (!profileRes.error && profileRes.data?.work_status === "가입대기")
+  ) {
+    return apiFail(
+      "가입 승인 대기 중인 계정입니다. 최고 관리자의 승인 후 이용할 수 있습니다.",
+      403
+    );
+  }
+
   const tenantNames: Record<string, string> = { ...FALLBACK_TENANT_NAMES };
   const hqTenantIds = new Set<string>([FALLBACK_HQ_TENANT_ID]);
 

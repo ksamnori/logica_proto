@@ -10,6 +10,7 @@ import {
 import { FALLBACK_HQ_TENANT_ID } from "@/lib/hq/constants";
 import { readHqKvPayload, writeHqKvPayload } from "@/lib/hq/hqKvStoreServer";
 import { apiFail, getSupabaseAdmin } from "@/lib/hq/serverAuth";
+import { isVirtualEmail, virtualEmailCandidates } from "@/lib/virtualEmail";
 
 export const runtime = "nodejs";
 
@@ -91,7 +92,7 @@ async function loadHqEligibleInstructors(
 
   return ((instRes.data || []) as InstructorLite[]).filter((inst) => {
     const st = String(inst.status || "");
-    if (st === "퇴사" || st === "퇴직") return false;
+    if (st === "퇴사" || st === "퇴직" || st === "가입대기") return false;
     const tId = String(inst.tenant_id || "");
     const posStr = String(inst.position || "");
     const isSuper =
@@ -118,13 +119,13 @@ export async function POST(req: NextRequest) {
       if (!rawEmail || !rawEmail.includes("@")) {
         return apiFail("올바른 이메일 주소를 입력해 주세요.", 400);
       }
-      if (rawEmail.endsWith("@logica.com")) {
+      if (isVirtualEmail(rawEmail)) {
         return NextResponse.json(
           {
             success: false,
             useSmsInstead: true,
             error:
-              "휴대폰 번호로 가입된 계정(@logica.com 가상메일)은 이메일 수신이 불가합니다. 상단의 [휴대폰 문자 인증] 탭에서 즉시 비밀번호를 재설정해 주세요.",
+              "휴대폰 번호로 가입된 계정(가상메일)은 이메일 수신이 불가합니다. 상단의 [휴대폰 문자 인증] 탭에서 즉시 비밀번호를 재설정해 주세요.",
           },
           { status: 400 }
         );
@@ -143,7 +144,7 @@ export async function POST(req: NextRequest) {
           .trim()
           .toLowerCase();
 
-        if (authEmail.endsWith("@logica.com")) {
+        if (isVirtualEmail(authEmail)) {
           return NextResponse.json(
             {
               success: false,
@@ -222,8 +223,8 @@ export async function POST(req: NextRequest) {
 
         if (
           instPhone === cleanPhone ||
-          instEmail === `${cleanPhone}@logica.com` ||
-          authEmail === `${cleanPhone}@logica.com`
+          virtualEmailCandidates(cleanPhone).includes(instEmail) ||
+          virtualEmailCandidates(cleanPhone).includes(authEmail)
         ) {
           matchedInst = cand;
           resolvedAuthEmail = authEmail;

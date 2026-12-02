@@ -346,7 +346,7 @@ export default function MemberFormModal({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full px-3.5 py-2 rounded-xl border border-slate-300 font-medium text-slate-800"
-                  placeholder="name@logica.com"
+                  placeholder="name@1000math.com"
                 />
               </div>
 

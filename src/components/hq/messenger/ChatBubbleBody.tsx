@@ -38,7 +38,7 @@ function getLowerExt(fileName: string): string {
   return (fileName.split(".").pop() || "").toLowerCase();
 }
 
-function ChatImageLightbox({
+export function ChatImageLightbox({
   url,
   name,
   size,
@@ -144,7 +144,7 @@ function ChatImageLightbox({
   );
 }
 
-function ChatDocumentViewerModal({
+export function ChatDocumentViewerModal({
   url,
   name,
   size,
@@ -520,7 +520,24 @@ export default function ChatBubbleBody({
         <div className="whitespace-pre-wrap break-words">
           {parsed.text.split("\n").map((line: string, i: number, arr: string[]) => (
             <React.Fragment key={i}>
-              {line}
+              {line.split(/(@[가-힣a-zA-Z0-9_]+)/g).map((seg, j) =>
+                seg.startsWith("@") && seg.length > 1 ? (
+                  <span
+                    key={j}
+                    className={`inline-block px-1 py-0.2 rounded font-extrabold ${
+                      isDark
+                        ? "bg-sky-400/25 text-sky-200"
+                        : isYellow
+                          ? "bg-amber-400/35 text-amber-950"
+                          : "bg-blue-50 text-brand"
+                    }`}
+                  >
+                    {seg}
+                  </span>
+                ) : (
+                  <React.Fragment key={j}>{seg}</React.Fragment>
+                )
+              )}
               {i < arr.length - 1 && <br />}
             </React.Fragment>
           ))}

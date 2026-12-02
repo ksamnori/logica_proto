@@ -45,6 +45,10 @@ interface HqShellState {
   me: HqMember | null;
   members: HqMember[];
   ghostMembers: HqMember[];
+  /** 셀프 가입 후 최고 관리자 승인을 기다리는 '가입대기' 구성원 (관리자에게만 전달) */
+  pendingMembers: HqMember[];
+  /** 가입 승인·반려 권한 (최고 관리자) */
+  canApproveSignup: boolean;
   companySettings: HqCompanySettings;
   isDevSuperAdmin: boolean;
   isHrManager: boolean;
@@ -129,6 +133,8 @@ export function HqShellProvider({
   const [me, setMe] = useState<HqMember | null>(null);
   const [members, setMembers] = useState<HqMember[]>([]);
   const [ghostMembers, setGhostMembers] = useState<HqMember[]>([]);
+  const [pendingMembers, setPendingMembers] = useState<HqMember[]>([]);
+  const [canApproveSignup, setCanApproveSignup] = useState(false);
   const [companySettings, setCompanySettings] = useState<HqCompanySettings>(
     DEFAULT_HQ_COMPANY_SETTINGS
   );
@@ -211,6 +217,8 @@ export function HqShellProvider({
           isHqAdmin: boolean;
           members: HqMember[];
           ghostMembers?: HqMember[];
+          pendingMembers?: HqMember[];
+          canApproveSignup?: boolean;
         };
       }>("/api/hq/members");
 
@@ -220,6 +228,8 @@ export function HqShellProvider({
       setIsHqAdmin(Boolean(res.data.isHqAdmin));
       setMembers(res.data.members || []);
       setGhostMembers(res.data.ghostMembers || []);
+      setPendingMembers(res.data.pendingMembers || []);
+      setCanApproveSignup(Boolean(res.data.canApproveSignup));
 
       const myRow =
         res.data.meProfile ||
@@ -818,6 +828,8 @@ export function HqShellProvider({
         me,
         members,
         ghostMembers,
+        pendingMembers,
+        canApproveSignup: canApproveSignup && effectiveIsHqAdmin,
         companySettings,
         isDevSuperAdmin: effectiveIsDevSuperAdmin,
         isHrManager: effectiveIsHrManager,

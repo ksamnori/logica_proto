@@ -23,6 +23,7 @@ export default function HqSidebar() {
     pendingApprovalCount,
     unsignedContractCount,
     unreadChatCount,
+    pendingMembers,
     sessionExpired,
     sidebarCollapsed,
     toggleSidebar,
@@ -149,6 +150,11 @@ export default function HqSidebar() {
               <span>{item.icon}</span>
               {item.href === "/hq/messenger" && unreadChatCount > 0 && (
                 <span className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-slate-900" />
+              )}
+              {item.href === "/hq/members" && pendingMembers.length > 0 && (
+                <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-extrabold flex items-center justify-center ring-2 ring-slate-900">
+                  {pendingMembers.length}
+                </span>
               )}
             </Link>
           ))}
@@ -303,6 +309,14 @@ export default function HqSidebar() {
                     <span>👥</span>
                     <span>구성원</span>
                   </span>
+                  {pendingMembers.length > 0 && (
+                    <span
+                      title={`가입 승인 대기 ${pendingMembers.length}명`}
+                      className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10.5px] font-extrabold shrink-0"
+                    >
+                      가입대기 {pendingMembers.length}
+                    </span>
+                  )}
                 </Link>
               )}
 

@@ -1,12 +1,26 @@
 // src/components/FloatingChat.tsx
 "use client";
 
-import React, { useState, useEffect, useRef, useCallback } from "react";
+import React, { useState, useEffect, useRef, useCallback, useMemo } from "react";
+import { usePathname, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
 import { RealtimeChannel } from "@supabase/supabase-js";
 import ChatBubbleBody from "@/components/hq/messenger/ChatBubbleBody";
 import HqOrgAccordionTree from "@/components/hq/messenger/HqOrgAccordionTree";
+import HqDraggableRoomList from "@/components/hq/messenger/HqDraggableRoomList";
+import HqRoomNoticeHistoryModal from "@/components/hq/messenger/HqRoomNoticeHistoryModal";
+import HqTeamHubPanel, {
+  type TeamHubParticipantInfo,
+  type TeamHubTabKey,
+} from "@/components/hq/messenger/HqTeamHubPanel";
+import { hqFetch } from "@/lib/hq/clientApi";
+import {
+  DEFAULT_USER_ROOM_PREFS,
+  type HqChatImportantItem,
+  type HqChatNoticeHistoryItem,
+  type HqChatUserRoomPrefs,
+} from "@/lib/hq/messengerHubTypes";
 import {
   buildChatMessageContent,
   type ChatReplyMeta,
@@ -133,7 +147,9 @@ const isEndedEnrollment = (e: any): boolean => {
 
 
 export default function FloatingChat({ instId: propInstId, onMicClick }: { instId?: string; onMicClick?: () => void }) {
-  
+  const pathname = usePathname();
+  const router = useRouter();
+
   const [instId, setInstId] = useState<string>(propInstId || "");
 
   useEffect(() => {
@@ -279,6 +295,262 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const typingTimerRef = useRef<NodeJS.Timeout | null>(null);
   const staffTypingTimerRef = useRef<NodeJS.Timeout | null>(null); 
+
+  // 팀 허브 / 공지 히스토리 / 중요 표시 / 방 고정·순서 상태 (본부 메신저와 실시간 공유)
+  const [pinsByRoom, setPinsByRoom] = useState<Record<string, string>>({});
+  const [teamHubIds, setTeamHubIds] = useState<string[]>([]);
+  const [noticeHistoryByRoom, setNoticeHistoryByRoom] = useState<
+    Record<string, HqChatNoticeHistoryItem[]>
+  >({});
+  const [importantByRoom, setImportantByRoom] = useState<
+    Record<string, HqChatImportantItem[]>
+  >({});
+  const [userRoomPrefs, setUserRoomPrefs] = useState<HqChatUserRoomPrefs>(
+    DEFAULT_USER_ROOM_PREFS
+  );
+  const [hubDrawerOpen, setHubDrawerOpen] = useState(false);
+  const [hubDrawerTab, setHubDrawerTab] = useState<TeamHubTabKey>("FILES");
+  const [noticeModalOpen, setNoticeModalOpen] = useState(false);
+
+  const loadMessengerMeta = useCallback(async () => {
+    if (!instId || !canUseChat) return;
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: {
+          pinsByRoom?: Record<string, string>;
+          teamHubIds?: string[];
+          noticeHistoryByRoom?: Record<string, HqChatNoticeHistoryItem[]>;
+          importantByRoom?: Record<string, HqChatImportantItem[]>;
+          userPrefs?: HqChatUserRoomPrefs;
+        };
+      }>("/api/hq/messenger");
+      if (res?.data) {
+        if (res.data.pinsByRoom) setPinsByRoom(res.data.pinsByRoom);
+        if (Array.isArray(res.data.teamHubIds)) setTeamHubIds(res.data.teamHubIds);
+        if (res.data.noticeHistoryByRoom) setNoticeHistoryByRoom(res.data.noticeHistoryByRoom);
+        if (res.data.importantByRoom) setImportantByRoom(res.data.importantByRoom);
+        if (res.data.userPrefs) setUserRoomPrefs(res.data.userPrefs);
+      }
+    } catch {
+      // 비로그인·권한 없음 등은 조용히 무시
+    }
+  }, [instId, canUseChat]);
+
+  useEffect(() => {
+    if (instId && canUseChat) {
+      void loadMessengerMeta();
+    }
+  }, [instId, canUseChat, loadMessengerMeta]);
+
+  const handleSaveStaffPin = async (
+    roomId: string,
+    text: string,
+    sourceMessageId?: string
+  ) => {
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { text?: string; history?: HqChatNoticeHistoryItem[] };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: {
+          action: "SET_PIN",
+          room_id: roomId,
+          text,
+          source_message_id: sourceMessageId,
+        },
+      });
+      const trimmed = String(res?.data?.text ?? text).trim();
+      setPinsByRoom((prev) => {
+        const next = { ...prev };
+        if (trimmed) next[roomId] = trimmed;
+        else delete next[roomId];
+        return next;
+      });
+      if (Array.isArray(res?.data?.history)) {
+        setNoticeHistoryByRoom((prev) => ({
+          ...prev,
+          [roomId]: res.data!.history!,
+        }));
+      }
+      activeStaffChannelRef.current?.send({
+        type: "broadcast",
+        event: "pin_updated",
+        payload: {
+          room_id: roomId,
+          text: trimmed,
+          history: res?.data?.history,
+        },
+      });
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "공지 저장에 실패했습니다.");
+    }
+  };
+
+  const handleDeleteStaffNoticeHistory = async (
+    roomId: string,
+    noticeId: string
+  ) => {
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { text?: string; history?: HqChatNoticeHistoryItem[] };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: { action: "DELETE_NOTICE_HISTORY", room_id: roomId, notice_id: noticeId },
+      });
+      const nextText = String(res?.data?.text || "").trim();
+      setPinsByRoom((prev) => {
+        const next = { ...prev };
+        if (nextText) next[roomId] = nextText;
+        else delete next[roomId];
+        return next;
+      });
+      if (Array.isArray(res?.data?.history)) {
+        setNoticeHistoryByRoom((prev) => ({
+          ...prev,
+          [roomId]: res.data!.history!,
+        }));
+      }
+      activeStaffChannelRef.current?.send({
+        type: "broadcast",
+        event: "pin_updated",
+        payload: {
+          room_id: roomId,
+          text: nextText,
+          history: res?.data?.history,
+        },
+      });
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "공지 삭제에 실패했습니다.");
+    }
+  };
+
+  const handleToggleStaffImportant = async (
+    roomId: string,
+    item: {
+      message_id: string;
+      content: string;
+      sender_id: string;
+      sender_name: string;
+      message_created_at: string;
+    }
+  ) => {
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { list?: HqChatImportantItem[] };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: { action: "TOGGLE_IMPORTANT", room_id: roomId, ...item },
+      });
+      if (Array.isArray(res?.data?.list)) {
+        setImportantByRoom((prev) => ({ ...prev, [roomId]: res.data!.list! }));
+        activeStaffChannelRef.current?.send({
+          type: "broadcast",
+          event: "important_updated",
+          payload: { room_id: roomId, list: res.data.list },
+        });
+      }
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "중요 설정 변경에 실패했습니다.");
+    }
+  };
+
+  const handleToggleStaffPinRoom = async (roomId: string, pinned: boolean) => {
+    setUserRoomPrefs((prev) => ({
+      ...prev,
+      pinnedRoomIds: pinned
+        ? Array.from(new Set([roomId, ...prev.pinnedRoomIds]))
+        : prev.pinnedRoomIds.filter((id) => id !== roomId),
+      pinnedOrder: pinned
+        ? Array.from(new Set([roomId, ...prev.pinnedOrder]))
+        : prev.pinnedOrder.filter((id) => id !== roomId),
+    }));
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { userPrefs?: HqChatUserRoomPrefs };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: { action: "TOGGLE_PIN_ROOM", room_id: roomId, pinned },
+      });
+      if (res?.data?.userPrefs) setUserRoomPrefs(res.data.userPrefs);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSaveStaffRoomOrder = async (
+    section: "TEAM_HUB" | "PINNED" | "NORMAL",
+    order: string[]
+  ) => {
+    setUserRoomPrefs((prev) => ({
+      ...prev,
+      teamHubOrder: section === "TEAM_HUB" ? order : prev.teamHubOrder,
+      pinnedOrder: section === "PINNED" ? order : prev.pinnedOrder,
+      normalOrder: section === "NORMAL" ? order : prev.normalOrder,
+    }));
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { userPrefs?: HqChatUserRoomPrefs };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: { action: "SAVE_ROOM_ORDER", section, order },
+      });
+      if (res?.data?.userPrefs) setUserRoomPrefs(res.data.userPrefs);
+    } catch {
+      // ignore
+    }
+  };
+
+  const isActiveStaffTeamHub = Boolean(
+    activeStaffRoomId && teamHubIds.includes(String(activeStaffRoomId))
+  );
+  const activeStaffPinText = activeStaffRoomId ? pinsByRoom[activeStaffRoomId] || "" : "";
+  const activeStaffNoticeHistory = activeStaffRoomId
+    ? noticeHistoryByRoom[activeStaffRoomId] || []
+    : [];
+  const activeStaffImportantItems = activeStaffRoomId
+    ? importantByRoom[activeStaffRoomId] || []
+    : [];
+  const activeStaffImportantIdSet = useMemo(
+    () => new Set(activeStaffImportantItems.map((it) => String(it.message_id))),
+    [activeStaffImportantItems]
+  );
+
+  const activeStaffHubParticipants = useMemo<TeamHubParticipantInfo[]>(() => {
+    return staffRoomMembers.map((m) => {
+      const instInfo = unwrap(m.instructor);
+      const id = String(m.instructor_id);
+      const isMe = id === String(instId);
+      const pos = instInfo?.chat_position || instInfo?.position || "선생님";
+      const dept = instInfo?.department || "";
+      const avatar = getProfileImageUrl(instInfo?.profile_image_url) || null;
+      return {
+        id,
+        isMe,
+        name: instInfo?.name || "구성원",
+        pos,
+        dept,
+        orgPath: dept || pos,
+        avatar,
+        status: {
+          label: isMe ? "접속 중" : "참여 중",
+          cls: isMe
+            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+            : "bg-slate-50 text-slate-600 border-slate-200",
+          dot: isMe ? "bg-emerald-500" : "bg-slate-400",
+          detail: pos,
+        },
+        rawInst: instInfo
+          ? { ...instInfo, instructor_id: id, _displayPos: pos }
+          : undefined,
+      };
+    });
+  }, [staffRoomMembers, instId]);
 
   const iconRef = useRef<HTMLDivElement>(null);
   const iconDrag = useRef({ 
@@ -1114,7 +1386,10 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
 
   const openStaffChatRoom = async (roomId: string, roomName: string) => {
     setActiveStaffRoomId(roomId); setActiveStaffRoomName(roomName); setStaffChatView("room"); setStaffMessages([]);
-    setShowMembers(false); 
+    setShowMembers(false);
+    setHubDrawerOpen(false);
+    setNoticeModalOpen(false);
+    void loadMessengerMeta();
     
     setStaffUnreadCount(prev => Math.max(0, prev - (staffRooms.find((r: StaffRoom) => r.room_id === roomId)?.unreadCount || 0)));
     setStaffRooms(prev => prev.map((r: StaffRoom) => r.room_id === roomId ? { ...r, unreadCount: 0 } : r));
@@ -1131,7 +1406,37 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
           if (staffTypingTimerRef.current) clearTimeout(staffTypingTimerRef.current); 
           staffTypingTimerRef.current = setTimeout(() => setTypingStaffName(null), 3000); 
         }
-      }).subscribe();
+      })
+      .on("broadcast", { event: "pin_updated" }, ({ payload }: { payload: any }) => {
+        if (!payload?.room_id) return;
+        const rId = String(payload.room_id);
+        const text = String(payload.text || "").trim();
+        setPinsByRoom((prev) => {
+          const next = { ...prev };
+          if (text) next[rId] = text;
+          else delete next[rId];
+          return next;
+        });
+        if (Array.isArray(payload.history)) {
+          setNoticeHistoryByRoom((prev) => ({ ...prev, [rId]: payload.history }));
+        }
+      })
+      .on("broadcast", { event: "team_hub_updated" }, ({ payload }: { payload: any }) => {
+        if (Array.isArray(payload?.teamHubIds)) {
+          setTeamHubIds(payload.teamHubIds.map(String));
+        } else {
+          void loadMessengerMeta();
+        }
+      })
+      .on("broadcast", { event: "important_updated" }, ({ payload }: { payload: any }) => {
+        if (payload?.room_id && Array.isArray(payload?.list)) {
+          setImportantByRoom((prev) => ({
+            ...prev,
+            [String(payload.room_id)]: payload.list,
+          }));
+        }
+      })
+      .subscribe();
 
     try {
       await supabase.from("internal_chat_member").update({ last_read_at: new Date().toISOString(), is_active: true }).eq("room_id", roomId).eq("instructor_id", instId);
@@ -1269,6 +1574,10 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
     });
   });
 
+  if (pathname === "/messenger" || pathname?.startsWith("/messenger/")) {
+    return null;
+  }
+
   return (
     <>
       <div
@@ -1307,9 +1616,25 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
           style={{ transform: `scale(${isChatOpen ? 1 : 0.95})`, transformOrigin: 'bottom right' }}
         >
           <div onPointerDown={handlePanelDown} onPointerMove={handlePanelMove} onPointerUp={handlePanelUp} onPointerCancel={handlePanelUp} className="bg-brand text-white flex flex-col shrink-0 cursor-move touch-none select-none">
-            <div className="px-5 py-3.5 flex justify-between items-center">
-              <h3 className="font-lexend font-bold text-[15px] flex items-center gap-2 pointer-events-none"><span>💬</span> Logica 메신저</h3>
-              <div className="flex gap-1.5 items-center z-10 relative">
+            <div className="px-4 py-3 flex justify-between items-center gap-2">
+              <h3 className="font-lexend font-bold text-[15px] flex items-center gap-2 pointer-events-none truncate"><span>💬</span> Logica 메신저</h3>
+              <div className="flex gap-1 items-center z-10 relative shrink-0">
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => {
+                    const targetUrl =
+                      activeTab === "staff" && activeStaffRoomId
+                        ? `/messenger?room=${encodeURIComponent(activeStaffRoomId)}`
+                        : "/messenger";
+                    setIsChatOpen(false);
+                    router.push(targetUrl);
+                  }}
+                  title="전체 화면 메신저·팀 허브로 열기"
+                  className="px-2 py-1 rounded-lg bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold transition-colors whitespace-nowrap"
+                >
+                  ⤢ 크게 보기
+                </button>
                 {/* 🌟 1. 우측 상단 X 버튼: 채팅방 상태(ID)를 지우지 않고 숨기기(Minimize)만 하도록 수정 */}
                 <button onPointerDown={(e) => e.stopPropagation()} onClick={() => { setIsChatOpen(false); }} className="text-blue-200 hover:text-white transition-colors p-1.5 relative">
                   <svg className="w-5 h-5 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
@@ -1323,7 +1648,9 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                 onClick={() => { 
                   if (activeTab === "staff") { staffChatView === "list" ? showNewStaffChatView() : setStaffChatView("list"); } else { setActiveTab("staff"); setStaffChatView("list"); }
                   setActiveStaffRoomId(null); 
-                  loadStaffRooms(); 
+                  setHubDrawerOpen(false);
+                  loadStaffRooms();
+                  void loadMessengerMeta();
                 }}
                 className={`flex-1 py-2 text-[13px] font-bold border-b-2 transition-colors flex items-center justify-center gap-1.5 ${activeTab === "staff" || isHQ ? "border-white text-white" : "border-transparent text-blue-300 hover:text-blue-100 hover:border-blue-300"}`}
               >
@@ -1556,54 +1883,41 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                 </div>
               </div>
             ) : staffChatView === "list" ? (
-              <div className="flex-1 overflow-y-auto p-3 bg-slate-50">
-                {staffRooms.length === 0 ? (
-                   <div className="text-center py-10 flex flex-col items-center gap-3">
-                     <span className="text-slate-400 font-bold text-sm">참여중인 대화방이 없습니다.</span>
-                     <button onClick={showNewStaffChatView} className="bg-slate-700 hover:bg-slate-800 text-white font-bold px-4 py-2.5 rounded-lg text-xs transition-colors">+ 조직도 열기</button>
-                   </div>
-                ) : (
-                  staffRooms.map((r: StaffRoom, idx: number) => {
-                    const previewText = r.latestMsg ? getChatMessagePreview(r.latestMsg.content, 24) : '대화 내역이 없습니다.';
-
-                    return (
-                      <div key={idx} onClick={() => openStaffChatRoom(r.room_id, r.displayTitle)} className="bg-white p-3 rounded-xl border shadow-sm hover:border-slate-400 flex items-center gap-3 cursor-pointer mb-2 group">
-                        <div className="relative shrink-0 w-10 h-10">
-                          <div className="relative w-full h-full bg-slate-200 rounded-full flex justify-center items-center text-slate-600 font-bold overflow-hidden">
-                            <span className="absolute z-0">{unwrap(r.internal_chat_room)?.room_type === 'GROUP' ? '👥' : 'T'}</span>
-                            {unwrap(r.internal_chat_room)?.room_type !== 'GROUP' && r.displayAvatar && (
-                              <img 
-                                src={r.displayAvatar || undefined} 
-                                alt="profile" 
-                                className="absolute w-full h-full object-cover z-10" 
-                                onError={(e) => { e.currentTarget.style.display = 'none'; }} 
-                              />
-                            )}
-                          </div>
-                          {r.unreadCount > 0 && <span className="absolute -top-1.5 -right-1.5 min-w-[20px] h-[20px] px-1 bg-rose-500 text-white text-xs font-bold rounded-full border-2 border-white flex items-center justify-center z-20">{r.unreadCount > 99 ? '99+' : r.unreadCount}</span>}
-                        </div>
-                        <div className="flex flex-col min-w-0 flex-1">
-                          <span className="font-bold text-slate-700 text-sm truncate">{r.displayTitle}</span>
-                          <div className="flex justify-between items-center mt-0.5">
-                            <span className={`text-[11.5px] ${r.unreadCount > 0 ? 'text-slate-700 font-bold' : 'text-slate-400 font-medium'} truncate`}>{previewText}</span>
-                          </div>
-                        </div>
-                        
-                        <button onClick={(e) => deleteStaffChatRoom(r.room_id, e)} className="p-2 text-slate-300 hover:text-rose-500 opacity-0 group-hover:opacity-100 shrink-0 transition-opacity">
-                          <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg>
-                        </button>
-                      </div>
-                    );
-                  })
-                )}
+              <div className="flex-1 overflow-y-auto p-3 bg-slate-50 custom-scroll">
+                <HqDraggableRoomList
+                  rooms={staffRooms}
+                  activeRoomId={activeStaffRoomId}
+                  teamHubIds={teamHubIds}
+                  userPrefs={userRoomPrefs}
+                  onOpenRoom={(roomId, displayTitle) =>
+                    openStaffChatRoom(roomId, displayTitle)
+                  }
+                  onDeleteRoom={(roomId, e) =>
+                    deleteStaffChatRoom(
+                      roomId,
+                      e as React.MouseEvent<HTMLButtonElement>
+                    )
+                  }
+                  onTogglePinRoom={handleToggleStaffPinRoom}
+                  onSaveSectionOrder={handleSaveStaffRoomOrder}
+                  onStartNewChat={showNewStaffChatView}
+                />
               </div>
             ) : (
               <div className="flex-1 flex flex-col min-h-0 relative bg-[#f1f3f5]">
-                <div className="bg-white px-3 py-2 border-b flex justify-between items-center z-10 sticky top-0 shadow-sm">
-                  <div className="flex items-center gap-2 min-w-0">
-                    <button onClick={() => { setStaffChatView("list"); setActiveStaffRoomId(null); loadStaffRooms(); setShowMembers(false); }} className="p-1.5 text-slate-500 rounded-lg hover:bg-slate-100 transition-colors shrink-0">
+                <div className="bg-white px-2.5 py-2 border-b flex justify-between items-center z-10 sticky top-0 shadow-sm gap-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <button onClick={() => { setStaffChatView("list"); setActiveStaffRoomId(null); setHubDrawerOpen(false); loadStaffRooms(); setShowMembers(false); }} className="p-1.5 text-slate-500 rounded-lg hover:bg-slate-100 transition-colors shrink-0">
                       <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 19l-7-7 7-7"></path></svg>
                     </button>
+                    {isActiveStaffTeamHub && (
+                      <span
+                        title="팀 허브 대화방"
+                        className="px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-extrabold shrink-0"
+                      >
+                        🏛️ 허브
+                      </span>
+                    )}
                     <span 
                       onClick={handleRenameStaffRoom} 
                       className="font-bold text-slate-800 text-[13px] truncate cursor-pointer hover:underline hover:text-blue-600 transition-colors" 
@@ -1614,7 +1928,24 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                     <button onClick={handleRenameStaffRoom} className="text-slate-400 hover:text-blue-500 shrink-0 text-xs transition-colors" title="방 이름 변경">✏️</button>
                   </div>
                   
-                  <div className="relative shrink-0 ml-2">
+                  <div className="flex items-center gap-1 shrink-0 relative">
+                    {isActiveStaffTeamHub && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMembers(false);
+                          setHubDrawerOpen((v) => !v);
+                        }}
+                        title="팀 허브 파일·중요·공지·멘션 서랍 열기"
+                        className={`text-[11px] font-extrabold transition-colors flex items-center gap-1 px-2 py-1 rounded-lg border ${
+                          hubDrawerOpen
+                            ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                            : "bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-100"
+                        }`}
+                      >
+                        📎 허브
+                      </button>
+                    )}
                     <button onClick={() => setShowMembers(!showMembers)} className={`text-xs font-bold transition-colors flex items-center gap-1 px-2 py-1 rounded ${showMembers ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}>
                       👥 {staffRoomMembers.length}
                     </button>
@@ -1650,15 +1981,39 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                   </div>
                 </div>
 
+                {/* 상단 공지 배너 (클릭 시 이전 공지 히스토리 모달 열기) */}
+                {(activeStaffPinText || activeStaffNoticeHistory.length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => setNoticeModalOpen(true)}
+                    className="w-full text-left bg-amber-50 hover:bg-amber-100/80 border-b border-amber-200/80 px-3 py-1.5 flex items-center justify-between gap-2 transition-colors shrink-0"
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span className="text-xs shrink-0">📌</span>
+                      <span className="text-[11.5px] font-bold text-amber-950 truncate">
+                        {activeStaffPinText || "이전 공지 히스토리 보기"}
+                      </span>
+                    </div>
+                    <span className="text-[10px] font-extrabold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-full shrink-0">
+                      이력 {activeStaffNoticeHistory.length}
+                    </span>
+                  </button>
+                )}
+
                 <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3" onClick={() => setShowMembers(false)}>
                   {staffMessages.length === 0 ? <div className="text-center text-slate-400 font-bold text-xs mt-10">메시지가 없습니다.</div> :
                     staffMessages.map((msg: InternalChatMessage) => {
                       const unreadBy = staffRoomMembers.filter((m: StaffRoomMember) => m.instructor_id !== instId && new Date(m.last_read_at || 0) < new Date(msg.created_at)).length;
                       const senderInfo = unwrap(staffRoomMembers.find((m: StaffRoomMember) => m.instructor_id === msg.sender_id)?.instructor);
                       const avatarUrl = getProfileImageUrl(senderInfo?.profile_image_url);
+                      const isFlaggedImportant = activeStaffImportantIdSet.has(String(msg.message_id));
+                      const senderDisplayName =
+                        msg.sender_id === instId
+                          ? (typeof window !== "undefined" ? localStorage.getItem("logica_instructor_name") : "") || "선생님"
+                          : senderInfo?.name || "선생님";
 
                       return (
-                        <div key={msg.message_id} className={`flex w-full mb-1 ${msg.sender_id === instId ? 'justify-end' : 'justify-start'}`}>
+                        <div key={msg.message_id} className={`flex w-full mb-1 group/msg ${msg.sender_id === instId ? 'justify-end' : 'justify-start'}`}>
                           {msg.sender_id !== instId && (
                             <div className="relative w-7 h-7 bg-slate-300 rounded-full flex justify-center items-center text-white text-xs shrink-0 overflow-hidden mr-2">
                               <span className="absolute z-0 font-bold">T</span>
@@ -1681,7 +2036,12 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                             )}
                             
                             <div className={`flex items-end gap-1.5 ${msg.sender_id === instId ? 'flex-row-reverse' : 'flex-row'}`}>
-                              <div id={`chat-msg-${msg.message_id}`} className={`px-3.5 py-2 rounded-2xl shadow-sm text-[13px] ${msg.sender_id === instId ? 'bg-slate-700 text-white rounded-tr-sm' : 'bg-white text-slate-800 rounded-tl-sm border border-slate-100'}`}>
+                              <div id={`chat-msg-${msg.message_id}`} className={`px-3.5 py-2 rounded-2xl shadow-sm text-[13px] ${msg.sender_id === instId ? 'bg-slate-700 text-white rounded-tr-sm' : 'bg-white text-slate-800 rounded-tl-sm border border-slate-100'} ${isFlaggedImportant ? 'ring-2 ring-rose-400/80' : ''}`}>
+                                {isFlaggedImportant && (
+                                  <div className={`text-[10px] font-extrabold mb-0.5 flex items-center gap-1 ${msg.sender_id === instId ? 'text-rose-200' : 'text-rose-600'}`}>
+                                    🚩 중요
+                                  </div>
+                                )}
                                 <ChatBubbleBody
                                   content={String(msg.content || "")}
                                   tone={msg.sender_id === instId ? "dark" : "light"}
@@ -1689,20 +2049,60 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                                 />
                               </div>
                               <div className={`flex flex-col shrink-0 text-xs text-slate-500 ${msg.sender_id === instId ? 'items-end' : 'items-start'}`}>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setStaffReplyTarget({
-                                      id: String(msg.message_id),
-                                      sender: msg.sender_id === instId ? (localStorage.getItem("logica_instructor_name") || "선생님") : (senderInfo?.name || "선생님"),
-                                      text: getChatMessagePreview(msg.content, 50),
-                                    })
-                                  }
-                                  title="답장"
-                                  className="text-[10px] text-slate-400 hover:text-slate-700 mb-0.5"
-                                >
-                                  ↩ 답장
-                                </button>
+                                <div className="flex items-center gap-1 mb-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setStaffReplyTarget({
+                                        id: String(msg.message_id),
+                                        sender: senderDisplayName,
+                                        text: getChatMessagePreview(msg.content, 50),
+                                      })
+                                    }
+                                    title="답장"
+                                    className="text-[10px] text-slate-400 hover:text-slate-700"
+                                  >
+                                    ↩
+                                  </button>
+                                  {isActiveStaffTeamHub && activeStaffRoomId && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleToggleStaffImportant(activeStaffRoomId, {
+                                          message_id: String(msg.message_id),
+                                          content: String(msg.content || ""),
+                                          sender_id: String(msg.sender_id),
+                                          sender_name: senderDisplayName,
+                                          message_created_at: msg.created_at,
+                                        })
+                                      }
+                                      title={isFlaggedImportant ? "중요 해제" : "중요 설정"}
+                                      className={`text-[10px] transition-opacity ${
+                                        isFlaggedImportant
+                                          ? "text-rose-500 opacity-100"
+                                          : "text-slate-400 hover:text-rose-500 opacity-0 group-hover/msg:opacity-100"
+                                      }`}
+                                    >
+                                      🚩
+                                    </button>
+                                  )}
+                                  {activeStaffRoomId && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleSaveStaffPin(
+                                          activeStaffRoomId,
+                                          getChatMessagePreview(msg.content, 160),
+                                          String(msg.message_id)
+                                        )
+                                      }
+                                      title="방 공지로 고정"
+                                      className="text-[10px] text-slate-400 hover:text-amber-600 opacity-0 group-hover/msg:opacity-100 transition-opacity"
+                                    >
+                                      📌
+                                    </button>
+                                  )}
+                                </div>
                                 {msg.sender_id === instId && unreadBy > 0 && <span className="text-slate-600 font-bold mb-0.5">{unreadBy}</span>}
                                 <span className="whitespace-nowrap">{new Date(msg.created_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}</span>
                               </div>
@@ -1737,6 +2137,58 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
 
                   <div ref={messagesEndRef} />
                 </div>
+
+                {/* 팀 허브 서랍 오버레이 (팝업 내부에서 파일함·중요·공지·멘션·멤버·검색 바로 이용) */}
+                {isActiveStaffTeamHub && hubDrawerOpen && activeStaffRoomId && (
+                  <div className="absolute inset-0 z-30 bg-white flex flex-col overflow-hidden">
+                    <HqTeamHubPanel
+                      embedded
+                      activeRoomId={activeStaffRoomId}
+                      activeRoomName={activeStaffRoomName}
+                      messages={staffMessages}
+                      participants={activeStaffHubParticipants}
+                      myInstId={instId}
+                      myName={
+                        (typeof window !== "undefined"
+                          ? localStorage.getItem("logica_instructor_name")
+                          : "") || "선생님"
+                      }
+                      pinnedText={activeStaffPinText}
+                      noticeHistory={activeStaffNoticeHistory}
+                      importantItems={activeStaffImportantItems}
+                      activeTab={hubDrawerTab}
+                      onChangeTab={setHubDrawerTab}
+                      onSavePinnedText={(text, sourceMessageId) =>
+                        handleSaveStaffPin(activeStaffRoomId, text, sourceMessageId)
+                      }
+                      onDeleteNoticeHistory={(noticeId) =>
+                        handleDeleteStaffNoticeHistory(activeStaffRoomId, noticeId)
+                      }
+                      onToggleImportant={(item) =>
+                        handleToggleStaffImportant(activeStaffRoomId, item)
+                      }
+                      onRefreshContext={() => {
+                        void loadMessengerMeta();
+                      }}
+                      onQuickStartDirect={(inst) => {
+                        setHubDrawerOpen(false);
+                        void handleCreateOrOpenStaffRoom(
+                          inst.instructor_id,
+                          inst.name,
+                          inst._displayPos || inst.chat_position || inst.position
+                        );
+                      }}
+                      onCloseDrawer={() => setHubDrawerOpen(false)}
+                      onJumpToMessage={(messageId) => {
+                        setHubDrawerOpen(false);
+                        setTimeout(() => {
+                          scrollToChatMessageElement(messageId);
+                        }, 120);
+                      }}
+                    />
+                  </div>
+                )}
+
                 {staffReplyTarget && (
                   <div className="bg-slate-50 border-t px-3 py-1.5 flex items-center justify-between gap-2">
                     <div className="min-w-0 flex-1 border-l-2 border-slate-700 pl-2">
@@ -1777,6 +2229,22 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
             )
           )}
         </div>
+      )}
+
+      {activeStaffRoomId && (
+        <HqRoomNoticeHistoryModal
+          isOpen={noticeModalOpen}
+          roomName={activeStaffRoomName}
+          currentPin={activeStaffPinText}
+          history={activeStaffNoticeHistory}
+          onClose={() => setNoticeModalOpen(false)}
+          onSavePin={(text, sourceMessageId) =>
+            handleSaveStaffPin(activeStaffRoomId, text, sourceMessageId)
+          }
+          onDeleteHistory={(noticeId) =>
+            handleDeleteStaffNoticeHistory(activeStaffRoomId, noticeId)
+          }
+        />
       )}
     </>
   );

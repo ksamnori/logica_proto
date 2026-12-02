@@ -3,6 +3,7 @@
 
 import React, { useState, useEffect, useRef } from "react";
 import { supabase } from "@/lib/supabase";
+import { signInWithVirtualId } from "@/lib/virtualEmail";
 import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
 import FloatingChat from "@/components/FloatingChat";
 import AiRecordModal from "@/components/minutes/AiRecordModal";
@@ -201,12 +202,15 @@ export default function MobileInstructorPortalPage() {
 
       if (instError || !instData) return alert("등록된 강사 정보가 없습니다.");
       if (instData.status === "퇴사") return alert("퇴사 처리된 계정입니다.");
+      if (instData.status === "가입대기")
+        return alert("가입 승인 대기 중인 계정입니다. 최고 관리자 승인 후 이용할 수 있습니다.");
 
-      const fakeEmail = `${instData.login_id}@logica.com`;
-      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-        email: fakeEmail,
-        password: pwInput,
-      });
+      const { data: authData, error: authError } = await signInWithVirtualId(
+        supabase,
+        String(instData.login_id || ""),
+        pwInput,
+        "ACADEMY"
+      );
 
       if (authError) {
         return alert("비밀번호가 일치하지 않습니다.");

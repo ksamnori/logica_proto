@@ -4,6 +4,7 @@
 import React, { useState } from "react";
 import { useRouter } from "next/navigation"; 
 import { supabase } from "@/lib/supabase";
+import { signInWithVirtualId } from "@/lib/virtualEmail";
 
 interface SuperAdminModalProps {
   isOpen: boolean;
@@ -28,11 +29,12 @@ export default function SuperAdminModal({ isOpen, onClose }: SuperAdminModalProp
       document.cookie = "sb-access-token=; path=/; max-age=0;"; 
       document.cookie = "logica_tenant_id=; path=/; max-age=0;";
       
-      const fakeEmail = `${adminId}@logica.com`;
-      const { data: authData, error: authError } = await supabase.auth.signInWithPassword({
-        email: fakeEmail,
-        password: adminPw,
-      });
+      const { data: authData, error: authError } = await signInWithVirtualId(
+        supabase,
+        adminId,
+        adminPw,
+        "ACADEMY"
+      );
 
       if (authError) {
         alert("최고관리자 인증에 실패했습니다.");

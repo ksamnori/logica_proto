@@ -651,7 +651,7 @@ export async function GET(req: NextRequest) {
             : !isNativeHq;
         if (isGhost) return false;
         const workStatus = prof?.work_status || inst.status || "재직";
-        if (workStatus === "퇴직" || workStatus === "퇴사") return false;
+        if (workStatus === "퇴직" || workStatus === "퇴사" || workStatus === "가입대기") return false;
         return true;
       });
 

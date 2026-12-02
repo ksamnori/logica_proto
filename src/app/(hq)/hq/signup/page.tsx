@@ -19,6 +19,91 @@ export default function HqSignupPage() {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
+  const [passwordConfirm, setPasswordConfirm] = useState("");
+
+  // 휴대폰 본인인증(SMS 인증번호) 상태
+  const [codeSent, setCodeSent] = useState(false);
+  const [verifyCode, setVerifyCode] = useState("");
+  const [verificationToken, setVerificationToken] = useState("");
+  const [verifiedPhone, setVerifiedPhone] = useState("");
+  const [codeBusy, setCodeBusy] = useState(false);
+  const [codeExpireAt, setCodeExpireAt] = useState<number | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const isPhoneVerified =
+    Boolean(verificationToken) &&
+    verifiedPhone === phone.replace(/[^0-9]/g, "");
+
+  useEffect(() => {
+    if (!codeExpireAt || isPhoneVerified) return;
+    const t = window.setInterval(() => setNowTick(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, [codeExpireAt, isPhoneVerified]);
+
+  const remainSec = codeExpireAt
+    ? Math.max(0, Math.ceil((codeExpireAt - nowTick) / 1000))
+    : 0;
+
+  const handleSendCode = async () => {
+    const clean = phone.replace(/[^0-9]/g, "");
+    if (!/^010\d{8}$/.test(clean)) {
+      alert("올바른 휴대폰 번호 11자리(010-XXXX-XXXX)를 입력해 주세요.");
+      return;
+    }
+    setCodeBusy(true);
+    try {
+      const res = await fetch("/api/hq/auth/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "SEND_CODE", phone: clean }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "인증번호 발송에 실패했습니다.");
+      }
+      setCodeSent(true);
+      setVerifyCode("");
+      setVerificationToken("");
+      setVerifiedPhone("");
+      setCodeExpireAt(
+        Date.now() + Number(json.data?.expiresInSeconds || 300) * 1000
+      );
+      setNowTick(Date.now());
+    } catch (err: any) {
+      alert(err?.message || "인증번호 발송에 실패했습니다.");
+    } finally {
+      setCodeBusy(false);
+    }
+  };
+
+  const handleVerifyCode = async () => {
+    const clean = phone.replace(/[^0-9]/g, "");
+    if (!/^\d{6}$/.test(verifyCode.trim())) {
+      alert("문자로 받은 6자리 인증번호를 입력해 주세요.");
+      return;
+    }
+    setCodeBusy(true);
+    try {
+      const res = await fetch("/api/hq/auth/signup", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "VERIFY_CODE",
+          phone: clean,
+          code: verifyCode.trim(),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "인증번호 확인에 실패했습니다.");
+      }
+      setVerificationToken(String(json.data?.verificationToken || ""));
+      setVerifiedPhone(clean);
+    } catch (err: any) {
+      alert(err?.message || "인증번호 확인에 실패했습니다.");
+    } finally {
+      setCodeBusy(false);
+    }
+  };
 
   const [orgOptions, setOrgOptions] = useState<SignupOrgOption[]>(
     HQ_DEFAULT_DEPARTMENTS.map((d) => ({ name: d, label: d, depth: 1 }))
@@ -88,6 +173,18 @@ export default function HqSignupPage() {
       alert("모든 필수 항목을 입력해 주세요.");
       return;
     }
+    if (!isPhoneVerified) {
+      alert("휴대폰 본인인증(인증번호 확인)을 먼저 완료해 주세요.");
+      return;
+    }
+    if (password.length < 6) {
+      alert("비밀번호는 6자리 이상으로 입력해 주세요.");
+      return;
+    }
+    if (password !== passwordConfirm) {
+      alert("비밀번호와 비밀번호 확인이 일치하지 않습니다.");
+      return;
+    }
 
     const inferredRank = hasTopAdmin
       ? "STAFF"
@@ -106,6 +203,8 @@ export default function HqSignupPage() {
           name: name.trim(),
           phone,
           password,
+          password_confirm: passwordConfirm,
+          verification_token: verificationToken,
           department: finalDept,
           rank_code: inferredRank,
           job_title: finalTitle,
@@ -117,7 +216,9 @@ export default function HqSignupPage() {
       }
 
       alert(
-        "🏢 본부 구성원 계정 생성이 완료되었습니다.\n로그인 화면으로 이동합니다."
+        json.data?.pending
+          ? "📨 본부 임직원 가입 신청이 접수되었습니다.\n최고 관리자의 승인 후 로그인할 수 있으며, 승인되면 인증하신 휴대폰 번호로 안내 문자가 발송됩니다."
+          : "🏢 본부 구성원 계정 생성이 완료되었습니다.\n로그인 화면으로 이동합니다."
       );
       router.replace(hqHref("/hq/login"));
     } catch (error: any) {
@@ -160,21 +261,100 @@ export default function HqSignupPage() {
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                휴대폰 번호 (로그인 ID) <span className="text-rose-500">*</span>
-              </label>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              휴대폰 번호 (로그인 ID) <span className="text-rose-500">*</span>
+            </label>
+            <div className="flex gap-2">
               <input
                 type="tel"
                 required
                 value={phone}
-                onChange={(e) => setPhone(formatPhone(e.target.value))}
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand font-bold text-slate-900"
+                readOnly={isPhoneVerified}
+                onChange={(e) => {
+                  setPhone(formatPhone(e.target.value));
+                  if (verificationToken) {
+                    setVerificationToken("");
+                    setVerifiedPhone("");
+                  }
+                }}
+                className={`flex-1 min-w-0 px-3.5 py-2.5 border rounded-xl focus:outline-none focus:ring-2 focus:ring-brand font-bold text-slate-900 ${
+                  isPhoneVerified
+                    ? "bg-emerald-50 border-emerald-300"
+                    : "bg-slate-50 border-slate-200"
+                }`}
                 placeholder="010-0000-0000"
               />
+              {isPhoneVerified ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVerificationToken("");
+                    setVerifiedPhone("");
+                    setCodeSent(false);
+                    setCodeExpireAt(null);
+                  }}
+                  className="shrink-0 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  번호 변경
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={codeBusy}
+                  onClick={handleSendCode}
+                  className="shrink-0 px-3.5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold disabled:opacity-50"
+                >
+                  {codeSent ? "인증번호 재발송" : "인증번호 받기"}
+                </button>
+              )}
             </div>
 
+            {isPhoneVerified ? (
+              <p className="mt-1.5 text-[11.5px] font-bold text-emerald-600">
+                ✓ 휴대폰 본인인증이 완료되었습니다.
+              </p>
+            ) : codeSent ? (
+              <div className="mt-2 flex gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    value={verifyCode}
+                    onChange={(e) =>
+                      setVerifyCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 6))
+                    }
+                    className="w-full px-3.5 py-2.5 pr-14 bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand font-bold tracking-widest text-slate-900"
+                    placeholder="인증번호 6자리"
+                  />
+                  <span
+                    className={`absolute right-3 top-1/2 -translate-y-1/2 text-[11px] font-bold tabular-nums ${
+                      remainSec > 0 ? "text-rose-500" : "text-slate-400"
+                    }`}
+                  >
+                    {remainSec > 0
+                      ? `${Math.floor(remainSec / 60)}:${String(remainSec % 60).padStart(2, "0")}`
+                      : "만료"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  disabled={codeBusy || remainSec <= 0}
+                  onClick={handleVerifyCode}
+                  className="shrink-0 px-3.5 py-2.5 rounded-xl bg-brand hover:bg-brand-hover text-white text-xs font-bold disabled:opacity-50"
+                >
+                  인증 확인
+                </button>
+              </div>
+            ) : (
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                본인 명의 휴대폰으로 인증번호를 받아 인증한 번호만 가입할 수 있습니다.
+              </p>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 비밀번호 <span className="text-rose-500">*</span>
@@ -184,9 +364,40 @@ export default function HqSignupPage() {
                 required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
+                autoComplete="new-password"
                 className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand font-bold text-slate-900"
                 placeholder="6자리 이상"
               />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">
+                비밀번호 확인 <span className="text-rose-500">*</span>
+              </label>
+              <input
+                type="password"
+                required
+                value={passwordConfirm}
+                onChange={(e) => setPasswordConfirm(e.target.value)}
+                autoComplete="new-password"
+                className={`w-full px-3.5 py-2.5 bg-slate-50 border rounded-xl focus:outline-none focus:ring-2 focus:ring-brand font-bold text-slate-900 ${
+                  passwordConfirm && passwordConfirm !== password
+                    ? "border-rose-300"
+                    : "border-slate-200"
+                }`}
+                placeholder="비밀번호 다시 입력"
+              />
+              {passwordConfirm && (
+                <p
+                  className={`mt-1 text-[11px] font-bold ${
+                    passwordConfirm === password ? "text-emerald-600" : "text-rose-500"
+                  }`}
+                >
+                  {passwordConfirm === password
+                    ? "✓ 비밀번호가 일치합니다."
+                    : "비밀번호가 일치하지 않습니다."}
+                </p>
+              )}
             </div>
           </div>
 
@@ -250,10 +461,16 @@ export default function HqSignupPage() {
 
           <button
             type="submit"
-            disabled={isLoading}
+            disabled={isLoading || !isPhoneVerified}
             className="w-full bg-brand hover:bg-brand-hover text-white font-bold py-3.5 rounded-xl shadow-lg transition-colors mt-3 disabled:opacity-50"
           >
-            {isLoading ? "계정 등록 중..." : "본부 구성원 계정 생성 완료"}
+            {isLoading
+              ? "가입 신청 중..."
+              : !isPhoneVerified
+                ? "휴대폰 본인인증 후 가입 신청"
+                : hasTopAdmin
+                  ? "본부 임직원 가입 신청 (관리자 승인 필요)"
+                  : "본부 구성원 계정 생성 완료"}
           </button>
         </form>
 
