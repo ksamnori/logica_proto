@@ -52,6 +52,8 @@ interface Props {
   preferredTenantName?: string;
   expandAllMyTenantBranches?: boolean;
   viewerIsItStrategy?: boolean;
+  /** 이미 대화방에 참여 중이어서 중복 선택을 막을 구성원 ID 목록 */
+  disabledInstIds?: string[];
 }
 
 const ACADEMY_POS_ORDER: Record<string, number> = {
@@ -119,10 +121,15 @@ export default function HqOrgAccordionTree({
   preferredTenantName,
   expandAllMyTenantBranches = false,
   viewerIsItStrategy,
+  disabledInstIds = [],
 }: Props) {
   const [expandedTenants, setExpandedTenants] = useState<string[]>([]);
   const [expandedBranchKeys, setExpandedBranchKeys] = useState<string[]>([]);
   const initializedRef = useRef(false);
+  const disabledIdSet = useMemo(
+    () => new Set(disabledInstIds.map((x) => String(x))),
+    [disabledInstIds]
+  );
 
   const hqMemberById = useMemo(() => {
     const map = new Map<string, HqMember>();
@@ -619,7 +626,8 @@ export default function HqOrgAccordionTree({
 
   const renderMemberRow = (inst: any) => {
     const id = String(inst.instructor_id);
-    const checked = selectedInstIds.includes(id);
+    const isDisabled = disabledIdSet.has(id);
+    const checked = !isDisabled && selectedInstIds.includes(id);
     const isMe = id === String(myInstId);
     const avatar = resolveStoragePublicUrl(inst.profile_image_url);
 
@@ -627,18 +635,27 @@ export default function HqOrgAccordionTree({
       return (
         <div
           key={id}
-          className={`px-2.5 py-2 rounded-xl border flex items-center justify-between gap-2 bg-white transition-colors ${
-            checked
-              ? "border-brand bg-blue-50/40"
-              : "border-slate-200/80 hover:border-slate-300"
+          className={`px-2.5 py-2 rounded-xl border flex items-center justify-between gap-2 transition-colors ${
+            isDisabled
+              ? "bg-slate-50/80 border-slate-200/60 opacity-65"
+              : checked
+                ? "border-brand bg-blue-50/40"
+                : "bg-white border-slate-200/80 hover:border-slate-300"
           }`}
         >
-          <label className="flex items-center gap-2 min-w-0 flex-1 cursor-pointer">
+          <label
+            className={`flex items-center gap-2 min-w-0 flex-1 ${
+              isDisabled ? "cursor-default" : "cursor-pointer"
+            }`}
+          >
             <input
               type="checkbox"
+              disabled={isDisabled}
               checked={checked}
-              onChange={() => onToggleSelect(id)}
-              className="w-3.5 h-3.5 rounded accent-brand shrink-0"
+              onChange={() => {
+                if (!isDisabled) onToggleSelect(id);
+              }}
+              className="w-3.5 h-3.5 rounded accent-brand shrink-0 disabled:opacity-40"
             />
             <div className="relative w-7 h-7 rounded-full bg-slate-200 flex items-center justify-center text-[11px] font-bold text-slate-700 overflow-hidden shrink-0">
               <span>{(inst.name || "?").slice(0, 1)}</span>
@@ -661,6 +678,11 @@ export default function HqOrgAccordionTree({
                     나
                   </span>
                 )}
+                {isDisabled && !isMe && (
+                  <span className="px-1.5 py-0.2 rounded bg-slate-200 text-slate-600 text-[9.5px] font-extrabold shrink-0">
+                    참여중
+                  </span>
+                )}
               </div>
               <div className="text-[10.5px] text-slate-400 truncate">
                 {inst._displayPos || "구성원"}
@@ -668,7 +690,7 @@ export default function HqOrgAccordionTree({
             </div>
           </label>
 
-          {onDirectChat && (
+          {onDirectChat && !isDisabled && (
             <button
               type="button"
               onClick={() => onDirectChat(inst)}
@@ -684,21 +706,27 @@ export default function HqOrgAccordionTree({
     return (
       <div
         key={id}
-        onClick={() => onToggleSelect(id)}
-        className={`bg-white px-2.5 py-2 rounded-xl border cursor-pointer transition-all flex items-center gap-2.5 ${
-          checked
-            ? "border-brand bg-blue-50/40"
-            : "border-slate-200 hover:border-slate-300"
+        onClick={() => {
+          if (!isDisabled) onToggleSelect(id);
+        }}
+        className={`px-2.5 py-2 rounded-xl border transition-all flex items-center gap-2.5 ${
+          isDisabled
+            ? "bg-slate-50/80 border-slate-200/60 opacity-65 cursor-default"
+            : checked
+              ? "bg-white border-brand bg-blue-50/40 cursor-pointer"
+              : "bg-white border-slate-200 hover:border-slate-300 cursor-pointer"
         }`}
       >
         <div
           className={`w-4 h-4 rounded flex items-center justify-center shrink-0 border text-[10px] ${
-            checked
-              ? "bg-brand border-brand text-white"
-              : "border-slate-300 bg-white"
+            isDisabled
+              ? "border-slate-200 bg-slate-100 text-slate-400"
+              : checked
+                ? "bg-brand border-brand text-white"
+                : "border-slate-300 bg-white"
           }`}
         >
-          {checked ? "✓" : ""}
+          {isDisabled ? "·" : checked ? "✓" : ""}
         </div>
         <div className="relative w-7.5 h-7.5 bg-slate-200 rounded-full flex items-center justify-center text-slate-600 font-bold text-xs shrink-0 overflow-hidden">
           <span>{inst.name?.slice(0, 1) || "구"}</span>
@@ -719,6 +747,11 @@ export default function HqOrgAccordionTree({
             {isMe && (
               <span className="px-1 py-0.2 bg-brand text-white text-[10px] rounded font-bold shrink-0">
                 나
+              </span>
+            )}
+            {isDisabled && !isMe && (
+              <span className="px-1.5 py-0.2 bg-slate-200 text-slate-600 text-[10px] rounded font-bold shrink-0">
+                참여중
               </span>
             )}
           </div>

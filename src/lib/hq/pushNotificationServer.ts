@@ -2,6 +2,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { google } from "googleapis";
 import { readHqKvPayload, writeHqKvPayload } from "./hqKvStoreServer";
+import { sendWebPushToMembers } from "./webPushServer";
 
 export const PUSH_DEVICES_SETTING_KEY = "HQ_PUSH_DEVICES";
 export const PUSH_DEVICES_STORAGE_PATH = "hq_system_config/push_devices.json";
@@ -206,6 +207,8 @@ export interface SendHqPushResult {
   targetedDevices: number;
   sentCount: number;
   prunedCount: number;
+  webPushTargeted?: number;
+  webPushSent?: number;
   errors: string[];
 }
 
@@ -215,15 +218,6 @@ export async function sendHqPushToMembers(
 ): Promise<SendHqPushResult> {
   try {
     const creds = resolveFirebaseCredentials();
-    if (!creds) {
-      return {
-        configured: false,
-        targetedDevices: 0,
-        sentCount: 0,
-        prunedCount: 0,
-        errors: ["FIREBASE_SERVICE_ACCOUNT_JSON 미설정"],
-      };
-    }
 
     const targetSet = new Set(
       (options.targetMemberIds || [])
@@ -235,10 +229,12 @@ export async function sendHqPushToMembers(
     }
     if (targetSet.size === 0) {
       return {
-        configured: true,
+        configured: Boolean(creds),
         targetedDevices: 0,
         sentCount: 0,
         prunedCount: 0,
+        webPushTargeted: 0,
+        webPushSent: 0,
         errors: [],
       };
     }
@@ -264,33 +260,16 @@ export async function sendHqPushToMembers(
 
       if (targetSet.size === 0) {
         return {
-          configured: true,
+          configured: Boolean(creds),
           targetedDevices: 0,
           sentCount: 0,
           prunedCount: 0,
+          webPushTargeted: 0,
+          webPushSent: 0,
           errors: [],
         };
       }
     }
-
-    const store = await readPushDevicesPayload(supabaseAdmin);
-    const targetDevices = store.devices.filter((d) =>
-      targetSet.has(String(d.member_id))
-    );
-    if (targetDevices.length === 0) {
-      return {
-        configured: true,
-        targetedDevices: 0,
-        sentCount: 0,
-        prunedCount: 0,
-        errors: [],
-      };
-    }
-
-    const accessToken = await getFcmAccessToken(creds);
-    const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(
-      creds.projectId
-    )}/messages:send`;
 
     const stringifiedData: Record<string, string> = {};
     for (const [k, v] of Object.entries(options.data || {})) {
@@ -299,9 +278,6 @@ export async function sendHqPushToMembers(
       }
     }
 
-    // 안드로이드 상단 상태바 알림 식별용 고유 태그 생성
-    // (백그라운드 FCM 알림은 data가 PendingIntent에만 담기고 StatusBarNotification.extras에는 빠지므로
-    //  android.notification.tag에 엔티티 식별자를 기록해야 앱 진입·열람 시 정확히 소거 가능)
     const notificationTag = stringifiedData.roomId
       ? `hq_chat__${stringifiedData.roomId}`
       : stringifiedData.approvalId
@@ -312,65 +288,125 @@ export async function sendHqPushToMembers(
             ? "hq_test_push"
             : `hq_notice__${targetTabStr || "HOME"}`;
 
+    const webPushTag = stringifiedData.messageId
+      ? `logica-msg-${stringifiedData.messageId}`
+      : `${notificationTag}-${Date.now()}`;
+
+    // 데스크톱 브라우저 Web Push(VAPID) 병렬 발송 (TEST_PUSH는 안드로이드 전용 테스트이므로 제외)
+    const webPushPromise = isTestPush
+      ? Promise.resolve({
+          targetedBrowsers: 0,
+          sentCount: 0,
+          prunedCount: 0,
+          errors: [] as string[],
+        })
+      : sendWebPushToMembers(supabaseAdmin, {
+          targetMemberIds: Array.from(targetSet),
+          title: options.title,
+          body: options.body,
+          roomId: stringifiedData.roomId,
+          roomName: stringifiedData.roomName,
+          eventType: eventTypeStr || "CHAT_MESSAGE",
+          tag: webPushTag,
+        });
+
+    if (!creds) {
+      const webRes = await webPushPromise;
+      return {
+        configured: false,
+        targetedDevices: 0,
+        sentCount: 0,
+        prunedCount: 0,
+        webPushTargeted: webRes.targetedBrowsers,
+        webPushSent: webRes.sentCount,
+        errors: ["FIREBASE_SERVICE_ACCOUNT_JSON 미설정", ...webRes.errors],
+      };
+    }
+
+    const store = await readPushDevicesPayload(supabaseAdmin);
+    const targetDevices = store.devices.filter((d) =>
+      targetSet.has(String(d.member_id))
+    );
+    if (targetDevices.length === 0) {
+      const webRes = await webPushPromise;
+      return {
+        configured: true,
+        targetedDevices: 0,
+        sentCount: 0,
+        prunedCount: 0,
+        webPushTargeted: webRes.targetedBrowsers,
+        webPushSent: webRes.sentCount,
+        errors: webRes.errors,
+      };
+    }
+
+    const accessToken = await getFcmAccessToken(creds);
+    const endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(
+      creds.projectId
+    )}/messages:send`;
+
     const deadTokens = new Set<string>();
     const errors: string[] = [];
     let sentCount = 0;
 
-    await Promise.all(
-      targetDevices.map(async (dev) => {
-        try {
-          const res = await fetch(endpoint, {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({
-              message: {
-                token: dev.token,
-                notification: {
-                  title: options.title,
-                  body: options.body,
-                },
-                data: {
-                  ...stringifiedData,
-                  notificationTag,
-                  title: options.title,
-                  body: options.body,
-                },
-                android: {
-                  priority: "HIGH",
+    const [, webRes] = await Promise.all([
+      Promise.all(
+        targetDevices.map(async (dev) => {
+          try {
+            const res = await fetch(endpoint, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify({
+                message: {
+                  token: dev.token,
                   notification: {
-                    channel_id: HQ_ANDROID_NOTIFICATION_CHANNEL_ID,
-                    tag: notificationTag,
-                    sound: "default",
-                    default_vibrate_timings: true,
+                    title: options.title,
+                    body: options.body,
+                  },
+                  data: {
+                    ...stringifiedData,
+                    notificationTag,
+                    title: options.title,
+                    body: options.body,
+                  },
+                  android: {
+                    priority: "HIGH",
+                    notification: {
+                      channel_id: HQ_ANDROID_NOTIFICATION_CHANNEL_ID,
+                      tag: notificationTag,
+                      sound: "default",
+                      default_vibrate_timings: true,
+                    },
                   },
                 },
-              },
-            }),
-          });
+              }),
+            });
 
-          if (res.ok) {
-            sentCount += 1;
-            return;
-          }
+            if (res.ok) {
+              sentCount += 1;
+              return;
+            }
 
-          const errText = await res.text();
-          if (
-            res.status === 404 ||
-            errText.includes("UNREGISTERED") ||
-            errText.includes("registration-token-not-registered")
-          ) {
-            deadTokens.add(dev.token);
-          } else {
-            errors.push(`HTTP ${res.status}: ${errText.slice(0, 160)}`);
+            const errText = await res.text();
+            if (
+              res.status === 404 ||
+              errText.includes("UNREGISTERED") ||
+              errText.includes("registration-token-not-registered")
+            ) {
+              deadTokens.add(dev.token);
+            } else {
+              errors.push(`HTTP ${res.status}: ${errText.slice(0, 160)}`);
+            }
+          } catch (err: unknown) {
+            errors.push(err instanceof Error ? err.message : String(err));
           }
-        } catch (err: unknown) {
-          errors.push(err instanceof Error ? err.message : String(err));
-        }
-      })
-    );
+        })
+      ),
+      webPushPromise,
+    ]);
 
     if (deadTokens.size > 0) {
       const remaining = store.devices.filter((d) => !deadTokens.has(d.token));
@@ -384,7 +420,9 @@ export async function sendHqPushToMembers(
       targetedDevices: targetDevices.length,
       sentCount,
       prunedCount: deadTokens.size,
-      errors,
+      webPushTargeted: webRes.targetedBrowsers,
+      webPushSent: webRes.sentCount,
+      errors: [...errors, ...webRes.errors],
     };
   } catch (err: unknown) {
     console.warn("[HQ Push] 발송 처리 중 예외 (무시됨):", err);

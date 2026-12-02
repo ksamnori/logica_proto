@@ -1,7 +1,7 @@
 // src/app/(dashboard)/student/[id]/page.tsx
 "use client";
 
-import React, { useState, useEffect, useMemo, Suspense } from "react";
+import React, { useState, useEffect, useMemo, useRef, Suspense } from "react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import StudentEditModal from "@/components/student/StudentEditModal";
@@ -2095,38 +2095,59 @@ const RadarChart = ({ data }: { data: any[] }) => {
     <svg width="100%" height={size} viewBox={`${-padX} ${-padY} ${size + padX * 2} ${size + padY * 2}`}>
       {bgPolygons}
       {axes}
-      {/* 최초 성취도: 은은한 슬레이트 점선으로 배경 기준선 역할 */}
-      <polygon
-        points={polyInitStr}
-        fill="rgba(100, 116, 139, 0.16)"
-        stroke="#64748b"
-        strokeWidth="1.6"
-        strokeDasharray="4 3"
-        strokeLinejoin="round"
-      />
-      {pointsInit.map((p, i) => (
-        <circle key={`init-dot-${i}`} cx={p.x} cy={p.y} r="2.6" fill="#64748b" />
-      ))}
-      {/* 최종 성취도: 최상단 레이어 + 선명한 블루 실선 및 화이트 링 포인트로 강조 */}
+      {/* 1) 최종 성취도 영역 채우기 (산뜻한 블루 틴트) */}
       <polygon
         points={polyFinStr}
-        fill="rgba(37, 99, 235, 0.24)"
+        fill="rgba(37, 99, 235, 0.14)"
+        stroke="none"
+      />
+      {/* 2) 최초 성취도: 선명한 주황색 점선 + 웜 오렌지 영역으로 블루와 확실히 대비 */}
+      <polygon
+        points={polyInitStr}
+        fill="rgba(249, 115, 22, 0.22)"
+        stroke="#f97316"
+        strokeWidth="2.2"
+        strokeDasharray="5 3"
+        strokeLinejoin="round"
+      />
+      {/* 3) 최종 성취도 외곽선: 최상단 블루 실선 강조 */}
+      <polygon
+        points={polyFinStr}
+        fill="none"
         stroke="#2563eb"
         strokeWidth="2.8"
         strokeLinejoin="round"
-        style={{ filter: "drop-shadow(0 1px 3px rgba(37, 99, 235, 0.28))" }}
+        style={{ filter: "drop-shadow(0 1px 3px rgba(37, 99, 235, 0.25))" }}
       />
-      {pointsFin.map((p, i) => (
+      {pointsInit.map((p, i) => (
         <circle
-          key={`fin-dot-${i}`}
+          key={`init-dot-${i}`}
           cx={p.x}
           cy={p.y}
-          r="4.2"
-          fill="#2563eb"
+          r="3.3"
+          fill="#f97316"
           stroke="#ffffff"
-          strokeWidth="1.6"
+          strokeWidth="1.3"
         />
       ))}
+      {pointsFin.map((p, i) => {
+        const isSameAsInit = Math.abs((data[i]?.final_rate || 0) - (data[i]?.initial_rate || 0)) < 1;
+        return (
+          <g key={`fin-dot-${i}`}>
+            <circle
+              cx={p.x}
+              cy={p.y}
+              r="4.4"
+              fill="#2563eb"
+              stroke="#ffffff"
+              strokeWidth="1.6"
+            />
+            {isSameAsInit && (
+              <circle cx={p.x} cy={p.y} r="1.9" fill="#f97316" />
+            )}
+          </g>
+        );
+      })}
       {labelPoints.map((p, i) => {
         const lines = splitLabel(p.label);
         return (
@@ -2194,6 +2215,23 @@ function ExamTab({
   const router = useRouter();
   const params = useParams();
   const studentId = params.id as string;
+  const growthScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // 가로 스크롤 막대그래프가 열릴 때 가장 최근 성적(오른쪽 끝)이 보이도록 자동 스크롤
+  useEffect(() => {
+    const scrollToLatest = () => {
+      const el = growthScrollRef.current;
+      if (el) {
+        el.scrollLeft = el.scrollWidth;
+      }
+    };
+    scrollToLatest();
+    const rafId = requestAnimationFrame(() => {
+      scrollToLatest();
+      requestAnimationFrame(scrollToLatest);
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [activeExamSubTab, isExamLoading, examResultsBySubTab]);
 
   const SUB_TABS: { id: TestSubTabId; label: string; count: number }[] = [
     { id: "weekly", label: "주간테스트", count: examResultsBySubTab.weekly.length },
@@ -2457,7 +2495,10 @@ function ExamTab({
           )}
         </div>
 
-        <div className="w-full overflow-x-auto overflow-y-hidden custom-scroll pb-2 mt-1">
+        <div
+          ref={growthScrollRef}
+          className="w-full overflow-x-auto overflow-y-hidden custom-scroll pb-2 mt-1"
+        >
           <svg viewBox={`0 0 ${dynamicWidth} ${height}`} className="w-full" style={{ minWidth: dynamicWidth, height }}>
             {[0, 25, 50, 75, 100].map((score) => (
               <g key={score}>
@@ -2774,11 +2815,11 @@ function ExamTab({
                 </p>
               </div>
               <div className="flex gap-2.5 shrink-0 pt-0.5 items-center">
-                <span className="text-xs font-bold text-slate-400 flex items-center gap-1">
-                  <span className="w-2.5 h-2.5 bg-slate-200 border border-dashed border-slate-500 rounded-sm inline-block"></span>
+                <span className="text-xs font-extrabold text-[#ea580c] flex items-center gap-1">
+                  <span className="w-2.5 h-2.5 bg-[#f97316] rounded-sm ring-2 ring-orange-100 inline-block"></span>
                   최초
                 </span>
-                <span className="text-xs font-extrabold text-blue-600 flex items-center gap-1">
+                <span className="text-xs font-extrabold text-[#2563eb] flex items-center gap-1">
                   <span className="w-2.5 h-2.5 bg-[#2563eb] rounded-sm ring-2 ring-blue-100 inline-block"></span>
                   최종
                 </span>
@@ -2794,31 +2835,41 @@ function ExamTab({
                     최근 2개월 내 성취도 데이터가 없습니다.
                   </div>
                 )}
-                {categories.map((cat: any, i: number) => (
-                  <div key={cat.code || i} className="flex flex-col gap-1">
-                    <div className="flex justify-between items-center text-xs font-bold text-slate-700 mb-1">
-                      <span className="truncate pr-2">
-                        {cat.name}
-                        <span className="text-[11px] text-slate-400 font-semibold ml-1">({cat.total}문항)</span>
-                      </span>
-                      <span className="shrink-0 flex items-center gap-1">
-                        <span className="text-[11px] text-slate-400 font-semibold">최초 {cat.initial_rate}%</span>
-                        <span className="text-slate-300 text-[10px]">➔</span>
-                        <span className="text-[#2563eb] font-extrabold">최종 {cat.final_rate}%</span>
-                      </span>
+                {categories.map((cat: any, i: number) => {
+                  const hasRetryGain =
+                    cat.initial_rate > 0 && cat.initial_rate < cat.final_rate;
+                  return (
+                    <div key={cat.code || i} className="flex flex-col gap-1">
+                      <div className="flex justify-between items-center text-xs font-bold text-slate-700 mb-1">
+                        <span className="truncate pr-2">
+                          {cat.name}
+                          <span className="text-[11px] text-slate-400 font-semibold ml-1">({cat.total}문항)</span>
+                        </span>
+                        <span className="shrink-0 flex items-center gap-1 tabular-nums">
+                          <span className="text-[11px] text-[#ea580c] font-bold">최초 {cat.initial_rate}%</span>
+                          <span className="text-slate-300 text-[10px]">➔</span>
+                          <span className="text-[#2563eb] font-extrabold">최종 {cat.final_rate}%</span>
+                        </span>
+                      </div>
+                      <div className="w-full bg-slate-100 h-2.5 rounded-full relative overflow-hidden">
+                        <div
+                          className="absolute top-0 left-0 h-full bg-[#2563eb] rounded-full transition-all duration-700"
+                          style={{ width: `${cat.final_rate}%` }}
+                        ></div>
+                        {cat.initial_rate > 0 && (
+                          <div
+                            className={`absolute top-0 left-0 h-full bg-[#f97316] transition-all duration-700 ${
+                              hasRetryGain
+                                ? "rounded-l-full border-r-2 border-white"
+                                : "rounded-full"
+                            }`}
+                            style={{ width: `${cat.initial_rate}%` }}
+                          ></div>
+                        )}
+                      </div>
                     </div>
-                    <div className="w-full bg-slate-100 h-2 rounded-full relative overflow-hidden">
-                      <div
-                        className="absolute top-0 left-0 h-full bg-[#2563eb] rounded-full transition-all duration-1000"
-                        style={{ width: `${cat.final_rate}%` }}
-                      ></div>
-                      <div
-                        className="absolute top-0 left-0 h-full bg-slate-800/35 rounded-l-full transition-all duration-1000"
-                        style={{ width: `${cat.initial_rate}%` }}
-                      ></div>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>

@@ -22,7 +22,10 @@ import {
   isCustomLeaveEligibleForGender,
   isManuallyGrantableCustomLeave,
 } from "@/lib/hq/defaultLeaveSettings";
-import { computeMemberAnnualLeaveLedgerForYear } from "@/lib/hq/leaveBalanceEngine";
+import {
+  computeMemberAnnualLeaveLedgerForYear,
+  formatLeaveDaysWithHours,
+} from "@/lib/hq/leaveBalanceEngine";
 import type {
   HqAnnualLeavePlanItem,
   HqApprovalDoc,
@@ -541,6 +544,25 @@ export default function HqLeavesPage() {
         c.grant_method === "연차 소진 시 부여" && myAvailableAnnualDays <= 0
           ? Number(c.grant_amount || 0)
           : 0;
+      if (c.grant_method === "반복 부여") {
+        const isYearly = (c.repeat_cycle || "").includes("매년");
+        const prefix = isYearly
+          ? `${currentYear}-`
+          : `${currentYear}-${String(currentMonth).padStart(2, "0")}`;
+        const usedCycle = myLeaveDocs
+          .filter(
+            (d) =>
+              d.status === "APPROVED" &&
+              d.leave_type === c.name &&
+              (d.effective_date || "").startsWith(prefix)
+          )
+          .reduce((acc, d) => acc + Number(d.leave_days || 0), 0);
+        return Math.max(
+          0,
+          Math.round((Number(c.grant_amount || 0) + granted - usedCycle) * 100) /
+            100
+        );
+      }
       const used = myLeaveDocs
         .filter((d) => d.status === "APPROVED" && d.leave_type === c.name)
         .reduce((acc, d) => acc + Number(d.leave_days || 0), 0);
@@ -1005,7 +1027,7 @@ export default function HqLeavesPage() {
                 <div>
                   <div className="text-xs font-bold text-slate-800">연차</div>
                   <div className="text-[14px] font-extrabold text-slate-900 mt-0.5">
-                    {myAvailableAnnualDays}일
+                    {formatLeaveDaysWithHours(myAvailableAnnualDays)}
                   </div>
                 </div>
               </button>

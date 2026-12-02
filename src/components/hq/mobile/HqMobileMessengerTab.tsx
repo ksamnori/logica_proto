@@ -7,6 +7,9 @@ import { useHqShell } from "@/components/hq/HqShellContext";
 import ChatBubbleBody from "@/components/hq/messenger/ChatBubbleBody";
 import HqOrgAccordionTree from "@/components/hq/messenger/HqOrgAccordionTree";
 import HqRoomNoticeHistoryModal from "@/components/hq/messenger/HqRoomNoticeHistoryModal";
+import ChatRoomInviteModal, {
+  type InviteMembersResult,
+} from "@/components/hq/messenger/ChatRoomInviteModal";
 import HqTeamHubPanel, {
   type TeamHubParticipantInfo,
   type TeamHubTabKey,
@@ -85,6 +88,7 @@ interface ChatSenderInfo {
 
 interface ChatRoomMemberItem {
   instructor_id: string;
+  is_active?: boolean | null;
   last_read_at?: string | null;
   instructor?: ChatSenderInfo | ChatSenderInfo[] | null;
 }
@@ -184,6 +188,7 @@ export default function HqMobileMessengerTab({
   const [activeActionMsgId, setActiveActionMsgId] = useState<string | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
   const [roomInfoOpen, setRoomInfoOpen] = useState(false);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
   const [renamingBusy, setRenamingBusy] = useState(false);
 
@@ -682,8 +687,24 @@ export default function HqMobileMessengerTab({
     }, 0);
 
     const unsubMsg = subscribePostgresChanges(
-      { table: "internal_chat_message", events: ["INSERT"] },
+      { table: "internal_chat_message", events: ["INSERT", "DELETE"] },
       async (payload) => {
+        if (payload.eventType === "DELETE") {
+          const deletedId = String((payload.old as any)?.message_id || "");
+          if (deletedId) {
+            setMessages((prev) =>
+              prev.filter((m) => String(m.message_id) !== deletedId)
+            );
+            setReplyTarget((prev) =>
+              prev && String(prev.id) === deletedId ? null : prev
+            );
+            setActiveActionMsgId((prev) =>
+              prev && String(prev) === deletedId ? null : prev
+            );
+          }
+          void fetchRooms();
+          return;
+        }
         const incoming = payload.new as ChatMessageItem | undefined;
         if (!incoming) return;
         setTypingStaffName(null);
@@ -696,9 +717,17 @@ export default function HqMobileMessengerTab({
           );
           // 홈 버튼 등으로 앱이 백그라운드에 있을 때는 읽음(last_read_at) 처리를 하지 않음
           if (incoming.sender_id !== instId && isHqAppActivelyVisible()) {
+            const nowIso = new Date().toISOString();
+            setRoomMembers((prev) =>
+              prev.map((m) =>
+                String(m.instructor_id) === String(instId)
+                  ? { ...m, last_read_at: nowIso, is_active: true }
+                  : m
+              )
+            );
             await supabase
               .from("internal_chat_member")
-              .update({ last_read_at: new Date().toISOString() })
+              .update({ last_read_at: nowIso })
               .eq("room_id", incoming.room_id)
               .eq("instructor_id", instId);
             void dismissDeliveredChatRoomNotifications(
@@ -719,21 +748,48 @@ export default function HqMobileMessengerTab({
     );
 
     const unsubMember = subscribePostgresChanges(
-      { table: "internal_chat_member", events: ["INSERT", "UPDATE"] },
+      { table: "internal_chat_member", events: ["INSERT", "UPDATE", "DELETE"] },
       (payload) => {
         const updated = payload.new as
-          | { room_id?: string; instructor_id?: string; last_read_at?: string }
+          | {
+              room_id?: string;
+              instructor_id?: string;
+              is_active?: boolean;
+              last_read_at?: string;
+            }
           | undefined;
         if (payload.eventType === "UPDATE" && updated) {
           if (String(activeRoomIdRef.current) === String(updated.room_id)) {
             setRoomMembers((prev) =>
               prev.map((m) =>
-                m.instructor_id === updated.instructor_id
-                  ? { ...m, last_read_at: updated.last_read_at }
+                String(m.instructor_id) === String(updated.instructor_id)
+                  ? {
+                      ...m,
+                      last_read_at: updated.last_read_at,
+                      ...(typeof updated.is_active === "boolean"
+                        ? { is_active: updated.is_active }
+                        : {}),
+                    }
                   : m
               )
             );
           }
+        } else if (
+          (payload.eventType === "INSERT" || payload.eventType === "DELETE") &&
+          activeRoomIdRef.current
+        ) {
+          const curId = activeRoomIdRef.current;
+          void supabase
+            .from("internal_chat_member")
+            .select(
+              "instructor_id, is_active, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+            )
+            .eq("room_id", curId)
+            .then(({ data }) => {
+              if (data && String(activeRoomIdRef.current) === String(curId)) {
+                setRoomMembers(data as ChatRoomMemberItem[]);
+              }
+            });
         }
         void fetchRooms();
       }
@@ -868,6 +924,57 @@ export default function HqMobileMessengerTab({
             }
           }
         )
+        .on(
+          "broadcast",
+          { event: "message_deleted" },
+          (payload: {
+            payload?: {
+              room_id?: string;
+              message_id?: string;
+              importantList?: HqChatImportantItem[];
+            };
+          }) => {
+            const p = payload?.payload;
+            if (!p?.message_id) return;
+            const delId = String(p.message_id);
+            setMessages((prev) =>
+              prev.filter((m) => String(m.message_id) !== delId)
+            );
+            setReplyTarget((prev) =>
+              prev && String(prev.id) === delId ? null : prev
+            );
+            setActiveActionMsgId((prev) =>
+              prev && String(prev) === delId ? null : prev
+            );
+            if (p.room_id && Array.isArray(p.importantList)) {
+              setImportantByRoom((prev) => ({
+                ...prev,
+                [String(p.room_id)]: p.importantList!,
+              }));
+            }
+            void fetchRooms();
+          }
+        )
+        .on(
+          "broadcast",
+          { event: "member_left" },
+          (payload: {
+            payload?: { room_id?: string; instructor_id?: string };
+          }) => {
+            const p = payload?.payload;
+            if (
+              p?.room_id &&
+              p?.instructor_id &&
+              String(p.room_id) === String(activeRoomIdRef.current)
+            ) {
+              setRoomMembers((prev) =>
+                prev.filter(
+                  (m) => String(m.instructor_id) !== String(p.instructor_id)
+                )
+              );
+            }
+          }
+        )
         .subscribe();
 
       try {
@@ -887,7 +994,7 @@ export default function HqMobileMessengerTab({
           supabase
             .from("internal_chat_member")
             .select(
-              "instructor_id, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+              "instructor_id, is_active, last_read_at, instructor(name, position, chat_position, profile_image_url)"
             )
             .eq("room_id", roomId),
         ]);
@@ -949,7 +1056,7 @@ export default function HqMobileMessengerTab({
           supabase
             .from("internal_chat_member")
             .select(
-              "instructor_id, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+              "instructor_id, is_active, last_read_at, instructor(name, position, chat_position, profile_image_url)"
             )
             .eq("room_id", currentRoomId),
         ]);
@@ -1195,6 +1302,21 @@ export default function HqMobileMessengerTab({
     }
   };
 
+  const activeRoomObj = useMemo(
+    () => rooms.find((r) => String(r.room_id) === String(activeRoomId)) || null,
+    [rooms, activeRoomId]
+  );
+
+  const isActiveTeamHub = Boolean(
+    activeRoomId && teamHubIds.includes(String(activeRoomId))
+  );
+
+  const isGroupRoom = Boolean(
+    activeRoomObj?.internal_chat_room?.room_type === "GROUP" ||
+      isActiveTeamHub ||
+      roomMembers.length > 2
+  );
+
   const handleInputChange = (val: string, caret?: number) => {
     setChatInput(val);
     if (activeChannelRef.current && activeRoomId) {
@@ -1203,6 +1325,12 @@ export default function HqMobileMessengerTab({
         event: "typing",
         payload: { sender_id: instId, sender_name: instName },
       });
+    }
+    if (!isGroupRoom) {
+      if (mentionState.open) {
+        setMentionState({ open: false, startIdx: -1, query: "" });
+      }
+      return;
     }
     const pos = caret ?? val.length;
     const beforeCaret = val.slice(0, pos);
@@ -1273,6 +1401,7 @@ export default function HqMobileMessengerTab({
           body: {
             action: "NOTIFY_CHAT_ROOM",
             room_id: activeRoomId,
+            message_id: String(typedMsg.message_id || ""),
             preview: getChatMessagePreview(encodedContent, 80),
           },
         }).catch(() => {});
@@ -1320,6 +1449,7 @@ export default function HqMobileMessengerTab({
             body: {
               action: "NOTIFY_CHAT_ROOM",
               room_id: activeRoomId,
+              message_id: String(typedMsg.message_id || ""),
               preview: getChatMessagePreview(encoded, 80),
             },
           }).catch(() => {});
@@ -1347,19 +1477,7 @@ export default function HqMobileMessengerTab({
     }
   };
 
-  const activeRoomObj = useMemo(
-    () => rooms.find((r) => String(r.room_id) === String(activeRoomId)) || null,
-    [rooms, activeRoomId]
-  );
-
-  const isGroupRoom =
-    activeRoomObj?.internal_chat_room?.room_type === "GROUP" ||
-    roomMembers.length > 2;
-
   const currentRoomPin = activeRoomId ? pinnedByRoom[activeRoomId] || "" : "";
-  const isActiveTeamHub = Boolean(
-    activeRoomId && teamHubIds.includes(String(activeRoomId))
-  );
   const isActiveRoomPinned = Boolean(
     activeRoomId && userPrefs.pinnedRoomIds.includes(String(activeRoomId))
   );
@@ -1612,6 +1730,96 @@ export default function HqMobileMessengerTab({
     }
   };
 
+  const handleDeleteMessage = async (roomId: string, messageId: string) => {
+    if (!roomId || !messageId) return;
+    if (
+      !confirm(
+        "이 메시지를 삭제하시겠습니까?\n삭제된 메시지(첨부파일 포함)는 모든 대화 상대에게서 삭제되며 복구할 수 없습니다."
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: {
+          room_id: string;
+          message_id: string;
+          importantList?: HqChatImportantItem[];
+        };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: {
+          action: "DELETE_MESSAGE",
+          room_id: roomId,
+          message_id: messageId,
+        },
+      });
+      setMessages((prev) =>
+        prev.filter((m) => String(m.message_id) !== String(messageId))
+      );
+      setReplyTarget((prev) =>
+        prev && String(prev.id) === String(messageId) ? null : prev
+      );
+      setActiveActionMsgId((prev) =>
+        prev && String(prev) === String(messageId) ? null : prev
+      );
+      if (Array.isArray(res?.data?.importantList)) {
+        setImportantByRoom((prev) => ({
+          ...prev,
+          [roomId]: res.data!.importantList!,
+        }));
+      }
+      activeChannelRef.current?.send({
+        type: "broadcast",
+        event: "message_deleted",
+        payload: {
+          room_id: roomId,
+          message_id: messageId,
+          importantList: res?.data?.importantList,
+        },
+      });
+      void fetchRooms();
+    } catch (err: unknown) {
+      alert(
+        err instanceof Error ? err.message : "메시지 삭제 중 오류가 발생했습니다."
+      );
+    }
+  };
+
+  const handleLeaveRoom = async (roomId: string) => {
+    if (!roomId) return;
+    if (!confirm("⚠️ 이 대화방을 나가시겠습니까?")) return;
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { userPrefs?: HqChatUserRoomPrefs };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: { action: "LEAVE_ROOM", room_id: roomId },
+      });
+      if (res?.data?.userPrefs) {
+        setUserPrefs(res.data.userPrefs);
+      }
+      if (String(activeRoomId) === String(roomId)) {
+        activeChannelRef.current?.send({
+          type: "broadcast",
+          event: "member_left",
+          payload: { room_id: roomId, instructor_id: instId },
+        });
+        closeRoom();
+      } else {
+        void fetchRooms();
+      }
+    } catch (err: unknown) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : "대화방 나가기 중 오류가 발생했습니다."
+      );
+    }
+  };
+
   if (activeRoomId) {
     return (
       <div className="flex-1 flex flex-col min-h-0 overflow-hidden bg-[#dbeafe]/35 relative">
@@ -1654,15 +1862,24 @@ export default function HqMobileMessengerTab({
               </div>
             </button>
           </div>
-          {isActiveTeamHub && (
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
-              onClick={() => setHubSheetOpen(true)}
-              className="px-2.5 py-1.5 rounded-xl bg-indigo-50 active:bg-indigo-100 border border-indigo-200 text-indigo-700 text-[12px] font-extrabold shrink-0 flex items-center gap-1"
+              onClick={() => setInviteModalOpen(true)}
+              className="px-2.5 py-1.5 rounded-xl bg-blue-50 active:bg-blue-100 border border-blue-200 text-brand text-[12px] font-extrabold shrink-0"
             >
-              📎 허브
+              👤+ 초대
             </button>
-          )}
+            {isActiveTeamHub && (
+              <button
+                type="button"
+                onClick={() => setHubSheetOpen(true)}
+                className="px-2.5 py-1.5 rounded-xl bg-indigo-50 active:bg-indigo-100 border border-indigo-200 text-indigo-700 text-[12px] font-extrabold shrink-0 flex items-center gap-1"
+              >
+                📎 허브
+              </button>
+            )}
+          </div>
         </div>
 
         {/* 상단 고정 공지 핀 배너 (터치 시 이전 공지 이력 모달 열기) */}
@@ -1729,8 +1946,11 @@ export default function HqMobileMessengerTab({
                 senderInst?.profile_image_url
               );
 
+              const unreadPool = isGroupRoom
+                ? roomMembers.filter((rm) => rm.is_active !== false)
+                : roomMembers;
               const msgTimeMs = new Date(msg.created_at).getTime();
-              const unreadCount = roomMembers.filter(
+              const unreadCount = unreadPool.filter(
                 (rm) =>
                   String(rm.instructor_id) !== String(msg.sender_id) &&
                   new Date(
@@ -1842,6 +2062,20 @@ export default function HqMobileMessengerTab({
                               className="px-1.5 py-0.5 rounded-full text-[11.5px] text-amber-700 active:bg-amber-50 font-extrabold"
                             >
                               📌 공지
+                            </button>
+                            <span className="text-slate-200">|</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveActionMsgId(null);
+                                void handleDeleteMessage(
+                                  activeRoomId,
+                                  String(msg.message_id)
+                                );
+                              }}
+                              className="px-1.5 py-0.5 rounded-full text-[11.5px] text-rose-600 active:bg-rose-50 font-extrabold"
+                            >
+                              🗑️ 삭제
                             </button>
                           </div>
                         )}
@@ -2023,9 +2257,11 @@ export default function HqMobileMessengerTab({
           </div>
         )}
 
-        {/* 하단 입력 바 (📎 파일/사진 첨부 + @멘션 + 메시지 입력 + 전송) */}
+        {/* 하단 입력 바 (📎 파일/사진 첨부 + 그룹방 @멘션 + 메시지 입력 + 전송) */}
         <div className="bg-white border-t border-slate-200 p-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] flex items-end gap-1.5 shrink-0 relative">
-          {mentionState.open && mentionCandidates.length > 0 && (
+          {isGroupRoom &&
+            mentionState.open &&
+            mentionCandidates.length > 0 && (
             <div className="absolute left-2.5 right-2.5 bottom-full mb-1.5 rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden z-30">
               <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-100 text-[11px] font-extrabold text-slate-500 flex items-center justify-between">
                 <span>@ 멘션 대상 선택</span>
@@ -2088,14 +2324,16 @@ export default function HqMobileMessengerTab({
               <span className="text-[18px] leading-none">📎</span>
             )}
           </button>
-          <button
-            type="button"
-            onClick={triggerMentionButton}
-            title="@ 멘션"
-            className="w-10 h-10 rounded-2xl bg-slate-100 active:bg-blue-50 border border-slate-200/80 text-slate-600 font-black text-[16px] flex items-center justify-center shrink-0"
-          >
-            @
-          </button>
+          {isGroupRoom && (
+            <button
+              type="button"
+              onClick={triggerMentionButton}
+              title="@ 멘션"
+              className="w-10 h-10 rounded-2xl bg-slate-100 active:bg-blue-50 border border-slate-200/80 text-slate-600 font-black text-[16px] flex items-center justify-center shrink-0"
+            >
+              @
+            </button>
+          )}
 
           <textarea
             ref={chatTextareaRef}
@@ -2117,7 +2355,11 @@ export default function HqMobileMessengerTab({
                 void sendMsg();
               }
             }}
-            placeholder="메시지를 입력하세요 (@ 멘션)"
+            placeholder={
+              isGroupRoom
+                ? "메시지를 입력하세요 (@ 멘션)"
+                : "메시지를 입력하세요"
+            }
             className="flex-1 max-h-24 rounded-2xl bg-slate-100 px-3.5 py-2.5 text-[14.5px] font-medium text-slate-800 outline-none resize-none"
           />
           <button
@@ -2248,8 +2490,20 @@ export default function HqMobileMessengerTab({
                 )}
 
                 <div className="space-y-2">
-                  <div className="text-[12.5px] font-extrabold text-slate-600">
-                    참여 구성원 ({roomMembers.length}명)
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-extrabold text-slate-600">
+                      참여 구성원 ({roomMembers.length}명)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRoomInfoOpen(false);
+                        setInviteModalOpen(true);
+                      }}
+                      className="px-3 py-1 rounded-xl bg-blue-50 active:bg-blue-100 border border-blue-200 text-brand text-[12px] font-extrabold"
+                    >
+                      👤+ 대화상대 초대
+                    </button>
                   </div>
                   <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white overflow-hidden">
                     {roomMembers.map((rm) => {
@@ -2308,6 +2562,18 @@ export default function HqMobileMessengerTab({
                     })}
                   </div>
                 </div>
+
+                {/* 대화방 나가기 버튼 */}
+                <div className="pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => void handleLeaveRoom(activeRoomId)}
+                    className="w-full py-3 px-4 rounded-2xl border border-rose-200 bg-rose-50/80 active:bg-rose-100 text-rose-600 text-[13.5px] font-extrabold flex items-center justify-center gap-1.5 transition-colors"
+                  >
+                    <span>🚪</span>
+                    <span>대화방 나가기</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -2350,6 +2616,7 @@ export default function HqMobileMessengerTab({
                 setHubSheetOpen(false);
                 setTimeout(() => scrollToChatMessageElement(messageId), 150);
               }}
+              onInviteMembers={() => setInviteModalOpen(true)}
             />
           </div>
         )}
@@ -2367,6 +2634,51 @@ export default function HqMobileMessengerTab({
           onDeleteHistory={(noticeId) =>
             void handleDeleteNoticeHistory(activeRoomId, noticeId)
           }
+        />
+
+        <ChatRoomInviteModal
+          isOpen={inviteModalOpen}
+          onClose={() => setInviteModalOpen(false)}
+          roomId={activeRoomId}
+          roomName={activeRoomName}
+          isGroupRoom={isGroupRoom}
+          existingMemberIds={roomMembers.map((rm) => String(rm.instructor_id))}
+          myInstId={instId}
+          myMember={me}
+          hqMembers={hqMembers}
+          orgNodes={companySettings?.extra_settings?.org_chart_nodes}
+          allInstructors={allInstructors}
+          viewerIsItStrategy={viewerIsItStrategy}
+          preferredTenantName="본사"
+          defaultNewGroupTitle={resolveUniqueGroupRoomTitle(
+            "새 그룹 대화방",
+            collectExistingRoomTitles(rooms)
+          )}
+          onInvited={(result: InviteMembersResult) => {
+            if (result.mode === "CREATED_GROUP") {
+              void fetchRooms();
+              void openRoom(result.room_id, result.title);
+              return;
+            }
+            if (result.new_message) {
+              setMessages((prev) =>
+                mergeChatMessagesChronologically(prev, [
+                  result.new_message as ChatMessageItem,
+                ])
+              );
+            }
+            void supabase
+              .from("internal_chat_member")
+              .select(
+                "instructor_id, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+              )
+              .eq("room_id", result.room_id)
+              .eq("is_active", true)
+              .then(({ data }) => {
+                if (data) setRoomMembers(data as ChatRoomMemberItem[]);
+              });
+            void fetchRooms();
+          }}
         />
       </div>
     );
@@ -2413,7 +2725,7 @@ export default function HqMobileMessengerTab({
             <div className="px-4 py-2 bg-slate-50/80 border-b border-slate-100 flex items-center justify-between shrink-0">
               <span className="text-[11.5px] font-bold text-slate-500">
                 {reorderMode
-                  ? "▲▼ 버튼으로 순서를 바꾸거나 📌 고정하세요"
+                  ? "▲▼ 순서 변경 · 📌 고정 · 🚪 나가기"
                   : "팀 허브 · 상단 고정 · 일반 대화방"}
               </span>
               <button
@@ -2425,7 +2737,7 @@ export default function HqMobileMessengerTab({
                     : "bg-white text-slate-600 border-slate-200"
                 }`}
               >
-                {reorderMode ? "✓ 완료" : "⇅ 순서·고정"}
+                {reorderMode ? "✓ 완료" : "⚙️ 편집·나가기"}
               </button>
             </div>
           )}
@@ -2456,7 +2768,8 @@ export default function HqMobileMessengerTab({
                     key: "TEAM_HUB" as const,
                     label: "🏛️ 팀 허브",
                     list: teamHubRooms,
-                    badgeCls: "bg-indigo-50 text-indigo-700 border-indigo-100",
+                    badgeCls:
+                      "bg-gradient-to-r from-indigo-100/95 via-indigo-50 to-blue-100/85 text-indigo-800 border-indigo-200/90",
                   },
                   {
                     key: "PINNED" as const,
@@ -2474,15 +2787,33 @@ export default function HqMobileMessengerTab({
               )
                 .filter((sec) => sec.list.length > 0)
                 .map((sec) => (
-                  <div key={sec.key} className="border-b border-slate-100 last:border-b-0">
+                  <div
+                    key={sec.key}
+                    className={
+                      sec.key === "TEAM_HUB"
+                        ? "border-b border-indigo-200/70 bg-indigo-50/35"
+                        : "border-b border-slate-100 last:border-b-0"
+                    }
+                  >
                     <div
                       className={`px-4 py-1.5 text-[11.5px] font-extrabold border-b flex items-center justify-between ${sec.badgeCls}`}
                     >
                       <span>
                         {sec.label} ({sec.list.length})
                       </span>
+                      {sec.key === "TEAM_HUB" && (
+                        <span className="px-2 py-0.5 rounded-full bg-indigo-600/12 text-indigo-700 text-[10px] font-extrabold">
+                          핵심 협업방
+                        </span>
+                      )}
                     </div>
-                    <div className="divide-y divide-slate-100">
+                    <div
+                      className={
+                        sec.key === "TEAM_HUB"
+                          ? "p-2.5 space-y-2"
+                          : "divide-y divide-slate-100"
+                      }
+                    >
                       {sec.list.map((r, idx) => {
                         const previewText = r.latestMsg
                           ? getChatMessagePreview(r.latestMsg.content, 36)
@@ -2498,16 +2829,20 @@ export default function HqMobileMessengerTab({
                                 void openRoom(r.room_id, r.displayTitle);
                               }
                             }}
-                            className={`w-full px-4 py-3 flex items-center gap-3 text-left transition-colors ${
-                              reorderMode
-                                ? "bg-white"
-                                : "cursor-pointer active:bg-slate-50"
+                            className={`w-full flex items-center gap-3 text-left transition-all ${
+                              isHub
+                                ? reorderMode
+                                  ? "px-3.5 py-3 rounded-2xl border border-indigo-300 bg-gradient-to-r from-indigo-50/95 via-white to-blue-50/80 shadow-xs"
+                                  : "px-3.5 py-3 rounded-2xl border border-indigo-200/95 bg-gradient-to-r from-indigo-50/95 via-white to-blue-50/80 shadow-xs cursor-pointer active:from-indigo-100/90 active:to-blue-100/75 active:border-indigo-300"
+                                : reorderMode
+                                  ? "px-4 py-3 bg-white"
+                                  : "px-4 py-3 cursor-pointer active:bg-slate-50"
                             }`}
                           >
                             <div
-                              className={`w-11 h-11 rounded-2xl border flex items-center justify-center text-[15px] font-extrabold overflow-hidden shrink-0 ${
+                              className={`w-11 h-11 rounded-2xl border flex items-center justify-center text-[16px] font-extrabold overflow-hidden shrink-0 ${
                                 isHub
-                                  ? "bg-indigo-50 border-indigo-200 text-indigo-700"
+                                  ? "bg-gradient-to-br from-indigo-600 to-blue-600 border-indigo-500 text-white shadow-xs"
                                   : "bg-slate-100 border-slate-200 text-slate-600"
                               }`}
                             >
@@ -2530,10 +2865,14 @@ export default function HqMobileMessengerTab({
 
                             <div className="flex-1 min-w-0">
                               <div className="flex items-center justify-between gap-2">
-                                <span className="text-[14px] font-extrabold text-slate-900 truncate flex items-center gap-1">
+                                <span
+                                  className={`text-[14px] font-extrabold truncate flex items-center gap-1.5 ${
+                                    isHub ? "text-indigo-950" : "text-slate-900"
+                                  }`}
+                                >
                                   {isHub && (
-                                    <span className="px-1 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[9.5px] font-extrabold shrink-0">
-                                      허브
+                                    <span className="px-1.5 py-0.5 rounded-md bg-indigo-600 text-white text-[10px] font-extrabold shrink-0 shadow-2xs">
+                                      팀 허브
                                     </span>
                                   )}
                                   <span className="truncate">
@@ -2541,7 +2880,13 @@ export default function HqMobileMessengerTab({
                                   </span>
                                 </span>
                                 {!reorderMode && (
-                                  <span className="text-[11.5px] text-slate-400 shrink-0">
+                                  <span
+                                    className={`text-[11.5px] shrink-0 ${
+                                      isHub
+                                        ? "text-indigo-500 font-semibold"
+                                        : "text-slate-400"
+                                    }`}
+                                  >
                                     {formatShortTime(
                                       r.latestMsg?.created_at ||
                                         r.internal_chat_room?.created_at
@@ -2550,7 +2895,15 @@ export default function HqMobileMessengerTab({
                                 )}
                               </div>
                               <div className="flex items-center justify-between gap-2 mt-1">
-                                <p className="text-[13px] text-slate-500 truncate">
+                                <p
+                                  className={`text-[13px] truncate ${
+                                    r.unreadCount > 0
+                                      ? "text-slate-900 font-bold"
+                                      : isHub
+                                        ? "text-indigo-900/75 font-medium"
+                                        : "text-slate-500"
+                                  }`}
+                                >
                                   {previewText}
                                 </p>
                                 {!reorderMode && r.unreadCount > 0 && (
@@ -2613,6 +2966,16 @@ export default function HqMobileMessengerTab({
                                   className="w-8 h-8 rounded-lg bg-slate-100 active:bg-slate-200 text-slate-700 text-xs font-extrabold disabled:opacity-30"
                                 >
                                   ▼
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    void handleLeaveRoom(r.room_id);
+                                  }}
+                                  className="px-2 py-1.5 rounded-lg bg-rose-50 active:bg-rose-100 border border-rose-200 text-rose-600 text-[11px] font-extrabold"
+                                >
+                                  나가기
                                 </button>
                               </div>
                             )}

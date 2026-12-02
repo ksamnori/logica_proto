@@ -13,6 +13,7 @@
     "@google/generative-ai": "^0.24.1",
     "@sparticuz/chromium-min": "^149.0.0",
     "@supabase/supabase-js": "^2.110.8",
+    "@types/web-push": "^3.6.4",
     "bcryptjs": "^3.0.3",
     "canvas-confetti": "^1.9.4",
     "chart.js": "^4.5.1",
@@ -27,7 +28,8 @@
     "react-dom": "19.2.4",
     "react-pdf": "^11.0.0",
     "react-toastify": "^11.1.0",
-    "solapi": "^6.0.1"
+    "solapi": "^6.0.1",
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",

@@ -114,8 +114,13 @@ export default function HqMeetingsPage() {
     activeMembers.forEach((m) => {
       if (m.department) set.add(m.department);
     });
+    meetings.forEach((mtg) => {
+      mtg.attendees.forEach((a) => {
+        if (a.department) set.add(a.department);
+      });
+    });
     return Array.from(set);
-  }, [activeMembers]);
+  }, [activeMembers, meetings]);
 
   const loadMeetings = useCallback(async () => {
     setLoading(true);

@@ -5,6 +5,8 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase"; 
 import FloatingChat from "@/components/FloatingChat";
+import AcademyUpcomingMeetingsBanner from "@/components/common/AcademyUpcomingMeetingsBanner";
+import { DesktopPushManager } from "@/components/common/DesktopPushManager";
 import Sidebar from "@/components/Sidebar";
 import TopHeader from "@/components/TopHeader";
 import ProfileModal from "@/components/ProfileModal";
@@ -111,6 +113,12 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           onLogout={handleLogout} 
         />
 
+        {/* 본부 합동 회의 초대 시 회의 종료 시점까지 고정 표시되는 원클릭 참석응답 배너 */}
+        <AcademyUpcomingMeetingsBanner
+          instId={layoutData.instId}
+          instName={layoutData.name}
+        />
+
         {/* 메인 렌더링 영역 */}
         <main className="flex-1 flex flex-col min-w-0 overflow-hidden relative z-10 pt-4">
           {children}
@@ -129,6 +137,9 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
 
       {/* 🌟 이제 instId를 완벽하게 불러오므로 플로팅 챗이 무조건 나타납니다! */}
       {layoutData.instId && <FloatingChat instId={layoutData.instId} />}
+      {layoutData.instId && (
+        <DesktopPushManager portal="academy" instId={layoutData.instId} />
+      )}
     </div>
   );
 }

@@ -2,6 +2,7 @@
 "use client";
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import Link from "next/link";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import {
   HqManualAnnualAdjustModal,
@@ -21,7 +22,11 @@ import {
   isCustomLeaveEligibleForGender,
   isManuallyGrantableCustomLeave,
 } from "@/lib/hq/defaultLeaveSettings";
-import { computeMemberAnnualLeaveLedgerForYear } from "@/lib/hq/leaveBalanceEngine";
+import {
+  computeMemberAnnualLeaveLedgerForYear,
+  formatLeaveDaysWithHours,
+} from "@/lib/hq/leaveBalanceEngine";
+import { useHqHref } from "@/lib/hq/hqRoutes";
 import type {
   HqAnnualLeaveGlobalSettings,
   HqAnnualLeavePlanItem,
@@ -121,6 +126,7 @@ export default function HqLeaveManagementPage() {
     openProfileModal,
     openSettingsModal,
   } = useHqShell();
+  const hqHref = useHqHref();
 
   const now = useMemo(() => new Date(), []);
   const currentYear = now.getFullYear();
@@ -466,17 +472,20 @@ export default function HqLeaveManagementPage() {
       return "";
     }
 
-    // 반복 부여 (예: 보건 매월 1일 부여 — 여성 전용)
+    // 반복 부여 (예: 보건 매월 1일 / 난임 치료 매년 6일)
     if (item.grant_method === "반복 부여") {
       if (item.target_gender !== "모두" && !memberGender) return "";
-      const ymPrefix = `${currentYear}-${String(currentMonth).padStart(2, "0")}`;
+      const isYearlyCycle = (item.repeat_cycle || "").includes("매년");
+      const cyclePrefix = isYearlyCycle
+        ? `${currentYear}-`
+        : `${currentYear}-${String(currentMonth).padStart(2, "0")}`;
       const usedThisCycle = leaveDocs
         .filter(
           (d) =>
             d.drafter_id === memberId &&
             d.status === "APPROVED" &&
             d.leave_type === item.name &&
-            (d.effective_date || "").startsWith(ymPrefix)
+            (d.effective_date || "").startsWith(cyclePrefix)
         )
         .reduce((acc, d) => acc + Number(d.leave_days || 0), 0);
       const rem = Math.max(
@@ -889,7 +898,9 @@ export default function HqLeaveManagementPage() {
     () =>
       adjustments.filter(
         (a) =>
-          !a.adjustment_category || a.adjustment_category === "MANUAL"
+          !a.adjustment_category ||
+          a.adjustment_category === "MANUAL" ||
+          a.adjustment_category === "SUPER_ADMIN_OVERRIDE"
       ),
     [adjustments]
   );
@@ -1229,6 +1240,15 @@ export default function HqLeaveManagementPage() {
                 <span>⚖️ 법정 연차·수당 계산기</span>
               </button>
 
+              {isHqAdmin && (
+                <Link
+                  href={hqHref("/hq/leave-setup")}
+                  className="px-3.5 py-2 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-xs font-extrabold text-amber-900 flex items-center gap-1.5 shadow-2xs"
+                >
+                  <span>👑 잔여 연차 수동 설정 (시간단위)</span>
+                </Link>
+              )}
+
               {/* 1) 맞춤 휴가 부여 ▾ 드롭다운 */}
               <div className="relative">
                 <button
@@ -1315,6 +1335,20 @@ export default function HqLeaveManagementPage() {
                     <div className="px-4 py-1.5 text-[11px] font-bold text-slate-400">
                       조정
                     </div>
+                    {isHqAdmin && (
+                      <Link
+                        href={hqHref("/hq/leave-setup")}
+                        onClick={() => setAdjMenuOpen(false)}
+                        className="block w-full px-4 py-2.5 text-left bg-amber-50/50 hover:bg-amber-50 border-b border-amber-100 transition-colors"
+                      >
+                        <div className="font-extrabold text-amber-900 flex items-center gap-1">
+                          <span>👑 잔여 연차 수동 설정 (시간단위)</span>
+                        </div>
+                        <div className="text-[11px] text-amber-700/80 mt-0.5">
+                          이전 Flex 잔여 연차(일·시간)를 직접 입력해요.
+                        </div>
+                      </Link>
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -1642,7 +1676,11 @@ export default function HqLeaveManagementPage() {
                                 c.grant_unit === "신청하는 만큼 부여"
                               ? "신청 시 부여"
                               : c.grant_method === "반복 부여"
-                                ? `매월 부여(${c.grant_amount}일)`
+                                ? `${
+                                    (c.repeat_cycle || "").includes("매년")
+                                      ? "매년"
+                                      : "매월"
+                                  } 부여(${c.grant_amount}일)`
                                 : `신청 시 부여(${c.grant_amount}일)`;
                     return (
                       <th
@@ -1716,8 +1754,15 @@ export default function HqLeaveManagementPage() {
                             {cleanEmpNo}
                           </td>
                         )}
-                        <td className="py-3.5 px-4 min-w-[80px] whitespace-nowrap text-right font-extrabold text-slate-900 tabular-nums border-r border-slate-100">
-                          {annualRem}
+                        <td
+                          title={`${annualRem}일 (${
+                            Math.round(annualRem * 8 * 10) / 10
+                          }시간)`}
+                          className="py-3.5 px-4 min-w-[96px] whitespace-nowrap text-right font-extrabold text-slate-900 tabular-nums border-r border-slate-100"
+                        >
+                          {Number.isInteger(annualRem)
+                            ? annualRem
+                            : formatLeaveDaysWithHours(annualRem)}
                         </td>
                         {customLeaves.map((c) => (
                           <td

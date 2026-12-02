@@ -1,13 +1,16 @@
 // src/components/hq/meetings/HqMeetingAttendeePicker.tsx
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
+import { hqFetch } from "@/lib/hq/clientApi";
 import {
   getRankLevel,
   getRankMeta,
   HQ_ALL_RANK_LIST,
   HQ_RANK_LIST,
 } from "@/lib/hq/constants";
+import type { DirectoryInstructorRow } from "@/lib/hq/messengerDirectoryClient";
+import { isHqTenantName } from "@/lib/hq/messengerOrgFilter";
 import {
   buildFlatOrgTreeOptions,
   normalizeOrgNodes,
@@ -51,9 +54,35 @@ const RSVP_BADGE: Record<
   },
 };
 
+const ACADEMY_POS_ORDER: Record<string, number> = {
+  대표원장: 1,
+  원장: 1,
+  부원장: 2,
+  실장: 3,
+  팀장: 4,
+  전임강사: 5,
+  파트강사: 6,
+  조교: 7,
+};
+
+interface BranchStaffItem {
+  instructor_id: string;
+  name: string;
+  branchName: string;
+  positionLabel: string;
+  deptLabel: string;
+}
+
 function matchesMember(att: HqMeetingAttendee, m: HqMember): boolean {
   if (att.member_id && att.member_id === m.instructor_id) return true;
   return !att.member_id && att.name === m.name;
+}
+
+function matchesBranchMember(
+  att: HqMeetingAttendee,
+  b: BranchStaffItem
+): boolean {
+  return Boolean(att.member_id && String(att.member_id) === b.instructor_id);
 }
 
 export default function HqMeetingAttendeePicker({
@@ -67,6 +96,13 @@ export default function HqMeetingAttendeePicker({
   const [expandedOrgIds, setExpandedOrgIds] = useState<Set<string>>(
     () => new Set()
   );
+  // 기본으로 닫혀 있는 타 지점 아코디언 상태
+  const [otherBranchesOpen, setOtherBranchesOpen] = useState(false);
+  const [expandedBranchNames, setExpandedBranchNames] = useState<Set<string>>(
+    () => new Set()
+  );
+  const [branchStaffRaw, setBranchStaffRaw] = useState<BranchStaffItem[]>([]);
+  const [loadingBranches, setLoadingBranches] = useState(false);
   const [includeSubOrgs, setIncludeSubOrgs] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
 
@@ -75,23 +111,83 @@ export default function HqMeetingAttendeePicker({
     [members]
   );
 
-  // 선택된 구성원 빠른 조회 맵
+  // 타 지점(가맹점·직영학원) 재직 구성원 목록 로드
+  useEffect(() => {
+    if (readOnly) return;
+    let cancelled = false;
+    setLoadingBranches(true);
+    void (async () => {
+      try {
+        const res = await hqFetch<{
+          success?: boolean;
+          data?: {
+            instructors?: DirectoryInstructorRow[];
+            callerIsItStrategy?: boolean;
+          };
+        }>("/api/chat/org-directory");
+        if (cancelled || !res?.data?.instructors) return;
+
+        const hqIdSet = new Set(
+          members.map((m) => String(m.instructor_id))
+        );
+        const callerIsIt = Boolean(res.data.callerIsItStrategy);
+        const list: BranchStaffItem[] = [];
+
+        res.data.instructors.forEach((inst) => {
+          const id = String(inst.instructor_id || "").trim();
+          if (!id || hqIdSet.has(id)) return;
+          const bName = String(inst.academy_tenant?.name || "").trim();
+          if (inst.is_hq_tenant || isHqTenantName(bName)) return;
+          if (inst.is_dev_super_admin && !callerIsIt) return;
+
+          const pos = String(inst.chat_position || inst.position || "선생님").trim();
+          const dept = String(inst.department || "").trim();
+          list.push({
+            instructor_id: id,
+            name: String(inst.name || "구성원").trim(),
+            branchName: bName || "타 지점",
+            positionLabel: pos,
+            deptLabel: dept,
+          });
+        });
+
+        setBranchStaffRaw(list);
+      } catch {
+        // ignore
+      } finally {
+        if (!cancelled) setLoadingBranches(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [readOnly, members]);
+
+  // 선택된 구성원 빠른 조회 맵 (본부 + 타 지점 통합)
   const attendeeByMemberId = useMemo(() => {
     const map = new Map<string, HqMeetingAttendee>();
     activeMembers.forEach((m) => {
       const hit = attendees.find((a) => matchesMember(a, m));
       if (hit) map.set(m.instructor_id, hit);
     });
+    branchStaffRaw.forEach((b) => {
+      if (map.has(b.instructor_id)) return;
+      const hit = attendees.find((a) => matchesBranchMember(a, b));
+      if (hit) map.set(b.instructor_id, hit);
+    });
     return map;
-  }, [activeMembers, attendees]);
+  }, [activeMembers, branchStaffRaw, attendees]);
 
-  // activeMembers에 매칭되지 않는 외부/퇴직 기존 참석자 보존용
+  // activeMembers 및 branchStaffRaw에 매칭되지 않는 외부/퇴직 기존 참석자 보존용
   const unmatchedAttendees = useMemo(
     () =>
       attendees.filter(
-        (a) => !activeMembers.some((m) => matchesMember(a, m))
+        (a) =>
+          !activeMembers.some((m) => matchesMember(a, m)) &&
+          !branchStaffRaw.some((b) => matchesBranchMember(a, b))
       ),
-    [activeMembers, attendees]
+    [activeMembers, branchStaffRaw, attendees]
   );
 
   const applySelectedMemberIds = (nextIdSet: Set<string>) => {
@@ -107,6 +203,21 @@ export default function HqMeetingAttendeePicker({
           member_id: m.instructor_id,
           name: m.name,
           department: m.department,
+          rsvp: "ATTENDING",
+          responded: false,
+        });
+      }
+    });
+    branchStaffRaw.forEach((b) => {
+      if (!nextIdSet.has(b.instructor_id)) return;
+      const existing = attendeeByMemberId.get(b.instructor_id);
+      if (existing) {
+        nextList.push(existing);
+      } else {
+        nextList.push({
+          member_id: b.instructor_id,
+          name: b.name,
+          department: b.branchName,
           rsvp: "ATTENDING",
           responded: false,
         });
@@ -323,6 +434,73 @@ export default function HqMeetingAttendeePicker({
     activeMembers.length > 0 &&
     activeMembers.every((m) => attendeeByMemberId.has(m.instructor_id));
 
+  // 타 지점 그룹핑 + 검색 필터링
+  const branchGroups = useMemo(() => {
+    const byBranch = new Map<string, BranchStaffItem[]>();
+    branchStaffRaw.forEach((b) => {
+      const arr = byBranch.get(b.branchName) || [];
+      arr.push(b);
+      byBranch.set(b.branchName, arr);
+    });
+
+    const sortedNames = Array.from(byBranch.keys()).sort((a, b) =>
+      a.localeCompare(b, "ko")
+    );
+
+    return sortedNames
+      .map((bName) => {
+        const allInBranch = (byBranch.get(bName) || []).sort((a, b) => {
+          const oa = ACADEMY_POS_ORDER[a.positionLabel] || 99;
+          const ob = ACADEMY_POS_ORDER[b.positionLabel] || 99;
+          if (oa !== ob) return oa - ob;
+          return a.name.localeCompare(b.name, "ko");
+        });
+
+        const branchMatches = bName.toLowerCase().includes(qLower);
+        const visibleStaff = !qLower
+          ? allInBranch
+          : branchMatches
+            ? allInBranch
+            : allInBranch.filter(
+                (s) =>
+                  s.name.toLowerCase().includes(qLower) ||
+                  s.positionLabel.toLowerCase().includes(qLower) ||
+                  s.deptLabel.toLowerCase().includes(qLower)
+              );
+
+        const allIds = allInBranch.map((s) => s.instructor_id);
+        const selectedCnt = allIds.filter((id) =>
+          attendeeByMemberId.has(id)
+        ).length;
+
+        return {
+          branchName: bName,
+          allIds,
+          totalCnt: allInBranch.length,
+          selectedCnt,
+          visibleStaff,
+          _matched: !qLower || branchMatches || visibleStaff.length > 0,
+        };
+      })
+      .filter((g) => g._matched);
+  }, [branchStaffRaw, qLower, attendeeByMemberId]);
+
+  const totalSelectedBranchCount = useMemo(
+    () =>
+      branchStaffRaw.filter((b) => attendeeByMemberId.has(b.instructor_id))
+        .length,
+    [branchStaffRaw, attendeeByMemberId]
+  );
+
+  const toggleExpandBranch = (branchName: string) => {
+    setExpandedBranchNames((prev) => {
+      const next = new Set(prev);
+      if (next.has(branchName)) next.delete(branchName);
+      else next.add(branchName);
+      return next;
+    });
+  };
+
   const rsvpSummary = useMemo(() => {
     let attending = 0;
     let maybe = 0;
@@ -377,17 +555,17 @@ export default function HqMeetingAttendeePicker({
             <button
               type="button"
               onClick={() => {
+                const nextSet = new Set(attendeeByMemberId.keys());
                 if (isAllActiveSelected) {
-                  applySelectedMemberIds(new Set());
+                  activeMembers.forEach((m) => nextSet.delete(m.instructor_id));
                 } else {
-                  applySelectedMemberIds(
-                    new Set(activeMembers.map((m) => m.instructor_id))
-                  );
+                  activeMembers.forEach((m) => nextSet.add(m.instructor_id));
                 }
+                applySelectedMemberIds(nextSet);
               }}
               className="text-brand hover:underline"
             >
-              {isAllActiveSelected ? "전체 선택 해제" : "전체 재직자 선택"}
+              {isAllActiveSelected ? "본부 전체 해제" : "본부 재직자 전체 선택"}
             </button>
             {attendees.length > 0 && !isAllActiveSelected && (
               <>
@@ -692,6 +870,214 @@ export default function HqMeetingAttendeePicker({
                 })
               )}
             </div>
+          </div>
+
+          {/* 3-2) 타 지점(가맹점·직영학원) 참석 인원 아코디언 — 기본 닫힘 */}
+          <div className="pt-2.5 border-t border-slate-200/80">
+            <button
+              type="button"
+              onClick={() => setOtherBranchesOpen((v) => !v)}
+              className="w-full px-3 py-2.5 rounded-xl border border-indigo-200/80 bg-indigo-50/55 hover:bg-indigo-50 flex items-center justify-between gap-2 text-left transition-colors"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-xs font-extrabold text-indigo-700 shrink-0">
+                  {Boolean(qLower && branchGroups.length > 0) ||
+                  otherBranchesOpen
+                    ? "▾"
+                    : "▸"}
+                </span>
+                <span className="text-xs font-extrabold text-slate-800 truncate">
+                  🏫 타 지점 인원 추가
+                </span>
+                <span className="text-[11px] font-semibold text-slate-500 shrink-0">
+                  {loadingBranches && branchStaffRaw.length === 0
+                    ? "(불러오는 중...)"
+                    : `(${branchGroups.length}개 지점 · ${branchStaffRaw.length}명)`}
+                </span>
+                {totalSelectedBranchCount > 0 && (
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-600 text-white text-[10px] font-extrabold shrink-0">
+                    선택 {totalSelectedBranchCount}명
+                  </span>
+                )}
+              </div>
+              <span className="text-[11px] font-bold text-indigo-700 shrink-0">
+                {Boolean(qLower && branchGroups.length > 0) || otherBranchesOpen
+                  ? "접기"
+                  : "열어서 선택"}
+              </span>
+            </button>
+
+            {(otherBranchesOpen || Boolean(qLower && branchGroups.length > 0)) && (
+              <div className="mt-2 space-y-1.5">
+                {branchGroups.length > 1 && (
+                  <div className="flex items-center justify-end gap-2 px-1 text-[11px] font-semibold text-slate-500">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedBranchNames(
+                          new Set(branchGroups.map((g) => g.branchName))
+                        )
+                      }
+                      className="hover:text-slate-800"
+                    >
+                      지점 모두 펼치기
+                    </button>
+                    <span className="text-slate-300">·</span>
+                    <button
+                      type="button"
+                      onClick={() => setExpandedBranchNames(new Set())}
+                      className="hover:text-slate-800"
+                    >
+                      지점 모두 접기
+                    </button>
+                  </div>
+                )}
+
+                <div className="max-h-60 overflow-y-auto rounded-xl border border-indigo-200/70 bg-white divide-y divide-slate-100 custom-scroll">
+                  {loadingBranches && branchStaffRaw.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-slate-400 font-semibold">
+                      타 지점 구성원 목록을 불러오는 중입니다...
+                    </div>
+                  ) : branchGroups.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-slate-400 font-semibold">
+                      표시할 타 지점 구성원이 없습니다.
+                    </div>
+                  ) : (
+                    branchGroups.map((grp) => {
+                      const isBrExpanded =
+                        Boolean(qLower) ||
+                        expandedBranchNames.has(grp.branchName);
+                      const allBrSel =
+                        grp.totalCnt > 0 && grp.selectedCnt === grp.totalCnt;
+                      const someBrSel = grp.selectedCnt > 0 && !allBrSel;
+
+                      return (
+                        <div key={grp.branchName}>
+                          <div className="px-3 py-2 flex items-center justify-between gap-2 hover:bg-indigo-50/30 transition-colors">
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  toggleExpandBranch(grp.branchName)
+                                }
+                                className="w-5 h-5 rounded flex items-center justify-center text-[11px] font-bold text-slate-500 hover:bg-slate-200/70 shrink-0"
+                              >
+                                {isBrExpanded ? "▾" : "▸"}
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => toggleOrgSelection(grp.allIds)}
+                                className="flex items-center gap-2 min-w-0 text-left group"
+                              >
+                                <span
+                                  className={`w-4 h-4 rounded flex items-center justify-center text-[10px] font-black border transition-colors shrink-0 ${
+                                    allBrSel
+                                      ? "bg-indigo-600 border-indigo-600 text-white"
+                                      : someBrSel
+                                        ? "bg-indigo-50 border-indigo-600 text-indigo-700"
+                                        : "bg-white border-slate-300 text-transparent group-hover:border-slate-400"
+                                  }`}
+                                >
+                                  {allBrSel ? "✓" : someBrSel ? "−" : ""}
+                                </span>
+                                <span className="text-xs font-bold text-slate-800 truncate">
+                                  🏫 {grp.branchName}
+                                </span>
+                              </button>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                  grp.selectedCnt > 0
+                                    ? "bg-indigo-50 text-indigo-700"
+                                    : "bg-slate-100 text-slate-500"
+                                }`}
+                              >
+                                {grp.selectedCnt} / {grp.totalCnt}명
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  toggleExpandBranch(grp.branchName)
+                                }
+                                className="text-[11px] font-semibold text-slate-400 hover:text-slate-700"
+                              >
+                                {isBrExpanded
+                                  ? "접기"
+                                  : `개별 선택 (${grp.visibleStaff.length})`}
+                              </button>
+                            </div>
+                          </div>
+
+                          {isBrExpanded && grp.visibleStaff.length > 0 && (
+                            <div className="pl-9 pr-3 pb-2.5 pt-1 bg-indigo-50/25 border-t border-slate-100/80 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                              {grp.visibleStaff.map((st) => {
+                                const att = attendeeByMemberId.get(
+                                  st.instructor_id
+                                );
+                                const isChecked = Boolean(att);
+                                const rsvpKey: HqMeetingRsvpStatus | "PENDING" =
+                                  att
+                                    ? att.responded === false
+                                      ? "PENDING"
+                                      : att.rsvp
+                                    : "PENDING";
+
+                                return (
+                                  <button
+                                    key={`${grp.branchName}-${st.instructor_id}`}
+                                    type="button"
+                                    onClick={() =>
+                                      toggleIndividualMember(st.instructor_id)
+                                    }
+                                    className={`px-2.5 py-1.5 rounded-lg border text-left flex items-center justify-between gap-2 transition-all ${
+                                      isChecked
+                                        ? "bg-white border-indigo-600 shadow-2xs"
+                                        : "bg-white/80 border-slate-200/80 hover:border-slate-300"
+                                    }`}
+                                  >
+                                    <div className="flex items-center gap-2 min-w-0">
+                                      <span
+                                        className={`w-3.5 h-3.5 rounded flex items-center justify-center text-[9px] font-black border shrink-0 ${
+                                          isChecked
+                                            ? "bg-indigo-600 border-indigo-600 text-white"
+                                            : "bg-white border-slate-300 text-transparent"
+                                        }`}
+                                      >
+                                        ✓
+                                      </span>
+                                      <span className="text-xs font-bold text-slate-800 truncate">
+                                        {st.name}
+                                      </span>
+                                      <span className="text-[10px] font-semibold text-slate-400 truncate">
+                                        {st.positionLabel}
+                                        {st.deptLabel
+                                          ? ` · ${st.deptLabel}`
+                                          : ""}
+                                      </span>
+                                    </div>
+
+                                    {showRsvpStatus && att && (
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded border text-[9px] font-extrabold shrink-0 ${RSVP_BADGE[rsvpKey].cls}`}
+                                      >
+                                        {RSVP_BADGE[rsvpKey].label}
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

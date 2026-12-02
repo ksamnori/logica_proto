@@ -6,6 +6,7 @@ import { useRouter, usePathname } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
 import QuickMemo from "@/components/QuickMemo";
+import { DesktopPushToggleButton } from "@/components/common/DesktopPushManager";
 
 const ENDED_ENROLLMENT_STATUSES = ["수강종료", "종료", "퇴원", "취소"];
 const isEndedEnrollment = (e: any): boolean => {
@@ -997,6 +998,7 @@ export default function TopHeader({
   return (
     <>
       <div
+        id="logica-academy-floating-header"
         className={`absolute top-5 right-8 z-[60] flex items-center bg-white/90 backdrop-blur-md shadow-[0_8px_30px_rgba(0,0,0,0.08)] border border-slate-200 rounded-full transition-all duration-500 ease-out allow-guest-interaction ${
           isHeaderExpanded ? "pr-6 pl-2 py-2" : "px-2 py-2"
         }`}
@@ -1202,13 +1204,17 @@ export default function TopHeader({
         </div>
 
         <div
-          className={`flex items-center overflow-hidden transition-all duration-500 ease-in-out ${
+          className={`flex items-center transition-all duration-500 ease-in-out ${
             isHeaderExpanded
-              ? "max-w-[800px] opacity-100 ml-4 pl-4 border-l border-slate-200"
-              : "max-w-0 opacity-0 ml-0 pl-0 border-transparent"
+              ? "max-w-[800px] opacity-100 ml-4 pl-4 border-l border-slate-200 overflow-visible"
+              : "max-w-0 opacity-0 ml-0 pl-0 border-transparent overflow-hidden"
           }`}
         >
           <DigitalClock />
+
+          <div className="mr-3">
+            <DesktopPushToggleButton portal="academy" compact />
+          </div>
 
           <div className="w-11 h-11 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center overflow-hidden shadow-sm shrink-0 mr-3">
             {finalProfileImgUrl && !imgError ? (

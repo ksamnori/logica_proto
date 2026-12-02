@@ -3,6 +3,10 @@ import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { readHqKvPayload, writeHqKvPayload } from "@/lib/hq/hqKvStoreServer";
 import {
+  getActiveViewerMemberIdsForRoom,
+  sendHqPushToMembers,
+} from "@/lib/hq/pushNotificationServer";
+import {
   EMPTY_USER_ROOM_PREFS,
   type HqChatImportantItem,
   type HqChatNoticeHistoryItem,
@@ -199,6 +203,30 @@ function normalizeUserPrefs(
     pinnedOrder: uniq(raw.pinnedOrder),
     normalOrder: uniq(raw.normalOrder),
   };
+}
+
+function extractSystemImagesStoragePath(rawContent: string): string | null {
+  if (!rawContent) return null;
+  const lines = String(rawContent).split("\n");
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const isImg = trimmed.startsWith("[IMAGE]");
+    const isFile = trimmed.startsWith("[FILE]");
+    if (!isImg && !isFile) continue;
+    const rawUrl = trimmed.slice(isImg ? 7 : 6).split("#")[0].trim();
+    if (!rawUrl) continue;
+    const marker = "/storage/v1/object/public/system_images/";
+    const idx = rawUrl.indexOf(marker);
+    if (idx >= 0) {
+      const rel = rawUrl.slice(idx + marker.length).split("?")[0];
+      try {
+        return decodeURIComponent(rel);
+      } catch {
+        return rel;
+      }
+    }
+  }
+  return null;
 }
 
 async function isMemberOrAdmin(
@@ -644,6 +672,487 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         data: { userPrefs: nextUserPrefs },
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. 대화방에 다른 구성원 초대 (GROUP: 현재 방에 즉시 추가 / DIRECT: 기존 상대 포함 새 그룹 대화방 생성)
+    // -------------------------------------------------------------------------
+    if (action === "INVITE_MEMBERS") {
+      const roomId = String(body?.room_id || "").trim();
+      const rawIds: unknown[] = Array.isArray(body?.member_ids)
+        ? body.member_ids
+        : [];
+      const requestedIds = Array.from(
+        new Set(
+          rawIds
+            .map((x) => String(x || "").trim())
+            .filter((x) => Boolean(x) && x !== caller.userId)
+        )
+      );
+
+      if (!roomId) return apiFail("대화방 ID가 필요합니다.", 400);
+      if (requestedIds.length === 0) {
+        return apiFail("초대할 구성원을 1명 이상 선택해 주세요.", 400);
+      }
+      if (!(await isMemberOrAdmin(supabaseAdmin, roomId, caller.userId, isAdmin))) {
+        return apiFail("대화방 참여자만 다른 구성원을 초대할 수 있습니다.", 403);
+      }
+
+      const [{ data: roomRow }, { data: existingRows }] = await Promise.all([
+        supabaseAdmin
+          .from("internal_chat_room")
+          .select("room_id, title, room_type")
+          .eq("room_id", roomId)
+          .maybeSingle(),
+        supabaseAdmin
+          .from("internal_chat_member")
+          .select("instructor_id, is_active")
+          .eq("room_id", roomId),
+      ]);
+
+      if (!roomRow) return apiFail("대화방을 찾을 수 없습니다.", 404);
+
+      const memberRows = (existingRows || []) as Array<{
+        instructor_id: string;
+        is_active?: boolean | null;
+      }>;
+      const nowIso = new Date().toISOString();
+
+      if (String(roomRow.room_type || "").toUpperCase() === "GROUP") {
+        const activeSet = new Set(
+          memberRows
+            .filter((r) => r.is_active !== false)
+            .map((r) => String(r.instructor_id))
+        );
+        const inactiveSet = new Set(
+          memberRows
+            .filter((r) => r.is_active === false)
+            .map((r) => String(r.instructor_id))
+        );
+
+        const targetNewIds = requestedIds.filter((id) => !activeSet.has(id));
+        if (targetNewIds.length === 0) {
+          return apiFail(
+            "선택한 구성원은 이미 모두 대화방에 참여 중입니다.",
+            400
+          );
+        }
+
+        const toReactivate = targetNewIds.filter((id) => inactiveSet.has(id));
+        const toInsert = targetNewIds.filter((id) => !inactiveSet.has(id));
+
+        if (toReactivate.length > 0) {
+          await supabaseAdmin
+            .from("internal_chat_member")
+            .update({ is_active: true, last_read_at: nowIso })
+            .eq("room_id", roomId)
+            .in("instructor_id", toReactivate);
+        }
+        if (toInsert.length > 0) {
+          const { error: insErr } = await supabaseAdmin
+            .from("internal_chat_member")
+            .insert(
+              toInsert.map((id) => ({
+                room_id: roomId,
+                instructor_id: id,
+                is_active: true,
+                last_read_at: nowIso,
+              }))
+            );
+          if (insErr) return apiFail(insErr.message, 500);
+        }
+
+        const { data: instRows } = await supabaseAdmin
+          .from("instructor")
+          .select("instructor_id, name")
+          .in("instructor_id", targetNewIds);
+        const nameMap = new Map<string, string>();
+        (instRows || []).forEach((r: { instructor_id: string; name?: string }) =>
+          nameMap.set(String(r.instructor_id), String(r.name || "구성원"))
+        );
+        const invitedNames = targetNewIds.map(
+          (id) => nameMap.get(id) || "구성원"
+        );
+        const inviteText = `👋 ${caller.name}님이 ${invitedNames.join(", ")}님을 초대했습니다.`;
+
+        const { data: insertedMsg } = await supabaseAdmin
+          .from("internal_chat_message")
+          .insert({
+            room_id: roomId,
+            sender_id: caller.userId,
+            content: inviteText,
+          })
+          .select()
+          .maybeSingle();
+
+        const activeViewerIds = await getActiveViewerMemberIdsForRoom(
+          supabaseAdmin,
+          roomId
+        );
+        const allActiveRoomIds = Array.from(
+          new Set([...Array.from(activeSet), ...targetNewIds])
+        ).filter((id) => !activeViewerIds.has(id));
+        const roomTitle = String(roomRow.title || "그룹 대화방");
+        if (allActiveRoomIds.length > 0) {
+          void sendHqPushToMembers(supabaseAdmin, {
+            targetMemberIds: allActiveRoomIds,
+            excludeMemberId: caller.userId,
+            title: `💬 ${roomTitle}`,
+            body: inviteText,
+            data: {
+              targetTab: "CHAT",
+              roomId,
+              roomName: roomTitle,
+              messageId: insertedMsg?.message_id
+                ? String(insertedMsg.message_id)
+                : "",
+              eventType: "CHAT_MESSAGE",
+            },
+          });
+        }
+
+        return NextResponse.json({
+          success: true,
+          data: {
+            mode: "ADDED_TO_GROUP" as const,
+            room_id: roomId,
+            title: roomTitle,
+            invited_ids: targetNewIds,
+            invited_names: invitedNames,
+            new_message: insertedMsg || null,
+          },
+        });
+      }
+
+      // 1:1 대화방(DIRECT)에서 초대한 경우: 기존 상대방 + 신규 초대한 인원으로 새 그룹 대화방 생성
+      const existingDirectIds = memberRows
+        .map((r) => String(r.instructor_id))
+        .filter(Boolean);
+      const allParticipantIds = Array.from(
+        new Set([caller.userId, ...existingDirectIds, ...requestedIds])
+      );
+
+      const { data: myRoomRows } = await supabaseAdmin
+        .from("internal_chat_member")
+        .select("custom_title, internal_chat_room(title, room_type)")
+        .eq("instructor_id", caller.userId)
+        .eq("is_active", true);
+
+      const takenTitles = new Set<string>();
+      (myRoomRows || []).forEach((row: Record<string, unknown>) => {
+        const ct = String(row.custom_title || "").trim();
+        if (ct) takenTitles.add(ct);
+        const rawRoom = Array.isArray(row.internal_chat_room)
+          ? row.internal_chat_room[0]
+          : row.internal_chat_room;
+        const t = String(
+          (rawRoom as { title?: string } | null)?.title || ""
+        ).trim();
+        if (t) takenTitles.add(t);
+      });
+
+      const baseDesired =
+        String(body?.group_title || "").trim() || "새 그룹 대화방";
+      let finalTitle = baseDesired;
+      if (takenTitles.has(finalTitle)) {
+        const stem = baseDesired.replace(/\s+\d+$/, "").trim() || "새 그룹 대화방";
+        let seq = 1;
+        while (takenTitles.has(`${stem} ${seq}`)) {
+          seq += 1;
+        }
+        finalTitle = `${stem} ${seq}`;
+      }
+
+      const { data: newRoom, error: createErr } = await supabaseAdmin
+        .from("internal_chat_room")
+        .insert({
+          room_type: "GROUP",
+          title: finalTitle,
+          created_by: caller.userId,
+        })
+        .select()
+        .single();
+      if (createErr || !newRoom) {
+        return apiFail(createErr?.message || "새 그룹 대화방 생성에 실패했습니다.", 500);
+      }
+
+      const newRoomId = String(newRoom.room_id);
+      const { error: memInsErr } = await supabaseAdmin
+        .from("internal_chat_member")
+        .insert(
+          allParticipantIds.map((id) => ({
+            room_id: newRoomId,
+            instructor_id: id,
+            is_active: true,
+            last_read_at: nowIso,
+          }))
+        );
+      if (memInsErr) return apiFail(memInsErr.message, 500);
+
+      const otherIds = allParticipantIds.filter((id) => id !== caller.userId);
+      const { data: otherInstRows } = await supabaseAdmin
+        .from("instructor")
+        .select("instructor_id, name")
+        .in("instructor_id", otherIds);
+      const otherNameMap = new Map<string, string>();
+      (otherInstRows || []).forEach(
+        (r: { instructor_id: string; name?: string }) =>
+          otherNameMap.set(String(r.instructor_id), String(r.name || "구성원"))
+      );
+      const otherNames = otherIds.map((id) => otherNameMap.get(id) || "구성원");
+      const welcomeText = `👋 ${caller.name}님이 ${otherNames.join(", ")}님과 새 그룹 대화를 시작했습니다.`;
+
+      const { data: insertedMsg } = await supabaseAdmin
+        .from("internal_chat_message")
+        .insert({
+          room_id: newRoomId,
+          sender_id: caller.userId,
+          content: welcomeText,
+        })
+        .select()
+        .maybeSingle();
+
+      void sendHqPushToMembers(supabaseAdmin, {
+        targetMemberIds: allParticipantIds,
+        excludeMemberId: caller.userId,
+        title: `💬 ${finalTitle}`,
+        body: welcomeText,
+        data: {
+          targetTab: "CHAT",
+          roomId: newRoomId,
+          roomName: finalTitle,
+          messageId: insertedMsg?.message_id
+            ? String(insertedMsg.message_id)
+            : "",
+          eventType: "CHAT_MESSAGE",
+        },
+      });
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          mode: "CREATED_GROUP" as const,
+          room_id: newRoomId,
+          title: finalTitle,
+          invited_ids: requestedIds,
+          invited_names: otherNames,
+          new_message: insertedMsg || null,
+        },
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. 내가 보낸 메시지 삭제 (텍스트 · 이미지 · 첨부파일 모두 삭제 가능, 본인 발송분 전용)
+    // -------------------------------------------------------------------------
+    if (action === "DELETE_MESSAGE") {
+      const roomId = String(body?.room_id || "").trim();
+      const messageId = String(body?.message_id || "").trim();
+      if (!roomId || !messageId) {
+        return apiFail("대화방 ID와 메시지 ID가 필요합니다.", 400);
+      }
+
+      const { data: msgRow, error: msgErr } = await supabaseAdmin
+        .from("internal_chat_message")
+        .select("message_id, room_id, sender_id, content")
+        .eq("message_id", messageId)
+        .eq("room_id", roomId)
+        .maybeSingle();
+
+      if (msgErr) return apiFail(msgErr.message, 500);
+      if (!msgRow) {
+        return NextResponse.json({
+          success: true,
+          data: { room_id: roomId, message_id: messageId, already_deleted: true },
+        });
+      }
+
+      if (String(msgRow.sender_id) !== String(caller.userId)) {
+        return apiFail("본인이 보낸 메시지만 삭제할 수 있습니다.", 403);
+      }
+
+      const storagePath = extractSystemImagesStoragePath(
+        String(msgRow.content || "")
+      );
+
+      const { error: delErr } = await supabaseAdmin
+        .from("internal_chat_message")
+        .delete()
+        .eq("message_id", messageId)
+        .eq("room_id", roomId);
+
+      if (delErr) return apiFail(delErr.message, 500);
+
+      // 첨부파일이 다른 메시지에서 재사용되지 않는 경우 스토리지 원본 정리
+      if (storagePath) {
+        try {
+          const { count: refCount } = await supabaseAdmin
+            .from("internal_chat_message")
+            .select("message_id", { count: "exact", head: true })
+            .ilike("content", `%${storagePath}%`);
+          if ((refCount ?? 0) === 0) {
+            await supabaseAdmin.storage
+              .from("system_images")
+              .remove([storagePath]);
+          }
+        } catch {
+          // 스토리지 정리에 실패해도 메시지 삭제 자체는 성공 유지
+        }
+      }
+
+      // 중요(🚩) 목록에 등록되어 있던 메시지라면 함께 정리
+      let updatedImportantList: HqChatImportantItem[] | undefined = undefined;
+      try {
+        const hubMeta = await readHubMetaPayload(supabaseAdmin);
+        const curList = Array.isArray(hubMeta.importantByRoom[roomId])
+          ? hubMeta.importantByRoom[roomId]
+          : [];
+        if (curList.some((it) => String(it.message_id) === messageId)) {
+          const nextList = curList.filter(
+            (it) => String(it.message_id) !== messageId
+          );
+          const nextImpByRoom = { ...hubMeta.importantByRoom };
+          if (nextList.length > 0) nextImpByRoom[roomId] = nextList;
+          else delete nextImpByRoom[roomId];
+          await writeHubMetaPayload(supabaseAdmin, {
+            ...hubMeta,
+            importantByRoom: nextImpByRoom,
+          });
+          updatedImportantList = nextList;
+        }
+      } catch {
+        // ignore
+      }
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          room_id: roomId,
+          message_id: messageId,
+          ...(updatedImportantList ? { importantList: updatedImportantList } : {}),
+        },
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. 대화방 나가기 (GROUP: 멤버십 행 제거로 재유입 차단 / DIRECT: 비활성 숨김 및 무인 방 정리)
+    // -------------------------------------------------------------------------
+    if (action === "LEAVE_ROOM") {
+      const roomId = String(body?.room_id || "").trim();
+      if (!roomId) {
+        return apiFail("대화방 ID가 필요합니다.", 400);
+      }
+
+      const { data: roomRow } = await supabaseAdmin
+        .from("internal_chat_room")
+        .select("room_id, title, room_type")
+        .eq("room_id", roomId)
+        .maybeSingle();
+
+      const isGroup =
+        String(roomRow?.room_type || "").toUpperCase() === "GROUP";
+
+      if (isGroup) {
+        await supabaseAdmin
+          .from("internal_chat_member")
+          .delete()
+          .eq("room_id", roomId)
+          .eq("instructor_id", caller.userId);
+      } else {
+        await supabaseAdmin
+          .from("internal_chat_member")
+          .update({ is_active: false })
+          .eq("room_id", roomId)
+          .eq("instructor_id", caller.userId);
+      }
+
+      const { count: remainingActive } = await supabaseAdmin
+        .from("internal_chat_member")
+        .select("*", { count: "exact", head: true })
+        .eq("room_id", roomId)
+        .eq("is_active", true);
+
+      let roomDeleted = false;
+      if ((remainingActive ?? 0) === 0) {
+        await supabaseAdmin
+          .from("internal_chat_message")
+          .delete()
+          .eq("room_id", roomId);
+        await supabaseAdmin
+          .from("internal_chat_member")
+          .delete()
+          .eq("room_id", roomId);
+        await supabaseAdmin
+          .from("internal_chat_room")
+          .delete()
+          .eq("room_id", roomId);
+        roomDeleted = true;
+
+        try {
+          const [pinStore, hubMeta] = await Promise.all([
+            readPinsPayload(supabaseAdmin),
+            readHubMetaPayload(supabaseAdmin),
+          ]);
+          if (pinStore.pinsByRoom[roomId]) {
+            const nextPins = { ...pinStore.pinsByRoom };
+            delete nextPins[roomId];
+            await writeHqKvPayload(
+              supabaseAdmin,
+              CHAT_PINS_SETTING_KEY,
+              { pinsByRoom: nextPins },
+              CHAT_PINS_STORAGE_PATH
+            );
+          }
+          if (
+            hubMeta.teamHubIds.includes(roomId) ||
+            hubMeta.noticeHistoryByRoom[roomId] ||
+            hubMeta.importantByRoom[roomId]
+          ) {
+            const nextHistory = { ...hubMeta.noticeHistoryByRoom };
+            const nextImp = { ...hubMeta.importantByRoom };
+            delete nextHistory[roomId];
+            delete nextImp[roomId];
+            await writeHubMetaPayload(supabaseAdmin, {
+              teamHubIds: hubMeta.teamHubIds.filter((id) => id !== roomId),
+              noticeHistoryByRoom: nextHistory,
+              importantByRoom: nextImp,
+            });
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      // 본인 고정·정렬 목록에서도 나간 방 ID 정리
+      let nextUserPrefs: HqChatUserRoomPrefs | undefined = undefined;
+      try {
+        const allPrefs = await readAllUserPrefs(supabaseAdmin);
+        const cur = normalizeUserPrefs(allPrefs[caller.userId]);
+        const cleaned: HqChatUserRoomPrefs = {
+          pinnedRoomIds: cur.pinnedRoomIds.filter((id) => id !== roomId),
+          teamHubOrder: cur.teamHubOrder.filter((id) => id !== roomId),
+          pinnedOrder: cur.pinnedOrder.filter((id) => id !== roomId),
+          normalOrder: cur.normalOrder.filter((id) => id !== roomId),
+        };
+        allPrefs[caller.userId] = cleaned;
+        await writeHqKvPayload(
+          supabaseAdmin,
+          CHAT_USER_PREFS_SETTING_KEY,
+          allPrefs,
+          CHAT_USER_PREFS_STORAGE_PATH
+        );
+        nextUserPrefs = cleaned;
+      } catch {
+        // ignore
+      }
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          room_id: roomId,
+          room_deleted: roomDeleted,
+          ...(nextUserPrefs ? { userPrefs: nextUserPrefs } : {}),
+        },
       });
     }
 

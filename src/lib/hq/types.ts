@@ -1667,7 +1667,8 @@ export interface HqMeetingItem {
 export type HqLeaveAdjustmentCategory =
   | "MANUAL"
   | "ACTIVE_SETTLEMENT"
-  | "RETIREE_SETTLEMENT";
+  | "RETIREE_SETTLEMENT"
+  | "SUPER_ADMIN_OVERRIDE";
 
 export interface HqLeaveAdjustmentItem {
   id: string;

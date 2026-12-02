@@ -21,6 +21,7 @@ export async function hqFetch<T = any>(
   options?: {
     method?: "GET" | "POST" | "PATCH" | "DELETE";
     body?: Record<string, unknown>;
+    keepalive?: boolean;
   }
 ): Promise<T> {
   const headers = await getHqAuthHeaders();
@@ -28,6 +29,7 @@ export async function hqFetch<T = any>(
     method: options?.method || "GET",
     headers,
     cache: "no-store",
+    keepalive: options?.keepalive,
     body: options?.body ? JSON.stringify(options.body) : undefined,
   });
 

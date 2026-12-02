@@ -17,6 +17,7 @@ export default function HqSidebar() {
   const hqHref = useHqHref();
   const {
     me,
+    isHqAdmin,
     isDevSuperAdmin,
     companySettings,
     canAccessMenu,
@@ -43,7 +44,9 @@ export default function HqSidebar() {
   };
 
   const isTimeMgmtRoute =
-    isActive("/hq/work-management") || isActive("/hq/leave-management");
+    isActive("/hq/work-management") ||
+    isActive("/hq/leave-management") ||
+    isActive("/hq/leave-setup");
   const [timeMgmtOpen, setTimeMgmtOpen] = useState(isTimeMgmtRoute);
 
   useEffect(() => {
@@ -61,7 +64,7 @@ export default function HqSidebar() {
 
   const showWorkMgmt = canAccessMenu("/hq/work-management");
   const showLeaveMgmt = canAccessMenu("/hq/leave-management");
-  const showTimeMgmtGroup = showWorkMgmt || showLeaveMgmt;
+  const showTimeMgmtGroup = showWorkMgmt || showLeaveMgmt || isHqAdmin;
 
   const showHrSection =
     canAccessMenu("/hq/notices") ||
@@ -409,6 +412,17 @@ export default function HqSidebar() {
                           <span className="flex items-center gap-2 truncate">
                             <span>🏖️</span>
                             <span>휴가 관리</span>
+                          </span>
+                        </Link>
+                      )}
+                      {isHqAdmin && (
+                        <Link
+                          href={hqHref("/hq/leave-setup")}
+                          className={navItemClass("/hq/leave-setup")}
+                        >
+                          <span className="flex items-center gap-2 truncate">
+                            <span>👑</span>
+                            <span>연차 수동 설정</span>
                           </span>
                         </Link>
                       )}

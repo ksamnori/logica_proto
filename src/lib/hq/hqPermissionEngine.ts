@@ -760,6 +760,12 @@ export function resolveMemberPermissions(params: {
 
   const canAccessRoute = (canonicalPath: string): boolean => {
     if (
+      canonicalPath === "/hq/leave-setup" ||
+      canonicalPath.startsWith("/hq/leave-setup/")
+    ) {
+      return isSuperAdmin;
+    }
+    if (
       canonicalPath === "/hq/dev-tools" ||
       canonicalPath.startsWith("/hq/dev-tools/") ||
       canonicalPath === "/hq/permissions" ||

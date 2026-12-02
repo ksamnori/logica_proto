@@ -113,7 +113,7 @@ const STATUTORY_LEAVE_GUIDES: Record<
     badgeLabel: "난임 치료 가이드",
     tone: "amber",
     summary:
-      "남녀고용평등법 제18조의3에 따라 인공수정·체외수정 등 난임치료를 받기 위한 휴가를 청구하는 경우 연간 최대 6일(최초 2일 유급) 범위 내에서 부여합니다.",
+      "남녀고용평등법 제18조의3 개정에 따라 인공수정·체외수정 등 난임치료를 받기 위한 휴가를 청구하는 경우 연간 최대 6일(최초 4일 유급) 범위 내에서 부여합니다.",
   },
   "cl-miscarriage": {
     badgeLabel: "유산 · 사산 가이드",
@@ -673,6 +673,34 @@ export default function HqCustomLeaveSettingsSection({
           맞춤 휴가
         </h2>
 
+        {/* 법 개정 자동 변경 안내 배너 (난임치료 휴가 유급 2일 -> 4일 확대) */}
+        <div className="px-5 py-4 rounded-2xl bg-blue-50/75 border border-blue-200/80 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3 max-w-2xl">
+            <span className="text-blue-600 text-base mt-0.5">📢</span>
+            <div>
+              <div className="text-xs font-extrabold text-slate-900">
+                난임치료 휴가 유급 일수가 2일에서 4일로 변경됐어요.
+              </div>
+              <p className="text-[11px] text-slate-600 mt-0.5 leading-relaxed">
+                법 개정에 따라 난임치료 휴가 6일 중 유급 일수가 2일에서 4일로 늘어나면서, 기존 난임치료 맞춤 휴가의 유급 일수도 4일로 자동 변경했어요.
+              </p>
+            </div>
+          </div>
+          {(() => {
+            const subItem = customLeaves.find((c) => c.id === "cl-subfertility");
+            if (!subItem) return null;
+            return (
+              <button
+                type="button"
+                onClick={() => openEditModal(subItem)}
+                className="px-3.5 py-1.5 rounded-lg bg-white hover:bg-blue-50 border border-blue-200 text-[11px] font-extrabold text-blue-700 shadow-2xs shrink-0"
+              >
+                난임 치료 설정 확인 →
+              </button>
+            );
+          })()}
+        </div>
+
         {/* 상단 구성원 휴가 조회 권한 안내 배너 */}
         {!annualLeaveSettings.hide_visibility_banner && (
           <div className="px-5 py-4 rounded-2xl bg-[#fffaf0] border border-amber-200/70 flex flex-wrap items-center justify-between gap-3">
@@ -1072,9 +1100,130 @@ export default function HqCustomLeaveSettingsSection({
               </div>
 
               {guideOpen && activeGuide && (
-                <div className="mt-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600 leading-relaxed">
-                  {activeGuide.summary}
-                </div>
+                draft.id === "cl-subfertility" ? (
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute right-6 top-14 z-40 w-[332px] max-w-[calc(100vw-2.5rem)] rounded-2xl bg-white border border-slate-200/90 shadow-2xl p-5 text-xs space-y-4"
+                  >
+                    <div className="space-y-2">
+                      <div className="font-extrabold text-slate-900 text-[13px] flex items-center gap-1.5">
+                        <span>🏥</span>
+                        <span>난임 치료</span>
+                      </div>
+                      <p className="text-[11.5px] text-slate-500 leading-relaxed">
+                        임신에 어려움을 겪는 구성원이 인공 수정이나 체외 수정 등의 치료를 원활하게 받기 위하여 휴가를 사용하고자 할 때, 회사는 이에 대한 휴가를 부여할 법적 의무가 있어요. (법 개정: 연간 6일 중 최초 4일 유급)
+                      </p>
+                    </div>
+
+                    {(() => {
+                      const checks = [
+                        {
+                          label: "부여 방법",
+                          rec: "반복 부여",
+                          ok: draft.grant_method === "반복 부여",
+                        },
+                        {
+                          label: "반복 주기",
+                          rec: "매년",
+                          ok:
+                            draft.grant_method === "반복 부여" &&
+                            (draft.repeat_cycle || "").includes("매년"),
+                        },
+                        {
+                          label: "부여 단위",
+                          rec: "일 단위 부여",
+                          ok:
+                            draft.grant_method !== "관리자가 직접 부여" &&
+                            draft.grant_unit === "일 단위 부여",
+                        },
+                        {
+                          label: "부여 시간",
+                          rec: "6일",
+                          ok:
+                            draft.grant_method !== "관리자가 직접 부여" &&
+                            Number(draft.grant_amount || 0) >= 6,
+                        },
+                        {
+                          label: "급여 지급 유무",
+                          rec: "일부 유급 (4일)",
+                          ok:
+                            draft.pay_type === "유급" ||
+                            (draft.pay_type === "일부 유급" &&
+                              Number(draft.partial_paid_days || 0) >= 4),
+                        },
+                        {
+                          label: "사용 가능 성별",
+                          rec: "모두",
+                          ok: draft.target_gender === "모두",
+                        },
+                        {
+                          label: "휴일에 등록된 휴가 차감",
+                          rec: "X",
+                          ok: !draft.deduct_on_holidays,
+                        },
+                      ];
+
+                      return (
+                        <div className="rounded-xl bg-slate-50/80 border border-slate-100 p-3.5 space-y-2.5">
+                          {checks.map((row) => (
+                            <div
+                              key={row.label}
+                              className="flex items-center justify-between gap-2 text-[11.5px]"
+                            >
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="text-slate-500 font-medium">
+                                  {row.label}
+                                </span>
+                                <span className="font-extrabold text-slate-900">
+                                  {row.rec}
+                                </span>
+                              </div>
+                              {row.ok ? (
+                                <span className="w-4 h-4 rounded-full bg-emerald-500 text-white text-[9.5px] font-black inline-flex items-center justify-center shrink-0">
+                                  ✓
+                                </span>
+                              ) : (
+                                <span
+                                  title="법정 권장 기준과 다릅니다"
+                                  className="text-amber-500 text-[13px] leading-none shrink-0"
+                                >
+                                  ⚠️
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })()}
+
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setDraft({
+                            ...draft,
+                            grant_method: "반복 부여",
+                            repeat_cycle: "회계일(1월 1일) 기준 매년",
+                            grant_unit: "일 단위 부여",
+                            grant_amount: 6,
+                            usage_unit: "일 단위 사용",
+                            pay_type: "일부 유급",
+                            partial_paid_days: 4,
+                            target_gender: "모두",
+                            deduct_on_holidays: false,
+                          });
+                        }}
+                        className="w-full py-2.5 rounded-xl bg-[#f59e0b] hover:bg-[#d97706] text-white text-xs font-extrabold shadow-xs transition-colors"
+                      >
+                        권장 설정 반영하기
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="mt-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] text-slate-600 leading-relaxed">
+                    {activeGuide.summary}
+                  </div>
+                )
               )}
             </div>
 

@@ -160,7 +160,31 @@ export function normalizeCompanySettings(raw: any): HqCompanySettings {
                 // 플렉스 v2 기본값 동기화 전 구버전 시드 항목은 플렉스 표준 기본값으로 1회 업그레이드하고, 이후 사용자 저장본(_flex_v2: true)은 그대로 존중
                 const matchedDef = defById.get(String(cl.id || ""));
                 if (matchedDef && !cl._flex_v2) {
-                  return { ...matchedDef };
+                  return { ...matchedDef, _subfertility_4d_law_2026: true };
+                }
+                // 남녀고용평등법 개정 반영: 기존 난임치료 맞춤 휴가(6일 중 유급 2일 -> 4일) 자동 변경
+                if (
+                  String(cl.id || "") === "cl-subfertility" &&
+                  !cl._subfertility_4d_law_2026
+                ) {
+                  const prevPaid = Number(cl.partial_paid_days || 0);
+                  const prevAmt = Number(cl.grant_amount || 0);
+                  const prevDesc = String(cl.description || "");
+                  return {
+                    calendar_share_mode: "LEAVE_LABEL",
+                    ...cl,
+                    description: prevDesc.includes("매년 최대 3일까지")
+                      ? "난임 치료를 위해 사용하는 휴가입니다."
+                      : prevDesc || "난임 치료를 위해 사용하는 휴가입니다.",
+                    grant_amount: prevAmt < 6 ? 6 : prevAmt,
+                    pay_type:
+                      cl.pay_type === "유급" ? "유급" : "일부 유급",
+                    partial_paid_days:
+                      cl.pay_type === "유급"
+                        ? prevPaid
+                        : Math.max(4, prevPaid),
+                    _subfertility_4d_law_2026: true,
+                  };
                 }
                 return {
                   calendar_share_mode: "LEAVE_LABEL",

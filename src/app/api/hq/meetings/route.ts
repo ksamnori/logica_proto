@@ -1,10 +1,16 @@
 // src/app/api/hq/meetings/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { FALLBACK_HQ_TENANT_ID } from "@/lib/hq/constants";
 import { readHqKvPayload, writeHqKvPayload } from "@/lib/hq/hqKvStoreServer";
-import { sendHqPushToMembers } from "@/lib/hq/pushNotificationServer";
+import { isHqTenantName } from "@/lib/hq/messengerOrgFilter";
+import {
+  getActiveViewerMemberIdsForRoom,
+  sendHqPushToMembers,
+} from "@/lib/hq/pushNotificationServer";
 import {
   apiFail,
+  extractBearerOrCookieToken,
   getSupabaseAdmin,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
@@ -56,18 +62,289 @@ async function writeMeetingsPayload(
   );
 }
 
+interface MeetingCaller {
+  userId: string;
+  name: string;
+  department: string;
+  isHq: boolean;
+  isHrManager: boolean;
+  isHqAdmin: boolean;
+}
+
+/**
+ * 본부(HQ) 구성원은 전체 미팅 조회·생성·수정·삭제 허용.
+ * 타 지점(학원) 구성원은 본인이 참석자로 초대된 미팅의 열람 및 참석 응답(RSVP)만 안전하게 허용.
+ */
+async function requireMeetingCaller(
+  req: NextRequest
+): Promise<MeetingCaller | NextResponse> {
+  const hqRes = await requireHqCaller(req);
+  if (!(hqRes instanceof NextResponse)) {
+    return {
+      userId: hqRes.userId,
+      name: hqRes.name,
+      department: hqRes.department,
+      isHq: true,
+      isHrManager: hqRes.isHrManager,
+      isHqAdmin: hqRes.isHqAdmin,
+    };
+  }
+
+  if (hqRes.status !== 403) return hqRes;
+
+  const token = extractBearerOrCookieToken(req);
+  if (!token) return hqRes;
+
+  const supabaseAdmin = getSupabaseAdmin();
+  const {
+    data: { user },
+    error: userErr,
+  } = await supabaseAdmin.auth.getUser(token);
+  if (userErr || !user) return hqRes;
+
+  const [instRes, tenantRes] = await Promise.all([
+    supabaseAdmin
+      .from("instructor")
+      .select("instructor_id, name, tenant_id, status")
+      .eq("instructor_id", user.id)
+      .maybeSingle(),
+    supabaseAdmin.from("academy_tenant").select("tenant_id, name, tenant_type"),
+  ]);
+
+  const inst = instRes.data;
+  if (!inst) return hqRes;
+  const st = String(inst.status || "");
+  if (st === "퇴사" || st === "퇴직" || st === "가입대기") return hqRes;
+
+  const hqTenantIds = new Set<string>([FALLBACK_HQ_TENANT_ID]);
+  let branchName = "타 지점";
+  (tenantRes.data || []).forEach(
+    (t: { tenant_id: string; name?: string; tenant_type?: string }) => {
+      if (
+        String(t.tenant_type || "").toUpperCase() === "HQ" ||
+        isHqTenantName(t.name)
+      ) {
+        hqTenantIds.add(String(t.tenant_id));
+      }
+      if (inst.tenant_id && String(t.tenant_id) === String(inst.tenant_id)) {
+        branchName = String(t.name || "타 지점");
+      }
+    }
+  );
+  if (inst.tenant_id && hqTenantIds.has(String(inst.tenant_id))) {
+    return hqRes;
+  }
+
+  return {
+    userId: user.id,
+    name: String(inst.name || "선생님"),
+    department: branchName,
+    isHq: false,
+    isHrManager: false,
+    isHqAdmin: false,
+  };
+}
+
+/**
+ * 타 지점(학원) 참석자들에게 사내 메신저 1:1 대화방으로 인터랙티브 [회의 초대 카드] 발송
+ */
+async function sendBranchMeetingInviteCards(
+  supabaseAdmin: SupabaseClient,
+  params: {
+    organizerId: string;
+    organizerName: string;
+    organizerDept: string;
+    targetMemberIds: string[];
+    meeting: HqMeetingItem;
+    isRescheduled: boolean;
+  }
+): Promise<void> {
+  try {
+    const cleanIds = Array.from(
+      new Set(
+        params.targetMemberIds
+          .map((x) => String(x || "").trim())
+          .filter((x) => Boolean(x) && x !== params.organizerId)
+      )
+    );
+    if (cleanIds.length === 0) return;
+
+    const [{ data: instRows }, { data: tenantRows }] = await Promise.all([
+      supabaseAdmin
+        .from("instructor")
+        .select("instructor_id, name, position, chat_position, tenant_id")
+        .in("instructor_id", cleanIds),
+      supabaseAdmin.from("academy_tenant").select("tenant_id, name, tenant_type"),
+    ]);
+
+    const hqTenantIds = new Set<string>([FALLBACK_HQ_TENANT_ID]);
+    (tenantRows || []).forEach(
+      (t: { tenant_id: string; name?: string; tenant_type?: string }) => {
+        if (
+          String(t.tenant_type || "").toUpperCase() === "HQ" ||
+          isHqTenantName(t.name)
+        ) {
+          hqTenantIds.add(String(t.tenant_id));
+        }
+      }
+    );
+
+    // 타 지점(비본부) 참석자만 추출
+    const branchTargets = (
+      (instRows || []) as Array<{
+        instructor_id: string;
+        name?: string;
+        position?: string;
+        chat_position?: string;
+        tenant_id?: string | null;
+      }>
+    ).filter(
+      (r) => !r.tenant_id || !hqTenantIds.has(String(r.tenant_id))
+    );
+    if (branchTargets.length === 0) return;
+
+    const cardPayload = {
+      meetingId: params.meeting.id,
+      title: params.meeting.title,
+      startAt: params.meeting.start_at,
+      endAt: params.meeting.end_at,
+      locationOrUrl: params.meeting.location_or_url || "",
+      agenda: params.meeting.agenda || "",
+      organizerName: params.organizerName,
+      organizerDept: params.organizerDept,
+      isRescheduled: params.isRescheduled,
+    };
+    const encodedCard = `[MEETING_INVITE]${JSON.stringify(cardPayload)}`;
+    const nowIso = new Date().toISOString();
+
+    const { data: orgRoomRows } = await supabaseAdmin
+      .from("internal_chat_member")
+      .select("room_id")
+      .eq("instructor_id", params.organizerId);
+    const orgRoomIds = (orgRoomRows || []).map((r: { room_id: string }) =>
+      String(r.room_id)
+    );
+
+    for (const target of branchTargets) {
+      const targetId = String(target.instructor_id);
+      let directRoomId = "";
+
+      if (orgRoomIds.length > 0) {
+        const { data: common } = await supabaseAdmin
+          .from("internal_chat_member")
+          .select("room_id, internal_chat_room!inner(room_type)")
+          .eq("instructor_id", targetId)
+          .in("room_id", orgRoomIds)
+          .eq("internal_chat_room.room_type", "DIRECT")
+          .limit(1);
+        if (common && common.length > 0) {
+          directRoomId = String((common[0] as { room_id: string }).room_id);
+        }
+      }
+
+      if (!directRoomId) {
+        const titleWithPos = `${target.name || "선생님"} ${
+          target.chat_position || target.position || "님"
+        }`;
+        const { data: createdRoom } = await supabaseAdmin
+          .from("internal_chat_room")
+          .insert({
+            room_type: "DIRECT",
+            title: titleWithPos,
+            created_by: params.organizerId,
+          })
+          .select()
+          .maybeSingle();
+        if (createdRoom?.room_id) {
+          directRoomId = String(createdRoom.room_id);
+          await supabaseAdmin.from("internal_chat_member").insert([
+            {
+              room_id: directRoomId,
+              instructor_id: params.organizerId,
+              is_active: true,
+              last_read_at: nowIso,
+            },
+            {
+              room_id: directRoomId,
+              instructor_id: targetId,
+              is_active: true,
+            },
+          ]);
+        }
+      } else {
+        await supabaseAdmin
+          .from("internal_chat_member")
+          .update({ is_active: true })
+          .eq("room_id", directRoomId)
+          .in("instructor_id", [params.organizerId, targetId]);
+      }
+
+      if (!directRoomId) continue;
+
+      const { data: insertedMsg } = await supabaseAdmin
+        .from("internal_chat_message")
+        .insert({
+          room_id: directRoomId,
+          sender_id: params.organizerId,
+          content: encodedCard,
+        })
+        .select()
+        .maybeSingle();
+
+      const activeViewers = await getActiveViewerMemberIdsForRoom(
+        supabaseAdmin,
+        directRoomId
+      );
+      if (!activeViewers.has(targetId)) {
+        void sendHqPushToMembers(supabaseAdmin, {
+          targetMemberIds: [targetId],
+          excludeMemberId: params.organizerId,
+          title: params.isRescheduled
+            ? `📅 [일정 변경] ${params.meeting.title}`
+            : `📅 [회의 초대] ${params.meeting.title}`,
+          body: `${params.organizerName}님이 회의 참석 요청 카드를 보냈습니다. 메신저에서 참석 여부를 선택해 주세요.`,
+          data: {
+            targetTab: "CHAT",
+            roomId: directRoomId,
+            roomName: params.organizerName,
+            messageId: insertedMsg?.message_id
+              ? String(insertedMsg.message_id)
+              : "",
+            eventType: "CHAT_MESSAGE",
+          },
+        });
+      }
+    }
+  } catch (err) {
+    console.warn("sendBranchMeetingInviteCards error:", err);
+  }
+}
+
 export async function GET(req: NextRequest) {
   try {
-    const caller = await requireHqCaller(req);
+    const caller = await requireMeetingCaller(req);
     if (caller instanceof NextResponse) return caller;
 
     const supabaseAdmin = getSupabaseAdmin();
     const payload = await readMeetingsPayload(supabaseAdmin);
+    const scope = req.nextUrl.searchParams.get("scope") || "";
+
+    const visibleMeetings =
+      !caller.isHq || scope === "my_invited"
+        ? payload.meetings.filter((m) =>
+            m.attendees.some(
+              (a) =>
+                (a.member_id && String(a.member_id) === caller.userId) ||
+                (!a.member_id && a.name === caller.name)
+            )
+          )
+        : payload.meetings;
 
     return NextResponse.json({
       success: true,
       data: {
-        meetings: payload.meetings,
+        meetings: visibleMeetings,
+        callerId: caller.userId,
       },
     });
   } catch (e: unknown) {
@@ -78,11 +355,14 @@ export async function GET(req: NextRequest) {
 
 export async function POST(req: NextRequest) {
   try {
-    const caller = await requireHqCaller(req);
+    const caller = await requireMeetingCaller(req);
     if (caller instanceof NextResponse) return caller;
 
     const body = await req.json();
     const action = String(body?.action || "SAVE").toUpperCase();
+    if (!caller.isHq && action !== "RSVP") {
+      return apiFail("본부 구성원만 미팅을 등록·수정할 수 있습니다.", 403);
+    }
     const supabaseAdmin = getSupabaseAdmin();
     const payload = await readMeetingsPayload(supabaseAdmin);
     const nowIso = new Date().toISOString();
@@ -251,6 +531,14 @@ export async function POST(req: NextRequest) {
                   : "MEETING_INVITED",
               },
             });
+            void sendBranchMeetingInviteCards(supabaseAdmin, {
+              organizerId: caller.userId,
+              organizerName: caller.name,
+              organizerDept: caller.department,
+              targetMemberIds: notifyIds,
+              meeting: payload.meetings[idx],
+              isRescheduled: isScheduleChanged,
+            });
           }
         }
       } else {
@@ -302,6 +590,14 @@ export async function POST(req: NextRequest) {
               eventType: "MEETING_CREATED",
             },
           });
+          void sendBranchMeetingInviteCards(supabaseAdmin, {
+            organizerId: caller.userId,
+            organizerName: caller.name,
+            organizerDept: caller.department,
+            targetMemberIds: invitedIds,
+            meeting: created,
+            isRescheduled: false,
+          });
         }
       }
 
@@ -338,6 +634,9 @@ export async function POST(req: NextRequest) {
       const attIdx = nextAttendees.findIndex(
         (a) => a.member_id === caller.userId || a.name === caller.name
       );
+      if (!caller.isHq && attIdx === -1) {
+        return apiFail("참석자로 지정된 미팅에만 응답할 수 있습니다.", 403);
+      }
       if (attIdx >= 0) {
         nextAttendees[attIdx] = {
           ...nextAttendees[attIdx],
@@ -364,9 +663,37 @@ export async function POST(req: NextRequest) {
         updated_at: nowIso,
       };
       await writeMeetingsPayload(supabaseAdmin, payload);
+
+      if (target.organizer_id && target.organizer_id !== caller.userId) {
+        const rsvpLabel =
+          rsvp === "ATTENDING" ? "참석" : rsvp === "MAYBE" ? "미정" : "불참";
+        void sendHqPushToMembers(supabaseAdmin, {
+          targetMemberIds: [target.organizer_id],
+          excludeMemberId: caller.userId,
+          title: "📅 미팅 참석 응답 도착",
+          body: `${caller.name}(${caller.department}): '${target.title}' → ${rsvpLabel}`,
+          data: {
+            targetTab: "MEETINGS",
+            subView: "MEETINGS",
+            meetingId: target.id,
+            eventType: "MEETING_RSVP",
+          },
+        });
+      }
+
+      const returnedMeetings = caller.isHq
+        ? payload.meetings
+        : payload.meetings.filter((m) =>
+            m.attendees.some(
+              (a) =>
+                (a.member_id && String(a.member_id) === caller.userId) ||
+                (!a.member_id && a.name === caller.name)
+            )
+          );
+
       return NextResponse.json({
         success: true,
-        data: { meetings: payload.meetings },
+        data: { meetings: returnedMeetings },
       });
     }
 

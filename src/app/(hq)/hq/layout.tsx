@@ -4,6 +4,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import HqChatDrawer from "@/components/hq/HqChatDrawer";
+import { DesktopPushManager } from "@/components/common/DesktopPushManager";
 import HqHeader from "@/components/hq/HqHeader";
 import HqSchemaSetupBanner from "@/components/hq/HqSchemaSetupBanner";
 import { HqShellProvider, useHqShell } from "@/components/hq/HqShellContext";
@@ -126,6 +127,9 @@ function HqWorkspaceFrame({
 
       {/* 우측 슬라이드 미니 사내 메신저 */}
       <HqChatDrawer />
+
+      {/* 데스크톱 Web Push 수신 & 우측 하단 인앱 토스트 */}
+      {instId && <DesktopPushManager portal="hq" instId={instId} />}
 
       {/* 내 프로필 모달 */}
       <HqMemberProfileModal

@@ -424,39 +424,62 @@ const RadarChart = ({ data }: { data: any[] }) => {
       {bgPolygons}
       {axes}
 
-      {/* 처음 성취도: 은은한 슬레이트 점선 (배경 기준선) */}
-      <polygon
-        points={polyInitStr}
-        fill="rgba(100, 116, 139, 0.16)"
-        stroke="#64748B"
-        strokeWidth="1.6"
-        strokeDasharray="4 3"
-        strokeLinejoin="round"
-      />
-      {pointsInit.map((p, i) => (
-        <circle key={`init-dot-${i}`} cx={p.x} cy={p.y} r="2.6" fill="#64748B" />
-      ))}
-
-      {/* 고친 뒤 성취도: 최상단 레이어 + 선명한 블루 실선 및 화이트 링 포인트 */}
+      {/* 1) 고친 뒤 성취도 영역 채우기 (산뜻한 블루 틴트) */}
       <polygon
         points={polyFinStr}
-        fill="rgba(37, 99, 235, 0.24)"
+        fill="rgba(37, 99, 235, 0.14)"
+        stroke="none"
+      />
+
+      {/* 2) 처음 성취도: 주황색 점선 + 오렌지 영역으로 블루와 선명하게 대비 */}
+      <polygon
+        points={polyInitStr}
+        fill="rgba(249, 115, 22, 0.22)"
+        stroke="#F97316"
+        strokeWidth="2.1"
+        strokeDasharray="5 3"
+        strokeLinejoin="round"
+      />
+
+      {/* 3) 고친 뒤 성취도 외곽선: 최상단 블루 실선 강조 */}
+      <polygon
+        points={polyFinStr}
+        fill="none"
         stroke="#2563EB"
         strokeWidth="2.8"
         strokeLinejoin="round"
-        style={{ filter: "drop-shadow(0 1px 3px rgba(37, 99, 235, 0.28))" }}
+        style={{ filter: "drop-shadow(0 1px 3px rgba(37, 99, 235, 0.25))" }}
       />
-      {pointsFin.map((p, i) => (
+      {pointsInit.map((p, i) => (
         <circle
-          key={`fin-dot-${i}`}
+          key={`init-dot-${i}`}
           cx={p.x}
           cy={p.y}
-          r="4"
-          fill="#2563EB"
+          r="3.2"
+          fill="#F97316"
           stroke="#FFFFFF"
-          strokeWidth="1.5"
+          strokeWidth="1.2"
         />
       ))}
+      {pointsFin.map((p, i) => {
+        const isSameAsInit =
+          Math.abs((data[i]?.final_rate || 0) - (data[i]?.initial_rate || 0)) < 1;
+        return (
+          <g key={`fin-dot-${i}`}>
+            <circle
+              cx={p.x}
+              cy={p.y}
+              r="4.2"
+              fill="#2563EB"
+              stroke="#FFFFFF"
+              strokeWidth="1.5"
+            />
+            {isSameAsInit && (
+              <circle cx={p.x} cy={p.y} r="1.8" fill="#F97316" />
+            )}
+          </g>
+        );
+      })}
 
       {labelPoints.map((p, i) => {
         const lines = splitLabel(p.label);
@@ -1303,8 +1326,26 @@ export default function StudentCard({
   const [mainTextbooks, setMainTextbooks] = useState<any[]>([]);
   const [schoolExams, setSchoolExams] = useState<any[]>([]);
   const [isExamLoading, setIsExamLoading] = useState(false);
+  const growthScrollRef = useRef<HTMLDivElement | null>(null);
   const examBundlePromiseRef = useRef<{ key: string; promise: Promise<any> } | null>(null);
   const examDataLoadedKeyRef = useRef<string | null>(null);
+
+  // 모바일 성적 그래프도 열릴 때 가장 최근 회차(오른쪽 끝)로 자동 스크롤
+  useEffect(() => {
+    if (activeTab !== "exam") return;
+    const scrollToLatest = () => {
+      const el = growthScrollRef.current;
+      if (el) {
+        el.scrollLeft = el.scrollWidth;
+      }
+    };
+    scrollToLatest();
+    const rafId = requestAnimationFrame(() => {
+      scrollToLatest();
+      requestAnimationFrame(scrollToLatest);
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [activeTab, activeExamSubTab, isExamLoading, examResultsBySubTab]);
 
   const fetchExamBundleCached = (forceRefresh = false) => {
     const cacheKey = `${student?.student_id || ""}_${parentId || ""}_${authToken || ""}`;
@@ -2055,7 +2096,10 @@ export default function StudentCard({
           )}
         </ul>
 
-        <div className="w-full overflow-x-auto overflow-y-hidden pb-1">
+        <div
+          ref={growthScrollRef}
+          className="w-full overflow-x-auto overflow-y-hidden pb-1"
+        >
           <svg
             viewBox={`0 0 ${dynamicWidth} ${height}`}
             className="w-full"
@@ -3271,9 +3315,9 @@ export default function StudentCard({
                               최근 2개월 기준 · 주요 단원 최대 8개
                             </p>
                           </div>
-                          <div className="flex gap-2.5 text-[11.5px] text-[#475569] shrink-0 pt-0.5">
-                            <span className="flex items-center gap-1">
-                              <span className="w-2.5 h-2.5 rounded-sm bg-[#64748B]/70 border border-dashed border-[#475569]"></span>
+                          <div className="flex gap-2.5 text-[11.5px] shrink-0 pt-0.5">
+                            <span className="flex items-center gap-1 font-bold text-[#EA580C]">
+                              <span className="w-2.5 h-2.5 rounded-sm bg-[#F97316]"></span>
                               처음
                             </span>
                             <span className="flex items-center gap-1 font-bold text-[#1D4ED8]">
@@ -3291,34 +3335,45 @@ export default function StudentCard({
                           </p>
                         ) : (
                           <div className="flex flex-col gap-2.5">
-                            {currentCats.map((cat: any, i: number) => (
-                              <div key={cat.code || i} className="flex flex-col gap-1">
-                                <div className="flex justify-between items-center text-[13.5px]">
-                                  <span className="truncate pr-2 text-[#334155] font-medium">
-                                    {cat.name}
-                                  </span>
-                                  <span className="shrink-0 tabular-nums text-[12.5px]">
-                                    <span className="text-[#64748B]">
-                                      {cat.initial_rate}%
+                            {currentCats.map((cat: any, i: number) => {
+                              const hasRetryGain =
+                                cat.initial_rate > 0 &&
+                                cat.initial_rate < cat.final_rate;
+                              return (
+                                <div key={cat.code || i} className="flex flex-col gap-1">
+                                  <div className="flex justify-between items-center text-[13.5px]">
+                                    <span className="truncate pr-2 text-[#334155] font-medium">
+                                      {cat.name}
                                     </span>
-                                    <span className="text-[#94A3B8]"> → </span>
-                                    <span className="font-bold text-[#1D4ED8]">
-                                      {cat.final_rate}%
+                                    <span className="shrink-0 tabular-nums text-[12.5px]">
+                                      <span className="font-semibold text-[#EA580C]">
+                                        {cat.initial_rate}%
+                                      </span>
+                                      <span className="text-[#94A3B8]"> → </span>
+                                      <span className="font-bold text-[#1D4ED8]">
+                                        {cat.final_rate}%
+                                      </span>
                                     </span>
-                                  </span>
+                                  </div>
+                                  <div className="w-full bg-[#F1F5F9] h-2.5 rounded-full relative overflow-hidden">
+                                    <div
+                                      className="absolute inset-y-0 left-0 bg-[#2563EB] rounded-full"
+                                      style={{ width: `${cat.final_rate}%` }}
+                                    ></div>
+                                    {cat.initial_rate > 0 && (
+                                      <div
+                                        className={`absolute inset-y-0 left-0 bg-[#F97316] ${
+                                          hasRetryGain
+                                            ? "rounded-l-full border-r-2 border-white"
+                                            : "rounded-full"
+                                        }`}
+                                        style={{ width: `${cat.initial_rate}%` }}
+                                      ></div>
+                                    )}
+                                  </div>
                                 </div>
-                                <div className="w-full bg-[#EFF6FF] h-2 rounded-full relative overflow-hidden">
-                                  <div
-                                    className="absolute inset-y-0 left-0 bg-[#60A5FA] rounded-full"
-                                    style={{ width: `${cat.final_rate}%` }}
-                                  ></div>
-                                  <div
-                                    className="absolute inset-y-0 left-0 bg-[#2563EB] rounded-full"
-                                    style={{ width: `${cat.initial_rate}%` }}
-                                  ></div>
-                                </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         )}
                       </section>

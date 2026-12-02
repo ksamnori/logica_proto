@@ -23,9 +23,22 @@ export interface ChatAttachmentMeta {
   size?: number;
 }
 
+export interface ChatMeetingInviteMeta {
+  meetingId: string;
+  title: string;
+  startAt?: string | null;
+  endAt?: string | null;
+  locationOrUrl?: string;
+  agenda?: string;
+  organizerName: string;
+  organizerDept?: string;
+  isRescheduled?: boolean;
+}
+
 export interface ParsedChatMessage {
   reply: ChatReplyMeta | null;
   attachment: ChatAttachmentMeta | null;
+  meetingInvite: ChatMeetingInviteMeta | null;
   text: string;
 }
 
@@ -171,7 +184,7 @@ export function parseChatMessageContent(
 ): ParsedChatMessage {
   const raw = String(rawContent || "");
   if (!raw) {
-    return { reply: null, attachment: null, text: "" };
+    return { reply: null, attachment: null, meetingInvite: null, text: "" };
   }
 
   let remaining = raw;
@@ -196,6 +209,32 @@ export function parseChatMessageContent(
     }
   }
 
+  let meetingInvite: ChatMeetingInviteMeta | null = null;
+  if (remaining.startsWith("[MEETING_INVITE]{")) {
+    const nlIdx = remaining.indexOf("\n");
+    const headerJson =
+      nlIdx >= 0 ? remaining.slice(16, nlIdx) : remaining.slice(16);
+    try {
+      const parsed = JSON.parse(headerJson) as Partial<ChatMeetingInviteMeta>;
+      if (parsed && typeof parsed === "object" && parsed.meetingId && parsed.title) {
+        meetingInvite = {
+          meetingId: String(parsed.meetingId),
+          title: String(parsed.title),
+          startAt: parsed.startAt ?? null,
+          endAt: parsed.endAt ?? null,
+          locationOrUrl: parsed.locationOrUrl ? String(parsed.locationOrUrl) : "",
+          agenda: parsed.agenda ? String(parsed.agenda) : "",
+          organizerName: String(parsed.organizerName || "본부"),
+          organizerDept: parsed.organizerDept ? String(parsed.organizerDept) : "",
+          isRescheduled: Boolean(parsed.isRescheduled),
+        };
+        remaining = nlIdx >= 0 ? remaining.slice(nlIdx + 1) : "";
+      }
+    } catch {
+      // malformed header -> treat as plain text
+    }
+  }
+
   let attachment: ChatAttachmentMeta | null = null;
   if (remaining.startsWith("[IMAGE]") || remaining.startsWith("[FILE]")) {
     const nlIdx = remaining.indexOf("\n");
@@ -210,6 +249,7 @@ export function parseChatMessageContent(
   return {
     reply,
     attachment,
+    meetingInvite,
     text: remaining,
   };
 }
@@ -222,7 +262,12 @@ export function getChatMessagePreview(
   const parsed = parseChatMessageContent(rawContent);
   let summary = "";
 
-  if (parsed.attachment) {
+  if (parsed.meetingInvite) {
+    const prefix = parsed.meetingInvite.isRescheduled
+      ? "📅 [일정 변경]"
+      : "📅 [회의 초대]";
+    summary = `${prefix} ${parsed.meetingInvite.title}`;
+  } else if (parsed.attachment) {
     const label =
       parsed.attachment.kind === "image"
         ? "📷 사진"
@@ -464,9 +509,19 @@ export function useSyncActiveChatRoomForPush(
     const effectiveRoomId =
       isSurfaceOpen && activeRoomId ? String(activeRoomId).trim() : "";
 
+    const setWindowActiveRoom = (rId: string | null) => {
+      if (typeof window !== "undefined") {
+        (
+          window as unknown as { __logicaActiveVisibleRoomId?: string | null }
+        ).__logicaActiveVisibleRoomId = rId;
+      }
+    };
+
     const postActiveRoom = (roomIdToReport: string | null) => {
+      setWindowActiveRoom(roomIdToReport);
       void hqFetch("/api/hq/push", {
         method: "POST",
+        keepalive: roomIdToReport === null,
         body: {
           action: "SET_ACTIVE_CHAT_ROOM",
           room_id: roomIdToReport,
@@ -479,7 +534,7 @@ export function useSyncActiveChatRoomForPush(
       return;
     }
 
-    const syncByVisibility = () => {
+    const reportActiveIfFocused = () => {
       if (isHqAppActivelyVisible()) {
         postActiveRoom(effectiveRoomId);
       } else {
@@ -487,7 +542,21 @@ export function useSyncActiveChatRoomForPush(
       }
     };
 
-    syncByVisibility();
+    // Chrome/Edge에서 window blur 직후 1틱 동안 document.hasFocus()가 true로 남는
+    // 레이스를 방지하기 위해 blur/pagehide 시에는 조건 없이 즉시 활성 방 해제!
+    const onBlurOrLeave = () => {
+      postActiveRoom(null);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.hidden || document.visibilityState !== "visible") {
+        postActiveRoom(null);
+      } else {
+        reportActiveIfFocused();
+      }
+    };
+
+    reportActiveIfFocused();
 
     const heartbeat = window.setInterval(() => {
       if (isHqAppActivelyVisible()) {
@@ -495,23 +564,24 @@ export function useSyncActiveChatRoomForPush(
       }
     }, 25_000);
 
-    const onPageHide = () => postActiveRoom(null);
-
-    document.addEventListener("visibilitychange", syncByVisibility);
-    window.addEventListener("hq:app-visibility-change", syncByVisibility);
-    window.addEventListener("focus", syncByVisibility);
-    window.addEventListener("blur", syncByVisibility);
-    window.addEventListener("pageshow", syncByVisibility);
-    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("hq:app-visibility-change", reportActiveIfFocused);
+    window.addEventListener("focus", reportActiveIfFocused);
+    window.addEventListener("blur", onBlurOrLeave);
+    window.addEventListener("pageshow", reportActiveIfFocused);
+    window.addEventListener("pagehide", onBlurOrLeave);
 
     return () => {
       window.clearInterval(heartbeat);
-      document.removeEventListener("visibilitychange", syncByVisibility);
-      window.removeEventListener("hq:app-visibility-change", syncByVisibility);
-      window.removeEventListener("focus", syncByVisibility);
-      window.removeEventListener("blur", syncByVisibility);
-      window.removeEventListener("pageshow", syncByVisibility);
-      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener(
+        "hq:app-visibility-change",
+        reportActiveIfFocused
+      );
+      window.removeEventListener("focus", reportActiveIfFocused);
+      window.removeEventListener("blur", onBlurOrLeave);
+      window.removeEventListener("pageshow", reportActiveIfFocused);
+      window.removeEventListener("pagehide", onBlurOrLeave);
       postActiveRoom(null);
     };
   }, [activeRoomId, isSurfaceOpen]);

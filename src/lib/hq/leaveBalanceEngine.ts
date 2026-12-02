@@ -11,6 +11,52 @@ export function roundLeave4(val: number): number {
   return Math.round((Number(val) || 0) * 10000) / 10000;
 }
 
+/**
+ * 연차 일수(소수)를 '일 + 시간'(1일 소정근로시간 기본 8시간 기준)으로 변환합니다.
+ * 예: 2.5 -> { days: 2, hours: 4, totalHours: 20 }
+ *     2.375 -> { days: 2, hours: 3, totalHours: 19 }
+ */
+export function splitLeaveDaysToDaysAndHours(
+  totalDays: number,
+  dailyHours = 8
+): { days: number; hours: number; totalHours: number } {
+  const safeDaily = dailyHours > 0 ? dailyHours : 8;
+  const clamped = Math.max(0, Number(totalDays) || 0);
+  // 0.5시간(30분) 단위 정밀 반올림으로 부동소수점 오차 제거
+  const totalHalfHours = Math.round(clamped * safeDaily * 2);
+  const totalHours = totalHalfHours / 2;
+  const days = Math.floor(totalHours / safeDaily);
+  const hours = Math.round((totalHours - days * safeDaily) * 100) / 100;
+  return { days, hours, totalHours };
+}
+
+export function combineDaysAndHoursToLeaveDays(
+  days: number,
+  hours: number,
+  dailyHours = 8
+): number {
+  const safeDaily = dailyHours > 0 ? dailyHours : 8;
+  const d = Math.max(0, Number(days) || 0);
+  const h = Math.max(0, Number(hours) || 0);
+  return roundLeave4(d + h / safeDaily);
+}
+
+/**
+ * 잔여/보유 연차를 시간 단위까지 직관적으로 표기합니다.
+ * - 정수 일수(예: 15): "15일"
+ * - 시간 포함(예: 2.5 -> "2일 4시간", 0.375 -> "3시간")
+ */
+export function formatLeaveDaysWithHours(
+  totalDays: number,
+  dailyHours = 8
+): string {
+  const { days, hours } = splitLeaveDaysToDaysAndHours(totalDays, dailyHours);
+  if (days === 0 && hours === 0) return "0일";
+  if (hours === 0) return `${days}일`;
+  if (days === 0) return `${hours}시간`;
+  return `${days}일 ${hours}시간`;
+}
+
 export function isAnnualDeductibleLeaveType(leaveType?: string | null): boolean {
   const t = String(leaveType || "").trim();
   if (!t) return true;
@@ -416,7 +462,12 @@ export function computeMemberAnnualLeaveLedgerForYear(params: {
     const monthUsed = roundLeave4(docsSum > 0 ? docsSum : uploadedVal);
     monthlyUsed12[m - 1] = monthUsed;
 
-    if (m < startMonth) continue;
+    const monthAdjs = memberAdjs.filter((a) => a.year_month === ym);
+    const adjusted = roundLeave4(
+      monthAdjs.reduce((acc, a) => acc + Number(a.delta_days || 0), 0)
+    );
+
+    if (m < startMonth && monthUsed === 0 && adjusted === 0) continue;
 
     const isHireMonth = hireY === targetYear && m === hireM;
     const isCurrentMonth = targetYear === curY && m === curM;
@@ -445,11 +496,6 @@ export function computeMemberAnnualLeaveLedgerForYear(params: {
         grantDateLabels.push(`${mmdd} (+${ev.days}일 예정)`);
       }
     }
-
-    const monthAdjs = memberAdjs.filter((a) => a.year_month === ym);
-    const adjusted = roundLeave4(
-      monthAdjs.reduce((acc, a) => acc + Number(a.delta_days || 0), 0)
-    );
 
     totalAutoGrantYearEnd = roundLeave4(
       totalAutoGrantYearEnd + accruedInMonth + futureInMonth

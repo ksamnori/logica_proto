@@ -217,7 +217,8 @@ export async function POST(req: NextRequest) {
           : undefined;
       const adjustmentCategory: HqLeaveAdjustmentCategory =
         body?.adjustment_category === "ACTIVE_SETTLEMENT" ||
-        body?.adjustment_category === "RETIREE_SETTLEMENT"
+        body?.adjustment_category === "RETIREE_SETTLEMENT" ||
+        body?.adjustment_category === "SUPER_ADMIN_OVERRIDE"
           ? body.adjustment_category
           : "MANUAL";
       const reason = String(body?.reason || "").trim() || "관리자 연차 조정";
@@ -244,7 +245,7 @@ export async function POST(req: NextRequest) {
           member_name: String(t.member_name || ""),
           department: t.department || undefined,
           year_month: yearMonth,
-          delta_days: Math.round(effDelta * 1000) / 1000,
+          delta_days: Math.round(effDelta * 10000) / 10000,
           unit_mode: unitMode,
           raw_input_amount: rawInputAmount,
           adjustment_category: adjustmentCategory,
@@ -280,6 +281,110 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         data: { adjustments: ledger.adjustments },
+      });
+    }
+
+    if (action === "SET_SUPER_ADMIN_LEAVE_BALANCES") {
+      if (!caller.isHqAdmin) {
+        return apiFail(
+          "권한 그룹의 '최고 관리자' 권한 보유자만 잔여 연차를 직접 수동 설정할 수 있습니다.",
+          403
+        );
+      }
+
+      const targetYear = Number(body?.year) || new Date().getFullYear();
+      const yearMonth =
+        String(body?.year_month || "").trim() ||
+        `${targetYear}-${String(new Date().getMonth() + 1).padStart(2, "0")}`;
+      const reason =
+        String(body?.reason || "").trim() ||
+        "이전 Flex 잔여 연차 수동 설정 (최고관리자)";
+
+      const entries: Array<{
+        member_id: string;
+        member_name: string;
+        department?: string;
+        mode?: "SET" | "RESET";
+        base_remain_without_override: number;
+        target_remain_days: number;
+      }> = Array.isArray(body?.entries) ? body.entries : [];
+
+      if (entries.length === 0) {
+        return apiFail("수동 설정할 대상 구성원 정보가 없습니다.", 400);
+      }
+
+      const targetMemberSet = new Set(
+        entries
+          .map((e) => String(e?.member_id || "").trim())
+          .filter(Boolean)
+      );
+
+      // 동일 연도 기존 최고관리자 직접 설정분(SUPER_ADMIN_OVERRIDE)은 중복 누적 방지를 위해 교체
+      ledger.adjustments = ledger.adjustments.filter(
+        (a) =>
+          !(
+            a.adjustment_category === "SUPER_ADMIN_OVERRIDE" &&
+            a.year_month.startsWith(`${targetYear}-`) &&
+            targetMemberSet.has(String(a.member_id))
+          )
+      );
+
+      let appliedCount = 0;
+      entries.forEach((entry, idx) => {
+        const memId = String(entry?.member_id || "").trim();
+        if (!memId) return;
+        if (entry.mode === "RESET") {
+          appliedCount += 1;
+          return;
+        }
+        const baseRem = Number(entry.base_remain_without_override || 0);
+        const targetRem = Math.max(0, Number(entry.target_remain_days || 0));
+        const deltaDays = Math.round((targetRem - baseRem) * 10000) / 10000;
+        if (deltaDays === 0) {
+          appliedCount += 1;
+          return;
+        }
+
+        const totalHours = Math.round(targetRem * 8 * 100) / 100;
+        const item: HqLeaveAdjustmentItem = {
+          id: `lvovr-${Date.now()}-${idx}-${Math.random()
+            .toString(36)
+            .slice(2, 6)}`,
+          member_id: memId,
+          member_name: String(entry.member_name || ""),
+          department: entry.department || undefined,
+          year_month: yearMonth,
+          delta_days: deltaDays,
+          unit_mode: "HOURS",
+          raw_input_amount: totalHours,
+          adjustment_category: "SUPER_ADMIN_OVERRIDE",
+          before_remain_days: Math.round(baseRem * 10000) / 10000,
+          after_remain_days: Math.round(targetRem * 10000) / 10000,
+          reason,
+          actor_name: caller.name,
+          created_at: nowIso,
+        };
+        ledger.adjustments.unshift(item);
+        appliedCount += 1;
+      });
+
+      await writeLeavesLedgerServer(supabaseAdmin, ledger);
+
+      await appendHqAuditLog(supabaseAdmin, req, {
+        activity_type: "개인정보 접근",
+        user_id: caller.userId,
+        user_name: caller.name,
+        user_email: caller.email,
+        department: caller.department,
+        event_type: "수정",
+        info_type: "휴가정보",
+        description: `최고관리자 잔여 연차 시간단위 수동 설정 (${appliedCount}명 · ${reason})`,
+        delegated: false,
+      }).catch(() => {});
+
+      return NextResponse.json({
+        success: true,
+        data: { adjustments: ledger.adjustments, appliedCount },
       });
     }
 

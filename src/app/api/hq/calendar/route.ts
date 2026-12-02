@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { google } from "googleapis";
 import { ATTENDANCE_MODES, FALLBACK_HQ_TENANT_ID } from "@/lib/hq/constants";
 import { readHqKvPayload } from "@/lib/hq/hqKvStoreServer";
+import { buildKoreanLunarWindowIndex } from "@/lib/hq/lunarCalendar";
 import {
   getMergedIntegrationSettings,
   resolveHqCalendarId,
@@ -83,6 +84,110 @@ function addDaysYmd(ymd: string, delta: number): string {
   const [y, m, d] = ymd.split("-").map(Number);
   const dt = new Date(Date.UTC(y || 2026, (m || 1) - 1, (d || 1) + delta));
   return dt.toISOString().slice(0, 10);
+}
+
+function diffDaysInclusive(startYmd: string, endYmd: string): number {
+  const [sy, sm, sd] = startYmd.split("-").map(Number);
+  const [ey, em, ed] = endYmd.split("-").map(Number);
+  const sMs = Date.UTC(sy || 2026, (sm || 1) - 1, sd || 1);
+  const eMs = Date.UTC(ey || 2026, (em || 1) - 1, ed || 1);
+  return Math.max(1, Math.round((eMs - sMs) / (24 * 60 * 60 * 1000)) + 1);
+}
+
+function isMergeableLeaveEvent(ev: HqCalendarEventItem): boolean {
+  if (ev.category === "LEAVE") return true;
+  if (
+    ev.category === "GOOGLE" &&
+    /(연차|반반차|반차|휴가)/.test(ev.title || "")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * 같은 구성원이 연속된 날짜에 등록한 동일 유형의 연차·휴가 일정을
+ * 하나의 연속 기간(일렬 버블) 이벤트로 병합합니다.
+ * 예: 12/28~12/31에 각각 등록된 '최수연 연차' 4건 -> 12/28~12/31 1건(isMultiDay: true)
+ */
+function mergeConsecutiveLeaveEvents(
+  items: HqCalendarEventItem[]
+): HqCalendarEventItem[] {
+  const passthrough: HqCalendarEventItem[] = [];
+  const leaveBuckets = new Map<string, HqCalendarEventItem[]>();
+
+  for (const ev of items) {
+    if (!isMergeableLeaveEvent(ev)) {
+      passthrough.push(ev);
+      continue;
+    }
+    const normTitle = (ev.title || "").replace(/\s+/g, " ").trim();
+    const key = `${ev.category}::${ev.statusLabel || ""}::${normTitle}`;
+    const list = leaveBuckets.get(key) || [];
+    list.push({ ...ev, title: normTitle });
+    leaveBuckets.set(key, list);
+  }
+
+  const mergedLeaves: HqCalendarEventItem[] = [];
+
+  leaveBuckets.forEach((list) => {
+    list.sort((a, b) => {
+      if (a.startDate !== b.startDate) {
+        return a.startDate.localeCompare(b.startDate);
+      }
+      return a.endDate.localeCompare(b.endDate);
+    });
+
+    let cur: HqCalendarEventItem | null = null;
+    let mergedCount = 1;
+
+    const flush = () => {
+      if (!cur) return;
+      if (mergedCount > 1) {
+        const spanDays = diffDaysInclusive(cur.startDate, cur.endDate);
+        const updatedSubtitle =
+          cur.category === "LEAVE" && cur.subtitle
+            ? cur.subtitle.includes("일)")
+              ? cur.subtitle.replace(/\([^)]*일\)/, `(${spanDays}일)`)
+              : `${cur.subtitle} (${spanDays}일)`
+            : cur.subtitle;
+        mergedLeaves.push({
+          ...cur,
+          subtitle: updatedSubtitle,
+          isMultiDay: cur.endDate > cur.startDate,
+        });
+      } else {
+        mergedLeaves.push(cur);
+      }
+    };
+
+    for (const ev of list) {
+      if (!cur) {
+        cur = { ...ev };
+        mergedCount = 1;
+        continue;
+      }
+
+      const nextAdjacent = addDaysYmd(cur.endDate, 1);
+      if (ev.startDate <= nextAdjacent) {
+        const nextEnd: string =
+          ev.endDate > cur.endDate ? ev.endDate : cur.endDate;
+        cur = {
+          ...cur,
+          endDate: nextEnd,
+          isMultiDay: nextEnd > cur.startDate,
+        };
+        mergedCount += 1;
+      } else {
+        flush();
+        cur = { ...ev };
+        mergedCount = 1;
+      }
+    }
+    flush();
+  });
+
+  return [...passthrough, ...mergedLeaves];
 }
 
 export async function GET(req: NextRequest) {
@@ -405,7 +510,7 @@ export async function GET(req: NextRequest) {
       // non-fatal
     }
 
-    // 5) 법정 공휴일 + 사내 지정 휴무일 & 6) 구성원 생일
+    // 5) 법정 공휴일 + 사내 지정 휴무일
     const targetYears = Array.from(
       new Set([
         Number(windowStart.slice(0, 4)),
@@ -432,34 +537,66 @@ export async function GET(req: NextRequest) {
           isMultiDay: eDate > sDate,
         });
       }
+    }
 
-      hqMemberMap.forEach((m, memberId) => {
-        if (!m.birthDate || !/^\d{4}-\d{2}-\d{2}$/.test(m.birthDate)) return;
-        const mmdd = m.birthDate.slice(5, 10);
+    // 6) 구성원 생일 (음력 등록 시 해당 해의 정확한 양력 날짜로 변환하여 표시)
+    const lunarWindowIndex = buildKoreanLunarWindowIndex(windowStart, windowEnd);
+    const addedBirthdayKeys = new Set<string>();
+
+    hqMemberMap.forEach((m, memberId) => {
+      if (!m.birthDate || !/^\d{4}-\d{2}-\d{2}$/.test(m.birthDate)) return;
+      const mmdd = m.birthDate.slice(5, 10);
+      const [birthMonth, birthDay] = mmdd.split("-").map(Number);
+      if (!birthMonth || !birthDay) return;
+
+      if (m.birthIsLunar) {
+        const solarDates = lunarWindowIndex.findSolarDates(birthMonth, birthDay);
+        for (const solarYmd of solarDates) {
+          const dedupKey = `${solarYmd}-${memberId}`;
+          if (addedBirthdayKeys.has(dedupKey)) continue;
+          addedBirthdayKeys.add(dedupKey);
+          const solarMmdd = solarYmd.slice(5, 10).replace("-", ".");
+          internalEvents.push({
+            id: `bday-${solarYmd}-${memberId}`,
+            category: "BIRTHDAY",
+            title: `${m.name} ${m.jobTitle || "님"} 생일 (음력)`,
+            subtitle: `${m.department} · 음력 ${mmdd.replace("-", ".")} (양력 ${solarMmdd})`,
+            startDate: solarYmd,
+            endDate: solarYmd,
+            timeLabel: `음력 ${birthMonth}.${birthDay} 생일`,
+            isMultiDay: false,
+          });
+        }
+        return;
+      }
+
+      for (const yr of targetYears) {
         // 윤년 2월 29일 생일자는 평년에 2월 28일로 표기
         const isLeapYear = (yr % 4 === 0 && yr % 100 !== 0) || yr % 400 === 0;
         const projected =
           mmdd === "02-29" && !isLeapYear ? `${yr}-02-28` : `${yr}-${mmdd}`;
-        if (projected < windowStart || projected > windowEnd) return;
+        if (projected < windowStart || projected > windowEnd) continue;
+        const dedupKey = `${projected}-${memberId}`;
+        if (addedBirthdayKeys.has(dedupKey)) continue;
+        addedBirthdayKeys.add(dedupKey);
 
         internalEvents.push({
-          id: `bday-${yr}-${memberId}`,
+          id: `bday-${projected}-${memberId}`,
           category: "BIRTHDAY",
-          title: `${m.name} ${m.jobTitle || "님"} 생일${
-            m.birthIsLunar ? " (음력)" : ""
-          }`,
-          subtitle: m.birthIsLunar
-            ? `${m.department} · 음력 ${mmdd.replace("-", ".")} 등록`
-            : m.department,
+          title: `${m.name} ${m.jobTitle || "님"} 생일`,
+          subtitle: m.department,
           startDate: projected,
           endDate: projected,
-          timeLabel: m.birthIsLunar ? "음력 생일" : "생일",
+          timeLabel: "생일",
           isMultiDay: false,
         });
-      });
-    }
+      }
+    });
 
-    const events = [...googleEvents, ...internalEvents].sort((a, b) => {
+    const events = mergeConsecutiveLeaveEvents([
+      ...googleEvents,
+      ...internalEvents,
+    ]).sort((a, b) => {
       if (a.startDate !== b.startDate) return a.startDate.localeCompare(b.startDate);
       return a.category.localeCompare(b.category);
     });

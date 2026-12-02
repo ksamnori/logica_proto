@@ -5,6 +5,7 @@ import React, { useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   buildAttachmentProxyUrl,
+  type ChatMeetingInviteMeta,
   formatChatFileSize,
   getFileExtensionEmoji,
   parseChatMessageContent,
@@ -12,7 +13,10 @@ import {
   shareChatAttachmentFile,
   triggerChatAttachmentDownload,
 } from "@/lib/hq/chatMessageHelper";
+import { hqFetch } from "@/lib/hq/clientApi";
+import { notifyHqMeetingsMutated } from "@/lib/hq/meetingsRealtime";
 import { pushHqOverlayBackHandler } from "@/lib/hq/overlayBackStack";
+import type { HqMeetingItem, HqMeetingRsvpStatus } from "@/lib/hq/types";
 
 export type ChatBubbleTone = "dark" | "yellow" | "light";
 
@@ -20,6 +24,8 @@ interface Props {
   content: string;
   tone: ChatBubbleTone;
   onJumpToMessage?: (messageId: string) => void;
+  /** 좁은 팝업·퀵 드로어(360~396px)에서 시간 텍스트가 잘리지 않도록 첨부 박스 폭을 축소 */
+  compact?: boolean;
 }
 
 const TEXT_PREVIEW_EXTS = new Set(["txt", "csv", "md", "json", "log"]);
@@ -36,6 +42,314 @@ const GOOGLE_VIEWER_EXTS = new Set([
 
 function getLowerExt(fileName: string): string {
   return (fileName.split(".").pop() || "").toLowerCase();
+}
+
+const URL_IN_TEXT_REGEX = /https?:\/\/[^\s<>"')]+/i;
+
+let cachedMyMeetingsMap: Map<string, HqMeetingItem> | null = null;
+let inflightMyMeetingsPromise: Promise<Map<string, HqMeetingItem>> | null =
+  null;
+let lastMyMeetingsFetchMs = 0;
+
+async function fetchMyInvitedMeetingsMap(
+  force = false
+): Promise<Map<string, HqMeetingItem>> {
+  const now = Date.now();
+  if (
+    !force &&
+    cachedMyMeetingsMap &&
+    now - lastMyMeetingsFetchMs < 10_000
+  ) {
+    return cachedMyMeetingsMap;
+  }
+  if (!force && inflightMyMeetingsPromise) {
+    return inflightMyMeetingsPromise;
+  }
+  inflightMyMeetingsPromise = (async () => {
+    try {
+      const res = await hqFetch<{
+        success?: boolean;
+        data?: { meetings?: HqMeetingItem[]; callerId?: string };
+      }>("/api/hq/meetings?scope=my_invited");
+      const map = new Map<string, HqMeetingItem>();
+      (res?.data?.meetings || []).forEach((m) => {
+        if (m?.id) map.set(String(m.id), m);
+      });
+      cachedMyMeetingsMap = map;
+      lastMyMeetingsFetchMs = Date.now();
+      return map;
+    } catch {
+      return cachedMyMeetingsMap || new Map();
+    } finally {
+      inflightMyMeetingsPromise = null;
+    }
+  })();
+  return inflightMyMeetingsPromise;
+}
+
+function formatInviteScheduleText(
+  startIso?: string | null,
+  endIso?: string | null
+): string {
+  if (!startIso) return "일정 미정 (추후 확정)";
+  const d = new Date(startIso);
+  if (Number.isNaN(d.getTime())) return String(startIso);
+  const weekdays = ["일", "월", "화", "수", "목", "금", "토"];
+  const ymd = `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()} (${
+    weekdays[d.getDay()]
+  })`;
+  const fmtHm = (dt: Date) => {
+    const h = dt.getHours();
+    const ampm = h < 12 ? "오전" : "오후";
+    const h12 = h % 12 === 0 ? 12 : h % 12;
+    const m = String(dt.getMinutes()).padStart(2, "0");
+    return `${ampm} ${h12}:${m}`;
+  };
+  const startLabel = fmtHm(d);
+  if (!endIso) return `${ymd} ${startLabel}`;
+  const ed = new Date(endIso);
+  if (Number.isNaN(ed.getTime())) return `${ymd} ${startLabel}`;
+  return `${ymd} ${startLabel} – ${fmtHm(ed)}`;
+}
+
+function MeetingInviteBubbleCard({
+  meta,
+  compact,
+}: {
+  meta: ChatMeetingInviteMeta;
+  compact?: boolean;
+}) {
+  const [liveMtg, setLiveMtg] = useState<HqMeetingItem | null>(null);
+  const [myRsvp, setMyRsvp] = useState<HqMeetingRsvpStatus | null>(null);
+  const [responded, setResponded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notFound, setNotFound] = useState(false);
+
+  const syncFromMap = (map: Map<string, HqMeetingItem>) => {
+    const found = map.get(String(meta.meetingId)) || null;
+    setLiveMtg(found);
+    if (!found) {
+      return;
+    }
+    const myId =
+      typeof window !== "undefined"
+        ? localStorage.getItem("logica_instructor_id") || ""
+        : "";
+    const myName =
+      typeof window !== "undefined"
+        ? localStorage.getItem("logica_instructor_name") || ""
+        : "";
+    const att = found.attendees.find(
+      (a) =>
+        (myId && String(a.member_id || "") === myId) ||
+        (!a.member_id && myName && a.name === myName)
+    );
+    if (att) {
+      setResponded(att.responded !== false);
+      setMyRsvp(att.responded === false ? null : att.rsvp);
+    }
+  };
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchMyInvitedMeetingsMap().then((map) => {
+      if (cancelled) return;
+      syncFromMap(map);
+    });
+
+    const onSync = (ev: Event) => {
+      const custom = ev as CustomEvent<{
+        meetingId?: string;
+        rsvp?: HqMeetingRsvpStatus;
+      }>;
+      if (
+        custom.detail?.meetingId === meta.meetingId &&
+        custom.detail?.rsvp
+      ) {
+        setMyRsvp(custom.detail.rsvp);
+        setResponded(true);
+      }
+      void fetchMyInvitedMeetingsMap(true).then((map) => {
+        if (!cancelled) syncFromMap(map);
+      });
+    };
+
+    window.addEventListener("logica:meeting-rsvp-updated", onSync);
+    window.addEventListener("hq:meetings-remote-sync", onSync);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("logica:meeting-rsvp-updated", onSync);
+      window.removeEventListener("hq:meetings-remote-sync", onSync);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meta.meetingId]);
+
+  const effectiveTitle = liveMtg?.title || meta.title;
+  const effectiveStart = liveMtg ? liveMtg.start_at : meta.startAt;
+  const effectiveEnd = liveMtg ? liveMtg.end_at : meta.endAt;
+  const effectiveLoc = liveMtg?.location_or_url ?? meta.locationOrUrl ?? "";
+  const effectiveAgenda = liveMtg?.agenda ?? meta.agenda ?? "";
+  const urlMatch = effectiveLoc.match(URL_IN_TEXT_REGEX);
+  const videoUrl = urlMatch ? urlMatch[0] : "";
+
+  const isStarted = Boolean(
+    effectiveStart && new Date(effectiveStart).getTime() <= Date.now()
+  );
+
+  const handleRsvp = async (nextRsvp: HqMeetingRsvpStatus) => {
+    if (busy || isStarted) return;
+    setBusy(true);
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { meetings?: HqMeetingItem[] };
+      }>("/api/hq/meetings", {
+        method: "POST",
+        body: { action: "RSVP", id: meta.meetingId, rsvp: nextRsvp },
+      });
+      setMyRsvp(nextRsvp);
+      setResponded(true);
+      cachedMyMeetingsMap = null;
+      window.dispatchEvent(
+        new CustomEvent("logica:meeting-rsvp-updated", {
+          detail: {
+            meetingId: meta.meetingId,
+            rsvp: nextRsvp,
+            meetings: res?.data?.meetings,
+          },
+        })
+      );
+      notifyHqMeetingsMutated();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "응답 처리 실패";
+      if (msg.includes("찾을 수 없")) setNotFound(true);
+      alert(msg);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className={`rounded-xl bg-white text-slate-800 border border-indigo-200 shadow-xs overflow-hidden text-left ${
+        compact ? "w-full max-w-[206px]" : "w-full max-w-[288px]"
+      }`}
+    >
+      <div className="px-3 py-2 bg-gradient-to-r from-indigo-600 to-blue-600 text-white flex items-center justify-between gap-1.5">
+        <span className="text-[11px] font-extrabold truncate">
+          {meta.isRescheduled ? "🔄 회의 일정 변경 안내" : "📅 회의 참석 요청"}
+        </span>
+        {responded && myRsvp && (
+          <span className="px-1.5 py-0.5 rounded bg-white/20 text-[9.5px] font-extrabold shrink-0">
+            {myRsvp === "ATTENDING"
+              ? "✓ 참석"
+              : myRsvp === "MAYBE"
+                ? "? 미정"
+                : "✕ 불참"}
+          </span>
+        )}
+      </div>
+
+      <div className={`${compact ? "p-2.5 space-y-2" : "p-3 space-y-2.5"}`}>
+        <div>
+          <div
+            className={`font-extrabold text-slate-900 leading-snug ${
+              compact ? "text-[12.5px]" : "text-[13.5px]"
+            }`}
+          >
+            {effectiveTitle}
+          </div>
+          <div className="text-[10.5px] font-semibold text-slate-400 mt-0.5">
+            주최: {meta.organizerName}
+            {meta.organizerDept ? ` (${meta.organizerDept})` : ""}
+          </div>
+        </div>
+
+        <div className="rounded-lg bg-slate-50 border border-slate-100 px-2.5 py-2 space-y-1 text-[11px]">
+          <div className="font-bold text-indigo-700 leading-snug">
+            🕒 {formatInviteScheduleText(effectiveStart, effectiveEnd)}
+          </div>
+          {effectiveLoc && (
+            <div className="text-slate-600 font-semibold break-all">
+              📍 {effectiveLoc}
+            </div>
+          )}
+          {effectiveAgenda && (
+            <div className="text-slate-500 line-clamp-2 pt-0.5 border-t border-slate-200/60">
+              📋 {effectiveAgenda}
+            </div>
+          )}
+        </div>
+
+        {videoUrl && (
+          <a
+            href={videoUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full py-1.5 px-2.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-[11px] font-extrabold flex items-center justify-center gap-1 transition-colors"
+          >
+            <span>🎥 화상회의 바로 입장</span>
+            <span>↗</span>
+          </a>
+        )}
+
+        {notFound ? (
+          <div className="text-[10.5px] text-slate-400 font-semibold text-center py-1">
+            삭제되었거나 종료된 미팅입니다.
+          </div>
+        ) : (
+          <div className="space-y-1">
+            <div className="text-[10px] font-bold text-slate-400 flex items-center justify-between">
+              <span>참석 여부 원클릭 응답</span>
+              {isStarted && <span>(시작됨·마감)</span>}
+            </div>
+            <div className="grid grid-cols-3 gap-1">
+              {(
+                [
+                  {
+                    code: "ATTENDING" as const,
+                    label: "✓ 참석",
+                    activeCls:
+                      "bg-emerald-600 text-white border-emerald-600 shadow-2xs",
+                  },
+                  {
+                    code: "MAYBE" as const,
+                    label: "? 미정",
+                    activeCls:
+                      "bg-amber-500 text-white border-amber-500 shadow-2xs",
+                  },
+                  {
+                    code: "DECLINED" as const,
+                    label: "✕ 불참",
+                    activeCls:
+                      "bg-rose-600 text-white border-rose-600 shadow-2xs",
+                  },
+                ] as const
+              ).map((opt) => {
+                const isSelected = responded && myRsvp === opt.code;
+                return (
+                  <button
+                    key={opt.code}
+                    type="button"
+                    disabled={busy || isStarted}
+                    onClick={() => void handleRsvp(opt.code)}
+                    className={`py-1.5 rounded-lg border text-[11px] font-extrabold transition-all disabled:opacity-50 cursor-pointer ${
+                      isSelected
+                        ? opt.activeCls
+                        : "bg-white hover:bg-slate-50 text-slate-700 border-slate-200"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
 export function ChatImageLightbox({
@@ -345,6 +659,7 @@ export default function ChatBubbleBody({
   content,
   tone,
   onJumpToMessage,
+  compact = false,
 }: Props) {
   const [imageLightboxOpen, setImageLightboxOpen] = useState(false);
   const [docViewerOpen, setDocViewerOpen] = useState(false);
@@ -399,7 +714,7 @@ export default function ChatBubbleBody({
   };
 
   return (
-    <div className="space-y-1.5">
+    <div className="space-y-1.5 min-w-0 max-w-full">
       {parsed.reply && (
         <button
           type="button"
@@ -416,8 +731,15 @@ export default function ChatBubbleBody({
         </button>
       )}
 
+      {parsed.meetingInvite && (
+        <MeetingInviteBubbleCard
+          meta={parsed.meetingInvite}
+          compact={compact}
+        />
+      )}
+
       {parsed.attachment?.kind === "image" && (
-        <div className="space-y-1">
+        <div className="space-y-1 min-w-0 max-w-full">
           <img
             src={parsed.attachment.url}
             alt={parsed.attachment.name || "첨부 이미지"}
@@ -425,16 +747,20 @@ export default function ChatBubbleBody({
               e.stopPropagation();
               setImageLightboxOpen(true);
             }}
-            className="max-w-[210px] sm:max-w-[240px] max-h-[250px] rounded-xl border border-black/10 object-cover cursor-pointer active:opacity-90"
+            className={`${
+              compact
+                ? "w-full max-w-[176px] max-h-[200px]"
+                : "w-full max-w-[210px] sm:max-w-[240px] max-h-[250px]"
+            } rounded-xl border border-black/10 object-cover cursor-pointer active:opacity-90`}
           />
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
             <button
               type="button"
               onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
                 e.stopPropagation();
                 setImageLightboxOpen(true);
               }}
-              className={`inline-flex items-center gap-1 text-[11.5px] font-bold underline cursor-pointer ${fileMetaClass}`}
+              className={`inline-flex items-center gap-1 text-[11px] font-bold underline cursor-pointer ${fileMetaClass}`}
             >
               <span>원본 보기</span>
               {parsed.attachment.size ? (
@@ -445,7 +771,7 @@ export default function ChatBubbleBody({
             <button
               type="button"
               onClick={handleQuickDownload}
-              className={`inline-flex items-center gap-0.5 text-[11.5px] font-bold underline cursor-pointer ${fileMetaClass}`}
+              className={`inline-flex items-center gap-0.5 text-[11px] font-bold underline cursor-pointer ${fileMetaClass}`}
             >
               <span>{quickSaving ? "저장 중…" : "저장"}</span>
             </button>
@@ -478,28 +804,40 @@ export default function ChatBubbleBody({
                 setDocViewerOpen(true);
               }
             }}
-            className={`flex items-center gap-2.5 rounded-xl border px-3 py-2.5 transition-all max-w-[268px] cursor-pointer select-none ${fileCardClass}`}
+            className={`flex items-center rounded-xl border transition-all w-full min-w-0 cursor-pointer select-none ${
+              compact
+                ? "gap-2 px-2.5 py-2 max-w-[192px]"
+                : "gap-2.5 px-3 py-2.5 max-w-[268px]"
+            } ${fileCardClass}`}
           >
-            <span className="text-xl shrink-0">
+            <span className={`${compact ? "text-base" : "text-xl"} shrink-0`}>
               {getFileExtensionEmoji(parsed.attachment.name)}
             </span>
             <span className="min-w-0 flex-1 text-left">
-              <span className="block text-[13px] font-extrabold truncate underline">
+              <span
+                className={`block font-extrabold truncate underline ${
+                  compact ? "text-[12px]" : "text-[13px]"
+                }`}
+              >
                 {parsed.attachment.name}
               </span>
               <span
-                className={`block text-[11px] font-semibold mt-0.5 ${fileMetaClass}`}
+                className={`block font-semibold mt-0.5 truncate ${
+                  compact ? "text-[10px]" : "text-[11px]"
+                } ${fileMetaClass}`}
               >
                 {formatChatFileSize(parsed.attachment.size)
-                  ? `${formatChatFileSize(parsed.attachment.size)} · 터치하여 열기`
-                  : "터치하여 미리보기 · 저장"}
+                  ? `${formatChatFileSize(parsed.attachment.size)} · 열기`
+                  : "미리보기 · 저장"}
               </span>
             </span>
             <button
               type="button"
               onClick={handleQuickDownload}
               title="파일 바로 저장"
-              className="w-8 h-8 rounded-lg bg-black/8 hover:bg-black/15 active:bg-black/25 flex items-center justify-center text-[13px] font-extrabold shrink-0 cursor-pointer"
+              className={`${
+                compact ? "w-7 h-7 text-[12px]" : "w-8 h-8 text-[13px]"
+              } rounded-lg bg-black/8 hover:bg-black/15 active:bg-black/25 flex items-center justify-center font-extrabold shrink-0 cursor-pointer`}
             >
               {quickSaving ? "…" : "⬇"}
             </button>

@@ -6,6 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useHqShell } from "./HqShellContext";
 import { ATTENDANCE_MODES, getRankMeta } from "@/lib/hq/constants";
 import { resolveStoragePublicUrl } from "@/lib/hq/clientApi";
+import { DesktopPushToggleButton } from "@/components/common/DesktopPushManager";
 import { useHqHref } from "@/lib/hq/hqRoutes";
 import { toCanonicalHqPath } from "@/lib/hq/hqRouteUtils";
 
@@ -45,6 +46,10 @@ const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
   "/hq/leave-management": {
     title: "근태 관리 · 휴가 관리",
     subtitle: "당해 연말(12.31) 기준 잔여연차 보유현황 · 사용내역 · 월별 원장 · 스마트 연차 촉진",
+  },
+  "/hq/leave-setup": {
+    title: "잔여 연차 수동 설정 (시간 단위)",
+    subtitle: "권한 그룹 최고관리자 전용 · 이전 Flex 잔여 연차(일·시간 단위) 직접 세팅",
   },
   "/hq/contracts": {
     title: "전자계약 · 저작권/외주 계약 관리",
@@ -478,12 +483,14 @@ export default function HqHeader() {
         </button>
 
         {canAccessMenu("/hq/messenger") && (
-          <button
-            type="button"
-            onClick={() => {
-              if (canonicalPath === "/hq/messenger") return;
-              toggleChatDrawer();
-            }}
+          <>
+            <DesktopPushToggleButton portal="hq" />
+            <button
+              type="button"
+              onClick={() => {
+                if (canonicalPath === "/hq/messenger") return;
+                toggleChatDrawer();
+              }}
             title={
               unreadChatCount > 0
                 ? `사내 메신저 열기 (안 읽은 메시지 ${unreadChatCount}건)`
@@ -502,7 +509,8 @@ export default function HqHeader() {
                 {unreadChatCount > 99 ? "99+" : unreadChatCount}
               </span>
             )}
-          </button>
+            </button>
+          </>
         )}
 
         <div className="w-px h-5 bg-slate-200 mx-1" />

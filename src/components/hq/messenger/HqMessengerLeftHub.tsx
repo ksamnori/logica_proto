@@ -75,6 +75,7 @@ interface Props {
     message_created_at: string;
   }) => void;
   onOpenNoticeHistoryModal?: () => void;
+  onInviteMembers?: () => void;
 }
 
 const URL_REGEX = /https?:\/\/[^\s<>"')]+/gi;
@@ -161,6 +162,7 @@ export default function HqMessengerLeftHub({
   importantItems = [],
   onToggleImportant,
   onOpenNoticeHistoryModal,
+  onInviteMembers,
 }: Props) {
   const router = useRouter();
   const hqHref = useHqHref();
@@ -566,6 +568,7 @@ export default function HqMessengerLeftHub({
         onToggleImportant={(item) => onToggleImportant?.(item)}
         onRefreshContext={loadHubContextData}
         onQuickStartDirect={onQuickStartDirect}
+        onInviteMembers={onInviteMembers}
       />
     );
   }
@@ -719,11 +722,22 @@ export default function HqMessengerLeftHub({
                   ) : (
                     /* 그룹 대화방 참여자 목록 & 각자 오늘 근무 상태 */
                     <div className="space-y-2">
-                      <div className="text-[11px] font-bold text-slate-500 flex items-center justify-between">
+                      <div className="text-[11px] font-bold text-slate-500 flex items-center justify-between gap-2">
                         <span className="truncate">{activeRoomName}</span>
-                        <span className="text-slate-400 shrink-0">
-                          총 {enrichedParticipants.length}명
-                        </span>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-slate-400">
+                            총 {enrichedParticipants.length}명
+                          </span>
+                          {onInviteMembers && (
+                            <button
+                              type="button"
+                              onClick={onInviteMembers}
+                              className="px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 border border-blue-200 text-brand text-[10.5px] font-extrabold transition-colors"
+                            >
+                              👤+ 초대
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className="max-h-44 overflow-y-auto custom-scroll space-y-1.5 pr-0.5">
                         {enrichedParticipants.map((p) => (

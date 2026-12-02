@@ -403,8 +403,8 @@ export const DEFAULT_APPROVAL_POLICIES: HqApprovalPolicyItem[] = [
     category: "leave",
     title: "난임 치료",
     description:
-      "난임 치료를 위해 사용하는 휴가입니다. 매년 최대 3일까지 사용할 수 있어요.",
-    icon: "🤰",
+      "난임 치료를 위해 사용하는 휴가입니다. 매년 최대 6일(최초 4일 유급)까지 사용할 수 있어요.",
+    icon: "🏥",
     allow_edit: false,
     per_requester: false,
     cc_list: [],

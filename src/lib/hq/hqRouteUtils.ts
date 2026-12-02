@@ -45,6 +45,7 @@ export const HQ_ROUTE_TAB_TITLES: Record<string, string> = {
   "/hq/leaves": "내 휴가",
   "/hq/work-management": "근무 관리",
   "/hq/leave-management": "휴가 관리",
+  "/hq/leave-setup": "잔여 연차 수동 설정 (최고관리자)",
   "/hq/approvals": "워크플로우",
   "/hq/contracts": "전자계약 · 저작권",
   "/hq/expenses": "비용 · 경비 정산",

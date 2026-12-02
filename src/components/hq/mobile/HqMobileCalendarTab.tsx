@@ -7,6 +7,7 @@ import type {
   HqCalendarEventItem,
 } from "@/app/api/hq/calendar/route";
 import { useHqShell } from "@/components/hq/HqShellContext";
+import HqMeetingAttendeePicker from "@/components/hq/meetings/HqMeetingAttendeePicker";
 import HqMeetingSchedulePicker from "@/components/hq/meetings/HqMeetingSchedulePicker";
 import { hqFetch } from "@/lib/hq/clientApi";
 import {
@@ -278,7 +279,7 @@ export default function HqMobileCalendarTab({
   defaultOpenAiRecorder = false,
   onJumpToLeaveRequest,
 }: Props) {
-  const { me, members } = useHqShell();
+  const { me, members, companySettings } = useHqShell();
 
   const [subView, setSubView] = useState<CalendarSubView>(
     defaultOpenAiRecorder ? "MEETINGS" : defaultSubView
@@ -336,7 +337,7 @@ export default function HqMobileCalendarTab({
   const [mEnd, setMEnd] = useState("11:00");
   const [mLoc, setMLoc] = useState("본사 회의실");
   const [mAgenda, setMAgenda] = useState("");
-  const [mAttendeeIds, setMAttendeeIds] = useState<string[]>([]);
+  const [mAttendees, setMAttendees] = useState<HqMeetingAttendee[]>([]);
   const [savingMtg, setSavingMtg] = useState(false);
 
   const [aiRecorderOpen, setAiRecorderOpen] = useState<boolean>(
@@ -574,7 +575,19 @@ export default function HqMobileCalendarTab({
     setMEnd("11:00");
     setMLoc("본사 회의실");
     setMAgenda("");
-    setMAttendeeIds(me ? [me.instructor_id] : []);
+    setMAttendees(
+      me
+        ? [
+            {
+              member_id: me.instructor_id,
+              name: me.name,
+              department: me.department,
+              rsvp: "ATTENDING",
+              responded: true,
+            },
+          ]
+        : []
+    );
     setMtgCreateOpen(true);
   };
 
@@ -586,19 +599,7 @@ export default function HqMobileCalendarTab({
     }
     setSavingMtg(true);
     try {
-      const attendees: HqMeetingAttendee[] = mAttendeeIds.flatMap((id) => {
-        const found = activeMembers.find((m) => m.instructor_id === id);
-        return found
-          ? [
-              {
-                member_id: found.instructor_id,
-                name: found.name,
-                department: found.department,
-                rsvp: "ATTENDING" as HqMeetingRsvpStatus,
-              },
-            ]
-          : [];
-      });
+      const attendees: HqMeetingAttendee[] = mAttendees;
 
       const res = await hqFetch<{
         success: boolean;
@@ -1766,36 +1767,12 @@ export default function HqMobileCalendarTab({
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-[12.5px] font-bold text-slate-600">
-                  참석 구성원 선택 ({mAttendeeIds.length}명)
-                </label>
-                <div className="flex flex-wrap gap-1.5 max-h-32 overflow-y-auto rounded-xl bg-slate-50 border border-slate-200 p-2.5">
-                  {activeMembers.map((mem) => {
-                    const checked = mAttendeeIds.includes(mem.instructor_id);
-                    return (
-                      <button
-                        key={mem.instructor_id}
-                        type="button"
-                        onClick={() =>
-                          setMAttendeeIds((prev) =>
-                            prev.includes(mem.instructor_id)
-                              ? prev.filter((x) => x !== mem.instructor_id)
-                              : [...prev, mem.instructor_id]
-                          )
-                        }
-                        className={`px-2.5 py-1 rounded-full text-[12.5px] font-bold border ${
-                          checked
-                            ? "bg-brand text-white border-brand"
-                            : "bg-white text-slate-600 border-slate-200"
-                        }`}
-                      >
-                        {mem.name}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
+              <HqMeetingAttendeePicker
+                members={members}
+                orgNodes={companySettings?.extra_settings?.org_chart_nodes}
+                attendees={mAttendees}
+                onChange={setMAttendees}
+              />
 
               <div className="space-y-1">
                 <label className="text-[12.5px] font-bold text-slate-600">

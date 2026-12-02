@@ -74,6 +74,8 @@ interface Props {
   embedded?: boolean;
   onCloseDrawer?: () => void;
   onJumpToMessage?: (messageId: string) => void;
+  /** 현재 대화방에 새 멤버 초대 모달 열기 */
+  onInviteMembers?: () => void;
 }
 
 const URL_REGEX = /https?:\/\/[^\s<>"')]+/i;
@@ -188,6 +190,7 @@ export default function HqTeamHubPanel({
   embedded = false,
   onCloseDrawer,
   onJumpToMessage,
+  onInviteMembers,
 }: Props) {
   const jumpToMsg = (messageId: string) => {
     if (onJumpToMessage) {
@@ -993,13 +996,24 @@ export default function HqTeamHubPanel({
         {/* ================================================================= */}
         {activeTab === "MEMBERS" && (
           <div className="flex-1 flex flex-col min-h-0">
-            <div className="px-4 py-2.5 border-b border-slate-100 bg-white flex items-center justify-between text-xs shrink-0">
-              <span className="font-extrabold text-slate-800">
-                팀 허브 참여 멤버
-              </span>
-              <span className="font-bold text-slate-400">
-                총 {participants.length}명
-              </span>
+            <div className="px-4 py-2.5 border-b border-slate-100 bg-white flex items-center justify-between gap-2 text-xs shrink-0">
+              <div className="flex items-center gap-1.5">
+                <span className="font-extrabold text-slate-800">
+                  팀 허브 참여 멤버
+                </span>
+                <span className="font-bold text-slate-400">
+                  총 {participants.length}명
+                </span>
+              </div>
+              {onInviteMembers && (
+                <button
+                  type="button"
+                  onClick={onInviteMembers}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-700 text-[11px] font-extrabold transition-colors shrink-0"
+                >
+                  👤+ 멤버 초대
+                </button>
+              )}
             </div>
             <div className="flex-1 overflow-y-auto custom-scroll p-3.5 space-y-2 bg-slate-50/40">
               {participants.map((p) => (

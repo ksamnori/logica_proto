@@ -10,6 +10,9 @@ import HqDraggableRoomList from "@/components/hq/messenger/HqDraggableRoomList";
 import HqMessengerLeftHub from "@/components/hq/messenger/HqMessengerLeftHub";
 import HqOrgAccordionTree from "@/components/hq/messenger/HqOrgAccordionTree";
 import HqRoomNoticeHistoryModal from "@/components/hq/messenger/HqRoomNoticeHistoryModal";
+import ChatRoomInviteModal, {
+  type InviteMembersResult,
+} from "@/components/hq/messenger/ChatRoomInviteModal";
 import type { TeamHubTabKey } from "@/components/hq/messenger/HqTeamHubPanel";
 import {
   EMPTY_USER_ROOM_PREFS,
@@ -63,6 +66,7 @@ export default function HqMessengerPage() {
   >(undefined);
   const [searchKeyword, setSearchKeyword] = useState("");
   const [selectedInstIds, setSelectedInstIds] = useState<string[]>([]);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [roomMembers, setRoomMembers] = useState<any[]>([]);
 
   const [typingStaffName, setTypingStaffName] = useState<string | null>(null);
@@ -516,7 +520,7 @@ export default function HqMessengerPage() {
         supabase
           .from("internal_chat_member")
           .select(
-            "instructor_id, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+            "instructor_id, is_active, last_read_at, instructor(name, position, chat_position, profile_image_url)"
           )
           .eq("room_id", rId),
       ]);
@@ -609,8 +613,21 @@ export default function HqMessengerPage() {
     window.addEventListener("hq:open-messenger-room", onOpenRoomEvent);
 
     const unsubHqMsg = subscribePostgresChanges(
-      { table: "internal_chat_message", events: ["INSERT"] },
+      { table: "internal_chat_message", events: ["INSERT", "DELETE"] },
       async (payload) => {
+        if (payload.eventType === "DELETE") {
+          const deletedId = String((payload.old as any)?.message_id || "");
+          if (deletedId) {
+            setMessages((prev) =>
+              prev.filter((m) => String(m.message_id) !== deletedId)
+            );
+            setReplyTarget((prev) =>
+              prev && String(prev.id) === deletedId ? null : prev
+            );
+          }
+          loadRooms();
+          return;
+        }
         if (!payload.new) return;
         setTypingStaffName(null);
         const isRoomActive =
@@ -623,9 +640,17 @@ export default function HqMessengerPage() {
           );
         }
         if (isRoomActive && payload.new.sender_id !== instId) {
+          const nowIso = new Date().toISOString();
+          setRoomMembers((prev) =>
+            prev.map((m) =>
+              String(m.instructor_id) === String(instId)
+                ? { ...m, last_read_at: nowIso, is_active: true }
+                : m
+            )
+          );
           await supabase
             .from("internal_chat_member")
-            .update({ last_read_at: new Date().toISOString() })
+            .update({ last_read_at: nowIso })
             .eq("room_id", payload.new.room_id)
             .eq("instructor_id", instId);
         }
@@ -639,18 +664,40 @@ export default function HqMessengerPage() {
     );
 
     const unsubHqMember = subscribePostgresChanges(
-      { table: "internal_chat_member", events: ["INSERT", "UPDATE"] },
+      { table: "internal_chat_member", events: ["INSERT", "UPDATE", "DELETE"] },
       (payload) => {
         if (payload.eventType === "UPDATE" && payload.new) {
           if (String(activeRoomIdRef.current) === String(payload.new.room_id)) {
             setRoomMembers((prev) =>
               prev.map((m) =>
-                m.instructor_id === payload.new.instructor_id
-                  ? { ...m, last_read_at: payload.new.last_read_at }
+                String(m.instructor_id) === String(payload.new.instructor_id)
+                  ? {
+                      ...m,
+                      last_read_at: payload.new.last_read_at,
+                      ...(typeof payload.new.is_active === "boolean"
+                        ? { is_active: payload.new.is_active }
+                        : {}),
+                    }
                   : m
               )
             );
           }
+        } else if (
+          (payload.eventType === "INSERT" || payload.eventType === "DELETE") &&
+          activeRoomIdRef.current
+        ) {
+          const curId = activeRoomIdRef.current;
+          void supabase
+            .from("internal_chat_member")
+            .select(
+              "instructor_id, is_active, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+            )
+            .eq("room_id", curId)
+            .then(({ data }) => {
+              if (data && String(activeRoomIdRef.current) === String(curId)) {
+                setRoomMembers(data);
+              }
+            });
         }
         loadRooms();
       }
@@ -762,6 +809,38 @@ export default function HqMessengerPage() {
           loadRooms();
         }
       })
+      .on("broadcast", { event: "message_deleted" }, (payload: any) => {
+        const p = payload?.payload;
+        if (!p?.message_id) return;
+        const delId = String(p.message_id);
+        setMessages((prev) =>
+          prev.filter((m) => String(m.message_id) !== delId)
+        );
+        setReplyTarget((prev) =>
+          prev && String(prev.id) === delId ? null : prev
+        );
+        if (p.room_id && Array.isArray(p.importantList)) {
+          setImportantByRoom((prev) => ({
+            ...prev,
+            [String(p.room_id)]: p.importantList,
+          }));
+        }
+        loadRooms();
+      })
+      .on("broadcast", { event: "member_left" }, (payload: any) => {
+        const p = payload?.payload;
+        if (
+          p?.room_id &&
+          p?.instructor_id &&
+          String(p.room_id) === String(activeRoomIdRef.current)
+        ) {
+          setRoomMembers((prev) =>
+            prev.filter(
+              (m) => String(m.instructor_id) !== String(p.instructor_id)
+            )
+          );
+        }
+      })
       .subscribe();
 
     try {
@@ -781,7 +860,7 @@ export default function HqMessengerPage() {
         supabase
           .from("internal_chat_member")
           .select(
-            "instructor_id, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+            "instructor_id, is_active, last_read_at, instructor(name, position, chat_position, profile_image_url)"
           )
           .eq("room_id", roomId),
       ]);
@@ -967,6 +1046,7 @@ export default function HqMessengerPage() {
           body: {
             action: "NOTIFY_CHAT_ROOM",
             room_id: activeRoomId,
+            message_id: String(newMsg.message_id),
             preview: getChatMessagePreview(encodedContent, 80),
           },
         }).catch(() => {});
@@ -1012,6 +1092,7 @@ export default function HqMessengerPage() {
             body: {
               action: "NOTIFY_CHAT_ROOM",
               room_id: activeRoomId,
+              message_id: String(newMsg.message_id),
               preview: getChatMessagePreview(encoded, 80),
             },
           }).catch(() => {});
@@ -1117,51 +1198,99 @@ export default function HqMessengerPage() {
     }
   };
 
+  const handleDeleteMessage = async (roomId: string, messageId: string) => {
+    if (!roomId || !messageId) return;
+    if (
+      !confirm(
+        "이 메시지를 삭제하시겠습니까?\n삭제된 메시지(첨부파일 포함)는 모든 대화 상대에게서 삭제되며 복구할 수 없습니다."
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: {
+          room_id: string;
+          message_id: string;
+          importantList?: HqChatImportantItem[];
+        };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: {
+          action: "DELETE_MESSAGE",
+          room_id: roomId,
+          message_id: messageId,
+        },
+      });
+      setMessages((prev) =>
+        prev.filter((m) => String(m.message_id) !== String(messageId))
+      );
+      setReplyTarget((prev) =>
+        prev && String(prev.id) === String(messageId) ? null : prev
+      );
+      if (Array.isArray(res?.data?.importantList)) {
+        setImportantByRoom((prev) => ({
+          ...prev,
+          [roomId]: res.data!.importantList!,
+        }));
+      }
+      activeChannelRef.current?.send({
+        type: "broadcast",
+        event: "message_deleted",
+        payload: {
+          room_id: roomId,
+          message_id: messageId,
+          importantList: res?.data?.importantList,
+        },
+      });
+      loadRooms();
+    } catch (err: unknown) {
+      alert(
+        err instanceof Error ? err.message : "메시지 삭제 중 오류가 발생했습니다."
+      );
+    }
+  };
+
   const deleteRoom = async (roomId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (!confirm("⚠️ 이 대화방을 목록에서 삭제(나가기) 하시겠습니까?")) return;
     try {
-      await supabase
-        .from("internal_chat_member")
-        .update({ is_active: false })
-        .eq("room_id", roomId)
-        .eq("instructor_id", instId);
-      const { count } = await supabase
-        .from("internal_chat_member")
-        .select("*", { count: "exact", head: true })
-        .eq("room_id", roomId)
-        .eq("is_active", true);
-      if (count === 0) {
-        await supabase
-          .from("internal_chat_message")
-          .delete()
-          .eq("room_id", roomId);
-        await supabase
-          .from("internal_chat_member")
-          .delete()
-          .eq("room_id", roomId);
-        await supabase
-          .from("internal_chat_room")
-          .delete()
-          .eq("room_id", roomId);
-      }
-      loadRooms();
-      if (activeRoomId === roomId) {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { userPrefs?: HqChatUserRoomPrefs };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: { action: "LEAVE_ROOM", room_id: roomId },
+      });
+      if (res?.data?.userPrefs) setUserPrefs(res.data.userPrefs);
+      if (String(activeRoomId) === String(roomId)) {
+        activeChannelRef.current?.send({
+          type: "broadcast",
+          event: "member_left",
+          payload: { room_id: roomId, instructor_id: instId },
+        });
         setActiveRoomId(null);
         setActiveView("list");
       }
-    } catch {
-      alert("대화방 나가기 중 오류가 발생했습니다.");
+      loadRooms();
+    } catch (err: unknown) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : "대화방 나가기 중 오류가 발생했습니다."
+      );
     }
   };
 
   const activeRoomObj = rooms.find((r) => r.room_id === activeRoomId);
-  const isActiveGroupRoom = Boolean(
-    activeRoomObj?.internal_chat_room?.room_type === "GROUP" ||
-      roomMembers.length > 2
-  );
   const isActiveTeamHub = Boolean(
     activeRoomId && teamHubIds.includes(String(activeRoomId))
+  );
+  const isActiveGroupRoom = Boolean(
+    activeRoomObj?.internal_chat_room?.room_type === "GROUP" ||
+      isActiveTeamHub ||
+      roomMembers.length > 2
   );
   const isActivePinnedRoom = Boolean(
     activeRoomId && userPrefs.pinnedRoomIds.includes(String(activeRoomId))
@@ -1242,6 +1371,13 @@ export default function HqMessengerPage() {
       event: "typing",
       payload: { sender_id: instId, sender_name: instName },
     });
+
+    if (!isActiveGroupRoom) {
+      if (mentionState.open) {
+        setMentionState({ open: false, startIdx: -1, query: "", cursor: 0 });
+      }
+      return;
+    }
 
     const pos = typeof caretPos === "number" ? caretPos : val.length;
     const beforeCaret = val.slice(0, pos);
@@ -1355,6 +1491,7 @@ export default function HqMessengerPage() {
             if (activeRoomId) void handleToggleImportantMessage(activeRoomId, item);
           }}
           onOpenNoticeHistoryModal={() => setNoticeHistoryModalOpen(true)}
+          onInviteMembers={() => setInviteModalOpen(true)}
         />
       )}
 
@@ -1473,8 +1610,21 @@ export default function HqMessengerPage() {
                 )}
               </div>
 
-              {/* 상단 헤더 액션 버튼군: 상단 고정 · 팀 허브 승격(Lv.4+) · 공지 이력 · 검색 */}
+              {/* 상단 헤더 액션 버튼군: 대화상대 초대 · 상단 고정 · 팀 허브 승격(Lv.4+) · 공지 이력 · 검색 */}
               <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setInviteModalOpen(true)}
+                  className="px-2.5 py-1.5 rounded-lg border border-blue-200 bg-blue-50/80 hover:bg-blue-100 text-brand text-[11.5px] font-extrabold transition-colors"
+                  title={
+                    isActiveGroupRoom
+                      ? "현재 대화방에 다른 구성원 초대"
+                      : "대화상대를 추가하여 새 그룹 대화방 시작"
+                  }
+                >
+                  👤+ 초대
+                </button>
+
                 {!isActiveTeamHub && (
                   <button
                     type="button"
@@ -1603,14 +1753,20 @@ export default function HqMessengerPage() {
                 </div>
               ) : (
                 displayedMessages.map((msg) => {
-                  const isMe = msg.sender_id === instId;
-                  const unreadBy = roomMembers.filter(
+                  const isMe = String(msg.sender_id) === String(instId);
+                  const unreadPool = isActiveGroupRoom
+                    ? roomMembers.filter((m) => m.is_active !== false)
+                    : roomMembers;
+                  const msgTimeMs = new Date(msg.created_at).getTime();
+                  const unreadBy = unreadPool.filter(
                     (m) =>
-                      m.instructor_id !== instId &&
-                      new Date(m.last_read_at || 0) < new Date(msg.created_at)
+                      String(m.instructor_id) !== String(msg.sender_id) &&
+                      new Date(
+                        m.last_read_at || "1970-01-01T00:00:00Z"
+                      ).getTime() < msgTimeMs
                   ).length;
                   const senderInfoRaw = roomMembers.find(
-                    (m) => m.instructor_id === msg.sender_id
+                    (m) => String(m.instructor_id) === String(msg.sender_id)
                   )?.instructor;
                   const senderInfo = Array.isArray(senderInfoRaw)
                     ? senderInfoRaw[0]
@@ -1751,6 +1907,21 @@ export default function HqMessengerPage() {
                               >
                                 📌
                               </button>
+                              {isMe && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleDeleteMessage(
+                                      activeRoomId,
+                                      String(msg.message_id)
+                                    )
+                                  }
+                                  title="내가 보낸 메시지 삭제"
+                                  className="text-[11px] text-slate-400 hover:text-rose-600 px-0.5"
+                                >
+                                  🗑️ 삭제
+                                </button>
+                              )}
                             </div>
                             {isActiveTeamHub &&
                               importantMessageIdSet.has(
@@ -1768,8 +1939,8 @@ export default function HqMessengerPage() {
                                   🚩 중요
                                 </button>
                               )}
-                            {isMe && unreadBy > 0 && (
-                              <span className="text-brand mb-0.5">
+                            {unreadBy > 0 && (
+                              <span className="text-amber-600 font-extrabold mb-0.5 tabular-nums">
                                 {unreadBy}
                               </span>
                             )}
@@ -1818,8 +1989,10 @@ export default function HqMessengerPage() {
             )}
 
             <div className="bg-white p-4 border-t border-slate-200 flex items-end gap-2 z-10 relative">
-              {/* @멘션 자동완성 팝오버 */}
-              {mentionState.open && mentionCandidates.length > 0 && (
+              {/* @멘션 자동완성 팝오버 (그룹 대화방 전용) */}
+              {isActiveGroupRoom &&
+                mentionState.open &&
+                mentionCandidates.length > 0 && (
                 <div className="absolute left-4 right-4 bottom-full mb-2 max-w-sm rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden z-30">
                   <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-100 text-[10.5px] font-extrabold text-slate-500 flex items-center justify-between">
                     <span>@ 멘션 대상 선택</span>
@@ -1894,14 +2067,16 @@ export default function HqMessengerPage() {
                   <span className="text-lg">📎</span>
                 )}
               </button>
-              <button
-                type="button"
-                onClick={triggerMentionButton}
-                title="@ 멤버 멘션"
-                className="w-11 h-11 rounded-xl bg-slate-100 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 text-slate-600 hover:text-brand font-black text-base flex items-center justify-center shrink-0 transition-colors"
-              >
-                @
-              </button>
+              {isActiveGroupRoom && (
+                <button
+                  type="button"
+                  onClick={triggerMentionButton}
+                  title="@ 멤버 멘션"
+                  className="w-11 h-11 rounded-xl bg-slate-100 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 text-slate-600 hover:text-brand font-black text-base flex items-center justify-center shrink-0 transition-colors"
+                >
+                  @
+                </button>
+              )}
               <textarea
                 ref={chatInputRef}
                 rows={2}
@@ -1913,7 +2088,11 @@ export default function HqMessengerPage() {
                   )
                 }
                 onKeyDown={(e) => {
-                  if (mentionState.open && mentionCandidates.length > 0) {
+                  if (
+                    isActiveGroupRoom &&
+                    mentionState.open &&
+                    mentionCandidates.length > 0
+                  ) {
                     if (e.key === "ArrowDown") {
                       e.preventDefault();
                       setMentionState((prev) => ({
@@ -1960,7 +2139,11 @@ export default function HqMessengerPage() {
                   }
                 }}
                 className="flex-1 bg-slate-100 rounded-xl px-4 py-3 text-[14px] font-bold text-slate-800 resize-none focus:outline-none focus:ring-2 focus:ring-slate-300 custom-scroll"
-                placeholder="메시지를 입력하세요 (@ 멘션 · Shift+Enter 줄바꿈)"
+                placeholder={
+                  isActiveGroupRoom
+                    ? "메시지를 입력하세요 (@ 멘션 · Shift+Enter 줄바꿈)"
+                    : "메시지를 입력하세요 (Shift+Enter 줄바꿈)"
+                }
               />
               <button
                 type="button"
@@ -2127,6 +2310,53 @@ export default function HqMessengerPage() {
           onDeleteHistory={(nid) =>
             void handleDeleteNoticeHistory(activeRoomId, nid)
           }
+        />
+      )}
+
+      {activeRoomId && (
+        <ChatRoomInviteModal
+          isOpen={inviteModalOpen}
+          onClose={() => setInviteModalOpen(false)}
+          roomId={activeRoomId}
+          roomName={activeRoomName}
+          isGroupRoom={isActiveGroupRoom}
+          existingMemberIds={roomMembers.map((m: any) =>
+            String(m.instructor_id)
+          )}
+          myInstId={instId}
+          myMember={me}
+          hqMembers={hqMembers}
+          orgNodes={companySettings?.extra_settings?.org_chart_nodes}
+          allInstructors={allInstructors}
+          viewerIsItStrategy={viewerIsItStrategy}
+          preferredTenantName="본사"
+          defaultNewGroupTitle={resolveUniqueGroupRoomTitle(
+            "새 그룹 대화방",
+            collectExistingRoomTitles(rooms)
+          )}
+          onInvited={(result: InviteMembersResult) => {
+            if (result.mode === "CREATED_GROUP") {
+              void loadRooms();
+              void openRoom(result.room_id, result.title);
+              return;
+            }
+            if (result.new_message) {
+              setMessages((prev) =>
+                mergeChatMessagesChronologically(prev, [result.new_message])
+              );
+            }
+            void supabase
+              .from("internal_chat_member")
+              .select(
+                "instructor_id, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+              )
+              .eq("room_id", result.room_id)
+              .eq("is_active", true)
+              .then(({ data }) => {
+                if (data) setRoomMembers(data);
+              });
+            void loadRooms();
+          }}
         />
       )}
     </div>

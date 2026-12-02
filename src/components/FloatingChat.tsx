@@ -10,6 +10,9 @@ import ChatBubbleBody from "@/components/hq/messenger/ChatBubbleBody";
 import HqOrgAccordionTree from "@/components/hq/messenger/HqOrgAccordionTree";
 import HqDraggableRoomList from "@/components/hq/messenger/HqDraggableRoomList";
 import HqRoomNoticeHistoryModal from "@/components/hq/messenger/HqRoomNoticeHistoryModal";
+import ChatRoomInviteModal, {
+  type InviteMembersResult,
+} from "@/components/hq/messenger/ChatRoomInviteModal";
 import HqTeamHubPanel, {
   type TeamHubParticipantInfo,
   type TeamHubTabKey,
@@ -30,6 +33,7 @@ import {
   scrollToChatMessageElement,
   uploadChatAttachmentFile,
   useChatAutoScrollToBottom,
+  useSyncActiveChatRoomForPush,
 } from "@/lib/hq/chatMessageHelper";
 import {
   isHqTenantName,
@@ -98,6 +102,7 @@ export interface InstructorRecord {
 export interface StaffRoomMember {
   room_id?: string;
   instructor_id: string;
+  is_active?: boolean | null;
   last_read_at: string;
   instructor?: InstructorRecord | InstructorRecord[];
 }
@@ -316,6 +321,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
   const [hubDrawerOpen, setHubDrawerOpen] = useState(false);
   const [hubDrawerTab, setHubDrawerTab] = useState<TeamHubTabKey>("MEMBERS");
   const [noticeModalOpen, setNoticeModalOpen] = useState(false);
+  const [inviteModalOpen, setInviteModalOpen] = useState(false);
   const [isParentFileDragging, setIsParentFileDragging] = useState(false);
   const [isStaffFileDragging, setIsStaffFileDragging] = useState(false);
   const parentDragDepthRef = useRef(0);
@@ -670,6 +676,11 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
     e.currentTarget.releasePointerCapture(e.pointerId);
   };
 
+  useSyncActiveChatRoomForPush(
+    activeTab === "staff" && staffChatView === "room" ? activeStaffRoomId : null,
+    isChatOpen && activeTab === "staff" && staffChatView === "room"
+  );
+
   useChatAutoScrollToBottom(
     parentScrollContainerRef,
     activeTab === "parent" && activeChatView === "room" ? activeRoomId : null,
@@ -786,8 +797,22 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
     );
 
     const unsubStaffMsg = subscribePostgresChanges<InternalChatMessage>(
-      { table: "internal_chat_message", events: ["INSERT"] },
+      { table: "internal_chat_message", events: ["INSERT", "DELETE"] },
       async (payload) => {
+        if (payload.eventType === "DELETE") {
+          const deletedId = String((payload.old as any)?.message_id || "");
+          if (deletedId) {
+            setStaffMessages((prev) =>
+              prev.filter((m: InternalChatMessage) => String(m.message_id) !== deletedId)
+            );
+            setStaffReplyTarget((prev) =>
+              prev && String(prev.id) === deletedId ? null : prev
+            );
+          }
+          loadStaffRooms();
+          return;
+        }
+
         const newMsg = payload.new;
         if (!newMsg) return;
 
@@ -799,7 +824,15 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
         }
 
         if (isRoomActive && newMsg.sender_id !== instId) {
-          await supabase.from("internal_chat_member").update({ last_read_at: new Date().toISOString() }).eq("room_id", newMsg.room_id).eq("instructor_id", instId);
+          const nowIso = new Date().toISOString();
+          setStaffRoomMembers((prev) =>
+            prev.map((m: StaffRoomMember) =>
+              String(m.instructor_id) === String(instId)
+                ? { ...m, last_read_at: nowIso, is_active: true }
+                : m
+            )
+          );
+          await supabase.from("internal_chat_member").update({ last_read_at: nowIso }).eq("room_id", newMsg.room_id).eq("instructor_id", instId);
         } else if (newMsg.sender_id !== instId) {
           startFlashing();
         }
@@ -810,13 +843,27 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
     );
 
     const unsubStaffMember = subscribePostgresChanges<StaffRoomMember>(
-      { table: "internal_chat_member", events: ["INSERT", "UPDATE"] },
+      { table: "internal_chat_member", events: ["INSERT", "UPDATE", "DELETE"] },
       (payload) => {
         if (payload.eventType === "UPDATE" && payload.new) {
           const updatedMember = payload.new;
           if (String(activeStaffRoomIdRef.current) === String(updatedMember.room_id)) {
-            setStaffRoomMembers(prev => prev.map((m: StaffRoomMember) => m.instructor_id === updatedMember.instructor_id ? { ...m, last_read_at: updatedMember.last_read_at } : m));
+            setStaffRoomMembers(prev => prev.map((m: StaffRoomMember) => String(m.instructor_id) === String(updatedMember.instructor_id) ? { ...m, last_read_at: updatedMember.last_read_at, ...(typeof updatedMember.is_active === "boolean" ? { is_active: updatedMember.is_active } : {}) } : m));
           }
+        } else if (
+          (payload.eventType === "INSERT" || payload.eventType === "DELETE") &&
+          activeStaffRoomIdRef.current
+        ) {
+          const curId = activeStaffRoomIdRef.current;
+          void supabase
+            .from("internal_chat_member")
+            .select("instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, profile_image_url)")
+            .eq("room_id", curId)
+            .then(({ data }) => {
+              if (data && String(activeStaffRoomIdRef.current) === String(curId)) {
+                setStaffRoomMembers(data as unknown as StaffRoomMember[]);
+              }
+            });
         }
         loadStaffRooms();
       }
@@ -1466,6 +1513,37 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
           }));
         }
       })
+      .on("broadcast", { event: "message_deleted" }, ({ payload }: { payload: any }) => {
+        if (!payload?.message_id) return;
+        const delId = String(payload.message_id);
+        setStaffMessages((prev) =>
+          prev.filter((m: InternalChatMessage) => String(m.message_id) !== delId)
+        );
+        setStaffReplyTarget((prev) =>
+          prev && String(prev.id) === delId ? null : prev
+        );
+        if (payload.room_id && Array.isArray(payload.importantList)) {
+          setImportantByRoom((prev) => ({
+            ...prev,
+            [String(payload.room_id)]: payload.importantList,
+          }));
+        }
+        loadStaffRooms();
+      })
+      .on("broadcast", { event: "member_left" }, ({ payload }: { payload: any }) => {
+        if (
+          payload?.room_id &&
+          payload?.instructor_id &&
+          String(payload.room_id) === String(activeStaffRoomIdRef.current)
+        ) {
+          setStaffRoomMembers((prev) =>
+            prev.filter(
+              (m: StaffRoomMember) =>
+                String(m.instructor_id) !== String(payload.instructor_id)
+            )
+          );
+        }
+      })
       .subscribe();
 
     try {
@@ -1473,7 +1551,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
       
       const [msgRes, memRes] = await Promise.all([
         supabase.from("internal_chat_message").select("message_id, room_id, content, created_at, sender_id").eq("room_id", roomId).order("created_at", { ascending: true }),
-        supabase.from("internal_chat_member").select("instructor_id, last_read_at, instructor(instructor_id, name, position, chat_position, profile_image_url)").eq("room_id", roomId)
+        supabase.from("internal_chat_member").select("instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, profile_image_url)").eq("room_id", roomId)
       ]);
       
       setStaffMessages((msgRes.data as unknown as InternalChatMessage[]) || []);
@@ -1509,25 +1587,86 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
     }
   };
 
+  const handleDeleteStaffMessage = async (roomId: string, messageId: string) => {
+    if (!roomId || !messageId) return;
+    if (
+      !confirm(
+        "이 메시지를 삭제하시겠습니까?\n삭제된 메시지(첨부파일 포함)는 모든 대화 상대에게서 삭제되며 복구할 수 없습니다."
+      )
+    ) {
+      return;
+    }
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: {
+          room_id: string;
+          message_id: string;
+          importantList?: HqChatImportantItem[];
+        };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: {
+          action: "DELETE_MESSAGE",
+          room_id: roomId,
+          message_id: messageId,
+        },
+      });
+      setStaffMessages((prev) =>
+        prev.filter((m: InternalChatMessage) => String(m.message_id) !== String(messageId))
+      );
+      setStaffReplyTarget((prev) =>
+        prev && String(prev.id) === String(messageId) ? null : prev
+      );
+      if (Array.isArray(res?.data?.importantList)) {
+        setImportantByRoom((prev) => ({
+          ...prev,
+          [roomId]: res.data!.importantList!,
+        }));
+      }
+      activeStaffChannelRef.current?.send({
+        type: "broadcast",
+        event: "message_deleted",
+        payload: {
+          room_id: roomId,
+          message_id: messageId,
+          importantList: res?.data?.importantList,
+        },
+      });
+      loadStaffRooms();
+    } catch (err: unknown) {
+      alert(
+        err instanceof Error ? err.message : "메시지 삭제 중 오류가 발생했습니다."
+      );
+    }
+  };
+
   const deleteStaffChatRoom = async (roomId: string, e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (!confirm("⚠️ 이 대화방을 목록에서 삭제(나가기) 하시겠습니까?")) return;
     try {
-      await supabase.from("internal_chat_member").update({ is_active: false }).eq("room_id", roomId).eq("instructor_id", instId);
-      
-      const { count } = await supabase.from("internal_chat_member")
-        .select("*", { count: "exact", head: true })
-        .eq("room_id", roomId)
-        .or('is_active.eq.true,is_active.is.null');
-
-      if (count === 0) {
-        await supabase.from("internal_chat_message").delete().eq("room_id", roomId);
-        await supabase.from("internal_chat_member").delete().eq("room_id", roomId);
-        await supabase.from("internal_chat_room").delete().eq("room_id", roomId);
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { userPrefs?: HqChatUserRoomPrefs };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: { action: "LEAVE_ROOM", room_id: roomId },
+      });
+      if (res?.data?.userPrefs) setUserRoomPrefs(res.data.userPrefs);
+      if (String(activeStaffRoomId) === String(roomId)) {
+        activeStaffChannelRef.current?.send({
+          type: "broadcast",
+          event: "member_left",
+          payload: { room_id: roomId, instructor_id: instId },
+        });
+        setActiveStaffRoomId(null);
+        setStaffChatView("list");
       }
       loadStaffRooms();
-    } catch (error) {
-      alert("삭제 중 오류가 발생했습니다.");
+    } catch (err: unknown) {
+      alert(
+        err instanceof Error ? err.message : "삭제 중 오류가 발생했습니다."
+      );
     }
   };
 
@@ -1555,6 +1694,15 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
         if (error) throw error;
         if (newMsg) {
           setStaffMessages(prev => [...prev, newMsg as unknown as InternalChatMessage]);
+          void hqFetch("/api/hq/push", {
+            method: "POST",
+            body: {
+              action: "NOTIFY_CHAT_ROOM",
+              room_id: activeStaffRoomId,
+              message_id: String((newMsg as any).message_id || ""),
+              preview: getChatMessagePreview(contentString, 80),
+            },
+          }).catch(() => {});
         }
       }
       await supabase.from("internal_chat_member").update({ last_read_at: new Date().toISOString() }).eq("room_id", activeStaffRoomId).eq("instructor_id", instId);
@@ -1654,6 +1802,15 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
       if (newMsg) {
         setStaffMessages(prev => [...prev, newMsg as unknown as InternalChatMessage]);
         await supabase.from("internal_chat_member").update({ last_read_at: new Date().toISOString() }).eq("room_id", activeStaffRoomId).eq("instructor_id", instId);
+        void hqFetch("/api/hq/push", {
+          method: "POST",
+          body: {
+            action: "NOTIFY_CHAT_ROOM",
+            room_id: activeStaffRoomId,
+            message_id: String((newMsg as any).message_id || ""),
+            preview: getChatMessagePreview(encoded, 80),
+          },
+        }).catch(() => {});
         loadStaffRooms(); 
       }
     } catch (e: any) { alert("메시지 전송 에러: " + e.message); }
@@ -1869,7 +2026,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                   <div className="flex flex-col flex-1 min-w-0"><span className="font-bold text-slate-800 text-[13px] truncate">{activeParentName}</span><span className="text-xs font-bold text-emerald-600">실시간 연결됨</span></div>
                 </div>
                 
-                <div ref={parentScrollContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden custom-scroll p-4 flex flex-col gap-3 pb-2">
+                <div ref={parentScrollContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden custom-scroll px-3 py-3 flex flex-col gap-3 pb-2">
                   {chatMessages.length === 0 ? <div className="text-center text-slate-400 font-bold text-xs mt-10 bg-white/50 p-4 rounded-xl mx-4">대화 내역이 없습니다.</div> :
                     chatMessages.map((msg: ChatMessage) => (
                       <div key={msg.message_id} className={`flex w-full mb-1 ${msg.sender_type === "instructor" ? "justify-end" : "justify-start"}`}>
@@ -1877,14 +2034,15 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                           <div className="w-7 h-7 rounded-full bg-white border border-slate-300 flex justify-center items-center shrink-0 mt-0.5 text-xs mr-2">P</div>
                         )}
                         
-                        <div className={`flex flex-col max-w-[85%] ${msg.sender_type === "instructor" ? "items-end" : "items-start"}`}>
+                        <div className={`flex flex-col min-w-0 ${msg.sender_type === "instructor" ? "max-w-full items-end" : "max-w-[calc(100%-36px)] items-start"}`}>
                           {msg.sender_type === "parent" && (
                             <span className="text-xs font-bold text-slate-600 mb-1 ml-1">{activeParentName}</span>
                           )}
                           
-                          <div className={`flex items-end gap-1.5 ${msg.sender_type === "instructor" ? "flex-row-reverse" : "flex-row"}`}>
-                            <div id={`chat-msg-${msg.message_id}`} className={`px-3.5 py-2 rounded-2xl shadow-sm font-medium text-[13px] leading-snug break-words ${msg.sender_type === "instructor" ? "bg-[#fef01b] text-slate-800 rounded-tr-sm" : "bg-white text-slate-800 rounded-tl-sm border border-slate-100"}`}>
+                          <div className={`flex items-end gap-1.5 max-w-full min-w-0 ${msg.sender_type === "instructor" ? "flex-row-reverse" : "flex-row"}`}>
+                            <div id={`chat-msg-${msg.message_id}`} className={`min-w-0 px-3 py-2 rounded-2xl shadow-sm font-medium text-[13px] leading-snug break-words ${msg.sender_type === "instructor" ? "bg-[#fef01b] text-slate-800 rounded-tr-sm" : "bg-white text-slate-800 rounded-tl-sm border border-slate-100"}`}>
                               <ChatBubbleBody
+                                compact
                                 content={String(msg.content || "")}
                                 tone={msg.sender_type === "instructor" ? "yellow" : "light"}
                                 onJumpToMessage={scrollToChatMessageElement}
@@ -2058,6 +2216,17 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                   </div>
                   
                   <div className="flex items-center gap-1 shrink-0 relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMembers(false);
+                        setInviteModalOpen(true);
+                      }}
+                      title="대화상대 초대"
+                      className="text-[11px] font-extrabold transition-colors flex items-center gap-0.5 px-2 py-1 rounded-lg border border-blue-200 bg-blue-50 text-brand hover:bg-blue-100"
+                    >
+                      👤+
+                    </button>
                     {isActiveStaffTeamHub && (
                       <button
                         type="button"
@@ -2079,8 +2248,20 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                       👥 {staffRoomMembers.length}
                     </button>
                     {showMembers && (
-                      <div className="absolute top-8 right-0 w-52 bg-white border border-slate-200 shadow-xl rounded-xl p-2 z-50 animate-[fadeIn_0.1s_ease-out]">
-                        <div className="text-xs font-bold text-slate-400 mb-1.5 px-2">현재 참여자 목록</div>
+                      <div className="absolute top-8 right-0 w-56 bg-white border border-slate-200 shadow-xl rounded-xl p-2 z-50 animate-[fadeIn_0.1s_ease-out]">
+                        <div className="flex items-center justify-between gap-1 mb-1.5 px-2">
+                          <span className="text-xs font-bold text-slate-400">현재 참여자 목록</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setShowMembers(false);
+                              setInviteModalOpen(true);
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 border border-blue-200 text-brand text-[10.5px] font-extrabold"
+                          >
+                            + 초대
+                          </button>
+                        </div>
                         <div className="max-h-48 overflow-y-auto custom-scroll space-y-0.5 pr-1">
                           {staffRoomMembers.map((m: StaffRoomMember) => {
                             const instInfo = unwrap(m.instructor);
@@ -2129,10 +2310,32 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                   </button>
                 )}
 
-                <div ref={staffScrollContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden custom-scroll p-4 flex flex-col gap-3" onClick={() => setShowMembers(false)}>
+                <div ref={staffScrollContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden custom-scroll px-3 py-3 flex flex-col gap-3" onClick={() => setShowMembers(false)}>
                   {staffMessages.length === 0 ? <div className="text-center text-slate-400 font-bold text-xs mt-10">메시지가 없습니다.</div> :
                     staffMessages.map((msg: InternalChatMessage) => {
-                      const unreadBy = staffRoomMembers.filter((m: StaffRoomMember) => m.instructor_id !== instId && new Date(m.last_read_at || 0) < new Date(msg.created_at)).length;
+                      const activeRoomMeta = unwrap(
+                        staffRooms.find(
+                          (r: StaffRoom) =>
+                            String(r.room_id) === String(activeStaffRoomId)
+                        )?.internal_chat_room
+                      );
+                      const isGroupStaffRoom =
+                        activeRoomMeta?.room_type === "GROUP" ||
+                        isActiveStaffTeamHub ||
+                        staffRoomMembers.length > 2;
+                      const unreadPool = isGroupStaffRoom
+                        ? staffRoomMembers.filter(
+                            (m: StaffRoomMember) => m.is_active !== false
+                          )
+                        : staffRoomMembers;
+                      const msgTimeMs = new Date(msg.created_at).getTime();
+                      const unreadBy = unreadPool.filter(
+                        (m: StaffRoomMember) =>
+                          String(m.instructor_id) !== String(msg.sender_id) &&
+                          new Date(
+                            m.last_read_at || "1970-01-01T00:00:00Z"
+                          ).getTime() < msgTimeMs
+                      ).length;
                       const senderInfo = unwrap(staffRoomMembers.find((m: StaffRoomMember) => m.instructor_id === msg.sender_id)?.instructor);
                       const avatarUrl = getProfileImageUrl(senderInfo?.profile_image_url);
                       const isFlaggedImportant = activeStaffImportantIdSet.has(String(msg.message_id));
@@ -2156,7 +2359,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                               )}
                             </div>
                           )}
-                          <div className={`flex flex-col max-w-[85%] ${msg.sender_id === instId ? 'items-end' : 'items-start'}`}>
+                          <div className={`flex flex-col min-w-0 ${msg.sender_id === instId ? 'max-w-full items-end' : 'max-w-[calc(100%-36px)] items-start'}`}>
                             {msg.sender_id !== instId && (
                               <span className="text-xs font-bold text-slate-600 mb-1 ml-0.5">
                                 {senderInfo?.name || '알수없음'} 
@@ -2164,14 +2367,15 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                               </span>
                             )}
                             
-                            <div className={`flex items-end gap-1.5 ${msg.sender_id === instId ? 'flex-row-reverse' : 'flex-row'}`}>
-                              <div id={`chat-msg-${msg.message_id}`} className={`px-3.5 py-2 rounded-2xl shadow-sm text-[13px] ${msg.sender_id === instId ? 'bg-slate-700 text-white rounded-tr-sm' : 'bg-white text-slate-800 rounded-tl-sm border border-slate-100'} ${isFlaggedImportant ? 'ring-2 ring-rose-400/80' : ''}`}>
+                            <div className={`flex items-end gap-1.5 max-w-full min-w-0 ${msg.sender_id === instId ? 'flex-row-reverse' : 'flex-row'}`}>
+                              <div id={`chat-msg-${msg.message_id}`} className={`min-w-0 px-3 py-2 rounded-2xl shadow-sm text-[13px] ${msg.sender_id === instId ? 'bg-slate-700 text-white rounded-tr-sm' : 'bg-white text-slate-800 rounded-tl-sm border border-slate-100'} ${isFlaggedImportant ? 'ring-2 ring-rose-400/80' : ''}`}>
                                 {isFlaggedImportant && (
                                   <div className={`text-[10px] font-extrabold mb-0.5 flex items-center gap-1 ${msg.sender_id === instId ? 'text-rose-200' : 'text-rose-600'}`}>
                                     🚩 중요
                                   </div>
                                 )}
                                 <ChatBubbleBody
+                                  compact
                                   content={String(msg.content || "")}
                                   tone={msg.sender_id === instId ? "dark" : "light"}
                                   onJumpToMessage={scrollToChatMessageElement}
@@ -2231,8 +2435,23 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                                       📌
                                     </button>
                                   )}
+                                  {msg.sender_id === instId && activeStaffRoomId && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void handleDeleteStaffMessage(
+                                          activeStaffRoomId,
+                                          String(msg.message_id)
+                                        )
+                                      }
+                                      title="메시지 삭제"
+                                      className="text-[10px] text-slate-400 hover:text-rose-600 opacity-0 group-hover/msg:opacity-100 transition-opacity"
+                                    >
+                                      🗑️
+                                    </button>
+                                  )}
                                 </div>
-                                {msg.sender_id === instId && unreadBy > 0 && <span className="text-slate-600 font-bold mb-0.5">{unreadBy}</span>}
+                                {unreadBy > 0 && <span className="text-amber-600 font-extrabold mb-0.5 tabular-nums">{unreadBy}</span>}
                                 <span className="whitespace-nowrap">{new Date(msg.created_at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}</span>
                               </div>
                             </div>
@@ -2314,6 +2533,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                           scrollToChatMessageElement(messageId);
                         }, 120);
                       }}
+                      onInviteMembers={() => setInviteModalOpen(true)}
                     />
                   </div>
                 )}
@@ -2373,6 +2593,58 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
           onDeleteHistory={(noticeId) =>
             handleDeleteStaffNoticeHistory(activeStaffRoomId, noticeId)
           }
+        />
+      )}
+
+      {activeStaffRoomId && (
+        <ChatRoomInviteModal
+          isOpen={inviteModalOpen}
+          onClose={() => setInviteModalOpen(false)}
+          roomId={activeStaffRoomId}
+          roomName={activeStaffRoomName}
+          isGroupRoom={
+            unwrap(
+              staffRooms.find(
+                (r) => String(r.room_id) === String(activeStaffRoomId)
+              )?.internal_chat_room
+            )?.room_type === "GROUP" || isActiveStaffTeamHub
+          }
+          existingMemberIds={staffRoomMembers.map((m) =>
+            String(m.instructor_id)
+          )}
+          myInstId={instId}
+          allInstructors={allInstructors}
+          viewerIsItStrategy={viewerIsItStrategy}
+          preferredTenantName={myTenantName}
+          defaultNewGroupTitle={resolveUniqueGroupRoomTitle(
+            "새 그룹 대화방",
+            collectExistingRoomTitles(staffRooms)
+          )}
+          onInvited={(result: InviteMembersResult) => {
+            if (result.mode === "CREATED_GROUP") {
+              void loadStaffRooms();
+              void openStaffChatRoom(result.room_id, result.title);
+              return;
+            }
+            if (result.new_message) {
+              setStaffMessages((prev) => [
+                ...prev,
+                result.new_message as InternalChatMessage,
+              ]);
+            }
+            void supabase
+              .from("internal_chat_member")
+              .select(
+                "instructor_id, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+              )
+              .eq("room_id", result.room_id)
+              .eq("is_active", true)
+              .then(({ data }) => {
+                if (data)
+                  setStaffRoomMembers(data as unknown as StaffRoomMember[]);
+              });
+            void loadStaffRooms();
+          }}
         />
       )}
     </>
