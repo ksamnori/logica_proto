@@ -2462,6 +2462,21 @@ export default function HqMobileMessengerTab({
             ref={chatTextareaRef}
             rows={1}
             value={chatInput}
+            onFocus={() => {
+              const sc = messagesContainerRef.current;
+              if (!sc) return;
+              const wasNearBottom =
+                sc.scrollHeight - sc.scrollTop - sc.clientHeight <= 180;
+              if (!wasNearBottom) return;
+              const snap = () => {
+                const el = messagesContainerRef.current;
+                if (el) el.scrollTop = el.scrollHeight;
+              };
+              requestAnimationFrame(snap);
+              window.setTimeout(snap, 140);
+              window.setTimeout(snap, 300);
+              window.setTimeout(snap, 450);
+            }}
             onChange={(e) =>
               handleInputChange(
                 e.target.value,

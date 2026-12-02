@@ -817,11 +817,46 @@ export function useChatAutoScrollToBottom(
     const el = scrollContainerRef.current;
     if (!el || !activeRoomId) return;
 
+    let lastClientHeight = el.clientHeight;
+
     const snapBottom = () => {
       if (!scrollContainerRef.current) return;
       scrollContainerRef.current.scrollTop =
         scrollContainerRef.current.scrollHeight;
     };
+
+    const handleContainerResize = () => {
+      const cur = scrollContainerRef.current;
+      if (!cur) return;
+      const nextHeight = cur.clientHeight;
+      const delta = lastClientHeight - nextHeight;
+      lastClientHeight = nextHeight;
+      if (delta === 0) return;
+
+      if (delta > 0) {
+        // 모바일 소프트 키패드 상승·답장 바 노출 등으로 스크롤 영역 높이가 줄어든 경우:
+        // 하단 근처였다면 최신 메시지로 즉시 밀착, 중간 스크롤 중이었다면 줄어든 높이만큼 메시지를 위로 밀어 올림
+        if (shouldStickRef.current || Date.now() < settleUntilRef.current) {
+          cur.scrollTop = cur.scrollHeight;
+        } else {
+          cur.scrollTop += delta;
+        }
+      } else if (shouldStickRef.current) {
+        cur.scrollTop = cur.scrollHeight;
+      }
+    };
+
+    const ro =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(handleContainerResize)
+        : null;
+    ro?.observe(el);
+
+    const vv = typeof window !== "undefined" ? window.visualViewport : null;
+    const onVisualViewportResize = () => {
+      requestAnimationFrame(handleContainerResize);
+    };
+    vv?.addEventListener("resize", onVisualViewportResize);
 
     const onUserInteract = () => {
       // 사용자가 휠/터치로 직접 조작을 시작하면 초기 강제 보정 윈도우 해제
@@ -830,6 +865,8 @@ export function useChatAutoScrollToBottom(
 
     const onScroll = () => {
       if (Date.now() < settleUntilRef.current) return;
+      // 키패드 열림·닫힘으로 clientHeight 가 변화 중인 프레임에서는 바닥 고정 상태를 오판해 해제하지 않음
+      if (Math.abs(el.clientHeight - lastClientHeight) > 4) return;
       const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
       shouldStickRef.current = dist <= 140;
     };
@@ -854,6 +891,8 @@ export function useChatAutoScrollToBottom(
     window.addEventListener("logica:chat-jump", onChatJump);
 
     return () => {
+      ro?.disconnect();
+      vv?.removeEventListener("resize", onVisualViewportResize);
       el.removeEventListener("wheel", onUserInteract);
       el.removeEventListener("touchstart", onUserInteract);
       el.removeEventListener("scroll", onScroll);

@@ -1,7 +1,7 @@
 // src/components/hq/messenger/ChatBubbleBody.tsx
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   buildAttachmentProxyUrl,
@@ -364,18 +364,21 @@ export function ChatImageLightbox({
   onClose: () => void;
 }) {
   const [downloading, setDownloading] = useState(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
-    const cleanupBack = pushHqOverlayBackHandler(onClose);
+    const close = () => onCloseRef.current();
+    const cleanupBack = pushHqOverlayBackHandler(close);
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") onClose();
+      if (ev.key === "Escape") close();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       cleanupBack();
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [onClose]);
+  }, []);
 
   const handleSave = async (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
@@ -480,18 +483,21 @@ export function ChatDocumentViewerModal({
   );
   const canWebShare =
     typeof navigator !== "undefined" && typeof navigator.share === "function";
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
-    const cleanupBack = pushHqOverlayBackHandler(onClose);
+    const close = () => onCloseRef.current();
+    const cleanupBack = pushHqOverlayBackHandler(close);
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") onClose();
+      if (ev.key === "Escape") close();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => {
       cleanupBack();
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [onClose]);
+  }, []);
 
   useEffect(() => {
     if (!isTextPreview) return;
