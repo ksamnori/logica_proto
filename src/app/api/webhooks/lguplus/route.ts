@@ -1,16 +1,53 @@
-import { NextResponse } from 'next/server';
+import crypto from 'crypto';
+import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { phoneVariants } from '@/lib/normalize';
+import {
+  checkSlidingWindowRateLimit,
+  getClientIpFromRequest,
+  isDuplicateBurst,
+} from '@/lib/clinicApiGuard';
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.SUPABASE_SERVICE_ROLE_KEY!
 );
 
-export async function GET(request: Request) {
+function timingSafeMatch(a: string, b: string): boolean {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+export async function GET(request: NextRequest) {
   try {
-    const { searchParams } = new URL(request.url);
-    
+    const { searchParams } = request.nextUrl;
+
+    // 🔒 1. 선택적 웹훅 시크릿 검증 (LGUPLUS_WEBHOOK_SECRET 환경변수 설정 시 강제, 미설정 시 기존 CTI URL 무중단 호환)
+    const configuredSecret = (process.env.LGUPLUS_WEBHOOK_SECRET || '').trim();
+    if (configuredSecret) {
+      const incomingSecret = (
+        request.headers.get('x-webhook-secret') ||
+        searchParams.get('secret') ||
+        searchParams.get('key') ||
+        ''
+      ).trim();
+      if (!incomingSecret || !timingSafeMatch(incomingSecret, configuredSecret)) {
+        return NextResponse.json({ error: 'Unauthorized webhook' }, { status: 401 });
+      }
+    }
+
+    // 🛡️ 2. IP 기반 호출 빈도 제한 (분당 60회)
+    const ip = getClientIpFromRequest(request);
+    const rate = checkSlidingWindowRateLimit(`lguplus-ip:${ip}`, 60, 60_000);
+    if (!rate.allowed) {
+      return NextResponse.json(
+        { error: 'Too many requests' },
+        { status: 429, headers: { 'Retry-After': String(rate.retryAfterSec) } }
+      );
+    }
+
     // LG U+ 통신사에서 보내주는 파라미터 추출
     const sender = searchParams.get('sender');     // 발신자 정보
     const receiver = searchParams.get('receiver'); // 수신자 070번호
@@ -25,10 +62,23 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'No sender provided' }, { status: 400 });
     }
 
-    // 하이픈 제거 및 정규화
-    const callerNumber = sender.replace(/-/g, '');
+    // 🛡️ 3. 전화번호 숫자 정규화 및 길이 검증 (비정상 문자열·인젝션·과대 입력 원천 차단)
+    const callerNumber = sender.replace(/[^0-9]/g, '');
+    const receiverNumber = receiver ? receiver.replace(/[^0-9]/g, '') : null;
 
-    // 1. parent 테이블에서 번호로 학부모 검색
+    if (callerNumber.length < 7 || callerNumber.length > 15) {
+      return NextResponse.json({ error: 'Invalid sender phone format' }, { status: 400 });
+    }
+    if (receiverNumber !== null && receiverNumber.length > 20) {
+      return NextResponse.json({ error: 'Invalid receiver phone format' }, { status: 400 });
+    }
+
+    // 🛡️ 4. 3초 이내 동일 발신·수신 번호 중복 유입 시 DB/Realtime 도배 방지
+    if (isDuplicateBurst(`cti:${callerNumber}:${receiverNumber || ''}`, 3_000)) {
+      return NextResponse.json({ success: true, message: 'Duplicate call suppressed' }, { status: 200 });
+    }
+
+    // 5. parent 테이블에서 번호로 학부모 검색
     const { data: parentData } = await supabaseAdmin
       .from('parent')
       .select('parent_id, name')
@@ -36,12 +86,12 @@ export async function GET(request: Request) {
       .limit(1)
       .maybeSingle();
 
-    // 2. call_log 테이블에 기록 Insert (Realtime 팝업 트리거)
+    // 6. call_log 테이블에 기록 Insert (Realtime 팝업 트리거)
     const { error: insertError } = await supabaseAdmin
       .from('call_log')
       .insert({
         caller_number: callerNumber,
-        receiver_number: receiver,
+        receiver_number: receiverNumber,
         parent_id: parentData ? parentData.parent_id : null,
       });
 

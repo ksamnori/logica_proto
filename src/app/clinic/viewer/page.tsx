@@ -782,12 +782,20 @@ export default function ClinicViewer() {
   const gradeHandwrittenAnswerWithGemini = async (dataUrl: string, correct: string, qText: string): Promise<any> => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30000);
+    const activeStudentId =
+      studentInfo.id ||
+      (typeof window !== 'undefined' ? localStorage.getItem('logica_student_id') || '' : '');
     try {
       const res = await fetch('/api/clinic-grade', { 
         method: 'POST', 
         headers: { 'Content-Type': 'application/json' }, 
         signal: controller.signal,
-        body: JSON.stringify({ imageDataUrl: dataUrl, correct, questionText: qText }) 
+        body: JSON.stringify({
+          imageDataUrl: dataUrl,
+          correct,
+          questionText: qText,
+          studentId: activeStudentId,
+        }) 
       });
       const rawText = await res.text();
       let data: any = null;
@@ -809,11 +817,14 @@ export default function ClinicViewer() {
   };
 
   const generateAiHint = async (qText: string): Promise<string> => {
+    const activeStudentId =
+      studentInfo.id ||
+      (typeof window !== 'undefined' ? localStorage.getItem('logica_student_id') || '' : '');
     try {
       const res = await fetch('/api/clinic-hint', { 
         method: 'POST', 
         headers: { 'Content-Type': 'application/json' }, 
-        body: JSON.stringify({ questionText: qText }) 
+        body: JSON.stringify({ questionText: qText, studentId: activeStudentId }) 
       });
       if (!res.ok) throw new Error('API 오류');
       const data = await res.json();

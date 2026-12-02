@@ -837,14 +837,28 @@ export default function ExamClinicPreviewPage() {
   }, [appendLog, isPortalAway]);
 
   // AI 손글씨 채점 API 호출 (실제 /api/clinic-grade 사용)
+  const buildPreviewAuthHeaders = async (): Promise<Record<string, string>> => {
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    try {
+      const { data } = await supabaseClient.auth.getSession();
+      if (data.session?.access_token) {
+        headers.Authorization = `Bearer ${data.session.access_token}`;
+      }
+    } catch {
+      // 쿠키(sb-access-token)가 자동 전송되므로 무시
+    }
+    return headers;
+  };
+
   const gradeHandwrittenAnswerWithGemini = async (
     dataUrl: string,
     correct: string,
     qText: string
   ): Promise<any> => {
+    const headers = await buildPreviewAuthHeaders();
     const res = await fetch("/api/clinic-grade", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ imageDataUrl: dataUrl, correct, questionText: qText }),
     });
     const data = await res.json();
@@ -854,9 +868,10 @@ export default function ExamClinicPreviewPage() {
 
   const generateAiHint = async (qText: string): Promise<string> => {
     try {
+      const headers = await buildPreviewAuthHeaders();
       const res = await fetch("/api/clinic-hint", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ questionText: qText }),
       });
       if (!res.ok) throw new Error("API 오류");
