@@ -122,6 +122,9 @@ export default function Sidebar() {
 
     // 🌟 그 외 모든 직급(파트강사 포함)은 오직 DB(권한 관리 페이지) 설정값에 따릅니다.
     if (isLoadingPerms) return false;
+    if (path === '/messenger') {
+      return allowedMenus.includes('/messenger') || allowedMenus.includes('action_use_chat');
+    }
     return allowedMenus.includes(path);
   };
 
@@ -166,6 +169,10 @@ export default function Sidebar() {
       customBg = active ? 'bg-sky-500 border-sky-600 text-white shadow-md' : 'bg-sky-50/50 border-sky-100 text-sky-700 hover:bg-sky-100 hover:border-sky-200 shadow-sm';
       customLabel = 'font-bold';
       customDesc = active ? 'text-sky-100 font-medium' : 'text-sky-500 font-medium';
+    } else if (path === '/messenger') {
+      customBg = active ? 'bg-indigo-600 border-indigo-700 text-white shadow-md' : 'bg-indigo-50/60 border-indigo-100 text-indigo-700 hover:bg-indigo-100 hover:border-indigo-200 shadow-sm';
+      customLabel = 'font-bold';
+      customDesc = active ? 'text-indigo-100 font-medium' : 'text-indigo-500 font-medium';
     } else if (path === '/admin-dashboard') {
       customBg = active ? 'bg-orange-500 border-orange-600 text-white shadow-md' : 'bg-orange-50/50 border-orange-100 text-orange-700 hover:bg-orange-100 hover:border-orange-200 shadow-sm';
       customLabel = 'font-bold';
@@ -201,7 +208,7 @@ export default function Sidebar() {
   const SECTION_PATHS: Record<string, string[]> = {
     academy: ['/home', '/student', '/class'],
     lesson: ['/lesson', '/progress', '/learning', '/class-report', '/makeup'],
-    comm: ['/minutes', '/task', '/supply', '/cs'],
+    comm: ['/messenger', '/minutes', '/task', '/supply', '/cs'],
     exam: ['/exam-list', '/admission'],
     desk: ['/admin-dashboard', '/consultation', '/supervisor', '/billing', '/unpaid', '/shop-admin', '/print-center'],
     ta: ['/clinic/ta'],
@@ -279,7 +286,8 @@ export default function Sidebar() {
           <MenuItem path="/makeup" label="보강 관리" />
         </>)}
 
-        {renderSection("comm", "소통 및 업무 관리", 4, <>
+        {renderSection("comm", "소통 및 업무 관리", 5, <>
+          <MenuItem path="/messenger" label="메신저 · 팀 허브" desc="(전체화면 · 파일함)" full />
           <MenuItem path="/minutes" label="AI 회의록" />
           <MenuItem path="/task" label="업무 공유" />
           <MenuItem path="/supply" label="비품 신청" />

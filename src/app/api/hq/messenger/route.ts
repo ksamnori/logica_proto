@@ -8,10 +8,8 @@ import {
   type HqChatNoticeHistoryItem,
   type HqChatUserRoomPrefs,
 } from "@/lib/hq/messengerHubTypes";
-import {
-  FALLBACK_HQ_TENANT_ID,
-  isHqTenantName,
-} from "@/lib/hq/constants";
+import { FALLBACK_HQ_TENANT_ID } from "@/lib/hq/constants";
+import { isHqTenantName } from "@/lib/hq/messengerOrgFilter";
 import {
   apiFail,
   extractBearerOrCookieToken,

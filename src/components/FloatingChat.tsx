@@ -16,7 +16,7 @@ import HqTeamHubPanel, {
 } from "@/components/hq/messenger/HqTeamHubPanel";
 import { hqFetch } from "@/lib/hq/clientApi";
 import {
-  DEFAULT_USER_ROOM_PREFS,
+  EMPTY_USER_ROOM_PREFS,
   type HqChatImportantItem,
   type HqChatNoticeHistoryItem,
   type HqChatUserRoomPrefs,
@@ -306,7 +306,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
     Record<string, HqChatImportantItem[]>
   >({});
   const [userRoomPrefs, setUserRoomPrefs] = useState<HqChatUserRoomPrefs>(
-    DEFAULT_USER_ROOM_PREFS
+    EMPTY_USER_ROOM_PREFS
   );
   const [hubDrawerOpen, setHubDrawerOpen] = useState(false);
   const [hubDrawerTab, setHubDrawerTab] = useState<TeamHubTabKey>("FILES");
