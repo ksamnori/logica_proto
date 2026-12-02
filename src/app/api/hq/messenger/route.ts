@@ -431,7 +431,7 @@ export async function POST(req: NextRequest) {
     }
 
     // -------------------------------------------------------------------------
-    // 3. 채팅방 이름 변경
+    // 3. 대화방 이름 변경
     // -------------------------------------------------------------------------
     if (action === "RENAME_ROOM") {
       const roomId = String(body?.room_id || "").trim();
@@ -440,11 +440,11 @@ export async function POST(req: NextRequest) {
         return apiFail("대화방 ID가 필요합니다.", 400);
       }
       if (!nextTitle) {
-        return apiFail("변경할 채팅방 이름을 입력해 주세요.", 400);
+        return apiFail("변경할 대화방 이름을 입력해 주세요.", 400);
       }
 
       if (!(await isMemberOrAdmin(supabaseAdmin, roomId, caller.userId, isAdmin))) {
-        return apiFail("채팅방 참여자만 이름을 변경할 수 있습니다.", 403);
+        return apiFail("대화방 참여자만 이름을 변경할 수 있습니다.", 403);
       }
 
       const { error: upErr } = await supabaseAdmin
@@ -453,7 +453,7 @@ export async function POST(req: NextRequest) {
         .eq("room_id", roomId);
 
       if (upErr) {
-        return apiFail(`채팅방 이름 변경 실패: ${upErr.message}`, 500);
+        return apiFail(`대화방 이름 변경 실패: ${upErr.message}`, 500);
       }
 
       await supabaseAdmin
@@ -496,7 +496,7 @@ export async function POST(req: NextRequest) {
         return apiFail("대화방을 찾을 수 없습니다.", 404);
       }
       if (enabled && roomRow.room_type !== "GROUP") {
-        return apiFail("그룹 채팅방만 팀 허브로 격상할 수 있습니다.", 400);
+        return apiFail("그룹 대화방만 팀 허브로 격상할 수 있습니다.", 400);
       }
 
       const hubMeta = await readHubMetaPayload(supabaseAdmin);
@@ -525,7 +525,7 @@ export async function POST(req: NextRequest) {
         return apiFail("대화방 ID와 메시지 ID가 필요합니다.", 400);
       }
       if (!(await isMemberOrAdmin(supabaseAdmin, roomId, caller.userId, isAdmin))) {
-        return apiFail("채팅방 참여자만 중요 설정을 변경할 수 있습니다.", 403);
+        return apiFail("대화방 참여자만 중요 설정을 변경할 수 있습니다.", 403);
       }
 
       const hubMeta = await readHubMetaPayload(supabaseAdmin);

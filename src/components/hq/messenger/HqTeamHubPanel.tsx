@@ -426,11 +426,11 @@ export default function HqTeamHubPanel({
     label: string;
     badge?: number;
   }[] = [
+    { key: "MEMBERS", icon: "👥", label: "멤버", badge: participants.length },
     { key: "FILES", icon: "📎", label: "파일함", badge: fileEntries.length },
     { key: "IMPORTANT", icon: "🚩", label: "중요", badge: importantItems.length },
     { key: "NOTICES", icon: "📌", label: "공지", badge: noticeHistory.length },
     { key: "MENTIONS", icon: "@", label: "멘션", badge: mentionEntries.length },
-    { key: "MEMBERS", icon: "👥", label: "멤버", badge: participants.length },
     { key: "SEARCH", icon: "🔍", label: "검색" },
   ];
 
@@ -440,7 +440,7 @@ export default function HqTeamHubPanel({
         className={
           embedded
             ? "flex w-full h-full bg-white flex-col overflow-hidden select-none"
-            : "hidden lg:flex w-[356px] xl:w-[372px] shrink-0 bg-white border-r border-slate-200 flex-col h-full overflow-hidden select-none"
+            : "hidden lg:flex w-[360px] xl:w-[380px] shrink-0 bg-white border-r border-slate-200 flex-col h-full overflow-hidden select-none"
         }
       >
         {/* 상단 팀 허브 헤더 */}
@@ -455,7 +455,7 @@ export default function HqTeamHubPanel({
               </h2>
             </div>
             <p className="text-[10.5px] text-slate-300 mt-0.5 truncate">
-              파일함 · 중요 모아보기 · 공지 이력 · @멘션
+              멤버 · 파일함 · 중요 모아보기 · 공지 · @멘션
             </p>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -483,7 +483,7 @@ export default function HqTeamHubPanel({
         </div>
 
         {/* 네이트온 팀룸 스타일 6종 아이콘 탭 바 */}
-        <div className="grid grid-cols-6 border-b border-slate-200 bg-slate-50/70 px-1.5 py-1.5 gap-1 shrink-0">
+        <div className="grid grid-cols-6 border-b border-slate-200 bg-slate-50/70 px-1.5 py-1.5 gap-0.5 shrink-0">
           {tabs.map((t) => {
             const active = activeTab === t.key;
             return (
@@ -492,7 +492,7 @@ export default function HqTeamHubPanel({
                 type="button"
                 onClick={() => onChangeTab(t.key)}
                 title={t.label}
-                className={`relative flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-all ${
+                className={`relative min-w-0 flex flex-col items-center justify-center py-1.5 px-0.5 rounded-xl transition-all ${
                   active
                     ? "bg-blue-50 text-brand border border-blue-200 shadow-2xs"
                     : "text-slate-500 hover:bg-white hover:text-slate-800 border border-transparent"
@@ -501,7 +501,7 @@ export default function HqTeamHubPanel({
                 <span className="text-[15px] leading-none font-extrabold">
                   {t.icon}
                 </span>
-                <span className="text-[10px] font-extrabold mt-1 leading-none">
+                <span className="text-[10px] font-extrabold mt-1 leading-none whitespace-nowrap">
                   {t.label}
                 </span>
                 {typeof t.badge === "number" && t.badge > 0 && (

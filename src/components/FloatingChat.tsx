@@ -24,9 +24,12 @@ import {
 import {
   buildChatMessageContent,
   type ChatReplyMeta,
+  collectExistingRoomTitles,
   getChatMessagePreview,
+  resolveUniqueGroupRoomTitle,
   scrollToChatMessageElement,
   uploadChatAttachmentFile,
+  useChatAutoScrollToBottom,
 } from "@/lib/hq/chatMessageHelper";
 import {
   isHqTenantName,
@@ -293,6 +296,8 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
   const activeStaffChannelRef = useRef<RealtimeChannel | null>(null); 
   const globalChannelRef = useRef<RealtimeChannel | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const parentScrollContainerRef = useRef<HTMLDivElement>(null);
+  const staffScrollContainerRef = useRef<HTMLDivElement>(null);
   const typingTimerRef = useRef<NodeJS.Timeout | null>(null);
   const staffTypingTimerRef = useRef<NodeJS.Timeout | null>(null); 
 
@@ -309,8 +314,12 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
     EMPTY_USER_ROOM_PREFS
   );
   const [hubDrawerOpen, setHubDrawerOpen] = useState(false);
-  const [hubDrawerTab, setHubDrawerTab] = useState<TeamHubTabKey>("FILES");
+  const [hubDrawerTab, setHubDrawerTab] = useState<TeamHubTabKey>("MEMBERS");
   const [noticeModalOpen, setNoticeModalOpen] = useState(false);
+  const [isParentFileDragging, setIsParentFileDragging] = useState(false);
+  const [isStaffFileDragging, setIsStaffFileDragging] = useState(false);
+  const parentDragDepthRef = useRef(0);
+  const staffDragDepthRef = useRef(0);
 
   const loadMessengerMeta = useCallback(async () => {
     if (!instId || !canUseChat) return;
@@ -661,8 +670,18 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
     e.currentTarget.releasePointerCapture(e.pointerId);
   };
 
-  const scrollToBottom = () => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); };
-  useEffect(() => { scrollToBottom(); }, [chatMessages, staffMessages, isTyping, typingStaffName, activeTab]);
+  useChatAutoScrollToBottom(
+    parentScrollContainerRef,
+    activeTab === "parent" && activeChatView === "room" ? activeRoomId : null,
+    chatMessages.length,
+    `${isTyping}-${isChatOpen}`
+  );
+  useChatAutoScrollToBottom(
+    staffScrollContainerRef,
+    activeTab === "staff" && staffChatView === "room" ? activeStaffRoomId : null,
+    staffMessages.length,
+    `${typingStaffName || ""}-${isChatOpen}-${hubDrawerOpen}`
+  );
 
   useEffect(() => {
     const handleFocus = async () => {
@@ -965,7 +984,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
 
   const deleteChatRoom = async (roomId: string, e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
-    if (!confirm("⚠️ 해당 학부모님과의 채팅방과 대화 내역을 모두 삭제하시겠습니까?")) return;
+    if (!confirm("⚠️ 해당 학부모님과의 대화방과 대화 내역을 모두 삭제하시겠습니까?")) return;
     try {
       await supabase.from("chat_message").delete().eq("room_id", roomId);
       await supabase.from("chat_room").delete().eq("room_id", roomId);
@@ -975,46 +994,48 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
     }
   };
 
-  const handleParentImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !activeRoomId) return;
+  const uploadParentFiles = async (files: File[]) => {
+    if (files.length === 0 || !activeRoomId) return;
 
     setIsUploading(true);
     try {
-      const fileExt = file.name.split('.').pop()?.toLowerCase();
-      const isImage = ['png', 'jpg', 'jpeg', 'gif'].includes(fileExt || '');
-      const fileName = `chat_${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
-      const filePath = `chat_images/${instId}/${fileName}`;
+      let replyToUse = parentReplyTarget;
+      for (const file of files) {
+        const fileExt = file.name.split('.').pop()?.toLowerCase();
+        const isImage = ['png', 'jpg', 'jpeg', 'gif', 'webp'].includes(fileExt || '');
+        const fileName = `chat_${Date.now()}_${Math.random().toString(36).substring(7)}.${fileExt}`;
+        const filePath = `chat_images/${instId}/${fileName}`;
 
-      const { error: uploadError } = await supabase.storage
-        .from('system_images')
-        .upload(filePath, file);
+        const { error: uploadError } = await supabase.storage
+          .from('system_images')
+          .upload(filePath, file);
 
-      if (uploadError) throw uploadError;
+        if (uploadError) throw uploadError;
 
-      const { data } = supabase.storage.from('system_images').getPublicUrl(filePath);
-      const publicUrl = data.publicUrl;
+        const { data } = supabase.storage.from('system_images').getPublicUrl(filePath);
+        const publicUrl = data.publicUrl;
 
-      const contentString = buildChatMessageContent({
-        attachment: {
-          kind: isImage ? "image" : "file",
-          url: publicUrl,
-          name: file.name,
-          size: file.size,
-        },
-        reply: parentReplyTarget,
-      });
-      setParentReplyTarget(null);
+        const contentString = buildChatMessageContent({
+          attachment: {
+            kind: isImage ? "image" : "file",
+            url: publicUrl,
+            name: file.name,
+            size: file.size,
+          },
+          reply: replyToUse,
+        });
+        replyToUse = null;
+        setParentReplyTarget(null);
 
-      const { data: newMsg } = await supabase.from("chat_message").insert({ 
-        room_id: activeRoomId, 
-        sender_type: "instructor", 
-        content: contentString, 
-        is_read: false 
-      }).select().single();
-      
-      if (newMsg) setChatMessages(prev => [...prev, newMsg as unknown as ChatMessage]);
-
+        const { data: newMsg } = await supabase.from("chat_message").insert({ 
+          room_id: activeRoomId, 
+          sender_type: "instructor", 
+          content: contentString, 
+          is_read: false 
+        }).select().single();
+        
+        if (newMsg) setChatMessages(prev => [...prev, newMsg as unknown as ChatMessage]);
+      }
     } catch (error) {
       console.error("파일 전송 실패:", error);
       alert("파일 전송에 실패했습니다.");
@@ -1022,6 +1043,12 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
       setIsUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
     }
+  };
+
+  const handleParentImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    await uploadParentFiles(files);
   };
 
   const sendMsg = async () => {
@@ -1358,8 +1385,11 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
       }
       return;
     }
-    const roomName = prompt("새 그룹 채팅방 이름을 입력하세요.", "새 그룹 채팅방");
-    if (!roomName) return;
+    const existingTitles = collectExistingRoomTitles(staffRooms);
+    const defaultTitle = resolveUniqueGroupRoomTitle("새 그룹 대화방", existingTitles);
+    const inputName = prompt("새 그룹 대화방 이름을 입력하세요.", defaultTitle);
+    if (!inputName || !inputName.trim()) return;
+    const roomName = resolveUniqueGroupRoomTitle(inputName, existingTitles);
 
     try {
       const roomPayload: any = { room_type: 'GROUP', title: roomName };
@@ -1455,7 +1485,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
   const handleRenameStaffRoom = async () => {
     if (!activeStaffRoomId) return;
     const currentName = activeStaffRoomName;
-    const newName = prompt("이 채팅방의 이름을 나에게만 보이도록 변경합니다.\n(빈칸으로 저장하면 원래 이름으로 복구됩니다.)", currentName);
+    const newName = prompt("이 대화방의 이름을 나에게만 보이도록 변경합니다.\n(빈칸으로 저장하면 원래 이름으로 복구됩니다.)", currentName);
     
     if (newName === null || newName.trim() === currentName) return; 
 
@@ -1501,32 +1531,34 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
     }
   };
 
-  const handleStaffImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file || !activeStaffRoomId) return;
+  const uploadStaffFiles = async (files: File[]) => {
+    if (files.length === 0 || !activeStaffRoomId) return;
 
     setIsStaffUploading(true);
     try {
-      const att = await uploadChatAttachmentFile(file, instId);
-      const contentString = buildChatMessageContent({
-        attachment: att,
-        reply: staffReplyTarget,
-      });
-      setStaffReplyTarget(null);
+      let replyToUse = staffReplyTarget;
+      for (const file of files) {
+        const att = await uploadChatAttachmentFile(file, instId);
+        const contentString = buildChatMessageContent({
+          attachment: att,
+          reply: replyToUse,
+        });
+        replyToUse = null;
+        setStaffReplyTarget(null);
 
-      const { data: newMsg, error } = await supabase.from("internal_chat_message").insert({ 
-        room_id: activeStaffRoomId, 
-        sender_id: instId, 
-        content: contentString 
-      }).select().single();
-      
-      if (error) throw error;
-      if (newMsg) {
-        setStaffMessages(prev => [...prev, newMsg as unknown as InternalChatMessage]);
-        await supabase.from("internal_chat_member").update({ last_read_at: new Date().toISOString() }).eq("room_id", activeStaffRoomId).eq("instructor_id", instId);
-        loadStaffRooms(); 
+        const { data: newMsg, error } = await supabase.from("internal_chat_message").insert({ 
+          room_id: activeStaffRoomId, 
+          sender_id: instId, 
+          content: contentString 
+        }).select().single();
+        
+        if (error) throw error;
+        if (newMsg) {
+          setStaffMessages(prev => [...prev, newMsg as unknown as InternalChatMessage]);
+        }
       }
-
+      await supabase.from("internal_chat_member").update({ last_read_at: new Date().toISOString() }).eq("room_id", activeStaffRoomId).eq("instructor_id", instId);
+      loadStaffRooms(); 
     } catch (error: any) {
       console.error("파일 업로드 실패:", error);
       alert("파일 전송에 실패했습니다. " + (error.message || ""));
@@ -1534,6 +1566,75 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
       setIsStaffUploading(false);
       if (staffFileInputRef.current) staffFileInputRef.current.value = "";
     }
+  };
+
+  const handleStaffImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    await uploadStaffFiles(files);
+  };
+
+  const hasDraggedFiles = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer?.types || []).includes("Files");
+
+  const handleParentDragEnter = (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    parentDragDepthRef.current += 1;
+    setIsParentFileDragging(true);
+  };
+  const handleParentDragOver = (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+  };
+  const handleParentDragLeave = (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    parentDragDepthRef.current = Math.max(0, parentDragDepthRef.current - 1);
+    if (parentDragDepthRef.current === 0) setIsParentFileDragging(false);
+  };
+  const handleParentDrop = async (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    parentDragDepthRef.current = 0;
+    setIsParentFileDragging(false);
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length > 0) await uploadParentFiles(files);
+  };
+
+  const handleStaffDragEnter = (e: React.DragEvent) => {
+    if (!activeStaffRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    staffDragDepthRef.current += 1;
+    setIsStaffFileDragging(true);
+  };
+  const handleStaffDragOver = (e: React.DragEvent) => {
+    if (!activeStaffRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+  };
+  const handleStaffDragLeave = (e: React.DragEvent) => {
+    if (!activeStaffRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    staffDragDepthRef.current = Math.max(0, staffDragDepthRef.current - 1);
+    if (staffDragDepthRef.current === 0) setIsStaffFileDragging(false);
+  };
+  const handleStaffDrop = async (e: React.DragEvent) => {
+    if (!activeStaffRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    staffDragDepthRef.current = 0;
+    setIsStaffFileDragging(false);
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length > 0) await uploadStaffFiles(files);
   };
 
   const sendStaffMsg = async () => {
@@ -1635,7 +1736,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                 >
                   ⤢ 크게 보기
                 </button>
-                {/* 🌟 1. 우측 상단 X 버튼: 채팅방 상태(ID)를 지우지 않고 숨기기(Minimize)만 하도록 수정 */}
+                {/* 🌟 1. 우측 상단 X 버튼: 대화방 상태(ID)를 지우지 않고 숨기기(Minimize)만 하도록 수정 */}
                 <button onPointerDown={(e) => e.stopPropagation()} onClick={() => { setIsChatOpen(false); }} className="text-blue-200 hover:text-white transition-colors p-1.5 relative">
                   <svg className="w-5 h-5 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M6 18L18 6M6 6l12 12"></path></svg>
                 </button>
@@ -1718,7 +1819,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                   {chatRooms.length === 0 ? (
                     <div className="text-center py-10 flex flex-col items-center gap-3">
                       <span className="text-slate-400 font-bold text-sm">개설된 상담방이 없습니다.</span>
-                      <button onClick={showNewChatView} className="bg-brand hover:bg-blue-900 text-white font-bold px-4 py-2.5 rounded-lg shadow-md text-xs transition-colors">+ 새 채팅방 개설하기</button>
+                      <button onClick={showNewChatView} className="bg-brand hover:bg-blue-900 text-white font-bold px-4 py-2.5 rounded-lg shadow-md text-xs transition-colors">+ 새 대화방 개설하기</button>
                     </div>
                   ) : (
                     chatRooms.map((r: ChatRoom) => {
@@ -1746,7 +1847,21 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                 </div>
               </div>
             ) : (
-              <div className="flex-1 flex flex-col min-h-0 overflow-hidden relative bg-[#b2c7d9]">
+              <div
+                onDragEnter={handleParentDragEnter}
+                onDragOver={handleParentDragOver}
+                onDragLeave={handleParentDragLeave}
+                onDrop={(e) => void handleParentDrop(e)}
+                className="flex-1 flex flex-col min-h-0 overflow-hidden relative bg-[#b2c7d9]"
+              >
+                {isParentFileDragging && (
+                  <div className="absolute inset-0 z-40 bg-brand/20 backdrop-blur-[2px] border-2 border-dashed border-brand m-2 rounded-xl flex items-center justify-center pointer-events-none">
+                    <div className="bg-white/95 px-4 py-3 rounded-xl shadow-lg border border-blue-200 text-center">
+                      <div className="text-xl mb-1">📎</div>
+                      <div className="text-xs font-extrabold text-brand">여기에 파일을 놓으면 바로 전송됩니다</div>
+                    </div>
+                  </div>
+                )}
                 <div className="bg-white/90 backdrop-blur px-3 py-2 border-b border-slate-200 flex items-center gap-2 shrink-0 shadow-sm z-10 sticky top-0">
                   <button onClick={() => { setActiveChatView("list"); setActiveRoomId(null); loadChatRooms(); }} className="p-1.5 text-slate-500 hover:bg-slate-100 rounded-lg transition-colors">
                     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 19l-7-7 7-7"></path></svg>
@@ -1754,7 +1869,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                   <div className="flex flex-col flex-1 min-w-0"><span className="font-bold text-slate-800 text-[13px] truncate">{activeParentName}</span><span className="text-xs font-bold text-emerald-600">실시간 연결됨</span></div>
                 </div>
                 
-                <div className="flex-1 overflow-y-auto custom-scroll p-4 flex flex-col gap-3 pb-2">
+                <div ref={parentScrollContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden custom-scroll p-4 flex flex-col gap-3 pb-2">
                   {chatMessages.length === 0 ? <div className="text-center text-slate-400 font-bold text-xs mt-10 bg-white/50 p-4 rounded-xl mx-4">대화 내역이 없습니다.</div> :
                     chatMessages.map((msg: ChatMessage) => (
                       <div key={msg.message_id} className={`flex w-full mb-1 ${msg.sender_type === "instructor" ? "justify-end" : "justify-start"}`}>
@@ -1904,7 +2019,21 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                 />
               </div>
             ) : (
-              <div className="flex-1 flex flex-col min-h-0 relative bg-[#f1f3f5]">
+              <div
+                onDragEnter={handleStaffDragEnter}
+                onDragOver={handleStaffDragOver}
+                onDragLeave={handleStaffDragLeave}
+                onDrop={(e) => void handleStaffDrop(e)}
+                className="flex-1 flex flex-col min-h-0 relative bg-[#f1f3f5]"
+              >
+                {isStaffFileDragging && (
+                  <div className="absolute inset-0 z-40 bg-brand/20 backdrop-blur-[2px] border-2 border-dashed border-brand m-2 rounded-xl flex items-center justify-center pointer-events-none">
+                    <div className="bg-white/95 px-4 py-3 rounded-xl shadow-lg border border-blue-200 text-center">
+                      <div className="text-xl mb-1">📎</div>
+                      <div className="text-xs font-extrabold text-brand">여기에 파일을 놓으면 바로 전송됩니다</div>
+                    </div>
+                  </div>
+                )}
                 <div className="bg-white px-2.5 py-2 border-b flex justify-between items-center z-10 sticky top-0 shadow-sm gap-1">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <button onClick={() => { setStaffChatView("list"); setActiveStaffRoomId(null); setHubDrawerOpen(false); loadStaffRooms(); setShowMembers(false); }} className="p-1.5 text-slate-500 rounded-lg hover:bg-slate-100 transition-colors shrink-0">
@@ -2000,7 +2129,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                   </button>
                 )}
 
-                <div className="flex-1 overflow-y-auto p-4 flex flex-col gap-3" onClick={() => setShowMembers(false)}>
+                <div ref={staffScrollContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden custom-scroll p-4 flex flex-col gap-3" onClick={() => setShowMembers(false)}>
                   {staffMessages.length === 0 ? <div className="text-center text-slate-400 font-bold text-xs mt-10">메시지가 없습니다.</div> :
                     staffMessages.map((msg: InternalChatMessage) => {
                       const unreadBy = staffRoomMembers.filter((m: StaffRoomMember) => m.instructor_id !== instId && new Date(m.last_read_at || 0) < new Date(msg.created_at)).length;

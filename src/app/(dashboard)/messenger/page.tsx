@@ -23,12 +23,15 @@ import HqTeamHubPanel, {
 } from "@/components/hq/messenger/HqTeamHubPanel";
 import {
   buildChatMessageContent,
+  collectExistingRoomTitles,
   fetchLatestRoomMessages,
   getChatMessagePreview,
   mergeChatMessagesChronologically,
   parseChatMessageContent,
+  resolveUniqueGroupRoomTitle,
   scrollToChatMessageElement,
   uploadChatAttachmentFile,
+  useChatAutoScrollToBottom,
   type ChatReplyMeta,
 } from "@/lib/hq/chatMessageHelper";
 import {
@@ -111,6 +114,8 @@ function AcademyMessengerWorkspace() {
   const [chatInput, setChatInput] = useState("");
   const [replyTarget, setReplyTarget] = useState<ChatReplyMeta | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [isFileDragging, setIsFileDragging] = useState(false);
+  const dragDepthRef = useRef(0);
   const [typingStaffName, setTypingStaffName] = useState<string | null>(null);
 
   // 방 내 검색
@@ -131,7 +136,7 @@ function AcademyMessengerWorkspace() {
   );
   const [canPromoteTeamHub, setCanPromoteTeamHub] = useState(false);
   const [leftHubOpen, setLeftHubOpen] = useState(true);
-  const [teamHubTab, setTeamHubTab] = useState<TeamHubTabKey>("FILES");
+  const [teamHubTab, setTeamHubTab] = useState<TeamHubTabKey>("MEMBERS");
   const [noticeModalOpen, setNoticeModalOpen] = useState(false);
 
   // @멘션 자동완성 상태
@@ -145,6 +150,7 @@ function AcademyMessengerWorkspace() {
   const activeRoomIdRef = useRef<string | null>(null);
   const activeChannelRef = useRef<any>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
@@ -674,9 +680,12 @@ function AcademyMessengerWorkspace() {
     }
   }, [activeRoomId, activeRoomName, rooms]);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages.length, typingStaffName]);
+  useChatAutoScrollToBottom(
+    messagesScrollRef,
+    activeRoomId,
+    messages.length,
+    typingStaffName
+  );
 
   // 액션 핸들러들
   const handleSaveRoomPin = async (
@@ -806,7 +815,7 @@ function AcademyMessengerWorkspace() {
       return;
     }
     const msg = enabled
-      ? "이 그룹 채팅방을 '🏛️ 팀 허브'로 격상하시겠습니까?"
+      ? "이 그룹 대화방을 '🏛️ 팀 허브'로 격상하시겠습니까?"
       : "이 대화방의 '팀 허브' 지정을 해제하고 일반 그룹방으로 되돌리시겠습니까?";
     if (!confirm(msg)) return;
 
@@ -822,7 +831,7 @@ function AcademyMessengerWorkspace() {
         setTeamHubIds(res.data.teamHubIds);
         if (enabled) {
           setLeftHubOpen(true);
-          setTeamHubTab("FILES");
+          setTeamHubTab("MEMBERS");
         }
         activeChannelRef.current?.send({
           type: "broadcast",
@@ -893,8 +902,8 @@ function AcademyMessengerWorkspace() {
     if (!activeRoomId) return;
     const nextName = prompt(
       activeRoomType === "GROUP"
-        ? "그룹 채팅방 이름을 입력하세요 (참여자 전체에게 반영됩니다)."
-        : "이 채팅방의 이름을 나에게만 보이도록 변경합니다. (빈칸 저장 시 복구)",
+        ? "그룹 대화방 이름을 입력하세요 (참여자 전체에게 반영됩니다)."
+        : "이 대화방의 이름을 나에게만 보이도록 변경합니다. (빈칸 저장 시 복구)",
       activeRoomName
     );
     if (nextName === null || nextName.trim() === activeRoomName) return;
@@ -1055,10 +1064,16 @@ function AcademyMessengerWorkspace() {
       return;
     }
 
-    const roomName = prompt("새 그룹 채팅방 이름을 입력하세요.", "새 그룹 채팅방");
-    if (!roomName?.trim()) return;
+    const existingTitles = collectExistingRoomTitles(rooms);
+    const defaultTitle = resolveUniqueGroupRoomTitle(
+      "새 그룹 대화방",
+      existingTitles
+    );
+    const inputName = prompt("새 그룹 대화방 이름을 입력하세요.", defaultTitle);
+    if (!inputName?.trim()) return;
+    const roomName = resolveUniqueGroupRoomTitle(inputName, existingTitles);
     try {
-      const payload: any = { room_type: "GROUP", title: roomName.trim() };
+      const payload: any = { room_type: "GROUP", title: roomName };
       if (myDbTenantId) payload.tenant_id = myDbTenantId;
       const { data: created, error } = await supabase
         .from("internal_chat_room")
@@ -1075,7 +1090,7 @@ function AcademyMessengerWorkspace() {
       }));
       await supabase.from("internal_chat_member").insert(membersToInsert);
       setSelectedInstIds([]);
-      await openRoom(created.room_id, roomName.trim(), "GROUP");
+      await openRoom(created.room_id, roomName, "GROUP");
       setRightTab("list");
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : "그룹방 생성 실패");
@@ -1116,18 +1131,20 @@ function AcademyMessengerWorkspace() {
     }
   };
 
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
+  const uploadFilesToActiveRoom = async (files: File[]) => {
     if (files.length === 0 || !activeRoomId || !instId) return;
+    const currentReply = replyTarget;
+    const captionText = chatInput.trim();
     setUploadingFile(true);
     try {
-      for (const file of files) {
+      for (let i = 0; i < files.length; i += 1) {
+        const file = files[i];
         const att = await uploadChatAttachmentFile(file, instId);
         const contentString = buildChatMessageContent({
           attachment: att,
-          reply: replyTarget,
+          reply: i === 0 ? currentReply : null,
+          text: i === 0 ? captionText : "",
         });
-        setReplyTarget(null);
         const { data: newMsg, error } = await supabase
           .from("internal_chat_message")
           .insert({
@@ -1144,6 +1161,8 @@ function AcademyMessengerWorkspace() {
           );
         }
       }
+      if (captionText) setChatInput("");
+      if (currentReply) setReplyTarget(null);
       await supabase
         .from("internal_chat_member")
         .update({ last_read_at: new Date().toISOString() })
@@ -1155,6 +1174,52 @@ function AcademyMessengerWorkspace() {
     } finally {
       setUploadingFile(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+    await uploadFilesToActiveRoom(files);
+  };
+
+  const hasDraggedFiles = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer?.types || []).includes("Files");
+
+  const handleChatDragEnter = (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current += 1;
+    setIsFileDragging(true);
+  };
+
+  const handleChatDragOver = (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleChatDragLeave = (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsFileDragging(false);
+    }
+  };
+
+  const handleChatDrop = async (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsFileDragging(false);
+    const droppedFiles = Array.from(e.dataTransfer?.files || []);
+    if (droppedFiles.length > 0) {
+      await uploadFilesToActiveRoom(droppedFiles);
     }
   };
 
@@ -1356,42 +1421,43 @@ function AcademyMessengerWorkspace() {
   return (
     <div className="flex-1 min-h-0 flex overflow-hidden mx-4 mb-4 rounded-2xl border border-slate-200 bg-white shadow-sm">
       {/* 좌측 패널: 팀 허브 6탭 워크스페이스 OR 일반방 참여자·파일·공지 요약 */}
-      {leftHubOpen && (
-        <aside className="hidden lg:flex w-[340px] shrink-0 border-r border-slate-200 bg-white flex-col overflow-hidden">
-          {activeRoomId && isActiveTeamHub ? (
-            <HqTeamHubPanel
-              activeRoomId={activeRoomId}
-              activeRoomName={activeRoomName}
-              messages={messages}
-              participants={participantList}
-              myInstId={instId}
-              myName={instName}
-              pinnedText={currentPinText}
-              noticeHistory={currentNoticeHistory}
-              importantItems={currentImportantItems}
-              activeTab={teamHubTab}
-              onChangeTab={setTeamHubTab}
-              onSavePinnedText={(text, sourceMessageId) =>
-                handleSaveRoomPin(activeRoomId, text, sourceMessageId)
-              }
-              onDeleteNoticeHistory={(noticeId) =>
-                handleDeleteNoticeHistory(activeRoomId, noticeId)
-              }
-              onToggleImportant={(item) =>
-                handleToggleImportantMessage(activeRoomId, item)
-              }
-              onRefreshContext={() => {
-                void loadMessengerMeta();
-              }}
-              onQuickStartDirect={(inst) => {
-                void handleCreateOrOpenDirect(
-                  inst.instructor_id,
-                  inst.name,
-                  inst._displayPos || inst.chat_position || inst.position
-                );
-              }}
-            />
-          ) : activeRoomId ? (
+      {leftHubOpen &&
+        (activeRoomId && isActiveTeamHub ? (
+          <HqTeamHubPanel
+            activeRoomId={activeRoomId}
+            activeRoomName={activeRoomName}
+            messages={messages}
+            participants={participantList}
+            myInstId={instId}
+            myName={instName}
+            pinnedText={currentPinText}
+            noticeHistory={currentNoticeHistory}
+            importantItems={currentImportantItems}
+            activeTab={teamHubTab}
+            onChangeTab={setTeamHubTab}
+            onSavePinnedText={(text, sourceMessageId) =>
+              handleSaveRoomPin(activeRoomId, text, sourceMessageId)
+            }
+            onDeleteNoticeHistory={(noticeId) =>
+              handleDeleteNoticeHistory(activeRoomId, noticeId)
+            }
+            onToggleImportant={(item) =>
+              handleToggleImportantMessage(activeRoomId, item)
+            }
+            onRefreshContext={() => {
+              void loadMessengerMeta();
+            }}
+            onQuickStartDirect={(inst) => {
+              void handleCreateOrOpenDirect(
+                inst.instructor_id,
+                inst.name,
+                inst._displayPos || inst.chat_position || inst.position
+              );
+            }}
+          />
+        ) : (
+          <aside className="hidden lg:flex w-[360px] xl:w-[380px] shrink-0 border-r border-slate-200 bg-white flex-col overflow-hidden">
+            {activeRoomId ? (
             <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
               <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
                 <div className="min-w-0">
@@ -1506,7 +1572,7 @@ function AcademyMessengerWorkspace() {
                   <span>🏛️</span> 참여 중인 팀 허브 ({teamHubRoomsSummary.length})
                 </div>
                 <p className="text-[11px] text-indigo-700/80 mt-1 leading-relaxed">
-                  본부에서 초대된 팀 허브 대화방을 열면 파일함·중요·공지 이력·@멘션 기능이 자동으로 열립니다.
+                  본부에서 초대된 팀 허브 대화방을 열면 멤버·파일함·중요·공지 이력·@멘션 기능이 자동으로 열립니다.
                 </p>
               </div>
               {teamHubRoomsSummary.length === 0 ? (
@@ -1552,11 +1618,30 @@ function AcademyMessengerWorkspace() {
               )}
             </div>
           )}
-        </aside>
-      )}
+          </aside>
+        ))}
 
-      {/* 중앙: 채팅 영역 */}
-      <section className="flex-1 flex flex-col min-w-0 bg-[#f1f3f5] relative">
+      {/* 중앙: 대화 영역 */}
+      <section
+        onDragEnter={handleChatDragEnter}
+        onDragOver={handleChatDragOver}
+        onDragLeave={handleChatDragLeave}
+        onDrop={(e) => void handleChatDrop(e)}
+        className="flex-1 flex flex-col min-w-0 bg-[#f1f3f5] relative overflow-hidden"
+      >
+        {activeRoomId && isFileDragging && (
+          <div className="absolute inset-0 z-40 bg-brand/15 backdrop-blur-[2px] border-2 border-dashed border-brand m-3 rounded-2xl flex flex-col items-center justify-center pointer-events-none">
+            <div className="bg-white/95 px-6 py-4 rounded-2xl shadow-lg border border-blue-200 text-center">
+              <div className="text-3xl mb-1.5">📎</div>
+              <div className="text-sm font-extrabold text-brand">
+                여기에 파일을 놓으면 바로 전송됩니다
+              </div>
+              <div className="text-[11px] font-bold text-slate-500 mt-0.5">
+                이미지·PDF·문서 등 여러 파일을 한 번에 올릴 수 있습니다
+              </div>
+            </div>
+          </div>
+        )}
         {activeRoomId ? (
           <>
             {/* 상단 방 헤더 */}
@@ -1722,7 +1807,10 @@ function AcademyMessengerWorkspace() {
             )}
 
             {/* 메시지 목록 */}
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 flex flex-col gap-3 custom-scroll">
+            <div
+              ref={messagesScrollRef}
+              className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5 flex flex-col gap-3 custom-scroll"
+            >
               {displayedMessages.length === 0 ? (
                 <div className="text-center text-slate-400 font-bold text-sm mt-20">
                   {msgSearchOpen && msgSearchQuery.trim()

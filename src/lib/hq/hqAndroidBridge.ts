@@ -489,7 +489,7 @@ function matchesChatRoomNotification(
 }
 
 /**
- * 특정 채팅방을 열거나 포그라운드로 복귀하여 확인했을 때 상단바의 해당 채팅방 알림 제거
+ * 특정 대화방을 열거나 포그라운드로 복귀하여 확인했을 때 상단바의 해당 대화방 알림 제거
  */
 export async function dismissDeliveredChatRoomNotifications(
   roomId: string,

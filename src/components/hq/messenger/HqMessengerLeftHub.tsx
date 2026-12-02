@@ -717,7 +717,7 @@ export default function HqMessengerLeftHub({
                       )}
                     </div>
                   ) : (
-                    /* 그룹 채팅방 참여자 목록 & 각자 오늘 근무 상태 */
+                    /* 그룹 대화방 참여자 목록 & 각자 오늘 근무 상태 */
                     <div className="space-y-2">
                       <div className="text-[11px] font-bold text-slate-500 flex items-center justify-between">
                         <span className="truncate">{activeRoomName}</span>

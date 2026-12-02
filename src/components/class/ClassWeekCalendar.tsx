@@ -314,7 +314,7 @@ export default function ClassWeekCalendar({ classId, className, canEdit, schedul
          let roomId = null;
          
          if (notificationTarget === myInstId) {
-           // 나와의 채팅방
+           // 나와의 대화방
            const { data: myRoomsData } = await supabase.from('internal_chat_member').select('room_id').eq('instructor_id', myInstId);
            const myRoomIds = (myRoomsData || []).map(r => r.room_id);
            if (myRoomIds.length > 0) {
@@ -368,9 +368,9 @@ export default function ClassWeekCalendar({ classId, className, canEdit, schedul
              }
              const targetMgr = managers.find(m => m.instructor_id === notificationTarget);
              const mgrName = targetMgr ? targetMgr.name : '실장';
-             alert(`📨 사내 메신저를 통해 [${mgrName}] 선생님의 채팅방으로 일정이 전송되었습니다!\n우측 하단 메신저 아이콘을 눌러 확인해보세요.`);
+             alert(`📨 사내 메신저를 통해 [${mgrName}] 선생님의 대화방으로 일정이 전송되었습니다!\n우측 하단 메신저 아이콘을 눌러 확인해보세요.`);
          } else {
-             alert("채팅방을 생성/조회할 수 없어 발송에 실패했습니다.");
+             alert("대화방을 생성/조회할 수 없어 발송에 실패했습니다.");
          }
       }
 

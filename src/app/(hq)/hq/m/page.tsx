@@ -662,7 +662,7 @@ export default function HqMobileWorkspacePage() {
 
   return (
     <div className="flex-1 flex flex-col min-h-0 w-full max-w-lg mx-auto bg-[#F5F7FA] sm:shadow-xl sm:border-x sm:border-slate-200 relative overflow-hidden">
-      {/* 상단 모바일 헤더 (채팅방 내부 진입 시 공간 확보를 위해 숨김) */}
+      {/* 상단 모바일 헤더 (대화방 내부 진입 시 공간 확보를 위해 숨김) */}
       {!(activeTab === "MESSENGER" && isChatRoomOpen) && (
         <header className="h-[60px] bg-white border-b border-slate-200 px-4 flex items-center justify-between gap-2 shrink-0 z-20">
           <button
@@ -1159,7 +1159,7 @@ export default function HqMobileWorkspacePage() {
                     <span>메신저 푸시 알림</span>
                   </div>
                   <div className="text-[12px] text-slate-500 mt-0.5 leading-snug">
-                    1:1 대화 및 그룹 채팅방 새 메시지 수신 알림
+                    1:1 대화 및 그룹 대화방 새 메시지 수신 알림
                   </div>
                 </div>
                 <button

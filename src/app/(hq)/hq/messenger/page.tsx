@@ -21,12 +21,15 @@ import {
 import {
   buildChatMessageContent,
   type ChatReplyMeta,
+  collectExistingRoomTitles,
   getChatMessagePreview,
+  resolveUniqueGroupRoomTitle,
   ROOM_PINS_STORAGE_KEY,
   scrollToChatMessageElement,
   fetchLatestRoomMessages,
   mergeChatMessagesChronologically,
   uploadChatAttachmentFile,
+  useChatAutoScrollToBottom,
   useSyncActiveChatRoomForPush,
 } from "@/lib/hq/chatMessageHelper";
 import { isHqAppActivelyVisible } from "@/lib/hq/hqAndroidBridge";
@@ -76,7 +79,7 @@ export default function HqMessengerPage() {
     EMPTY_USER_ROOM_PREFS
   );
   const [serverCanPromote, setServerCanPromote] = useState(false);
-  const [teamHubTab, setTeamHubTab] = useState<TeamHubTabKey>("FILES");
+  const [teamHubTab, setTeamHubTab] = useState<TeamHubTabKey>("MEMBERS");
   const [noticeHistoryModalOpen, setNoticeHistoryModalOpen] = useState(false);
 
   // @멘션 자동완성 팝오버 상태
@@ -91,6 +94,8 @@ export default function HqMessengerPage() {
   const [msgSearchQuery, setMsgSearchQuery] = useState("");
   const [replyTarget, setReplyTarget] = useState<ChatReplyMeta | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [isFileDragging, setIsFileDragging] = useState(false);
+  const dragDepthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const chatInputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -239,7 +244,7 @@ export default function HqMessengerPage() {
       return;
     }
     const confirmMsg = enabled
-      ? "이 그룹 채팅방을 '🏛️ 팀 허브'로 격상하시겠습니까?\n대화방 목록 최상단에 고정되며 파일함·중요·공지이력·@멘션 기능이 열립니다."
+      ? "이 그룹 대화방을 '🏛️ 팀 허브'로 격상하시겠습니까?\n대화방 목록 최상단에 고정되며 멤버·파일함·중요·공지이력·@멘션 기능이 열립니다."
       : "이 대화방의 '팀 허브' 지정을 해제하고 일반 그룹방으로 되돌리시겠습니까?";
     if (!confirm(confirmMsg)) return;
 
@@ -255,7 +260,7 @@ export default function HqMessengerPage() {
         setTeamHubIds(res.data.teamHubIds);
         if (enabled) {
           setLeftHubOpen(true);
-          setTeamHubTab("FILES");
+          setTeamHubTab("MEMBERS");
         }
         activeChannelRef.current?.send({
           type: "broadcast",
@@ -365,11 +370,15 @@ export default function HqMessengerPage() {
 
   const activeChannelRef = useRef<any>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
   const typingTimerRef = useRef<any>(null);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, typingStaffName]);
+  useChatAutoScrollToBottom(
+    messagesScrollRef,
+    activeRoomId,
+    messages.length,
+    typingStaffName
+  );
 
   const loadRooms = async () => {
     if (!instId) return;
@@ -886,11 +895,17 @@ export default function HqMessengerPage() {
       return;
     }
 
-    const roomName = prompt(
-      "새 그룹 채팅방 이름을 입력하세요.",
-      "새 그룹 채팅방"
+    const existingTitles = collectExistingRoomTitles(rooms);
+    const defaultTitle = resolveUniqueGroupRoomTitle(
+      "새 그룹 대화방",
+      existingTitles
     );
-    if (!roomName) return;
+    const inputName = prompt(
+      "새 그룹 대화방 이름을 입력하세요.",
+      defaultTitle
+    );
+    if (!inputName || !inputName.trim()) return;
+    const roomName = resolveUniqueGroupRoomTitle(inputName, existingTitles);
 
     try {
       const { data: newRoom } = await supabase
@@ -962,10 +977,8 @@ export default function HqMessengerPage() {
     }
   };
 
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const fileList = e.target.files;
-    if (!fileList || fileList.length === 0 || !activeRoomId || !instId) return;
-    const files = Array.from(fileList);
+  const uploadFilesToActiveRoom = async (files: File[]) => {
+    if (files.length === 0 || !activeRoomId || !instId) return;
     const currentReply = replyTarget;
     const captionText = chatInput.trim();
     setUploadingFile(true);
@@ -1024,10 +1037,56 @@ export default function HqMessengerPage() {
     }
   };
 
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    await uploadFilesToActiveRoom(Array.from(fileList));
+  };
+
+  const hasDraggedFiles = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer?.types || []).includes("Files");
+
+  const handleChatDragEnter = (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current += 1;
+    setIsFileDragging(true);
+  };
+
+  const handleChatDragOver = (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+  };
+
+  const handleChatDragLeave = (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setIsFileDragging(false);
+    }
+  };
+
+  const handleChatDrop = async (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsFileDragging(false);
+    const droppedFiles = Array.from(e.dataTransfer?.files || []);
+    if (droppedFiles.length > 0) {
+      await uploadFilesToActiveRoom(droppedFiles);
+    }
+  };
+
   const handleRenameActiveRoom = async () => {
     if (!activeRoomId) return;
     const nextName = prompt(
-      "변경할 그룹 채팅방 이름을 입력해 주세요:",
+      "변경할 그룹 대화방 이름을 입력해 주세요:",
       activeRoomName
     );
     if (nextName === null) return;
@@ -1301,10 +1360,27 @@ export default function HqMessengerPage() {
 
       {/* 중앙: 대화방 메인 영역 */}
       <div
+        onDragEnter={handleChatDragEnter}
+        onDragOver={handleChatDragOver}
+        onDragLeave={handleChatDragLeave}
+        onDrop={(e) => void handleChatDrop(e)}
         className={`${
           !activeRoomId ? "hidden md:flex" : "flex"
         } flex-1 flex-col bg-[#eef2f6] relative min-w-0 overflow-hidden`}
       >
+        {activeRoomId && isFileDragging && (
+          <div className="absolute inset-0 z-40 bg-brand/15 backdrop-blur-[2px] border-2 border-dashed border-brand m-3 rounded-2xl flex flex-col items-center justify-center pointer-events-none">
+            <div className="bg-white/95 px-6 py-4 rounded-2xl shadow-lg border border-blue-200 text-center">
+              <div className="text-3xl mb-1.5">📎</div>
+              <div className="text-sm font-extrabold text-brand">
+                여기에 파일을 놓으면 바로 전송됩니다
+              </div>
+              <div className="text-[11px] font-bold text-slate-500 mt-0.5">
+                이미지·PDF·문서 등 여러 파일을 한 번에 올릴 수 있습니다
+              </div>
+            </div>
+          </div>
+        )}
         {activeRoomId ? (
           <>
             <div className="bg-white px-4 sm:px-5 py-3 border-b border-slate-200 flex items-center gap-2.5 z-10 shrink-0 shadow-xs">
@@ -1370,7 +1446,7 @@ export default function HqMessengerPage() {
                       type="button"
                       onClick={() => void handleRenameActiveRoom()}
                       className="text-xs text-slate-400 hover:text-brand shrink-0"
-                      title="그룹 채팅방 이름 변경"
+                      title="그룹 대화방 이름 변경"
                     >
                       ✏️
                     </button>
@@ -1515,7 +1591,10 @@ export default function HqMessengerPage() {
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 flex flex-col gap-3 custom-scroll">
+            <div
+              ref={messagesScrollRef}
+              className="flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-5 flex flex-col gap-3 custom-scroll"
+            >
               {displayedMessages.length === 0 ? (
                 <div className="text-center text-slate-400 font-bold text-sm mt-20">
                   {msgSearchOpen && msgSearchQuery.trim()

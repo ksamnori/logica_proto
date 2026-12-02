@@ -1,22 +1,37 @@
 // src/components/hq/HqChatDrawer.tsx
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
 import { useHqShell } from "./HqShellContext";
 import ChatBubbleBody from "./messenger/ChatBubbleBody";
+import HqDraggableRoomList from "./messenger/HqDraggableRoomList";
 import HqOrgAccordionTree from "./messenger/HqOrgAccordionTree";
+import HqRoomNoticeHistoryModal from "./messenger/HqRoomNoticeHistoryModal";
+import HqTeamHubPanel, {
+  type TeamHubParticipantInfo,
+  type TeamHubTabKey,
+} from "./messenger/HqTeamHubPanel";
+import {
+  EMPTY_USER_ROOM_PREFS,
+  type HqChatImportantItem,
+  type HqChatNoticeHistoryItem,
+  type HqChatUserRoomPrefs,
+} from "@/lib/hq/messengerHubTypes";
 import {
   buildChatMessageContent,
   type ChatReplyMeta,
+  collectExistingRoomTitles,
   getChatMessagePreview,
+  resolveUniqueGroupRoomTitle,
   ROOM_PINS_STORAGE_KEY,
   scrollToChatMessageElement,
   fetchLatestRoomMessages,
   mergeChatMessagesChronologically,
   uploadChatAttachmentFile,
+  useChatAutoScrollToBottom,
   useSyncActiveChatRoomForPush,
 } from "@/lib/hq/chatMessageHelper";
 import { isHqAppActivelyVisible } from "@/lib/hq/hqAndroidBridge";
@@ -84,8 +99,30 @@ export default function HqChatDrawer() {
   const [chatInput, setChatInput] = useState("");
   const [typingStaffName, setTypingStaffName] = useState<string | null>(null);
   const [pinnedByRoom, setPinnedByRoom] = useState<Record<string, string>>({});
+  const [teamHubIds, setTeamHubIds] = useState<string[]>([]);
+  const [noticeHistoryByRoom, setNoticeHistoryByRoom] = useState<
+    Record<string, HqChatNoticeHistoryItem[]>
+  >({});
+  const [importantByRoom, setImportantByRoom] = useState<
+    Record<string, HqChatImportantItem[]>
+  >({});
+  const [userPrefs, setUserPrefs] = useState<HqChatUserRoomPrefs>(
+    EMPTY_USER_ROOM_PREFS
+  );
+  const [canPromoteTeamHub, setCanPromoteTeamHub] = useState(false);
+  const [hubDrawerOpen, setHubDrawerOpen] = useState(false);
+  const [hubDrawerTab, setHubDrawerTab] = useState<TeamHubTabKey>("MEMBERS");
+  const [noticeModalOpen, setNoticeModalOpen] = useState(false);
+  const [mentionState, setMentionState] = useState<{
+    open: boolean;
+    startIdx: number;
+    query: string;
+    cursor: number;
+  }>({ open: false, startIdx: -1, query: "", cursor: 0 });
   const [replyTarget, setReplyTarget] = useState<ChatReplyMeta | null>(null);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [isFileDragging, setIsFileDragging] = useState(false);
+  const dragDepthRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const [allInstructors, setAllInstructors] = useState<any[]>([]);
@@ -99,6 +136,7 @@ export default function HqChatDrawer() {
   const drawerOpenRef = useRef<boolean>(false);
   const activeChannelRef = useRef<any>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesScrollRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const typingTimerRef = useRef<any>(null);
   const hasAutoSelectedTabRef = useRef(false);
@@ -130,10 +168,12 @@ export default function HqChatDrawer() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [chatDrawerOpen, closeChatDrawer]);
 
-  useEffect(() => {
-    if (!chatDrawerOpen || !activeRoomId) return;
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, typingStaffName, chatDrawerOpen, activeRoomId]);
+  useChatAutoScrollToBottom(
+    messagesScrollRef,
+    chatDrawerOpen ? activeRoomId : null,
+    messages.length,
+    `${typingStaffName || ""}-${hubDrawerOpen}`
+  );
 
   const loadRooms = useCallback(async () => {
     if (!instId) return;
@@ -307,6 +347,37 @@ export default function HqChatDrawer() {
     };
   }, [chatDrawerOpen, instId, allInstructors.length, loadRooms, loadDirectory]);
 
+  const loadMessengerMeta = useCallback(async () => {
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: {
+          pinsByRoom?: Record<string, string>;
+          teamHubIds?: string[];
+          noticeHistoryByRoom?: Record<string, HqChatNoticeHistoryItem[]>;
+          importantByRoom?: Record<string, HqChatImportantItem[]>;
+          userPrefs?: HqChatUserRoomPrefs;
+          canPromoteTeamHub?: boolean;
+        };
+      }>("/api/hq/messenger");
+      if (res?.data) {
+        if (res.data.pinsByRoom) {
+          setPinnedByRoom((prev) => ({ ...prev, ...res.data!.pinsByRoom! }));
+        }
+        if (Array.isArray(res.data.teamHubIds)) setTeamHubIds(res.data.teamHubIds);
+        if (res.data.noticeHistoryByRoom)
+          setNoticeHistoryByRoom(res.data.noticeHistoryByRoom);
+        if (res.data.importantByRoom) setImportantByRoom(res.data.importantByRoom);
+        if (res.data.userPrefs) setUserPrefs(res.data.userPrefs);
+        if (typeof res.data.canPromoteTeamHub === "boolean") {
+          setCanPromoteTeamHub(res.data.canPromoteTeamHub);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
   useEffect(() => {
     if (!chatDrawerOpen) return;
     try {
@@ -318,41 +389,222 @@ export default function HqChatDrawer() {
     } catch {
       // ignore
     }
-    void hqFetch<{
-      success: boolean;
-      data: { pinsByRoom?: Record<string, string> };
-    }>("/api/hq/messenger")
-      .then((res) => {
-        const serverPins = res?.data?.pinsByRoom;
-        if (serverPins) {
-          setPinnedByRoom((prev) => ({ ...prev, ...serverPins }));
-        }
-      })
-      .catch(() => {});
-  }, [chatDrawerOpen]);
+    void loadMessengerMeta();
+  }, [chatDrawerOpen, loadMessengerMeta]);
 
-  const handleSaveRoomPin = (roomId: string, rawText: string) => {
+  const handleSaveRoomPin = async (
+    roomId: string,
+    rawText: string,
+    sourceMessageId?: string
+  ) => {
     const cleanText = getChatMessagePreview(rawText, 240);
-    setPinnedByRoom((prev) => {
-      const next = { ...prev };
-      if (cleanText) next[roomId] = cleanText;
-      else delete next[roomId];
-      try {
-        localStorage.setItem(ROOM_PINS_STORAGE_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { text?: string; history?: HqChatNoticeHistoryItem[] };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: {
+          action: "SET_PIN",
+          room_id: roomId,
+          text: cleanText,
+          source_message_id: sourceMessageId,
+        },
+      });
+      const finalText = String(res?.data?.text ?? cleanText).trim();
+      setPinnedByRoom((prev) => {
+        const next = { ...prev };
+        if (finalText) next[roomId] = finalText;
+        else delete next[roomId];
+        try {
+          localStorage.setItem(ROOM_PINS_STORAGE_KEY, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      if (Array.isArray(res?.data?.history)) {
+        setNoticeHistoryByRoom((prev) => ({
+          ...prev,
+          [roomId]: res.data!.history!,
+        }));
       }
-      return next;
-    });
-    void hqFetch("/api/hq/messenger", {
-      method: "POST",
-      body: { action: "SET_PIN", room_id: roomId, text: cleanText },
-    }).catch(() => {});
-    activeChannelRef.current?.send({
-      type: "broadcast",
-      event: "pin_updated",
-      payload: { room_id: roomId, text: cleanText },
-    });
+      activeChannelRef.current?.send({
+        type: "broadcast",
+        event: "pin_updated",
+        payload: {
+          room_id: roomId,
+          text: finalText,
+          history: res?.data?.history,
+        },
+      });
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "공지 저장에 실패했습니다.");
+    }
+  };
+
+  const handleDeleteNoticeHistory = async (
+    roomId: string,
+    noticeId: string
+  ) => {
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { text?: string; history?: HqChatNoticeHistoryItem[] };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: {
+          action: "DELETE_NOTICE_HISTORY",
+          room_id: roomId,
+          notice_id: noticeId,
+        },
+      });
+      const nextText = String(res?.data?.text || "").trim();
+      setPinnedByRoom((prev) => {
+        const next = { ...prev };
+        if (nextText) next[roomId] = nextText;
+        else delete next[roomId];
+        return next;
+      });
+      if (Array.isArray(res?.data?.history)) {
+        setNoticeHistoryByRoom((prev) => ({
+          ...prev,
+          [roomId]: res.data!.history!,
+        }));
+      }
+      activeChannelRef.current?.send({
+        type: "broadcast",
+        event: "pin_updated",
+        payload: {
+          room_id: roomId,
+          text: nextText,
+          history: res?.data?.history,
+        },
+      });
+    } catch (err: unknown) {
+      alert(err instanceof Error ? err.message : "공지 삭제에 실패했습니다.");
+    }
+  };
+
+  const handleToggleImportantMessage = async (
+    roomId: string,
+    item: {
+      message_id: string;
+      content: string;
+      sender_id: string;
+      sender_name: string;
+      message_created_at: string;
+    }
+  ) => {
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { list?: HqChatImportantItem[] };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: { action: "TOGGLE_IMPORTANT", room_id: roomId, ...item },
+      });
+      if (Array.isArray(res?.data?.list)) {
+        setImportantByRoom((prev) => ({ ...prev, [roomId]: res.data!.list! }));
+        activeChannelRef.current?.send({
+          type: "broadcast",
+          event: "important_updated",
+          payload: { room_id: roomId, list: res.data.list },
+        });
+      }
+    } catch (err: unknown) {
+      alert(
+        err instanceof Error ? err.message : "중요 설정 변경에 실패했습니다."
+      );
+    }
+  };
+
+  const handleToggleTeamHub = async (roomId: string, enabled: boolean) => {
+    if (!canPromoteTeamHub) {
+      alert("팀 허브 격상 및 해제는 Lv.4 이상 임원 또는 최고관리자만 가능합니다.");
+      return;
+    }
+    const msg = enabled
+      ? "이 그룹 대화방을 '🏛️ 팀 허브'로 격상하시겠습니까?"
+      : "이 대화방의 '팀 허브' 지정을 해제하고 일반 그룹방으로 되돌리시겠습니까?";
+    if (!confirm(msg)) return;
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { teamHubIds?: string[] };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: { action: "TOGGLE_TEAM_HUB", room_id: roomId, enabled },
+      });
+      if (Array.isArray(res?.data?.teamHubIds)) {
+        setTeamHubIds(res.data.teamHubIds);
+        if (enabled) {
+          setHubDrawerOpen(true);
+          setHubDrawerTab("MEMBERS");
+        }
+        activeChannelRef.current?.send({
+          type: "broadcast",
+          event: "team_hub_updated",
+          payload: {
+            room_id: roomId,
+            enabled,
+            teamHubIds: res.data.teamHubIds,
+          },
+        });
+      }
+    } catch (err: unknown) {
+      alert(
+        err instanceof Error ? err.message : "팀 허브 설정 변경에 실패했습니다."
+      );
+    }
+  };
+
+  const handleTogglePinRoom = async (roomId: string, pinned: boolean) => {
+    setUserPrefs((prev) => ({
+      ...prev,
+      pinnedRoomIds: pinned
+        ? Array.from(new Set([roomId, ...prev.pinnedRoomIds]))
+        : prev.pinnedRoomIds.filter((id) => id !== roomId),
+      pinnedOrder: pinned
+        ? Array.from(new Set([roomId, ...prev.pinnedOrder]))
+        : prev.pinnedOrder.filter((id) => id !== roomId),
+    }));
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { userPrefs?: HqChatUserRoomPrefs };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: { action: "TOGGLE_PIN_ROOM", room_id: roomId, pinned },
+      });
+      if (res?.data?.userPrefs) setUserPrefs(res.data.userPrefs);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSaveRoomOrder = async (
+    section: "TEAM_HUB" | "PINNED" | "NORMAL",
+    order: string[]
+  ) => {
+    setUserPrefs((prev) => ({
+      ...prev,
+      teamHubOrder: section === "TEAM_HUB" ? order : prev.teamHubOrder,
+      pinnedOrder: section === "PINNED" ? order : prev.pinnedOrder,
+      normalOrder: section === "NORMAL" ? order : prev.normalOrder,
+    }));
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data?: { userPrefs?: HqChatUserRoomPrefs };
+      }>("/api/hq/messenger", {
+        method: "POST",
+        body: { action: "SAVE_ROOM_ORDER", section, order },
+      });
+      if (res?.data?.userPrefs) setUserPrefs(res.data.userPrefs);
+    } catch {
+      // ignore
+    }
   };
 
   // 드로어가 닫힐 때 브로드캐스트 채널 정리
@@ -363,7 +615,7 @@ export default function HqChatDrawer() {
     }
   }, [chatDrawerOpen]);
 
-  // 창 포커스/가시성 복귀 시 열려 있는 드로어 채팅방 메시지 재동기화 및 읽음 갱신
+  // 창 포커스/가시성 복귀 시 열려 있는 드로어 대화방 메시지 재동기화 및 읽음 갱신
   useEffect(() => {
     if (!chatDrawerOpen || !instId) return;
     const syncDrawerOnResume = async () => {
@@ -433,6 +685,10 @@ export default function HqChatDrawer() {
     });
 
     setReplyTarget(null);
+    setHubDrawerOpen(false);
+    setNoticeModalOpen(false);
+    setMentionState({ open: false, startIdx: -1, query: "", cursor: 0 });
+    void loadMessengerMeta();
     activeChannelRef.current = supabase
       .channel(roomChannelName, { config: { broadcast: { self: false } } })
       .on("broadcast", { event: "typing" }, (payload: any) => {
@@ -454,6 +710,29 @@ export default function HqChatDrawer() {
           else delete next[p.room_id];
           return next;
         });
+        if (Array.isArray(p.history)) {
+          setNoticeHistoryByRoom((prev) => ({
+            ...prev,
+            [String(p.room_id)]: p.history,
+          }));
+        }
+      })
+      .on("broadcast", { event: "team_hub_updated" }, (payload: any) => {
+        const p = payload?.payload;
+        if (Array.isArray(p?.teamHubIds)) {
+          setTeamHubIds(p.teamHubIds.map(String));
+        } else {
+          void loadMessengerMeta();
+        }
+      })
+      .on("broadcast", { event: "important_updated" }, (payload: any) => {
+        const p = payload?.payload;
+        if (p?.room_id && Array.isArray(p?.list)) {
+          setImportantByRoom((prev) => ({
+            ...prev,
+            [String(p.room_id)]: p.list,
+          }));
+        }
       })
       .on("broadcast", { event: "room_renamed" }, (payload: any) => {
         const p = payload?.payload;
@@ -604,11 +883,17 @@ export default function HqChatDrawer() {
       return;
     }
 
-    const roomName = prompt(
-      "새 그룹 채팅방 이름을 입력하세요.",
-      "새 그룹 채팅방"
+    const existingTitles = collectExistingRoomTitles(rooms);
+    const defaultTitle = resolveUniqueGroupRoomTitle(
+      "새 그룹 대화방",
+      existingTitles
     );
-    if (!roomName) return;
+    const inputName = prompt(
+      "새 그룹 대화방 이름을 입력하세요.",
+      defaultTitle
+    );
+    if (!inputName || !inputName.trim()) return;
+    const roomName = resolveUniqueGroupRoomTitle(inputName, existingTitles);
 
     try {
       const { data: newRoom } = await supabase
@@ -681,10 +966,8 @@ export default function HqChatDrawer() {
     }
   };
 
-  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const fileList = e.target.files;
-    if (!fileList || fileList.length === 0 || !activeRoomId || !instId) return;
-    const files = Array.from(fileList);
+  const uploadFilesToDrawerRoom = async (files: File[]) => {
+    if (files.length === 0 || !activeRoomId || !instId) return;
     const currentReply = replyTarget;
     const captionText = chatInput.trim();
     setUploadingFile(true);
@@ -739,6 +1022,45 @@ export default function HqChatDrawer() {
     }
   };
 
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = e.target.files;
+    if (!fileList || fileList.length === 0) return;
+    await uploadFilesToDrawerRoom(Array.from(fileList));
+  };
+
+  const hasDraggedFiles = (e: React.DragEvent) =>
+    Array.from(e.dataTransfer?.types || []).includes("Files");
+
+  const handleDrawerDragEnter = (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current += 1;
+    setIsFileDragging(true);
+  };
+  const handleDrawerDragOver = (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
+  };
+  const handleDrawerDragLeave = (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setIsFileDragging(false);
+  };
+  const handleDrawerDrop = async (e: React.DragEvent) => {
+    if (!activeRoomId || !hasDraggedFiles(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragDepthRef.current = 0;
+    setIsFileDragging(false);
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length > 0) await uploadFilesToDrawerRoom(files);
+  };
+
   const leaveRoom = async (roomId: string, e: React.MouseEvent) => {
     e.stopPropagation();
     if (!confirm("이 대화방을 목록에서 나가기 하시겠습니까?")) return;
@@ -757,20 +1079,165 @@ export default function HqChatDrawer() {
     }
   };
 
+  const currentRoomObj = rooms.find((r) => r.room_id === activeRoomId);
+  const isActiveGroupRoom = Boolean(
+    currentRoomObj?.internal_chat_room?.room_type === "GROUP" ||
+      roomMembers.length > 2
+  );
+  const isActiveTeamHub = Boolean(
+    activeRoomId && teamHubIds.includes(String(activeRoomId))
+  );
+  const isActiveRoomPinned = Boolean(
+    activeRoomId && userPrefs.pinnedRoomIds.includes(String(activeRoomId))
+  );
+  const currentPinText = activeRoomId ? pinnedByRoom[activeRoomId] || "" : "";
+  const currentNoticeHistory = activeRoomId
+    ? noticeHistoryByRoom[activeRoomId] || []
+    : [];
+  const currentImportantItems = activeRoomId
+    ? importantByRoom[activeRoomId] || []
+    : [];
+  const importantMessageIdSet = useMemo(
+    () => new Set(currentImportantItems.map((it) => String(it.message_id))),
+    [currentImportantItems]
+  );
+
+  const drawerHubParticipants = useMemo<TeamHubParticipantInfo[]>(() => {
+    return roomMembers.map((m: any) => {
+      const instRaw = m.instructor;
+      const inst = Array.isArray(instRaw) ? instRaw[0] : instRaw;
+      const id = String(m.instructor_id);
+      const isMe = id === String(instId);
+      const pos = inst?.chat_position || inst?.position || "구성원";
+      const avatar = resolveStoragePublicUrl(inst?.profile_image_url) || null;
+      return {
+        id,
+        isMe,
+        name: inst?.name || "구성원",
+        pos,
+        dept: "",
+        orgPath: pos,
+        avatar,
+        status: {
+          label: isMe ? "접속 중" : "참여 중",
+          cls: isMe
+            ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+            : "bg-slate-50 text-slate-600 border-slate-200",
+          dot: isMe ? "bg-emerald-500" : "bg-slate-400",
+          detail: pos,
+        },
+        rawInst: inst ? { ...inst, instructor_id: id } : undefined,
+      };
+    });
+  }, [roomMembers, instId]);
+
+  const mentionCandidates = useMemo(() => {
+    const q = mentionState.query.trim().toLowerCase();
+    const list: {
+      key: string;
+      insertName: string;
+      displayLabel: string;
+      subLabel: string;
+      avatar: string | null;
+      isAll?: boolean;
+    }[] = [
+      {
+        key: "__all__",
+        insertName: "전체",
+        displayLabel: "@전체",
+        subLabel: "방 참여자 전체에게 알리기",
+        avatar: null,
+        isAll: true,
+      },
+      ...drawerHubParticipants.map((p) => ({
+        key: p.id,
+        insertName: p.name.replace(/\s+/g, ""),
+        displayLabel: p.name,
+        subLabel: p.pos || "참여자",
+        avatar: p.avatar,
+      })),
+    ];
+    if (!q) return list;
+    return list.filter(
+      (c) =>
+        c.displayLabel.toLowerCase().includes(q) ||
+        c.insertName.toLowerCase().includes(q) ||
+        c.subLabel.toLowerCase().includes(q)
+    );
+  }, [mentionState.query, drawerHubParticipants]);
+
+  const handleChatInputChange = (val: string, caret: number) => {
+    setChatInput(val);
+    activeChannelRef.current?.send({
+      type: "broadcast",
+      event: "typing",
+      payload: { sender_id: instId, sender_name: instName },
+    });
+    const beforeCaret = val.slice(0, caret);
+    const match = beforeCaret.match(/(?:^|\s)@([^\s@]*)$/);
+    if (match) {
+      setMentionState({
+        open: true,
+        startIdx: beforeCaret.lastIndexOf("@"),
+        query: match[1] || "",
+        cursor: 0,
+      });
+    } else if (mentionState.open) {
+      setMentionState({ open: false, startIdx: -1, query: "", cursor: 0 });
+    }
+  };
+
+  const applyMentionCandidate = (insertName: string) => {
+    const el = inputRef.current;
+    const caret = el?.selectionStart ?? chatInput.length;
+    const startIdx =
+      mentionState.startIdx >= 0
+        ? mentionState.startIdx
+        : chatInput.lastIndexOf("@");
+    if (startIdx < 0) return;
+    const nextVal = `${chatInput.slice(0, startIdx)}@${insertName} ${chatInput.slice(caret)}`;
+    const nextCaret = startIdx + insertName.length + 2;
+    setChatInput(nextVal);
+    setMentionState({ open: false, startIdx: -1, query: "", cursor: 0 });
+    requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCaret, nextCaret);
+      }
+    });
+  };
+
+  const triggerMentionButton = () => {
+    const el = inputRef.current;
+    const caret = el?.selectionStart ?? chatInput.length;
+    const needsSpace = caret > 0 && !/\s/.test(chatInput[caret - 1]);
+    const prefix = needsSpace ? " @" : "@";
+    const nextVal = `${chatInput.slice(0, caret)}${prefix}${chatInput.slice(caret)}`;
+    const atIndex = caret + (needsSpace ? 1 : 0);
+    setChatInput(nextVal);
+    setMentionState({ open: true, startIdx: atIndex, query: "", cursor: 0 });
+    requestAnimationFrame(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(atIndex + 1, atIndex + 1);
+      }
+    });
+  };
+
   if (!chatDrawerOpen) return null;
 
-  const currentRoomObj = rooms.find((r) => r.room_id === activeRoomId);
-
   return (
+    <>
     <aside className="print:hidden fixed top-16 right-0 bottom-0 w-full sm:w-[396px] bg-white border-l border-slate-200 shadow-2xl z-40 flex flex-col overflow-hidden">
       {/* 상단 드로어 헤더 */}
-      <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
+      <div className="px-3.5 py-3 bg-slate-900 text-white flex items-center justify-between gap-2 shrink-0">
         {activeRoomId ? (
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 min-w-0">
             <button
               type="button"
               onClick={() => {
                 setActiveRoomId(null);
+                setHubDrawerOpen(false);
                 setTab("list");
                 loadRooms();
               }}
@@ -779,9 +1246,9 @@ export default function HqChatDrawer() {
             >
               ←
             </button>
-            <div className="relative w-8 h-8 rounded-full bg-white/15 flex items-center justify-center text-xs font-bold overflow-hidden shrink-0">
-              <span>💬</span>
-              {currentRoomObj?.displayAvatar && (
+            <div className="relative w-7 h-7 rounded-full bg-white/15 flex items-center justify-center text-xs font-bold overflow-hidden shrink-0">
+              <span>{isActiveTeamHub ? "🏛️" : "💬"}</span>
+              {!isActiveTeamHub && currentRoomObj?.displayAvatar && (
                 <img
                   src={currentRoomObj.displayAvatar}
                   alt=""
@@ -790,8 +1257,13 @@ export default function HqChatDrawer() {
               )}
             </div>
             <div className="min-w-0">
-              <div className="text-xs font-extrabold truncate">
-                {activeRoomName}
+              <div className="text-xs font-extrabold truncate flex items-center gap-1">
+                {isActiveTeamHub && (
+                  <span className="px-1 py-0.5 rounded bg-indigo-500/80 text-[9.5px] font-extrabold shrink-0">
+                    허브
+                  </span>
+                )}
+                <span className="truncate">{activeRoomName}</span>
               </div>
               {roomMembers.length > 0 && (
                 <div className="text-[10px] text-slate-300">
@@ -811,7 +1283,53 @@ export default function HqChatDrawer() {
           </div>
         )}
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
+          {activeRoomId && isActiveTeamHub && (
+            <button
+              type="button"
+              onClick={() => setHubDrawerOpen((v) => !v)}
+              title="팀 허브 멤버·파일함·중요·공지·멘션 열기"
+              className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition-colors ${
+                hubDrawerOpen
+                  ? "bg-indigo-500 text-white"
+                  : "bg-indigo-500/25 hover:bg-indigo-500/40 text-indigo-100 border border-indigo-400/40"
+              }`}
+            >
+              📎 허브
+            </button>
+          )}
+          {activeRoomId && !isActiveTeamHub && (
+            <button
+              type="button"
+              onClick={() =>
+                void handleTogglePinRoom(activeRoomId, !isActiveRoomPinned)
+              }
+              title={isActiveRoomPinned ? "상단 고정 해제" : "대화방 상단 고정"}
+              className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs transition-colors ${
+                isActiveRoomPinned
+                  ? "bg-amber-400/30 text-amber-200"
+                  : "bg-white/10 hover:bg-white/20 text-slate-300"
+              }`}
+            >
+              📌
+            </button>
+          )}
+          {activeRoomId && canPromoteTeamHub && isActiveGroupRoom && (
+            <button
+              type="button"
+              onClick={() =>
+                void handleToggleTeamHub(activeRoomId, !isActiveTeamHub)
+              }
+              title={isActiveTeamHub ? "팀 허브 해제" : "팀 허브로 격상"}
+              className={`w-7 h-7 rounded-lg flex items-center justify-center text-xs transition-colors ${
+                isActiveTeamHub
+                  ? "bg-indigo-500/40 text-indigo-100"
+                  : "bg-white/10 hover:bg-indigo-500/40 text-slate-200"
+              }`}
+            >
+              🏛️
+            </button>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -847,7 +1365,7 @@ export default function HqChatDrawer() {
               closeChatDrawer();
               router.push(hqHref("/hq/messenger"));
             }}
-            className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold text-slate-200 hover:text-white transition-colors"
+            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold text-slate-200 hover:text-white transition-colors"
             title="메신저 전체화면으로 열기"
           >
             전체화면 ↗
@@ -856,7 +1374,7 @@ export default function HqChatDrawer() {
             type="button"
             onClick={closeChatDrawer}
             className="w-7 h-7 rounded-lg hover:bg-white/15 flex items-center justify-center text-sm font-bold text-slate-300 hover:text-white"
-            title="채팅창 닫기 (ESC)"
+            title="대화창 닫기 (ESC)"
           >
             ✕
           </button>
@@ -865,27 +1383,57 @@ export default function HqChatDrawer() {
 
       {/* 본문: 대화방 진입 상태 vs 목록/조직도 */}
       {activeRoomId ? (
-        <>
-          {pinnedByRoom[activeRoomId] && (
-            <div className="bg-amber-50/95 border-b border-amber-200 px-3.5 py-2 flex items-center justify-between gap-2 text-xs shrink-0">
+        <div
+          onDragEnter={handleDrawerDragEnter}
+          onDragOver={handleDrawerDragOver}
+          onDragLeave={handleDrawerDragLeave}
+          onDrop={(e) => void handleDrawerDrop(e)}
+          className="flex-1 flex flex-col min-h-0 relative overflow-hidden"
+        >
+          {isFileDragging && (
+            <div className="absolute inset-0 z-40 bg-brand/20 backdrop-blur-[2px] border-2 border-dashed border-brand m-2 rounded-xl flex items-center justify-center pointer-events-none">
+              <div className="bg-white/95 px-4 py-3 rounded-xl shadow-lg border border-blue-200 text-center">
+                <div className="text-xl mb-1">📎</div>
+                <div className="text-xs font-extrabold text-brand">여기에 파일을 놓으면 바로 전송됩니다</div>
+              </div>
+            </div>
+          )}
+          {(currentPinText || currentNoticeHistory.length > 0) && (
+            <div
+              onClick={() => setNoticeModalOpen(true)}
+              className="bg-amber-50/95 hover:bg-amber-100/80 border-b border-amber-200 px-3.5 py-2 flex items-center justify-between gap-2 text-xs shrink-0 cursor-pointer transition-colors"
+            >
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="font-extrabold text-amber-800 shrink-0">
                   📌 공지
                 </span>
                 <span className="text-slate-700 font-semibold truncate">
-                  {pinnedByRoom[activeRoomId]}
+                  {currentPinText || "이전 공지 히스토리 보기"}
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={() => handleSaveRoomPin(activeRoomId, "")}
-                className="text-[11px] font-bold text-amber-700 hover:text-rose-600 shrink-0"
-              >
-                해제
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-[10px] font-extrabold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded-full">
+                  이력 {currentNoticeHistory.length}
+                </span>
+                {currentPinText && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleSaveRoomPin(activeRoomId, "");
+                    }}
+                    className="text-[11px] font-bold text-amber-700 hover:text-rose-600 shrink-0"
+                  >
+                    해제
+                  </button>
+                )}
+              </div>
             </div>
           )}
-          <div className="flex-1 overflow-y-auto p-3.5 bg-[#eef2f6] flex flex-col gap-2.5 custom-scroll">
+          <div
+            ref={messagesScrollRef}
+            className="flex-1 overflow-y-auto overflow-x-hidden p-3.5 bg-[#eef2f6] flex flex-col gap-2.5 custom-scroll"
+          >
             {messages.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center text-center text-slate-400 py-16">
                 <div className="text-2xl mb-1.5">👋</div>
@@ -970,8 +1518,21 @@ export default function HqChatDrawer() {
                               isMe
                                 ? "bg-slate-800 text-white rounded-tr-sm"
                                 : "bg-white text-slate-800 rounded-tl-sm border border-slate-100"
+                            } ${
+                              importantMessageIdSet.has(String(msg.message_id))
+                                ? "ring-2 ring-rose-400/80"
+                                : ""
                             }`}
                           >
+                            {importantMessageIdSet.has(String(msg.message_id)) && (
+                              <div
+                                className={`text-[10px] font-extrabold mb-0.5 ${
+                                  isMe ? "text-rose-200" : "text-rose-600"
+                                }`}
+                              >
+                                🚩 중요
+                              </div>
+                            )}
                             <ChatBubbleBody
                               content={String(msg.content || "")}
                               tone={isMe ? "dark" : "light"}
@@ -1001,10 +1562,51 @@ export default function HqChatDrawer() {
                               >
                                 ↩
                               </button>
+                              {isActiveTeamHub && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleToggleImportantMessage(
+                                      activeRoomId,
+                                      {
+                                        message_id: String(msg.message_id),
+                                        content: String(msg.content || ""),
+                                        sender_id: String(msg.sender_id || ""),
+                                        sender_name: isMe
+                                          ? instName
+                                          : sender?.name || "구성원",
+                                        message_created_at: String(
+                                          msg.created_at || ""
+                                        ),
+                                      }
+                                    )
+                                  }
+                                  title={
+                                    importantMessageIdSet.has(
+                                      String(msg.message_id)
+                                    )
+                                      ? "중요 해제"
+                                      : "중요 설정"
+                                  }
+                                  className={`text-[10px] ${
+                                    importantMessageIdSet.has(
+                                      String(msg.message_id)
+                                    )
+                                      ? "text-rose-600"
+                                      : "text-slate-400 hover:text-rose-500"
+                                  }`}
+                                >
+                                  🚩
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 onClick={() =>
-                                  handleSaveRoomPin(activeRoomId, msg.content)
+                                  void handleSaveRoomPin(
+                                    activeRoomId,
+                                    msg.content,
+                                    String(msg.message_id)
+                                  )
                                 }
                                 title="공지 고정"
                                 className="text-[10px] text-slate-400 hover:text-amber-600"
@@ -1042,6 +1644,47 @@ export default function HqChatDrawer() {
             <div ref={messagesEndRef} />
           </div>
 
+          {/* 팀 허브 서랍 오버레이 (드로어 내부에서 멤버·파일함·중요·공지·멘션·검색 바로 이용) */}
+          {isActiveTeamHub && hubDrawerOpen && (
+            <div className="absolute inset-0 z-30 bg-white flex flex-col overflow-hidden">
+              <HqTeamHubPanel
+                embedded
+                activeRoomId={activeRoomId}
+                activeRoomName={activeRoomName}
+                messages={messages}
+                participants={drawerHubParticipants}
+                myInstId={instId}
+                myName={instName}
+                pinnedText={currentPinText}
+                noticeHistory={currentNoticeHistory}
+                importantItems={currentImportantItems}
+                activeTab={hubDrawerTab}
+                onChangeTab={setHubDrawerTab}
+                onSavePinnedText={(text, sourceMessageId) =>
+                  void handleSaveRoomPin(activeRoomId, text, sourceMessageId)
+                }
+                onDeleteNoticeHistory={(noticeId) =>
+                  void handleDeleteNoticeHistory(activeRoomId, noticeId)
+                }
+                onToggleImportant={(item) =>
+                  void handleToggleImportantMessage(activeRoomId, item)
+                }
+                onRefreshContext={() => {
+                  void loadMessengerMeta();
+                }}
+                onQuickStartDirect={(inst) => {
+                  setHubDrawerOpen(false);
+                  void startDirectWith(inst);
+                }}
+                onCloseDrawer={() => setHubDrawerOpen(false)}
+                onJumpToMessage={(messageId) => {
+                  setHubDrawerOpen(false);
+                  setTimeout(() => scrollToChatMessageElement(messageId), 120);
+                }}
+              />
+            </div>
+          )}
+
           {replyTarget && (
             <div className="bg-slate-50 border-t border-slate-200 px-3 py-1.5 flex items-center justify-between gap-2 shrink-0">
               <div className="min-w-0 flex-1 border-l-2 border-brand pl-2">
@@ -1061,7 +1704,44 @@ export default function HqChatDrawer() {
               </button>
             </div>
           )}
-          <div className="p-3 bg-white border-t border-slate-200 flex items-end gap-2 shrink-0">
+          <div className="p-3 bg-white border-t border-slate-200 flex items-end gap-1.5 shrink-0 relative">
+            {mentionState.open && mentionCandidates.length > 0 && (
+              <div className="absolute left-3 right-3 bottom-full mb-1.5 rounded-2xl bg-white border border-slate-200 shadow-2xl overflow-hidden z-30">
+                <div className="px-3 py-1.5 bg-slate-50 border-b border-slate-100 text-[10px] font-extrabold text-slate-500 flex items-center justify-between">
+                  <span>@ 멘션 대상 선택</span>
+                  <span className="text-slate-400">↑↓ · Enter</span>
+                </div>
+                <div className="max-h-44 overflow-y-auto custom-scroll py-1">
+                  {mentionCandidates.map((cand, idx) => (
+                    <button
+                      key={cand.key}
+                      type="button"
+                      onMouseDown={(e) => {
+                        e.preventDefault();
+                        applyMentionCandidate(cand.insertName);
+                      }}
+                      className={`w-full px-3 py-1.5 flex items-center gap-2 text-left transition-colors ${
+                        idx === mentionState.cursor
+                          ? "bg-blue-50 text-brand"
+                          : "hover:bg-slate-50 text-slate-800"
+                      }`}
+                    >
+                      <span className="w-6 h-6 rounded-full bg-slate-200 text-slate-700 font-extrabold text-[10px] flex items-center justify-center shrink-0 overflow-hidden">
+                        {cand.isAll ? "@" : cand.displayLabel.slice(0, 1)}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[11.5px] font-extrabold truncate">
+                          {cand.displayLabel}
+                        </div>
+                        <div className="text-[10px] text-slate-400 truncate">
+                          {cand.subLabel}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
             <input
               ref={fileInputRef}
               type="file"
@@ -1082,25 +1762,69 @@ export default function HqChatDrawer() {
                 <span className="text-sm">📎</span>
               )}
             </button>
+            <button
+              type="button"
+              onClick={triggerMentionButton}
+              title="@ 멤버 멘션"
+              className="w-9 h-9 rounded-xl bg-slate-100 hover:bg-blue-50 border border-slate-200 hover:border-blue-200 text-slate-600 hover:text-brand font-black text-sm flex items-center justify-center shrink-0"
+            >
+              @
+            </button>
             <textarea
               ref={inputRef}
               rows={2}
               value={chatInput}
-              onChange={(e) => {
-                setChatInput(e.target.value);
-                activeChannelRef.current?.send({
-                  type: "broadcast",
-                  event: "typing",
-                  payload: { sender_id: instId, sender_name: instName },
-                });
-              }}
+              onChange={(e) =>
+                handleChatInputChange(
+                  e.target.value,
+                  e.target.selectionStart ?? e.target.value.length
+                )
+              }
               onKeyDown={(e) => {
+                if (mentionState.open && mentionCandidates.length > 0) {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setMentionState((prev) => ({
+                      ...prev,
+                      cursor: (prev.cursor + 1) % mentionCandidates.length,
+                    }));
+                    return;
+                  }
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setMentionState((prev) => ({
+                      ...prev,
+                      cursor:
+                        (prev.cursor - 1 + mentionCandidates.length) %
+                        mentionCandidates.length,
+                    }));
+                    return;
+                  }
+                  if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") {
+                    e.preventDefault();
+                    const chosen =
+                      mentionCandidates[mentionState.cursor] ||
+                      mentionCandidates[0];
+                    if (chosen) applyMentionCandidate(chosen.insertName);
+                    return;
+                  }
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setMentionState({
+                      open: false,
+                      startIdx: -1,
+                      query: "",
+                      cursor: 0,
+                    });
+                    return;
+                  }
+                }
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
                   sendMsg();
                 }
               }}
-              placeholder="메시지 입력 (Enter 전송, Shift+Enter 줄바꿈)"
+              placeholder="메시지 입력 (@ 멘션 · Shift+Enter 줄바꿈)"
               className="flex-1 bg-slate-100 rounded-xl px-3 py-2 text-xs font-bold text-slate-800 resize-none focus:outline-none focus:ring-2 focus:ring-brand/40 custom-scroll"
             />
             <button
@@ -1112,7 +1836,7 @@ export default function HqChatDrawer() {
               전송
             </button>
           </div>
-        </>
+        </div>
       ) : (
         <>
           {/* 탭 바 (좌: 전사 조직도 · 새 대화 / 우: 대화방 목록) */}
@@ -1153,85 +1877,26 @@ export default function HqChatDrawer() {
           </div>
 
           {tab === "list" ? (
-            <div className="flex-1 flex flex-col min-h-0 bg-white">
-              <div className="flex-1 overflow-y-auto divide-y divide-slate-100 custom-scroll">
+            <div className="flex-1 flex flex-col min-h-0 bg-slate-50/40">
+              <div className="flex-1 overflow-y-auto p-3 custom-scroll">
                 {loadingRooms && rooms.length === 0 ? (
                   <div className="py-16 text-center text-xs font-bold text-slate-400">
                     대화 목록을 불러오는 중입니다...
                   </div>
-                ) : rooms.length === 0 ? (
-                  <div className="py-16 px-6 text-center space-y-3">
-                    <div className="text-3xl">💬</div>
-                    <p className="text-xs font-bold text-slate-500">
-                      아직 참여 중인 대화방이 없습니다.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => setTab("new")}
-                      className="px-4 py-2 rounded-xl bg-brand hover:bg-brand-hover text-white text-xs font-extrabold"
-                    >
-                      + 조직도에서 대화 상대 선택
-                    </button>
-                  </div>
                 ) : (
-                  rooms.map((r) => {
-                    const isGroup = r.internal_chat_room?.room_type === "GROUP";
-                    return (
-                      <div
-                        key={r.room_id}
-                        onClick={() => openRoom(r.room_id, r.displayTitle)}
-                        className="group px-4 py-3 hover:bg-slate-50 cursor-pointer flex items-center gap-3 transition-colors"
-                      >
-                        <div className="relative w-10 h-10 rounded-full bg-slate-100 border border-slate-200 flex items-center justify-center text-sm shrink-0 overflow-hidden">
-                          <span>{isGroup ? "👥" : "💬"}</span>
-                          {r.displayAvatar && (
-                            <img
-                              src={r.displayAvatar}
-                              alt=""
-                              className="absolute inset-0 w-full h-full object-cover"
-                            />
-                          )}
-                        </div>
-
-                        <div className="flex-1 min-w-0">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-extrabold text-slate-800 truncate">
-                              {r.displayTitle}
-                            </span>
-                            <span className="text-[10px] font-semibold text-slate-400 shrink-0">
-                              {formatShortTime(r.latestMsg?.created_at)}
-                            </span>
-                          </div>
-                          <div className="mt-0.5 flex items-center justify-between gap-2">
-                            <p
-                              className={`text-xs truncate ${
-                                r.unreadCount > 0
-                                  ? "font-bold text-slate-800"
-                                  : "text-slate-500"
-                              }`}
-                            >
-                              {r.latestMsg ? getChatMessagePreview(r.latestMsg.content, 28) : "대화를 시작해보세요."}
-                            </p>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {r.unreadCount > 0 && (
-                                <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[10px] font-extrabold leading-none">
-                                  {r.unreadCount}
-                                </span>
-                              )}
-                              <button
-                                type="button"
-                                onClick={(e) => leaveRoom(r.room_id, e)}
-                                className="opacity-0 group-hover:opacity-100 px-1.5 py-0.5 rounded text-[10px] font-bold text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition-opacity"
-                                title="대화방 나가기"
-                              >
-                                나가기
-                              </button>
-                            </div>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })
+                  <HqDraggableRoomList
+                    rooms={rooms}
+                    activeRoomId={activeRoomId}
+                    teamHubIds={teamHubIds}
+                    userPrefs={userPrefs}
+                    onOpenRoom={(roomId, displayTitle) =>
+                      openRoom(roomId, displayTitle)
+                    }
+                    onDeleteRoom={leaveRoom}
+                    onTogglePinRoom={handleTogglePinRoom}
+                    onSaveSectionOrder={handleSaveRoomOrder}
+                    onStartNewChat={() => setTab("new")}
+                  />
                 )}
               </div>
 
@@ -1296,5 +1961,22 @@ export default function HqChatDrawer() {
         </>
       )}
     </aside>
+
+    {activeRoomId && (
+      <HqRoomNoticeHistoryModal
+        isOpen={noticeModalOpen}
+        roomName={activeRoomName}
+        currentPin={currentPinText}
+        history={currentNoticeHistory}
+        onClose={() => setNoticeModalOpen(false)}
+        onSavePin={(text, sourceMessageId) =>
+          void handleSaveRoomPin(activeRoomId, text, sourceMessageId)
+        }
+        onDeleteHistory={(noticeId) =>
+          void handleDeleteNoticeHistory(activeRoomId, noticeId)
+        }
+      />
+    )}
+    </>
   );
 }

@@ -1,5 +1,5 @@
 // src/lib/hq/chatMessageHelper.ts
-import { useEffect } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { hqFetch } from "@/lib/hq/clientApi";
 import {
@@ -279,6 +279,9 @@ export async function uploadChatAttachmentFile(
 
 export function scrollToChatMessageElement(messageId: string): void {
   if (typeof document === "undefined" || !messageId) return;
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("logica:chat-jump"));
+  }
   const el = document.getElementById(`chat-msg-${messageId}`);
   if (!el) return;
   el.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -512,4 +515,170 @@ export function useSyncActiveChatRoomForPush(
       postActiveRoom(null);
     };
   }, [activeRoomId, isSurfaceOpen]);
+}
+
+/**
+ * 참여 중인 대화방 목록에서 표시 이름과 원본 방 제목을 모두 수집합니다.
+ */
+export function collectExistingRoomTitles(rooms: any[]): string[] {
+  const out: string[] = [];
+  for (const r of rooms || []) {
+    if (typeof r?.displayTitle === "string" && r.displayTitle.trim()) {
+      out.push(r.displayTitle.trim());
+    }
+    const rawRoom = Array.isArray(r?.internal_chat_room)
+      ? r.internal_chat_room[0]
+      : r?.internal_chat_room;
+    if (typeof rawRoom?.title === "string" && rawRoom.title.trim()) {
+      out.push(rawRoom.title.trim());
+    }
+    if (typeof r?.custom_title === "string" && r.custom_title.trim()) {
+      out.push(r.custom_title.trim());
+    }
+  }
+  return out;
+}
+
+/**
+ * 동일한 대화방 이름이 이미 존재하면 뒤에 1부터 시작해 1씩 증가하는 번호를 붙여 고유한 이름을 반환합니다.
+ * 예: "새 그룹 대화방" -> "새 그룹 대화방 1" -> "새 그룹 대화방 2"
+ */
+export function resolveUniqueGroupRoomTitle(
+  desiredTitle: string,
+  existingTitles: Iterable<string | null | undefined>,
+  fallbackBase = "새 그룹 대화방"
+): string {
+  const base = (desiredTitle || "").trim() || fallbackBase;
+  const used = new Set<string>();
+  for (const t of existingTitles) {
+    const trimmed = String(t || "").trim();
+    if (trimmed) used.add(trimmed);
+  }
+  if (!used.has(base)) return base;
+
+  let seq = 1;
+  while (used.has(`${base} ${seq}`)) {
+    seq += 1;
+  }
+  return `${base} ${seq}`;
+}
+
+/**
+ * 이미지·문서 미리보기가 포함된 대화방을 열 때도 항상 최신 메시지(맨 아래)까지
+ * 안정적으로 스크롤을 내려주는 훅.
+ * - 방 진입 직후 이미지가 비동기 로드되며 높이가 늘어나도 캡처 단계 `load` 이벤트로
+ *   자동 추적해 맨 아래로 고정합니다.
+ * - 사용자가 직접 위로 스크롤하거나 특정 메시지로 점프(`scrollToChatMessageElement`)하면
+ *   즉시 자동 고정을 해제해 사용자 조작을 방해하지 않습니다.
+ */
+export function useChatAutoScrollToBottom(
+  scrollContainerRef: RefObject<HTMLDivElement | null>,
+  activeRoomId: string | null,
+  messageCount: number,
+  extraSignal?: unknown
+): void {
+  const shouldStickRef = useRef(true);
+  const settleUntilRef = useRef(0);
+  const lastRoomIdRef = useRef<string | null>(null);
+  const lastCountRef = useRef(0);
+
+  // 방 전환 시 바닥 고정 + 초기 이미지 로드 보정 윈도우(2.5초) 활성화
+  useEffect(() => {
+    if (!activeRoomId) {
+      lastRoomIdRef.current = null;
+      lastCountRef.current = 0;
+      return;
+    }
+    if (lastRoomIdRef.current !== activeRoomId) {
+      lastRoomIdRef.current = activeRoomId;
+      lastCountRef.current = 0;
+      shouldStickRef.current = true;
+      settleUntilRef.current = Date.now() + 2500;
+    }
+  }, [activeRoomId]);
+
+  // 컨테이너 이벤트 리스너 (사용자 스크롤 감지 + 이미지 load 캡처 + 점프 이벤트)
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || !activeRoomId) return;
+
+    const snapBottom = () => {
+      if (!scrollContainerRef.current) return;
+      scrollContainerRef.current.scrollTop =
+        scrollContainerRef.current.scrollHeight;
+    };
+
+    const onUserInteract = () => {
+      // 사용자가 휠/터치로 직접 조작을 시작하면 초기 강제 보정 윈도우 해제
+      settleUntilRef.current = 0;
+    };
+
+    const onScroll = () => {
+      if (Date.now() < settleUntilRef.current) return;
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+      shouldStickRef.current = dist <= 140;
+    };
+
+    const onMediaLoad = (ev: Event) => {
+      const target = ev.target as HTMLElement | null;
+      if (!target || target.tagName !== "IMG") return;
+      if (shouldStickRef.current || Date.now() < settleUntilRef.current) {
+        requestAnimationFrame(snapBottom);
+      }
+    };
+
+    const onChatJump = () => {
+      shouldStickRef.current = false;
+      settleUntilRef.current = 0;
+    };
+
+    el.addEventListener("wheel", onUserInteract, { passive: true });
+    el.addEventListener("touchstart", onUserInteract, { passive: true });
+    el.addEventListener("scroll", onScroll, { passive: true });
+    el.addEventListener("load", onMediaLoad, true);
+    window.addEventListener("logica:chat-jump", onChatJump);
+
+    return () => {
+      el.removeEventListener("wheel", onUserInteract);
+      el.removeEventListener("touchstart", onUserInteract);
+      el.removeEventListener("scroll", onScroll);
+      el.removeEventListener("load", onMediaLoad, true);
+      window.removeEventListener("logica:chat-jump", onChatJump);
+    };
+  }, [scrollContainerRef, activeRoomId]);
+
+  // 메시지 최초 로드 / 신규 메시지 도착 / 타이핑 표시 변화 시 스크롤 보정
+  useEffect(() => {
+    const el = scrollContainerRef.current;
+    if (!el || !activeRoomId) return;
+
+    const isInitialLoad = lastCountRef.current === 0 && messageCount > 0;
+    lastCountRef.current = messageCount;
+
+    if (isInitialLoad) {
+      shouldStickRef.current = true;
+      settleUntilRef.current = Date.now() + 2500;
+    }
+
+    if (!shouldStickRef.current && Date.now() >= settleUntilRef.current) {
+      return;
+    }
+
+    const snapBottom = () => {
+      if (!scrollContainerRef.current) return;
+      scrollContainerRef.current.scrollTop =
+        scrollContainerRef.current.scrollHeight;
+    };
+
+    snapBottom();
+    const raf1 = requestAnimationFrame(snapBottom);
+    const t1 = window.setTimeout(snapBottom, 80);
+    const t2 = window.setTimeout(snapBottom, 280);
+
+    return () => {
+      cancelAnimationFrame(raf1);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [scrollContainerRef, activeRoomId, messageCount, extraSignal]);
 }

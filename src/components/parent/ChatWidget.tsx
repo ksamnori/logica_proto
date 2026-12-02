@@ -199,7 +199,7 @@ export default function ChatWidget({ parentId, authToken }: { parentId: string, 
         roomId = newRoom?.room_id;
       }
       openChatRoom(roomId, staffTitle, avatarUrl);
-    } catch (e) { alert("채팅방 연결 오류"); }
+    } catch (e) { alert("대화방 연결 오류"); }
   };
 
   const openChatRoom = async (roomId: string, staffName: string, avatarUrl: string | null) => {
