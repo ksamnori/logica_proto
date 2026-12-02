@@ -28,7 +28,13 @@ import {
   buildChatMessageContent,
   type ChatReplyMeta,
   collectExistingRoomTitles,
+  computeSafeReadIso,
+  extractSystemChatText,
   getChatMessagePreview,
+  isChatRoomVisibleOnScreen,
+  isSystemChatMessage,
+  reactivateDirectRoomIfNeeded,
+  resolveMessageSenderMeta,
   resolveUniqueGroupRoomTitle,
   scrollToChatMessageElement,
   uploadChatAttachmentFile,
@@ -536,8 +542,28 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
     [activeStaffImportantItems]
   );
 
+  const isActiveStaffGroupRoom = useMemo(() => {
+    const activeMeta = unwrap(
+      staffRooms.find((r) => String(r.room_id) === String(activeStaffRoomId))
+        ?.internal_chat_room
+    );
+    return Boolean(
+      activeMeta?.room_type === "GROUP" ||
+        isActiveStaffTeamHub ||
+        staffRoomMembers.length > 2
+    );
+  }, [staffRooms, activeStaffRoomId, isActiveStaffTeamHub, staffRoomMembers.length]);
+
+  const activeStaffRoomMembers = useMemo(
+    () =>
+      isActiveStaffGroupRoom
+        ? staffRoomMembers.filter((m) => m.is_active !== false)
+        : staffRoomMembers,
+    [isActiveStaffGroupRoom, staffRoomMembers]
+  );
+
   const activeStaffHubParticipants = useMemo<TeamHubParticipantInfo[]>(() => {
-    return staffRoomMembers.map((m) => {
+    return activeStaffRoomMembers.map((m) => {
       const instInfo = unwrap(m.instructor);
       const id = String(m.instructor_id);
       const isMe = id === String(instId);
@@ -565,7 +591,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
           : undefined,
       };
     });
-  }, [staffRoomMembers, instId]);
+  }, [activeStaffRoomMembers, instId]);
 
   const iconRef = useRef<HTMLDivElement>(null);
   const iconDrag = useRef({ 
@@ -817,27 +843,40 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
         if (!newMsg) return;
 
         setTypingStaffName(null);
-        const isRoomActive = document.hasFocus() && isChatOpenRef.current && activeTabRef.current === "staff" && String(activeStaffRoomIdRef.current) === String(newMsg.room_id);
+        const isRoomActive = isChatRoomVisibleOnScreen() && isChatOpenRef.current && activeTabRef.current === "staff" && String(activeStaffRoomIdRef.current) === String(newMsg.room_id);
 
         if (String(activeStaffRoomIdRef.current) === String(newMsg.room_id)) {
           setStaffMessages(prev => prev.find((m: InternalChatMessage) => m.message_id === newMsg.message_id) ? prev : [...prev, newMsg]);
         }
 
         if (isRoomActive && newMsg.sender_id !== instId) {
-          const nowIso = new Date().toISOString();
+          const readIso = computeSafeReadIso([newMsg.created_at]);
           setStaffRoomMembers((prev) =>
             prev.map((m: StaffRoomMember) =>
               String(m.instructor_id) === String(instId)
-                ? { ...m, last_read_at: nowIso, is_active: true }
+                ? { ...m, last_read_at: readIso, is_active: true }
                 : m
             )
           );
-          await supabase.from("internal_chat_member").update({ last_read_at: nowIso }).eq("room_id", newMsg.room_id).eq("instructor_id", instId);
-        } else if (newMsg.sender_id !== instId) {
+          activeStaffChannelRef.current?.send({
+            type: "broadcast",
+            event: "room_read",
+            payload: {
+              room_id: newMsg.room_id,
+              instructor_id: instId,
+              last_read_at: readIso,
+            },
+          });
+          await supabase.from("internal_chat_member").update({ last_read_at: readIso }).eq("room_id", newMsg.room_id).eq("instructor_id", instId);
+        } else if (newMsg.sender_id !== instId && !isSystemChatMessage(newMsg.content)) {
           startFlashing();
         }
 
-        await supabase.from("internal_chat_member").update({ is_active: true }).eq("room_id", newMsg.room_id).eq("instructor_id", instId);
+        await reactivateDirectRoomIfNeeded(
+          String(newMsg.room_id),
+          instId,
+          newMsg.content
+        );
         loadStaffRooms();
       }
     );
@@ -959,7 +998,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
         }
 
         const isRoomActive = isChatOpenRef.current && activeTabRef.current === "staff" && r.room_id === activeStaffRoomIdRef.current;
-        const unread = msgs.filter((m: InternalChatMessage) => m.sender_id !== instId && new Date(m.created_at) > new Date(r.last_read_at || '1970-01-01T00:00:00Z')).length;
+        const unread = msgs.filter((m: InternalChatMessage) => m.sender_id !== instId && !isSystemChatMessage(m.content) && new Date(m.created_at) > new Date(r.last_read_at || '1970-01-01T00:00:00Z')).length;
         if (!isRoomActive) totalUnread += unread;
 
         return { 
@@ -1530,6 +1569,22 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
         }
         loadStaffRooms();
       })
+      .on("broadcast", { event: "room_read" }, ({ payload }: { payload: any }) => {
+        if (
+          payload?.room_id &&
+          payload?.instructor_id &&
+          payload?.last_read_at &&
+          String(payload.room_id) === String(activeStaffRoomIdRef.current)
+        ) {
+          setStaffRoomMembers((prev) =>
+            prev.map((m: StaffRoomMember) =>
+              String(m.instructor_id) === String(payload.instructor_id)
+                ? { ...m, last_read_at: payload.last_read_at }
+                : m
+            )
+          );
+        }
+      })
       .on("broadcast", { event: "member_left" }, ({ payload }: { payload: any }) => {
         if (
           payload?.room_id &&
@@ -1537,25 +1592,48 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
           String(payload.room_id) === String(activeStaffRoomIdRef.current)
         ) {
           setStaffRoomMembers((prev) =>
-            prev.filter(
-              (m: StaffRoomMember) =>
-                String(m.instructor_id) !== String(payload.instructor_id)
+            prev.map((m: StaffRoomMember) =>
+              String(m.instructor_id) === String(payload.instructor_id)
+                ? { ...m, is_active: false }
+                : m
             )
           );
+          if (payload.leave_message) {
+            setStaffMessages((prev) =>
+              prev.find(
+                (x: InternalChatMessage) =>
+                  String(x.message_id) ===
+                  String(payload.leave_message.message_id)
+              )
+                ? prev
+                : [...prev, payload.leave_message as InternalChatMessage]
+            );
+          }
+          loadStaffRooms();
         }
       })
       .subscribe();
 
     try {
-      await supabase.from("internal_chat_member").update({ last_read_at: new Date().toISOString(), is_active: true }).eq("room_id", roomId).eq("instructor_id", instId);
-      
       const [msgRes, memRes] = await Promise.all([
         supabase.from("internal_chat_message").select("message_id, room_id, content, created_at, sender_id").eq("room_id", roomId).order("created_at", { ascending: true }),
         supabase.from("internal_chat_member").select("instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, profile_image_url)").eq("room_id", roomId)
       ]);
-      
-      setStaffMessages((msgRes.data as unknown as InternalChatMessage[]) || []);
-      setStaffRoomMembers((memRes.data as unknown as StaffRoomMember[]) || []);
+      const loadedMsgs = (msgRes.data as unknown as InternalChatMessage[]) || [];
+      const readIso = computeSafeReadIso(loadedMsgs.map((m) => m.created_at));
+      await supabase.from("internal_chat_member").update({ last_read_at: readIso, is_active: true }).eq("room_id", roomId).eq("instructor_id", instId);
+      const initialMembers = ((memRes.data as unknown as StaffRoomMember[]) || []).map((m) =>
+        String(m.instructor_id) === String(instId)
+          ? { ...m, last_read_at: readIso, is_active: true }
+          : m
+      );
+      setStaffMessages(loadedMsgs);
+      setStaffRoomMembers(initialMembers);
+      activeStaffChannelRef.current?.send({
+        type: "broadcast",
+        event: "room_read",
+        payload: { room_id: roomId, instructor_id: instId, last_read_at: readIso },
+      });
       loadStaffRooms(); 
     } catch (e) {}
   };
@@ -1647,17 +1725,24 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
     try {
       const res = await hqFetch<{
         success: boolean;
-        data?: { userPrefs?: HqChatUserRoomPrefs };
+        data?: {
+          userPrefs?: HqChatUserRoomPrefs;
+          leave_message?: InternalChatMessage | null;
+        };
       }>("/api/hq/messenger", {
         method: "POST",
         body: { action: "LEAVE_ROOM", room_id: roomId },
       });
       if (res?.data?.userPrefs) setUserRoomPrefs(res.data.userPrefs);
       if (String(activeStaffRoomId) === String(roomId)) {
-        activeStaffChannelRef.current?.send({
+        await activeStaffChannelRef.current?.send({
           type: "broadcast",
           event: "member_left",
-          payload: { room_id: roomId, instructor_id: instId },
+          payload: {
+            room_id: roomId,
+            instructor_id: instId,
+            leave_message: res?.data?.leave_message || null,
+          },
         });
         setActiveStaffRoomId(null);
         setStaffChatView("list");
@@ -2245,7 +2330,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                       </button>
                     )}
                     <button onClick={() => setShowMembers(!showMembers)} className={`text-xs font-bold transition-colors flex items-center gap-1 px-2 py-1 rounded ${showMembers ? 'bg-blue-100 text-blue-700' : 'bg-slate-100 text-slate-500 hover:bg-slate-200'}`}>
-                      👥 {staffRoomMembers.length}
+                      👥 {activeStaffRoomMembers.length}
                     </button>
                     {showMembers && (
                       <div className="absolute top-8 right-0 w-56 bg-white border border-slate-200 shadow-xl rounded-xl p-2 z-50 animate-[fadeIn_0.1s_ease-out]">
@@ -2263,7 +2348,7 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                           </button>
                         </div>
                         <div className="max-h-48 overflow-y-auto custom-scroll space-y-0.5 pr-1">
-                          {staffRoomMembers.map((m: StaffRoomMember) => {
+                          {activeStaffRoomMembers.map((m: StaffRoomMember) => {
                             const instInfo = unwrap(m.instructor);
                             return (
                               <div key={m.instructor_id} className="flex items-center gap-2 px-2 py-1.5 hover:bg-slate-50 rounded-lg transition-colors">
@@ -2313,31 +2398,34 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
                 <div ref={staffScrollContainerRef} className="flex-1 overflow-y-auto overflow-x-hidden custom-scroll px-3 py-3 flex flex-col gap-3" onClick={() => setShowMembers(false)}>
                   {staffMessages.length === 0 ? <div className="text-center text-slate-400 font-bold text-xs mt-10">메시지가 없습니다.</div> :
                     staffMessages.map((msg: InternalChatMessage) => {
-                      const activeRoomMeta = unwrap(
-                        staffRooms.find(
-                          (r: StaffRoom) =>
-                            String(r.room_id) === String(activeStaffRoomId)
-                        )?.internal_chat_room
-                      );
-                      const isGroupStaffRoom =
-                        activeRoomMeta?.room_type === "GROUP" ||
-                        isActiveStaffTeamHub ||
-                        staffRoomMembers.length > 2;
-                      const unreadPool = isGroupStaffRoom
-                        ? staffRoomMembers.filter(
-                            (m: StaffRoomMember) => m.is_active !== false
-                          )
-                        : staffRoomMembers;
+                      if (isSystemChatMessage(msg.content)) {
+                        return (
+                          <div
+                            key={msg.message_id}
+                            id={`chat-msg-${msg.message_id}`}
+                            className="flex justify-center my-1"
+                          >
+                            <span className="px-3 py-0.5 rounded-full bg-slate-900/8 text-[11px] font-bold text-slate-500 text-center">
+                              {extractSystemChatText(msg.content)}
+                            </span>
+                          </div>
+                        );
+                      }
                       const msgTimeMs = new Date(msg.created_at).getTime();
-                      const unreadBy = unreadPool.filter(
+                      const unreadBy = activeStaffRoomMembers.filter(
                         (m: StaffRoomMember) =>
                           String(m.instructor_id) !== String(msg.sender_id) &&
                           new Date(
                             m.last_read_at || "1970-01-01T00:00:00Z"
                           ).getTime() < msgTimeMs
                       ).length;
-                      const senderInfo = unwrap(staffRoomMembers.find((m: StaffRoomMember) => m.instructor_id === msg.sender_id)?.instructor);
-                      const avatarUrl = getProfileImageUrl(senderInfo?.profile_image_url);
+                      const senderInfo = resolveMessageSenderMeta({
+                        senderId: String(msg.sender_id),
+                        roomMembers: staffRoomMembers,
+                        allInstructors,
+                        hqMembers: hqMembersForTree,
+                      });
+                      const avatarUrl = getProfileImageUrl(senderInfo.profile_image_url || undefined);
                       const isFlaggedImportant = activeStaffImportantIdSet.has(String(msg.message_id));
                       const senderDisplayName =
                         msg.sender_id === instId
@@ -2602,14 +2690,8 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
           onClose={() => setInviteModalOpen(false)}
           roomId={activeStaffRoomId}
           roomName={activeStaffRoomName}
-          isGroupRoom={
-            unwrap(
-              staffRooms.find(
-                (r) => String(r.room_id) === String(activeStaffRoomId)
-              )?.internal_chat_room
-            )?.room_type === "GROUP" || isActiveStaffTeamHub
-          }
-          existingMemberIds={staffRoomMembers.map((m) =>
+          isGroupRoom={isActiveStaffGroupRoom}
+          existingMemberIds={activeStaffRoomMembers.map((m) =>
             String(m.instructor_id)
           )}
           myInstId={instId}
@@ -2635,10 +2717,9 @@ export default function FloatingChat({ instId: propInstId, onMicClick }: { instI
             void supabase
               .from("internal_chat_member")
               .select(
-                "instructor_id, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+                "instructor_id, is_active, last_read_at, instructor(name, position, chat_position, profile_image_url)"
               )
               .eq("room_id", result.room_id)
-              .eq("is_active", true)
               .then(({ data }) => {
                 if (data)
                   setStaffRoomMembers(data as unknown as StaffRoomMember[]);

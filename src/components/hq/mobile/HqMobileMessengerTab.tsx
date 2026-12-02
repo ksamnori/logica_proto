@@ -24,9 +24,15 @@ import {
   buildChatMessageContent,
   type ChatReplyMeta,
   collectExistingRoomTitles,
+  computeSafeReadIso,
+  extractSystemChatText,
   fetchLatestRoomMessages,
   getChatMessagePreview,
+  isChatRoomVisibleOnScreen,
+  isSystemChatMessage,
   mergeChatMessagesChronologically,
+  reactivateDirectRoomIfNeeded,
+  resolveMessageSenderMeta,
   resolveUniqueGroupRoomTitle,
   ROOM_PINS_STORAGE_KEY,
   scrollToChatMessageElement,
@@ -607,10 +613,11 @@ export default function HqMobileMessengerTab({
 
           const isRoomActive =
             String(r.room_id) === String(activeRoomIdRef.current) &&
-            isHqAppActivelyVisible();
+            isChatRoomVisibleOnScreen();
           const unread = msgs.filter(
             (m) =>
               m.sender_id !== instId &&
+              !isSystemChatMessage(m.content) &&
               new Date(m.created_at) >
                 new Date(r.last_read_at || "1970-01-01T00:00:00Z")
           ).length;
@@ -716,18 +723,27 @@ export default function HqMobileMessengerTab({
             mergeChatMessagesChronologically(prev, [incoming])
           );
           // 홈 버튼 등으로 앱이 백그라운드에 있을 때는 읽음(last_read_at) 처리를 하지 않음
-          if (incoming.sender_id !== instId && isHqAppActivelyVisible()) {
-            const nowIso = new Date().toISOString();
+          if (incoming.sender_id !== instId && isChatRoomVisibleOnScreen()) {
+            const readIso = computeSafeReadIso([incoming.created_at]);
             setRoomMembers((prev) =>
               prev.map((m) =>
                 String(m.instructor_id) === String(instId)
-                  ? { ...m, last_read_at: nowIso, is_active: true }
+                  ? { ...m, last_read_at: readIso, is_active: true }
                   : m
               )
             );
+            activeChannelRef.current?.send({
+              type: "broadcast",
+              event: "room_read",
+              payload: {
+                room_id: incoming.room_id,
+                instructor_id: instId,
+                last_read_at: readIso,
+              },
+            });
             await supabase
               .from("internal_chat_member")
-              .update({ last_read_at: nowIso })
+              .update({ last_read_at: readIso })
               .eq("room_id", incoming.room_id)
               .eq("instructor_id", instId);
             void dismissDeliveredChatRoomNotifications(
@@ -737,11 +753,11 @@ export default function HqMobileMessengerTab({
           }
         }
 
-        await supabase
-          .from("internal_chat_member")
-          .update({ is_active: true })
-          .eq("room_id", incoming.room_id)
-          .eq("instructor_id", instId);
+        await reactivateDirectRoomIfNeeded(
+          String(incoming.room_id),
+          instId,
+          incoming.content
+        );
 
         void fetchRooms();
       }
@@ -957,9 +973,40 @@ export default function HqMobileMessengerTab({
         )
         .on(
           "broadcast",
+          { event: "room_read" },
+          (payload: {
+            payload?: {
+              room_id?: string;
+              instructor_id?: string;
+              last_read_at?: string;
+            };
+          }) => {
+            const p = payload?.payload;
+            if (
+              p?.room_id &&
+              p?.instructor_id &&
+              p?.last_read_at &&
+              String(p.room_id) === String(activeRoomIdRef.current)
+            ) {
+              setRoomMembers((prev) =>
+                prev.map((m) =>
+                  String(m.instructor_id) === String(p.instructor_id)
+                    ? { ...m, last_read_at: p.last_read_at }
+                    : m
+                )
+              );
+            }
+          }
+        )
+        .on(
+          "broadcast",
           { event: "member_left" },
           (payload: {
-            payload?: { room_id?: string; instructor_id?: string };
+            payload?: {
+              room_id?: string;
+              instructor_id?: string;
+              leave_message?: ChatMessageItem | null;
+            };
           }) => {
             const p = payload?.payload;
             if (
@@ -968,27 +1015,24 @@ export default function HqMobileMessengerTab({
               String(p.room_id) === String(activeRoomIdRef.current)
             ) {
               setRoomMembers((prev) =>
-                prev.filter(
-                  (m) => String(m.instructor_id) !== String(p.instructor_id)
+                prev.map((m) =>
+                  String(m.instructor_id) === String(p.instructor_id)
+                    ? { ...m, is_active: false }
+                    : m
                 )
               );
+              if (p.leave_message) {
+                setMessages((prev) =>
+                  mergeChatMessagesChronologically(prev, [p.leave_message!])
+                );
+              }
+              void fetchRooms();
             }
           }
         )
         .subscribe();
 
       try {
-        const visibleNow = isHqAppActivelyVisible();
-        await supabase
-          .from("internal_chat_member")
-          .update(
-            visibleNow
-              ? { last_read_at: new Date().toISOString(), is_active: true }
-              : { is_active: true }
-          )
-          .eq("room_id", roomId)
-          .eq("instructor_id", instId);
-
         const [latestMsgs, memRes] = await Promise.all([
           fetchLatestRoomMessages<ChatMessageItem>(roomId, 500),
           supabase
@@ -998,11 +1042,43 @@ export default function HqMobileMessengerTab({
             )
             .eq("room_id", roomId),
         ]);
+        const visibleNow = isChatRoomVisibleOnScreen();
+        const readIso = computeSafeReadIso(
+          latestMsgs.map((m) => m.created_at)
+        );
+        await supabase
+          .from("internal_chat_member")
+          .update(
+            visibleNow
+              ? { last_read_at: readIso, is_active: true }
+              : { is_active: true }
+          )
+          .eq("room_id", roomId)
+          .eq("instructor_id", instId);
+        const initialMembers = ((memRes.data || []) as ChatRoomMemberItem[]).map(
+          (m) =>
+            String(m.instructor_id) === String(instId)
+              ? {
+                  ...m,
+                  is_active: true,
+                  ...(visibleNow ? { last_read_at: readIso } : {}),
+                }
+              : m
+        );
         setMessages((prev) =>
           mergeChatMessagesChronologically(prev, latestMsgs)
         );
-        setRoomMembers((memRes.data || []) as ChatRoomMemberItem[]);
+        setRoomMembers(initialMembers);
         if (visibleNow) {
+          activeChannelRef.current?.send({
+            type: "broadcast",
+            event: "room_read",
+            payload: {
+              room_id: roomId,
+              instructor_id: instId,
+              last_read_at: readIso,
+            },
+          });
           void dismissDeliveredChatRoomNotifications(roomId, roomName);
         }
         void refreshChatUnread();
@@ -1038,19 +1114,6 @@ export default function HqMobileMessengerTab({
         return;
       }
       try {
-        const visibleNow = markReadIfVisible && isHqAppActivelyVisible();
-        if (visibleNow) {
-          await supabase
-            .from("internal_chat_member")
-            .update({ last_read_at: new Date().toISOString(), is_active: true })
-            .eq("room_id", currentRoomId)
-            .eq("instructor_id", instId);
-          void dismissDeliveredChatRoomNotifications(
-            currentRoomId,
-            activeRoomNameRef.current
-          );
-        }
-
         const [latestMsgs, memRes] = await Promise.all([
           fetchLatestRoomMessages<ChatMessageItem>(currentRoomId, 500),
           supabase
@@ -1061,13 +1124,42 @@ export default function HqMobileMessengerTab({
             .eq("room_id", currentRoomId),
         ]);
 
+        const visibleNow = markReadIfVisible && isChatRoomVisibleOnScreen();
+        let syncedMembers = (memRes.data || []) as ChatRoomMemberItem[];
+        if (visibleNow) {
+          const readIso = computeSafeReadIso(
+            latestMsgs.map((m) => m.created_at)
+          );
+          syncedMembers = syncedMembers.map((m) =>
+            String(m.instructor_id) === String(instId)
+              ? { ...m, last_read_at: readIso, is_active: true }
+              : m
+          );
+          await supabase
+            .from("internal_chat_member")
+            .update({ last_read_at: readIso, is_active: true })
+            .eq("room_id", currentRoomId)
+            .eq("instructor_id", instId);
+          activeChannelRef.current?.send({
+            type: "broadcast",
+            event: "room_read",
+            payload: {
+              room_id: currentRoomId,
+              instructor_id: instId,
+              last_read_at: readIso,
+            },
+          });
+          void dismissDeliveredChatRoomNotifications(
+            currentRoomId,
+            activeRoomNameRef.current
+          );
+        }
+
         if (String(activeRoomIdRef.current) === String(currentRoomId)) {
           setMessages((prev) =>
             mergeChatMessagesChronologically(prev, latestMsgs)
           );
-          if (memRes.data) {
-            setRoomMembers(memRes.data as ChatRoomMemberItem[]);
-          }
+          setRoomMembers(syncedMembers);
         }
         void refreshChatUnread();
         void fetchRooms();
@@ -1317,6 +1409,14 @@ export default function HqMobileMessengerTab({
       roomMembers.length > 2
   );
 
+  const activeRoomMembers = useMemo(
+    () =>
+      isGroupRoom
+        ? roomMembers.filter((rm) => rm.is_active !== false)
+        : roomMembers,
+    [isGroupRoom, roomMembers]
+  );
+
   const handleInputChange = (val: string, caret?: number) => {
     setChatInput(val);
     if (activeChannelRef.current && activeRoomId) {
@@ -1495,7 +1595,7 @@ export default function HqMobileMessengerTab({
   );
 
   const mobileHubParticipants = useMemo<TeamHubParticipantInfo[]>(() => {
-    return roomMembers.map((rm) => {
+    return activeRoomMembers.map((rm) => {
       const info = Array.isArray(rm.instructor)
         ? rm.instructor[0]
         : rm.instructor;
@@ -1531,7 +1631,7 @@ export default function HqMobileMessengerTab({
         rawInst: info ? { ...info, instructor_id: id } : undefined,
       };
     });
-  }, [roomMembers, instId, me]);
+  }, [activeRoomMembers, instId, me]);
 
   const mentionCandidates = useMemo(() => {
     const q = mentionState.query.trim().toLowerCase();
@@ -1793,7 +1893,10 @@ export default function HqMobileMessengerTab({
     try {
       const res = await hqFetch<{
         success: boolean;
-        data?: { userPrefs?: HqChatUserRoomPrefs };
+        data?: {
+          userPrefs?: HqChatUserRoomPrefs;
+          leave_message?: ChatMessageItem | null;
+        };
       }>("/api/hq/messenger", {
         method: "POST",
         body: { action: "LEAVE_ROOM", room_id: roomId },
@@ -1802,10 +1905,14 @@ export default function HqMobileMessengerTab({
         setUserPrefs(res.data.userPrefs);
       }
       if (String(activeRoomId) === String(roomId)) {
-        activeChannelRef.current?.send({
+        await activeChannelRef.current?.send({
           type: "broadcast",
           event: "member_left",
-          payload: { room_id: roomId, instructor_id: instId },
+          payload: {
+            room_id: roomId,
+            instructor_id: instId,
+            leave_message: res?.data?.leave_message || null,
+          },
         });
         closeRoom();
       } else {
@@ -1855,7 +1962,7 @@ export default function HqMobileMessengerTab({
                 </span>
               </div>
               <div className="text-[11px] text-slate-500 font-semibold truncate">
-                참여자 {roomMembers.length}명
+                참여자 {activeRoomMembers.length}명
                 {isGroupRoom
                   ? " · 터치하여 정보/설정"
                   : " · 참여자 보기"}
@@ -1931,26 +2038,42 @@ export default function HqMobileMessengerTab({
                 String(prev.created_at || "").slice(0, 10) !==
                   String(msg.created_at || "").slice(0, 10);
 
-              const senderObj = roomMembers.find(
-                (rm) => String(rm.instructor_id) === String(msg.sender_id)
-              );
-              const senderInst = Array.isArray(senderObj?.instructor)
-                ? senderObj?.instructor[0]
-                : senderObj?.instructor;
-              const senderName = isMe
-                ? instName
-                : senderInst?.name || "구성원";
-              const senderPos =
-                senderInst?.chat_position || senderInst?.position || "";
+              if (isSystemChatMessage(msg.content)) {
+                return (
+                  <React.Fragment key={msg.message_id || idx}>
+                    {showDateDivider && msg.created_at && (
+                      <div className="flex justify-center my-2">
+                        <span className="px-3 py-0.5 rounded-full bg-slate-900/10 text-[11.5px] font-bold text-slate-600">
+                          {formatDateDivider(msg.created_at)}
+                        </span>
+                      </div>
+                    )}
+                    <div
+                      id={`chat-msg-${msg.message_id}`}
+                      className="flex justify-center my-1.5"
+                    >
+                      <span className="px-3 py-1 rounded-full bg-slate-900/8 text-[11.5px] font-bold text-slate-600 text-center">
+                        {extractSystemChatText(msg.content)}
+                      </span>
+                    </div>
+                  </React.Fragment>
+                );
+              }
+
+              const senderMeta = resolveMessageSenderMeta({
+                senderId: String(msg.sender_id),
+                roomMembers,
+                allInstructors,
+                hqMembers,
+              });
+              const senderName = isMe ? instName : senderMeta.name;
+              const senderPos = senderMeta.position;
               const senderAvatar = resolveStoragePublicUrl(
-                senderInst?.profile_image_url
+                senderMeta.profile_image_url
               );
 
-              const unreadPool = isGroupRoom
-                ? roomMembers.filter((rm) => rm.is_active !== false)
-                : roomMembers;
               const msgTimeMs = new Date(msg.created_at).getTime();
-              const unreadCount = unreadPool.filter(
+              const unreadCount = activeRoomMembers.filter(
                 (rm) =>
                   String(rm.instructor_id) !== String(msg.sender_id) &&
                   new Date(
@@ -2401,7 +2524,7 @@ export default function HqMobileMessengerTab({
                     {isGroupRoom ? "👥 그룹 대화방 정보" : "💬 대화방 참여자"}
                   </div>
                   <div className="text-[12.5px] text-slate-500 mt-0.5">
-                    참여 중인 구성원 {roomMembers.length}명
+                    참여 중인 구성원 {activeRoomMembers.length}명
                   </div>
                 </div>
                 <button
@@ -2492,7 +2615,7 @@ export default function HqMobileMessengerTab({
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[12.5px] font-extrabold text-slate-600">
-                      참여 구성원 ({roomMembers.length}명)
+                      참여 구성원 ({activeRoomMembers.length}명)
                     </span>
                     <button
                       type="button"
@@ -2506,7 +2629,7 @@ export default function HqMobileMessengerTab({
                     </button>
                   </div>
                   <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-white overflow-hidden">
-                    {roomMembers.map((rm) => {
+                    {activeRoomMembers.map((rm) => {
                       const info = Array.isArray(rm.instructor)
                         ? rm.instructor[0]
                         : rm.instructor;
@@ -2642,7 +2765,9 @@ export default function HqMobileMessengerTab({
           roomId={activeRoomId}
           roomName={activeRoomName}
           isGroupRoom={isGroupRoom}
-          existingMemberIds={roomMembers.map((rm) => String(rm.instructor_id))}
+          existingMemberIds={activeRoomMembers.map((rm) =>
+            String(rm.instructor_id)
+          )}
           myInstId={instId}
           myMember={me}
           hqMembers={hqMembers}
@@ -2670,10 +2795,9 @@ export default function HqMobileMessengerTab({
             void supabase
               .from("internal_chat_member")
               .select(
-                "instructor_id, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+                "instructor_id, is_active, last_read_at, instructor(name, position, chat_position, profile_image_url)"
               )
               .eq("room_id", result.room_id)
-              .eq("is_active", true)
               .then(({ data }) => {
                 if (data) setRoomMembers(data as ChatRoomMemberItem[]);
               });

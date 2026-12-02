@@ -466,6 +466,7 @@ function HomeworkReviewContent() {
 
   const hwResultIdRef = useRef<number | null>(null);
   const mathJaxRef = useRef<boolean>(false);
+  const gradeSaveChainRef = useRef<Promise<void>>(Promise.resolve());
 
   useEffect(() => {
     if ((homeworkId || assignmentId) && studentId) {
@@ -483,33 +484,39 @@ function HomeworkReviewContent() {
     return () => clearTimeout(timer);
   }, [isLoading, groups, modalQ, modalStudentAns]);
 
+  const hasGroups = groups.length > 0;
+
   useEffect(() => {
-    if (groups.length === 0) return;
+    if (!hasGroups || !studentId) return;
     const tableName = (isExamHw && assignmentId) ? 'student_answer' : 'student_homework_answer';
-    const channelId = `hw_review_sync_${assignmentId || homeworkId}_${studentId}_${Date.now()}`;
+    const channelId = `hw_review_sync_${assignmentId || homeworkId}_${studentId}`;
     
     const channel = supabase.channel(channelId)
-      .on('postgres_changes', { event: '*', schema: 'public', table: tableName }, (payload) => {
-        const newData = payload.new as any;
-        if (!newData) return;
-        if (String(newData.student_id) !== String(studentId)) return;
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: tableName, filter: `student_id=eq.${studentId}` },
+        (payload) => {
+          const newData = payload.new as any;
+          if (!newData) return;
+          if (String(newData.student_id) !== String(studentId)) return;
 
-        if (isExamHw && assignmentId) {
-          if (String(newData.exam_assignment_id) === String(assignmentId)) {
-            setGradingMap(prev => ({ ...prev, [newData.question_id]: newData.grading_code }));
-            if (newData.student_input) setStudentInputMap(prev => ({ ...prev, [newData.question_id]: newData.student_input }));
-          }
-        } else if (homeworkId) {
-          if (String(newData.homework_id) === String(homeworkId)) {
-            setGradingMap(prev => ({ ...prev, [newData.tq_id]: newData.grading_code }));
-            if (newData.student_input) setStudentInputMap(prev => ({ ...prev, [newData.tq_id]: newData.student_input }));
+          if (isExamHw && assignmentId) {
+            if (String(newData.exam_assignment_id) === String(assignmentId)) {
+              setGradingMap(prev => ({ ...prev, [newData.question_id]: newData.grading_code }));
+              if (newData.student_input) setStudentInputMap(prev => ({ ...prev, [newData.question_id]: newData.student_input }));
+            }
+          } else if (homeworkId) {
+            if (String(newData.homework_id) === String(homeworkId)) {
+              setGradingMap(prev => ({ ...prev, [newData.tq_id]: newData.grading_code }));
+              if (newData.student_input) setStudentInputMap(prev => ({ ...prev, [newData.tq_id]: newData.student_input }));
+            }
           }
         }
-      })
+      )
       .subscribe();
 
     return () => { supabase.removeChannel(channel); };
-  }, [groups, assignmentId, homeworkId, isExamHw, studentId]);
+  }, [hasGroups, assignmentId, homeworkId, isExamHw, studentId]);
 
   const loadMathJax = () => {
     if (!document.getElementById("MathJax-script") && !mathJaxRef.current) {
@@ -642,7 +649,15 @@ function HomeworkReviewContent() {
         const flatBuilt = builtGroups.reduce((acc: any[], g: any) => acc.concat(g.items), []);
         let expectedTotal = 0;
         let gradedCnt = 0;
-        const staleAnswerUpdates: { answer_id: any; earned_score: number; is_correct: boolean }[] = [];
+        const staleAnswerUpdates: {
+          answer_id: any;
+          exam_assignment_id: any;
+          student_id: any;
+          question_id: any;
+          grading_code: GradeCode;
+          earned_score: number;
+          is_correct: boolean;
+        }[] = [];
 
         flatBuilt.forEach((q: any) => {
           const code = initialGrading[q.tq_id];
@@ -652,18 +667,38 @@ function HomeworkReviewContent() {
             expectedTotal += newEarned;
             const dbAns = ansData?.find((a: any) => String(a.question_id) === String(q.tq_id));
             if (dbAns && dbAns.answer_id && Math.abs((Number(dbAns.earned_score) || 0) - newEarned) > 0.001) {
-              staleAnswerUpdates.push({ answer_id: dbAns.answer_id, earned_score: newEarned, is_correct: isCorrectEq });
+              staleAnswerUpdates.push({
+                answer_id: dbAns.answer_id,
+                exam_assignment_id: assignmentId,
+                student_id: studentId,
+                question_id: q.tq_id,
+                grading_code: code,
+                earned_score: newEarned,
+                is_correct: isCorrectEq
+              });
             }
           }
         });
 
         const roundedExpectedTotal = roundScore(expectedTotal);
         if (staleAnswerUpdates.length > 0) {
-          Promise.all(
-            staleAnswerUpdates.map(u =>
-              supabase.from('student_answer').update({ earned_score: u.earned_score, is_correct: u.is_correct }).eq('answer_id', u.answer_id)
-            )
-          ).catch(() => {});
+          // 🌟 초기 로드 시 무대기 병렬 PATCH(Promise.all)가 이후 강사의 단건 채점 클릭과 행 락(55P03) 충돌하는 것을 방지하기 위해
+          // 직렬 저장 체인(gradeSaveChainRef)에 단일 배치 upsert로 태워 순서대로 처리합니다.
+          gradeSaveChainRef.current = gradeSaveChainRef.current
+            .then(async () => {
+              const { error: upErr } = await supabase
+                .from('student_answer')
+                .upsert(staleAnswerUpdates, { onConflict: 'answer_id' });
+              if (upErr) {
+                for (const u of staleAnswerUpdates) {
+                  await supabase
+                    .from('student_answer')
+                    .update({ earned_score: u.earned_score, is_correct: u.is_correct })
+                    .eq('answer_id', u.answer_id);
+                }
+              }
+            })
+            .catch(() => {});
         }
         if (gradedCnt > 0 && Math.abs((Number(aData.total_score) || 0) - roundedExpectedTotal) > 0.01) {
           supabase.from('exam_assignment').update({ total_score: roundedExpectedTotal }).eq('assignment_id', assignmentId).then(() => {});
@@ -859,83 +894,115 @@ function HomeworkReviewContent() {
     setGradingMap(newMap);
     setSaveStatus("저장 중...");
 
-    try {
-      const flatQuestions = groups.reduce((acc, g) => acc.concat(g.items), []);
-      const totalQ = flatQuestions.length || 1;
-      const targetQ = flatQuestions.find((q: any) => String(q.tq_id) === String(tqId));
-      const assignedScore = targetQ?.assigned_score ?? (100 / totalQ);
-      const isAdm = Boolean(homeworkInfo?.exam_type && (homeworkInfo.exam_type.includes('입학테스트') || homeworkInfo.exam_type.includes('진단평가')));
+    const isLockErr = (err: any) => {
+      const c = String(err?.code || '');
+      const m = String(err?.message || err?.details || '');
+      return c === '55P03' || c === '40P01' || c === '57014' || /(lock|deadlock|timeout)/i.test(m);
+    };
+    const waitMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-      const { newEarned: earnedScore, isCorrectEq } = calcScoreRatio(nextMark, assignedScore, gradingCodeMetaRef.current, isAdm);
-      const isCorrect = nextMark ? (['O', 'TO', 'RO'].includes(nextMark) || isCorrectEq) : false;
-      const isIncorrect = nextMark ? ['X', 'TX', '☆', 'B'].includes(nextMark) : false;
+    const runSerializedSave = async () => {
+      try {
+        const flatQuestions = groups.reduce((acc, g) => acc.concat(g.items), []);
+        const totalQ = flatQuestions.length || 1;
+        const targetQ = flatQuestions.find((q: any) => String(q.tq_id) === String(tqId));
+        const assignedScore = targetQ?.assigned_score ?? (100 / totalQ);
+        const isAdm = Boolean(homeworkInfo?.exam_type && (homeworkInfo.exam_type.includes('입학테스트') || homeworkInfo.exam_type.includes('진단평가')));
 
-      const dynamicSourceType = isExamHw ? (homeworkInfo?.exam_type || '시험지') : '교재과제';
+        const { newEarned: earnedScore, isCorrectEq } = calcScoreRatio(nextMark, assignedScore, gradingCodeMetaRef.current, isAdm);
+        const isCorrect = nextMark ? (['O', 'TO', 'RO'].includes(nextMark) || isCorrectEq) : false;
+        const isIncorrect = nextMark ? ['X', 'TX', '☆', 'B'].includes(nextMark) : false;
 
-      if (isExamHw && assignmentId) {
-        const [ { data: existingA }, { data: existingI } ] = await Promise.all([
-          supabase.from('student_answer').select('answer_id').eq('exam_assignment_id', assignmentId).eq('question_id', tqId).maybeSingle(),
-          supabase.from('student_incorrect_record').select('record_id').eq('student_id', studentId).eq('question_id', tqId).maybeSingle()
-        ]);
+        const dynamicSourceType = isExamHw ? (homeworkInfo?.exam_type || '시험지') : '교재과제';
 
-        if (existingA) {
-          await supabase.from('student_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).eq('answer_id', existingA.answer_id);
-        } else if (nextMark) {
-          await supabase.from('student_answer').insert({ exam_assignment_id: assignmentId, student_id: studentId, question_id: tqId, grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore });
-        }
+        if (isExamHw && assignmentId) {
+          const [ { data: existingA }, { data: existingI } ] = await Promise.all([
+            supabase.from('student_answer').select('answer_id').eq('exam_assignment_id', assignmentId).eq('question_id', tqId).maybeSingle(),
+            supabase.from('student_incorrect_record').select('record_id').eq('student_id', studentId).eq('question_id', tqId).maybeSingle()
+          ]);
 
-        if (!isAdm) {
+          if (existingA) {
+            let upRes = await supabase.from('student_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).eq('answer_id', existingA.answer_id);
+            if (upRes.error && isLockErr(upRes.error)) {
+              await waitMs(450);
+              upRes = await supabase.from('student_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).eq('answer_id', existingA.answer_id);
+            }
+            if (upRes.error) throw upRes.error;
+          } else if (nextMark) {
+            let insRes = await supabase.from('student_answer').insert({ exam_assignment_id: assignmentId, student_id: studentId, question_id: tqId, grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore });
+            if (insRes.error && isLockErr(insRes.error)) {
+              await waitMs(450);
+              insRes = await supabase.from('student_answer').insert({ exam_assignment_id: assignmentId, student_id: studentId, question_id: tqId, grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore });
+            }
+            if (insRes.error) throw insRes.error;
+          }
+
+          if (!isAdm) {
+            if (isIncorrect) {
+              if (existingI) await supabase.from('student_incorrect_record').update({ status: nextMark, resolved_at: null, source_type: dynamicSourceType }).eq('record_id', existingI.record_id);
+              else await supabase.from('student_incorrect_record').insert({ student_id: studentId, question_id: tqId, source_type: dynamicSourceType, status: nextMark });
+            } else if (isCorrect && existingI) {
+              await supabase.from('student_incorrect_record').update({ status: nextMark, resolved_at: new Date().toISOString(), source_type: dynamicSourceType }).eq('record_id', existingI.record_id);
+            } else if (isCanceling && existingI) {
+              await supabase.from('student_incorrect_record').delete().eq('record_id', existingI.record_id);
+            }
+          }
+        } else {
+          const resolvedQuestionId = targetQ?.question_id || null;
+          const [ { data: existingA }, { data: incList } ] = await Promise.all([
+            supabase.from('student_homework_answer').select('hw_answer_id').eq('homework_id', homeworkId).eq('student_id', studentId).eq('tq_id', tqId).maybeSingle(),
+            supabase.from('student_incorrect_record').select('record_id, tq_id, question_id').eq('student_id', studentId)
+          ]);
+          const existingI = (incList || []).find((r: any) =>
+            String(r.tq_id) === String(tqId) || (resolvedQuestionId && r.question_id && String(r.question_id) === String(resolvedQuestionId))
+          );
+
+          if (existingA) {
+            let upRes = await supabase.from('student_homework_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).eq('hw_answer_id', existingA.hw_answer_id);
+            if (upRes.error && isLockErr(upRes.error)) {
+              await waitMs(450);
+              upRes = await supabase.from('student_homework_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).eq('hw_answer_id', existingA.hw_answer_id);
+            }
+            if (upRes.error) throw upRes.error;
+          } else if (nextMark) {
+            let insRes = await supabase.from('student_homework_answer').insert({ homework_id: Number(homeworkId), student_id: studentId, tq_id: tqId, grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore });
+            if (insRes.error && isLockErr(insRes.error)) {
+              await waitMs(450);
+              insRes = await supabase.from('student_homework_answer').insert({ homework_id: Number(homeworkId), student_id: studentId, tq_id: tqId, grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore });
+            }
+            if (insRes.error) throw insRes.error;
+          }
+
           if (isIncorrect) {
-            if (existingI) await supabase.from('student_incorrect_record').update({ status: nextMark, resolved_at: null, source_type: dynamicSourceType }).eq('record_id', existingI.record_id);
-            else await supabase.from('student_incorrect_record').insert({ student_id: studentId, question_id: tqId, source_type: dynamicSourceType, status: nextMark });
+            if (existingI) await supabase.from('student_incorrect_record').update({ status: nextMark, resolved_at: null, source_type: dynamicSourceType, tq_id: tqId, question_id: resolvedQuestionId }).eq('record_id', existingI.record_id);
+            else await supabase.from('student_incorrect_record').insert({ student_id: studentId, tq_id: tqId, question_id: resolvedQuestionId, source_type: dynamicSourceType, status: nextMark });
           } else if (isCorrect && existingI) {
             await supabase.from('student_incorrect_record').update({ status: nextMark, resolved_at: new Date().toISOString(), source_type: dynamicSourceType }).eq('record_id', existingI.record_id);
           } else if (isCanceling && existingI) {
             await supabase.from('student_incorrect_record').delete().eq('record_id', existingI.record_id);
           }
         }
-      } else {
-        const resolvedQuestionId = targetQ?.question_id || null;
-        const [ { data: existingA }, { data: incList } ] = await Promise.all([
-          supabase.from('student_homework_answer').select('hw_answer_id').eq('homework_id', homeworkId).eq('student_id', studentId).eq('tq_id', tqId).maybeSingle(),
-          supabase.from('student_incorrect_record').select('record_id, tq_id, question_id').eq('student_id', studentId)
-        ]);
-        const existingI = (incList || []).find((r: any) =>
-          String(r.tq_id) === String(tqId) || (resolvedQuestionId && r.question_id && String(r.question_id) === String(resolvedQuestionId))
-        );
 
-        if (existingA) {
-          await supabase.from('student_homework_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).eq('hw_answer_id', existingA.hw_answer_id);
-        } else if (nextMark) {
-          await supabase.from('student_homework_answer').insert({ homework_id: Number(homeworkId), student_id: studentId, tq_id: tqId, grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore });
+        await updateHomeworkResult(newMap);
+        if (!isAdm) {
+          triggerRealtimeQuestionCalibration({
+            questionIds: isExamHw ? [tqId] : [targetQ?.question_id],
+            tqIds: isExamHw ? [] : [tqId],
+            studentIds: [studentId],
+          });
         }
 
-        if (isIncorrect) {
-          if (existingI) await supabase.from('student_incorrect_record').update({ status: nextMark, resolved_at: null, source_type: dynamicSourceType, tq_id: tqId, question_id: resolvedQuestionId }).eq('record_id', existingI.record_id);
-          else await supabase.from('student_incorrect_record').insert({ student_id: studentId, tq_id: tqId, question_id: resolvedQuestionId, source_type: dynamicSourceType, status: nextMark });
-        } else if (isCorrect && existingI) {
-          await supabase.from('student_incorrect_record').update({ status: nextMark, resolved_at: new Date().toISOString(), source_type: dynamicSourceType }).eq('record_id', existingI.record_id);
-        } else if (isCanceling && existingI) {
-          await supabase.from('student_incorrect_record').delete().eq('record_id', existingI.record_id);
-        }
+        setSaveStatus("✅ 자동 저장됨");
+        setTimeout(() => setSaveStatus(""), 2000);
+
+      } catch (error) {
+        console.error("실 저장 실패:", error);
+        setSaveStatus("❌ 저장 실패");
       }
+    };
 
-      await updateHomeworkResult(newMap);
-      if (!isAdm) {
-        triggerRealtimeQuestionCalibration({
-          questionIds: isExamHw ? [tqId] : [targetQ?.question_id],
-          tqIds: isExamHw ? [] : [tqId],
-          studentIds: [studentId],
-        });
-      }
-
-      setSaveStatus("✅ 자동 저장됨");
-      setTimeout(() => setSaveStatus(""), 2000);
-
-    } catch (error) {
-      console.error("실 저장 실패:", error);
-      setSaveStatus("❌ 저장 실패");
-    }
+    gradeSaveChainRef.current = gradeSaveChainRef.current.then(runSerializedSave, runSerializedSave);
+    await gradeSaveChainRef.current;
   };
 
   const setAllRemaining = async (mark: GradeCode) => {

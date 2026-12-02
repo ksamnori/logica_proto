@@ -499,7 +499,7 @@ export function HqShellProvider({
       const roomIds = myRooms.map((r: any) => r.room_id);
       const { data: msgs } = await supabase
         .from("internal_chat_message")
-        .select("room_id, sender_id, created_at")
+        .select("room_id, sender_id, content, created_at")
         .in("room_id", roomIds)
         .neq("sender_id", uid)
         .order("created_at", { ascending: false })
@@ -515,6 +515,7 @@ export function HqShellProvider({
 
       let unread = 0;
       (msgs || []).forEach((m: any) => {
+        if (String(m.content || "").startsWith("[SYSTEM]")) return;
         const lastRead = readMap.get(String(m.room_id)) || 0;
         if (new Date(m.created_at).getTime() > lastRead) unread++;
       });
@@ -582,14 +583,14 @@ export function HqShellProvider({
     refreshChatUnread();
 
     const unsubMsg = subscribePostgresChanges(
-      { table: "internal_chat_message", events: ["INSERT"] },
+      { table: "internal_chat_message", events: ["INSERT", "DELETE"] },
       () => {
         refreshChatUnread();
       }
     );
 
     const unsubChatMember = subscribePostgresChanges(
-      { table: "internal_chat_member", events: ["INSERT", "UPDATE"] },
+      { table: "internal_chat_member", events: ["INSERT", "UPDATE", "DELETE"] },
       () => {
         refreshChatUnread();
       }

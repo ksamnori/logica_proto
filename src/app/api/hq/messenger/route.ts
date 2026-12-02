@@ -774,14 +774,14 @@ export async function POST(req: NextRequest) {
         const invitedNames = targetNewIds.map(
           (id) => nameMap.get(id) || "구성원"
         );
-        const inviteText = `👋 ${caller.name}님이 ${invitedNames.join(", ")}님을 초대했습니다.`;
+        const inviteText = `${caller.name}님이 ${invitedNames.join(", ")}님을 초대했습니다.`;
 
         const { data: insertedMsg } = await supabaseAdmin
           .from("internal_chat_message")
           .insert({
             room_id: roomId,
             sender_id: caller.userId,
-            content: inviteText,
+            content: `[SYSTEM]${inviteText}`,
           })
           .select()
           .maybeSingle();
@@ -901,14 +901,14 @@ export async function POST(req: NextRequest) {
           otherNameMap.set(String(r.instructor_id), String(r.name || "구성원"))
       );
       const otherNames = otherIds.map((id) => otherNameMap.get(id) || "구성원");
-      const welcomeText = `👋 ${caller.name}님이 ${otherNames.join(", ")}님과 새 그룹 대화를 시작했습니다.`;
+      const welcomeText = `${caller.name}님이 ${otherNames.join(", ")}님과 새 그룹 대화를 시작했습니다.`;
 
       const { data: insertedMsg } = await supabaseAdmin
         .from("internal_chat_message")
         .insert({
           room_id: newRoomId,
           sender_id: caller.userId,
-          content: welcomeText,
+          content: `[SYSTEM]${welcomeText}`,
         })
         .select()
         .maybeSingle();
@@ -1035,7 +1035,7 @@ export async function POST(req: NextRequest) {
     }
 
     // -------------------------------------------------------------------------
-    // 10. 대화방 나가기 (GROUP: 멤버십 행 제거로 재유입 차단 / DIRECT: 비활성 숨김 및 무인 방 정리)
+    // 10. 대화방 나가기 (GROUP: 퇴장 시스템 메시지 기록 + is_active=false 비활성화로 과거 메시지 작성자 프로필 보존)
     // -------------------------------------------------------------------------
     if (action === "LEAVE_ROOM") {
       const roomId = String(body?.room_id || "").trim();
@@ -1043,37 +1043,39 @@ export async function POST(req: NextRequest) {
         return apiFail("대화방 ID가 필요합니다.", 400);
       }
 
-      const { data: roomRow } = await supabaseAdmin
-        .from("internal_chat_room")
-        .select("room_id, title, room_type")
-        .eq("room_id", roomId)
-        .maybeSingle();
+      const [{ data: roomRow }, { data: allMemberRows }] = await Promise.all([
+        supabaseAdmin
+          .from("internal_chat_room")
+          .select("room_id, title, room_type")
+          .eq("room_id", roomId)
+          .maybeSingle(),
+        supabaseAdmin
+          .from("internal_chat_member")
+          .select("instructor_id, is_active")
+          .eq("room_id", roomId),
+      ]);
 
+      const memberList = (allMemberRows || []) as Array<{
+        instructor_id: string;
+        is_active?: boolean | null;
+      }>;
+      const myRows = memberList.filter(
+        (r) => String(r.instructor_id) === String(caller.userId)
+      );
+      const wasActiveMember = myRows.some((r) => r.is_active !== false);
+      const otherActiveMembers = memberList.filter(
+        (r) =>
+          String(r.instructor_id) !== String(caller.userId) &&
+          r.is_active !== false
+      );
       const isGroup =
         String(roomRow?.room_type || "").toUpperCase() === "GROUP";
 
-      if (isGroup) {
-        await supabaseAdmin
-          .from("internal_chat_member")
-          .delete()
-          .eq("room_id", roomId)
-          .eq("instructor_id", caller.userId);
-      } else {
-        await supabaseAdmin
-          .from("internal_chat_member")
-          .update({ is_active: false })
-          .eq("room_id", roomId)
-          .eq("instructor_id", caller.userId);
-      }
-
-      const { count: remainingActive } = await supabaseAdmin
-        .from("internal_chat_member")
-        .select("*", { count: "exact", head: true })
-        .eq("room_id", roomId)
-        .eq("is_active", true);
-
       let roomDeleted = false;
-      if ((remainingActive ?? 0) === 0) {
+      let leaveMessageRow: Record<string, unknown> | null = null;
+
+      if (otherActiveMembers.length === 0) {
+        // 남은 활성 인원이 0명이면 방과 메시지 전체 정리
         await supabaseAdmin
           .from("internal_chat_message")
           .delete()
@@ -1121,6 +1123,29 @@ export async function POST(req: NextRequest) {
         } catch {
           // ignore
         }
+      } else {
+        // 1) 단체방에서 활성 멤버가 나가는 경우: 비활성화 전에 먼저 퇴장 안내 메시지 INSERT
+        if (isGroup && wasActiveMember) {
+          const { data: insertedLeave } = await supabaseAdmin
+            .from("internal_chat_message")
+            .insert({
+              room_id: roomId,
+              sender_id: caller.userId,
+              content: `[SYSTEM]${caller.name}님이 대화방을 나갔습니다.`,
+            })
+            .select()
+            .maybeSingle();
+          if (insertedLeave) {
+            leaveMessageRow = insertedLeave as Record<string, unknown>;
+          }
+        }
+
+        // 2) 멤버 행은 삭제하지 않고 is_active: false 로 전환하여 과거 메시지의 발신자 이름·직급·프로필 유지
+        await supabaseAdmin
+          .from("internal_chat_member")
+          .update({ is_active: false })
+          .eq("room_id", roomId)
+          .eq("instructor_id", caller.userId);
       }
 
       // 본인 고정·정렬 목록에서도 나간 방 ID 정리
@@ -1151,6 +1176,7 @@ export async function POST(req: NextRequest) {
         data: {
           room_id: roomId,
           room_deleted: roomDeleted,
+          leave_message: leaveMessageRow,
           ...(nextUserPrefs ? { userPrefs: nextUserPrefs } : {}),
         },
       });

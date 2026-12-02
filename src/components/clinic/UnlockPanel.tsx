@@ -316,6 +316,7 @@ export default function UnlockPanel({
 
   const isFetchingPendingRef = useRef(false);
   const isFetchingHistoryRef = useRef(false);
+  const unlockingAssignIdsRef = useRef<Set<string>>(new Set());
   const onVerifiedRef = useRef(onVerified);
   useEffect(() => {
     onVerifiedRef.current = onVerified;
@@ -568,13 +569,26 @@ export default function UnlockPanel({
       }
     }
 
+    const assignKey = String(assignmentId);
+    if (unlockingAssignIdsRef.current.has(assignKey)) return false;
+    unlockingAssignIdsRef.current.add(assignKey);
     setBusyId(assignmentId);
+
+    const isLockErr = (err: any) => {
+      const c = String(err?.code || "");
+      const m = String(err?.message || err?.details || "");
+      return c === "55P03" || c === "40P01" || c === "57014" || /(lock|deadlock|timeout)/i.test(m);
+    };
+    const waitMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
     try {
       const nowIso = new Date().toISOString();
       const statusTag = buildCompactGradingStatusTag(actorName, nowIso);
       const hasOverrides = Object.keys(overrides).length > 0;
 
       let finalScore = Number(row.total_score ?? 0);
+      const nonOverriddenAnswerIds: any[] = [];
+      let hadOverrideUpdates = false;
 
       if (hasOverrides) {
         // 🌟 오답 인정(override)이 있는 경우에만 점수 재계산 수행 (이때도 student_input 대용량 이미지는 제외하고 메타 컬럼만 조회)
@@ -638,6 +652,9 @@ export default function UnlockPanel({
             if (isOverridden) {
               updates.push({
                 answer_id: ans.answer_id,
+                exam_assignment_id: Number(assignmentId),
+                ...(studentId ? { student_id: studentId } : {}),
+                question_id: ans.question_id,
                 is_correct: isCorrect,
                 grading_code: nextCode,
                 earned_score: newEarned,
@@ -646,16 +663,34 @@ export default function UnlockPanel({
               if (isCorrect && ans.question_id) {
                 toDeleteIncorrectRecords.push(ans.question_id);
               }
+            } else if (ans.answer_id) {
+              nonOverriddenAnswerIds.push(ans.answer_id);
             }
           }
 
           if (updates.length > 0) {
-            // 🌟 [23502 에러 방지] 기존 답안의 일부 컬럼만 수정할 때 .upsert()를 쓰면
-            // PostgreSQL이 ON CONFLICT 확인 전에 exam_assignment_id NOT NULL 검사를 먼저 수행하여 거부합니다.
-            // 반드시 .update().eq("answer_id", ...)로 기존 행만 수정해야 합니다.
-            const updateResults = await Promise.all(
-              updates.map((u) =>
-                supabase
+            hadOverrideUpdates = true;
+            // 🌟 병렬 개별 PATCH(Promise.all)로 인한 55P03 행 락 타임아웃 방지:
+            // 필수 컬럼이 모두 있으면 단일 배치 upsert 수행, 환경 제약 시 순차 단건 update + 락 재시도로 안전 처리
+            let upErr: any = null;
+            if (studentId) {
+              let upRes = await supabase
+                .from("student_answer")
+                .upsert(updates, { onConflict: "answer_id" });
+              if (upRes.error && isLockErr(upRes.error)) {
+                await waitMs(450);
+                upRes = await supabase
+                  .from("student_answer")
+                  .upsert(updates, { onConflict: "answer_id" });
+              }
+              upErr = upRes.error;
+            } else {
+              upErr = new Error("missing_student_id");
+            }
+
+            if (upErr) {
+              for (const u of updates) {
+                let sRes = await supabase
                   .from("student_answer")
                   .update({
                     is_correct: u.is_correct,
@@ -663,11 +698,22 @@ export default function UnlockPanel({
                     earned_score: u.earned_score,
                     grading_status: u.grading_status,
                   })
-                  .eq("answer_id", u.answer_id)
-              )
-            );
-            const firstUpdateErr = updateResults.find((r) => r.error)?.error;
-            if (firstUpdateErr) throw firstUpdateErr;
+                  .eq("answer_id", u.answer_id);
+                if (sRes.error && isLockErr(sRes.error)) {
+                  await waitMs(400);
+                  sRes = await supabase
+                    .from("student_answer")
+                    .update({
+                      is_correct: u.is_correct,
+                      grading_code: u.grading_code,
+                      earned_score: u.earned_score,
+                      grading_status: u.grading_status,
+                    })
+                    .eq("answer_id", u.answer_id);
+                }
+                if (sRes.error) throw sRes.error;
+              }
+            }
           }
 
           if (toDeleteIncorrectRecords.length > 0 && studentId) {
@@ -681,16 +727,45 @@ export default function UnlockPanel({
         }
       }
 
-      // 🌟 점수 변동이 없는 일반 [확정 & 해제]는 불필요한 조회 없이 경량 UPDATE 2건만 병렬 실행
+      // 🌟 override된 행은 이미 grading_status가 함께 반영되었으므로 나머지 행만 갱신하여 동일 행 이중 락 차단
+      const statusUpdateTask = async () => {
+        if (!hadOverrideUpdates) {
+          let r = await supabase
+            .from("student_answer")
+            .update({ grading_status: statusTag })
+            .eq("exam_assignment_id", assignmentId);
+          if (r.error && isLockErr(r.error)) {
+            await waitMs(400);
+            r = await supabase
+              .from("student_answer")
+              .update({ grading_status: statusTag })
+              .eq("exam_assignment_id", assignmentId);
+          }
+          return r;
+        }
+        if (nonOverriddenAnswerIds.length > 0) {
+          let r = await supabase
+            .from("student_answer")
+            .update({ grading_status: statusTag })
+            .in("answer_id", nonOverriddenAnswerIds);
+          if (r.error && isLockErr(r.error)) {
+            await waitMs(400);
+            r = await supabase
+              .from("student_answer")
+              .update({ grading_status: statusTag })
+              .in("answer_id", nonOverriddenAnswerIds);
+          }
+          return r;
+        }
+        return { error: null };
+      };
+
       const [{ error }] = await Promise.all([
         supabase
           .from("exam_assignment")
           .update({ status: "채점확정", total_score: finalScore })
           .eq("assignment_id", assignmentId),
-        supabase
-          .from("student_answer")
-          .update({ grading_status: statusTag })
-          .eq("exam_assignment_id", assignmentId),
+        statusUpdateTask(),
       ]);
       if (error) throw error;
 
@@ -757,6 +832,7 @@ export default function UnlockPanel({
       alert("해제 실패: " + (e?.message || e));
       return false;
     } finally {
+      unlockingAssignIdsRef.current.delete(assignKey);
       setBusyId(null);
     }
   };

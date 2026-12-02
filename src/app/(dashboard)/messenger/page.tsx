@@ -27,10 +27,16 @@ import HqTeamHubPanel, {
 import {
   buildChatMessageContent,
   collectExistingRoomTitles,
+  computeSafeReadIso,
+  extractSystemChatText,
   fetchLatestRoomMessages,
   getChatMessagePreview,
+  isChatRoomVisibleOnScreen,
+  isSystemChatMessage,
   mergeChatMessagesChronologically,
   parseChatMessageContent,
+  reactivateDirectRoomIfNeeded,
+  resolveMessageSenderMeta,
   resolveUniqueGroupRoomTitle,
   scrollToChatMessageElement,
   uploadChatAttachmentFile,
@@ -422,6 +428,7 @@ function AcademyMessengerWorkspace() {
         const unreadCount = rMsgs.filter(
           (m: any) =>
             m.sender_id !== instId &&
+            !isSystemChatMessage(m.content) &&
             new Date(m.created_at).getTime() > lastRead
         ).length;
 
@@ -588,6 +595,26 @@ function AcademyMessengerWorkspace() {
         )
         .on(
           "broadcast",
+          { event: "room_read" },
+          ({ payload }: { payload: any }) => {
+            if (
+              payload?.room_id &&
+              payload?.instructor_id &&
+              payload?.last_read_at &&
+              String(payload.room_id) === String(activeRoomIdRef.current)
+            ) {
+              setRoomMembers((prev) =>
+                prev.map((m: any) =>
+                  String(m.instructor_id) === String(payload.instructor_id)
+                    ? { ...m, last_read_at: payload.last_read_at }
+                    : m
+                )
+              );
+            }
+          }
+        )
+        .on(
+          "broadcast",
           { event: "member_left" },
           ({ payload }: { payload: any }) => {
             if (
@@ -596,23 +623,26 @@ function AcademyMessengerWorkspace() {
               String(payload.room_id) === String(activeRoomIdRef.current)
             ) {
               setRoomMembers((prev) =>
-                prev.filter(
-                  (m: any) =>
-                    String(m.instructor_id) !== String(payload.instructor_id)
+                prev.map((m: any) =>
+                  String(m.instructor_id) === String(payload.instructor_id)
+                    ? { ...m, is_active: false }
+                    : m
                 )
               );
+              if (payload.leave_message) {
+                setMessages((prev) =>
+                  mergeChatMessagesChronologically(prev, [
+                    payload.leave_message,
+                  ])
+                );
+              }
+              void loadRooms();
             }
           }
         )
         .subscribe();
 
       try {
-        await supabase
-          .from("internal_chat_member")
-          .update({ last_read_at: new Date().toISOString(), is_active: true })
-          .eq("room_id", roomId)
-          .eq("instructor_id", instId);
-
         const [latestMsgs, memRes, roomRes] = await Promise.all([
           fetchLatestRoomMessages<any>(roomId, 500),
           supabase
@@ -628,9 +658,43 @@ function AcademyMessengerWorkspace() {
             .maybeSingle(),
         ]);
 
+        const visibleNow = isChatRoomVisibleOnScreen();
+        const readIso = computeSafeReadIso(
+          latestMsgs.map((m: any) => m.created_at)
+        );
+        await supabase
+          .from("internal_chat_member")
+          .update(
+            visibleNow
+              ? { last_read_at: readIso, is_active: true }
+              : { is_active: true }
+          )
+          .eq("room_id", roomId)
+          .eq("instructor_id", instId);
+
         if (String(activeRoomIdRef.current) === String(roomId)) {
+          const initialMembers = (memRes.data || []).map((m: any) =>
+            String(m.instructor_id) === String(instId)
+              ? {
+                  ...m,
+                  is_active: true,
+                  ...(visibleNow ? { last_read_at: readIso } : {}),
+                }
+              : m
+          );
           setMessages(latestMsgs);
-          setRoomMembers(memRes.data || []);
+          setRoomMembers(initialMembers);
+          if (visibleNow) {
+            activeChannelRef.current?.send({
+              type: "broadcast",
+              event: "room_read",
+              payload: {
+                room_id: roomId,
+                instructor_id: instId,
+                last_read_at: readIso,
+              },
+            });
+          }
           if (roomRes.data?.room_type) {
             setActiveRoomType(String(roomRes.data.room_type));
           }
@@ -680,25 +744,36 @@ function AcademyMessengerWorkspace() {
           setMessages((prev) =>
             mergeChatMessagesChronologically(prev, [payload.new])
           );
-          if (
-            payload.new.sender_id !== instId &&
-            document.visibilityState === "visible"
-          ) {
-            const nowIso = new Date().toISOString();
+          if (payload.new.sender_id !== instId && isChatRoomVisibleOnScreen()) {
+            const readIso = computeSafeReadIso([payload.new.created_at]);
             setRoomMembers((prev) =>
               prev.map((m: any) =>
                 String(m.instructor_id) === String(instId)
-                  ? { ...m, last_read_at: nowIso, is_active: true }
+                  ? { ...m, last_read_at: readIso, is_active: true }
                   : m
               )
             );
+            activeChannelRef.current?.send({
+              type: "broadcast",
+              event: "room_read",
+              payload: {
+                room_id: msgRoomId,
+                instructor_id: instId,
+                last_read_at: readIso,
+              },
+            });
             await supabase
               .from("internal_chat_member")
-              .update({ last_read_at: nowIso })
+              .update({ last_read_at: readIso })
               .eq("room_id", msgRoomId)
               .eq("instructor_id", instId);
           }
         }
+        await reactivateDirectRoomIfNeeded(
+          msgRoomId,
+          instId,
+          payload.new.content
+        );
         void loadRooms();
       }
     );
@@ -1114,17 +1189,24 @@ function AcademyMessengerWorkspace() {
     try {
       const res = await hqFetch<{
         success: boolean;
-        data?: { userPrefs?: HqChatUserRoomPrefs };
+        data?: {
+          userPrefs?: HqChatUserRoomPrefs;
+          leave_message?: Record<string, unknown> | null;
+        };
       }>("/api/hq/messenger", {
         method: "POST",
         body: { action: "LEAVE_ROOM", room_id: roomId },
       });
       if (res?.data?.userPrefs) setUserPrefs(res.data.userPrefs);
       if (String(activeRoomId) === String(roomId)) {
-        activeChannelRef.current?.send({
+        await activeChannelRef.current?.send({
           type: "broadcast",
           event: "member_left",
-          payload: { room_id: roomId, instructor_id: instId },
+          payload: {
+            room_id: roomId,
+            instructor_id: instId,
+            leave_message: res?.data?.leave_message || null,
+          },
         });
         setActiveRoomId(null);
         setMessages([]);
@@ -1435,6 +1517,13 @@ function AcademyMessengerWorkspace() {
       isActiveTeamHub ||
       roomMembers.length > 2
   );
+  const activeRoomMembers = useMemo(
+    () =>
+      isActiveGroupRoom
+        ? roomMembers.filter((m: any) => m.is_active !== false)
+        : roomMembers,
+    [isActiveGroupRoom, roomMembers]
+  );
   const isActiveRoomPinned = Boolean(
     activeRoomId && userPrefs.pinnedRoomIds.includes(String(activeRoomId))
   );
@@ -1451,7 +1540,7 @@ function AcademyMessengerWorkspace() {
   );
 
   const participantList = useMemo<TeamHubParticipantInfo[]>(() => {
-    return roomMembers.map((m: any) => {
+    return activeRoomMembers.map((m: any) => {
       const inst = unwrap(m.instructor) as AcademyInstructor | undefined;
       const id = String(m.instructor_id);
       const isMe = id === String(instId);
@@ -1479,7 +1568,7 @@ function AcademyMessengerWorkspace() {
           : undefined,
       };
     });
-  }, [roomMembers, instId]);
+  }, [activeRoomMembers, instId]);
 
   // @멘션 후보 계산
   const mentionCandidates = useMemo(() => {
@@ -1905,7 +1994,7 @@ function AcademyMessengerWorkspace() {
                   ✏️
                 </button>
                 <span className="text-xs font-bold text-slate-400 shrink-0">
-                  {roomMembers.length}명
+                  {activeRoomMembers.length}명
                 </span>
               </div>
 
@@ -2054,27 +2143,36 @@ function AcademyMessengerWorkspace() {
                 </div>
               ) : (
                 displayedMessages.map((msg) => {
+                  if (isSystemChatMessage(msg.content)) {
+                    return (
+                      <div
+                        key={msg.message_id}
+                        id={`chat-msg-${msg.message_id}`}
+                        className="flex justify-center my-1.5"
+                      >
+                        <span className="px-3.5 py-1 rounded-full bg-slate-900/8 text-[11.5px] font-bold text-slate-500 text-center">
+                          {extractSystemChatText(msg.content)}
+                        </span>
+                      </div>
+                    );
+                  }
                   const isMe = String(msg.sender_id) === String(instId);
-                  const unreadPool = isActiveGroupRoom
-                    ? roomMembers.filter((m: any) => m.is_active !== false)
-                    : roomMembers;
                   const msgTimeMs = new Date(msg.created_at).getTime();
-                  const unreadBy = unreadPool.filter(
+                  const unreadBy = activeRoomMembers.filter(
                     (m: any) =>
                       String(m.instructor_id) !== String(msg.sender_id) &&
                       new Date(
                         m.last_read_at || "1970-01-01T00:00:00Z"
                       ).getTime() < msgTimeMs
                   ).length;
-                  const senderRaw = roomMembers.find(
-                    (m: any) =>
-                      String(m.instructor_id) === String(msg.sender_id)
-                  )?.instructor;
-                  const senderInfo = unwrap(senderRaw) as
-                    | AcademyInstructor
-                    | undefined;
+                  const senderInfo = resolveMessageSenderMeta({
+                    senderId: String(msg.sender_id),
+                    roomMembers,
+                    allInstructors,
+                    hqMembers: hqMembersForTree,
+                  });
                   const avatarUrl = resolveProfileUrl(
-                    senderInfo?.profile_image_url
+                    senderInfo.profile_image_url || undefined
                   );
                   const isFlagged = importantMessageIdSet.has(
                     String(msg.message_id)
@@ -2621,8 +2719,8 @@ function AcademyMessengerWorkspace() {
           onClose={() => setInviteModalOpen(false)}
           roomId={activeRoomId}
           roomName={activeRoomName}
-          isGroupRoom={activeRoomType === "GROUP"}
-          existingMemberIds={roomMembers.map((m: any) =>
+          isGroupRoom={isActiveGroupRoom}
+          existingMemberIds={activeRoomMembers.map((m: any) =>
             String(m.instructor_id)
           )}
           myInstId={instId}
@@ -2649,10 +2747,9 @@ function AcademyMessengerWorkspace() {
             void supabase
               .from("internal_chat_member")
               .select(
-                "instructor_id, last_read_at, instructor(name, position, chat_position, profile_image_url)"
+                "instructor_id, is_active, last_read_at, instructor(name, position, chat_position, profile_image_url)"
               )
               .eq("room_id", result.room_id)
-              .eq("is_active", true)
               .then(({ data }) => {
                 if (data) setRoomMembers(data);
               });

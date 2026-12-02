@@ -40,6 +40,142 @@ export interface ParsedChatMessage {
   attachment: ChatAttachmentMeta | null;
   meetingInvite: ChatMeetingInviteMeta | null;
   text: string;
+  isSystem?: boolean;
+}
+
+export function isSystemChatMessage(rawContent?: string | null): boolean {
+  return String(rawContent || "").startsWith("[SYSTEM]");
+}
+
+export function extractSystemChatText(rawContent?: string | null): string {
+  const raw = String(rawContent || "");
+  if (!raw.startsWith("[SYSTEM]")) return raw;
+  return raw.slice(8).trim();
+}
+
+/**
+ * 현재 열려 있는 대화방 탭/화면이 사용자에게 노출(visible)되어 즉시 읽음 처리가 가능한 상태인지 판별.
+ * - 최소화·백그라운드 탭(visibilityState !== 'visible') 및 안드로이드 백그라운드에서는 false
+ * - 데스크톱과 모바일 두 화면을 동시에 열어 둔 경우에도 탭이 화면에 표시 중이면
+ *   document.hasFocus() 여부에 관계없이 즉시 읽음(last_read_at)을 갱신해 상대방 미열람 수를 실시간 차감
+ */
+export function isChatRoomVisibleOnScreen(): boolean {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return false;
+  }
+  if (document.visibilityState !== "visible" || document.hidden) {
+    return false;
+  }
+  const w = window as unknown as { _hqNativeAppActive?: boolean };
+  if (isHqAndroidApk()) {
+    return w._hqNativeAppActive !== false;
+  }
+  return true;
+}
+
+/**
+ * PC·모바일 기기 시계가 Supabase 서버 시계보다 수 초 뒤처져 있더라도
+ * 방금 수신·전송한 메시지의 created_at 이후 시각으로 last_read_at 을 보장합니다.
+ */
+export function computeSafeReadIso(
+  referenceTimestamps?: Array<string | null | undefined>
+): string {
+  let maxMs = Date.now();
+  if (referenceTimestamps) {
+    for (const ts of referenceTimestamps) {
+      if (!ts) continue;
+      const t = new Date(ts).getTime();
+      if (Number.isFinite(t) && t >= maxMs) {
+        maxMs = t + 1;
+      }
+    }
+  }
+  return new Date(maxMs).toISOString();
+}
+
+/**
+ * 1:1(DIRECT) 대화방에서 새 일반 메시지를 수신했을 때만 숨김 상태(is_active=false)를 다시 활성화합니다.
+ * 단체방(GROUP)에서 이미 나간 사용자는 절대 자동으로 재유입되지 않도록 보호합니다.
+ */
+export async function reactivateDirectRoomIfNeeded(
+  roomId: string,
+  instId: string,
+  rawContent?: string | null
+): Promise<void> {
+  if (!roomId || !instId || isSystemChatMessage(rawContent)) return;
+  try {
+    const { data: roomRow } = await supabase
+      .from("internal_chat_room")
+      .select("room_type")
+      .eq("room_id", roomId)
+      .maybeSingle();
+    if (String(roomRow?.room_type || "").toUpperCase() === "DIRECT") {
+      await supabase
+        .from("internal_chat_member")
+        .update({ is_active: true })
+        .eq("room_id", roomId)
+        .eq("instructor_id", instId);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function resolveMessageSenderMeta(params: {
+  senderId: string;
+  roomMembers: Array<{
+    instructor_id: string;
+    instructor?: any;
+  }>;
+  allInstructors?: Array<{
+    instructor_id: string;
+    name?: string;
+    position?: string;
+    chat_position?: string;
+    profile_image_url?: string | null;
+  }>;
+  hqMembers?: Array<{
+    instructor_id: string;
+    name?: string;
+    job_title?: string;
+    profile_image_url?: string | null;
+  }>;
+}): {
+  name: string;
+  position: string;
+  chat_position: string;
+  profile_image_url: string | null;
+} {
+  const sid = String(params.senderId || "");
+  const rmRaw = params.roomMembers.find(
+    (m) => String(m.instructor_id) === sid
+  )?.instructor;
+  const rmInst = Array.isArray(rmRaw) ? rmRaw[0] : rmRaw;
+  const dirInst = params.allInstructors?.find(
+    (i) => String(i.instructor_id) === sid
+  );
+  const hqMem = params.hqMembers?.find(
+    (h) => String(h.instructor_id) === sid
+  );
+
+  const name =
+    String(rmInst?.name || hqMem?.name || dirInst?.name || "").trim() ||
+    "구성원";
+  const position = String(
+    rmInst?.chat_position ||
+      rmInst?.position ||
+      dirInst?.chat_position ||
+      dirInst?.position ||
+      hqMem?.job_title ||
+      ""
+  ).trim();
+  const profile_image_url =
+    rmInst?.profile_image_url ||
+    hqMem?.profile_image_url ||
+    dirInst?.profile_image_url ||
+    null;
+
+  return { name, position, chat_position: position, profile_image_url };
 }
 
 const IMAGE_EXTENSIONS = new Set([
@@ -185,6 +321,15 @@ export function parseChatMessageContent(
   const raw = String(rawContent || "");
   if (!raw) {
     return { reply: null, attachment: null, meetingInvite: null, text: "" };
+  }
+  if (raw.startsWith("[SYSTEM]")) {
+    return {
+      reply: null,
+      attachment: null,
+      meetingInvite: null,
+      text: raw.slice(8).trim(),
+      isSystem: true,
+    };
   }
 
   let remaining = raw;

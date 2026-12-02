@@ -249,6 +249,7 @@ export function useSupervisorData() {
     const [pendingVerifications, setPendingVerifications] = useState<any[]>([]);
 
     const studentsRef = useRef<Record<string, any>>({});
+    const confirmingAssignIdsRef = useRef<Set<string>>(new Set());
     const instructorPosByIdRef = useRef<Record<string, string>>({});
     const instructorPosByNameRef = useRef<Record<string, string>>({});
     const taHandlingBroadcastRef = useRef<Record<string, { handling: string | null; name?: string; position?: string; instructorId?: string | null; updatedAt: number }>>({});
@@ -403,6 +404,17 @@ export function useSupervisorData() {
     };
 
     const confirmVerification = async (assignmentId: string, studentId: string, overrides: Record<string, boolean>, verifierNameOverride?: string) => {
+        const assignKey = String(assignmentId);
+        if (confirmingAssignIdsRef.current.has(assignKey)) return;
+        confirmingAssignIdsRef.current.add(assignKey);
+
+        const isLockErr = (err: any) => {
+            const c = String(err?.code || '');
+            const m = String(err?.message || err?.details || '');
+            return c === '55P03' || c === '40P01' || c === '57014' || /(lock|deadlock|timeout)/i.test(m);
+        };
+        const waitMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
         try {
             const actorName = (verifierNameOverride || (typeof window !== 'undefined' && (localStorage.getItem('logica_instructor_name') || localStorage.getItem('logica_ta_name'))) || '총책임자').trim();
             const nowIso = new Date().toISOString();
@@ -432,8 +444,9 @@ export function useSupervisorData() {
             const defaultQScore = 100 / (groupCount || totalAnsCount || 1);
 
             let totalScoreSum = 0;
-            const updates = [];
-            const toDeleteIncorrectRecords = [];
+            const updates: any[] = [];
+            const nonOverriddenAnswerIds: any[] = [];
+            const toDeleteIncorrectRecords: any[] = [];
             
             if (allAnswers && totalAnsCount > 0) {
                 for (const ans of allAnswers) {
@@ -447,38 +460,88 @@ export function useSupervisorData() {
                     if (isOverridden) {
                         updates.push({
                             answer_id: ans.answer_id,
+                            exam_assignment_id: Number(assignmentId),
+                            student_id: studentId,
+                            question_id: ans.question_id,
                             is_correct: isCorrect,
                             grading_code: nextCode,
-                            earned_score: newEarned
+                            earned_score: newEarned,
+                            grading_status: statusTag,
                         });
                         if (isCorrect && ans.question_id) {
                             toDeleteIncorrectRecords.push(ans.question_id);
                         }
+                    } else if (ans.answer_id) {
+                        nonOverriddenAnswerIds.push(ans.answer_id);
                     }
                 }
                 
                 if (updates.length > 0) {
-                    // 🌟 [23502 에러 방지] .upsert() 대신 .update().eq('answer_id', ...) 사용
-                    const updateResults = await Promise.all(
-                        updates.map((u: any) =>
-                            supabaseClient
+                    // 🌟 병렬 개별 PATCH(Promise.all)로 인한 55P03 행 락 타임아웃 방지:
+                    // 필수 NOT NULL 컬럼을 포함한 단일 배치 upsert 후, 환경 제약 시 순차 단건 update 폴백
+                    let upRes = await supabaseClient
+                        .from('student_answer')
+                        .upsert(updates, { onConflict: 'answer_id' });
+                    if (upRes.error && isLockErr(upRes.error)) {
+                        await waitMs(450);
+                        upRes = await supabaseClient
+                            .from('student_answer')
+                            .upsert(updates, { onConflict: 'answer_id' });
+                    }
+                    if (upRes.error) {
+                        for (const u of updates) {
+                            let sRes = await supabaseClient
                                 .from('student_answer')
                                 .update({
                                     is_correct: u.is_correct,
                                     grading_code: u.grading_code,
                                     earned_score: u.earned_score,
+                                    grading_status: u.grading_status,
                                 })
-                                .eq('answer_id', u.answer_id)
-                        )
-                    );
-                    const firstErr = updateResults.find((r) => r.error)?.error;
-                    if (firstErr) console.error('검수 답안 개별 수정 에러:', firstErr);
+                                .eq('answer_id', u.answer_id);
+                            if (sRes.error && isLockErr(sRes.error)) {
+                                await waitMs(400);
+                                sRes = await supabaseClient
+                                    .from('student_answer')
+                                    .update({
+                                        is_correct: u.is_correct,
+                                        grading_code: u.grading_code,
+                                        earned_score: u.earned_score,
+                                        grading_status: u.grading_status,
+                                    })
+                                    .eq('answer_id', u.answer_id);
+                            }
+                            if (sRes.error) console.error('검수 답안 개별 수정 에러:', sRes.error);
+                        }
+                    }
                 }
 
-                await supabaseClient
-                    .from('student_answer')
-                    .update({ grading_status: statusTag })
-                    .eq('exam_assignment_id', assignmentId);
+                // 이미 override에서 grading_status를 갱신한 행은 제외하여 동일 행 이중 UPDATE 차단
+                if (updates.length === 0) {
+                    let stRes = await supabaseClient
+                        .from('student_answer')
+                        .update({ grading_status: statusTag })
+                        .eq('exam_assignment_id', assignmentId);
+                    if (stRes.error && isLockErr(stRes.error)) {
+                        await waitMs(400);
+                        await supabaseClient
+                            .from('student_answer')
+                            .update({ grading_status: statusTag })
+                            .eq('exam_assignment_id', assignmentId);
+                    }
+                } else if (nonOverriddenAnswerIds.length > 0) {
+                    let stRes = await supabaseClient
+                        .from('student_answer')
+                        .update({ grading_status: statusTag })
+                        .in('answer_id', nonOverriddenAnswerIds);
+                    if (stRes.error && isLockErr(stRes.error)) {
+                        await waitMs(400);
+                        await supabaseClient
+                            .from('student_answer')
+                            .update({ grading_status: statusTag })
+                            .in('answer_id', nonOverriddenAnswerIds);
+                    }
+                }
                 
                 if (toDeleteIncorrectRecords.length > 0) {
                     await supabaseClient.from('student_incorrect_record')
@@ -565,6 +628,8 @@ export function useSupervisorData() {
         } catch (error) {
             console.error("검수 처리 중 예상치 못한 에러:", error);
             setPendingVerifications(prev => prev.filter(p => p.assignment_id !== assignmentId));
+        } finally {
+            confirmingAssignIdsRef.current.delete(assignKey);
         }
     };
 
