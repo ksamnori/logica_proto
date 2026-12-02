@@ -66,6 +66,11 @@ interface ServerCalibrationMemoryCache {
   priorsMap: Record<string, PriorSnapshotEntry>;
   hasAiPriorColumns: boolean | null;
   hasDbRpc: boolean | null;
+  rpcRetryAfterMs: number;
+  saHasWrongLogCol: boolean | null;
+  saWrongLogRetryAfterMs: number;
+  shaHasWrongLogCol: boolean | null;
+  shaWrongLogRetryAfterMs: number;
 }
 
 const PRIOR_BACKUP_BUCKET = "system_data";
@@ -85,10 +90,10 @@ export function getSupabaseAdminForCalibration(): SupabaseClient {
 
 function getMemoryState(): ServerCalibrationMemoryCache {
   const g = globalThis as unknown as {
-    __logicaQuestionCalibrationCacheV1?: ServerCalibrationMemoryCache;
+    __logicaQuestionCalibrationCacheV2?: ServerCalibrationMemoryCache;
   };
-  if (!g.__logicaQuestionCalibrationCacheV1) {
-    g.__logicaQuestionCalibrationCacheV1 = {
+  if (!g.__logicaQuestionCalibrationCacheV2) {
+    g.__logicaQuestionCalibrationCacheV2 = {
       builtAt: 0,
       studentAbilities: new Map(),
       confidentialExamIds: new Set(),
@@ -98,9 +103,14 @@ function getMemoryState(): ServerCalibrationMemoryCache {
       priorsMap: {},
       hasAiPriorColumns: null,
       hasDbRpc: null,
+      rpcRetryAfterMs: 0,
+      saHasWrongLogCol: null,
+      saWrongLogRetryAfterMs: 0,
+      shaHasWrongLogCol: null,
+      shaWrongLogRetryAfterMs: 0,
     };
   }
-  return g.__logicaQuestionCalibrationCacheV1;
+  return g.__logicaQuestionCalibrationCacheV2;
 }
 
 function invalidateFactoryStatsCache(): void {
@@ -367,30 +377,113 @@ function isMissingRpcOrSchemaError(err: any): boolean {
   );
 }
 
+const SCHEMA_COOLDOWN_MS = 60_000;
+
+function isMissingWrongLogColumnError(err: any): boolean {
+  if (!err) return false;
+  const code = String(err.code || "");
+  const msg = String(err.message || err.details || "");
+  return (
+    (code === "42703" || code === "PGRST204") &&
+    /wrong_attempts_log/i.test(msg)
+  );
+}
+
+function stripWrongLogFromSelect(cols: string): string {
+  return cols
+    .replace(/,\s*wrong_attempts_log\b/g, "")
+    .replace(/\bwrong_attempts_log\s*,\s*/g, "");
+}
+
+function shouldIncludeWrongLogCol(
+  table: "student_answer" | "student_homework_answer"
+): boolean {
+  const mem = getMemoryState();
+  const now = Date.now();
+  if (table === "student_answer") {
+    if (mem.saHasWrongLogCol === false && now < mem.saWrongLogRetryAfterMs) {
+      return false;
+    }
+    return true;
+  }
+  if (mem.shaHasWrongLogCol === false && now < mem.shaWrongLogRetryAfterMs) {
+    return false;
+  }
+  return true;
+}
+
+function markWrongLogColState(
+  table: "student_answer" | "student_homework_answer",
+  exists: boolean
+): void {
+  const mem = getMemoryState();
+  const retryAt = exists ? 0 : Date.now() + SCHEMA_COOLDOWN_MS;
+  if (table === "student_answer") {
+    mem.saHasWrongLogCol = exists;
+    mem.saWrongLogRetryAfterMs = retryAt;
+  } else {
+    mem.shaHasWrongLogCol = exists;
+    mem.shaWrongLogRetryAfterMs = retryAt;
+  }
+}
+
+function markRpcTemporarilyUnavailable(): void {
+  const mem = getMemoryState();
+  mem.hasDbRpc = false;
+  mem.rpcRetryAfterMs = Date.now() + SCHEMA_COOLDOWN_MS;
+}
+
+async function queryAnswerTableSafe<T = any>(
+  table: "student_answer" | "student_homework_answer",
+  selectWithWrongLog: string,
+  runQuery: (selectCols: string) => PromiseLike<{ data: T[] | null; error: any }>
+): Promise<{ data: T[] | null; error: any }> {
+  const useWrongLog = shouldIncludeWrongLogCol(table);
+  const cols = useWrongLog
+    ? selectWithWrongLog
+    : stripWrongLogFromSelect(selectWithWrongLog);
+  const res = await runQuery(cols);
+  if (res.error && useWrongLog && isMissingWrongLogColumnError(res.error)) {
+    markWrongLogColState(table, false);
+    return await runQuery(stripWrongLogFromSelect(selectWithWrongLog));
+  }
+  if (!res.error && useWrongLog) {
+    markWrongLogColState(table, true);
+  }
+  return res;
+}
+
 async function detectDbCapabilities(supabaseAdmin: SupabaseClient): Promise<{
   hasDbRpc: boolean;
   hasAiPriorColumns: boolean;
 }> {
   const mem = getMemoryState();
+  const now = Date.now();
   if (mem.hasDbRpc === true && mem.hasAiPriorColumns === true) {
     return { hasDbRpc: true, hasAiPriorColumns: true };
   }
 
-  let hasAiPriorColumns = false;
-  const colCheck = await supabaseAdmin
-    .from("question_db")
-    .select("question_id, ai_solving_probability, ai_difficulty, calibrated_sample_count, calibrated_at")
-    .limit(1);
-  if (!colCheck.error) {
-    hasAiPriorColumns = true;
+  let hasAiPriorColumns = mem.hasAiPriorColumns === true;
+  if (!hasAiPriorColumns) {
+    const colCheck = await supabaseAdmin
+      .from("question_db")
+      .select("question_id, ai_solving_probability, ai_difficulty, calibrated_sample_count, calibrated_at")
+      .limit(1);
+    if (!colCheck.error) {
+      hasAiPriorColumns = true;
+    }
   }
 
   let hasDbRpc = false;
-  const rpcCheck = await supabaseAdmin.rpc("recalibrate_questions_by_ids", {
-    p_question_ids: [],
-  });
-  if (!rpcCheck.error) {
-    hasDbRpc = true;
+  if (now >= mem.rpcRetryAfterMs) {
+    const rpcCheck = await supabaseAdmin.rpc("recalibrate_questions_by_ids", {
+      p_question_ids: [],
+    });
+    if (!rpcCheck.error) {
+      hasDbRpc = true;
+    } else {
+      mem.rpcRetryAfterMs = now + SCHEMA_COOLDOWN_MS;
+    }
   }
 
   mem.hasAiPriorColumns = hasAiPriorColumns;
@@ -490,18 +583,39 @@ async function fetchAllPaged(
   orderCol: string,
   customize?: (q: any) => any
 ): Promise<any[]> {
+  const isAnsTable =
+    table === "student_answer" || table === "student_homework_answer";
+  let activeCols =
+    isAnsTable && !shouldIncludeWrongLogCol(table)
+      ? stripWrongLogFromSelect(selectCols)
+      : selectCols;
+
   const rows: any[] = [];
   const pageSize = 1000;
   let from = 0;
   while (true) {
     let q: any = supabaseAdmin
       .from(table)
-      .select(selectCols)
+      .select(activeCols)
       .order(orderCol, { ascending: true })
       .range(from, from + pageSize - 1);
     if (customize) q = customize(q);
     const { data, error } = await q;
-    if (error) throw new Error(`${table} 조회 실패: ${error.message}`);
+    if (error) {
+      if (
+        isAnsTable &&
+        activeCols.includes("wrong_attempts_log") &&
+        isMissingWrongLogColumnError(error)
+      ) {
+        markWrongLogColState(table, false);
+        activeCols = stripWrongLogFromSelect(selectCols);
+        continue;
+      }
+      throw new Error(`${table} 조회 실패: ${error.message}`);
+    }
+    if (isAnsTable && activeCols.includes("wrong_attempts_log") && from === 0) {
+      markWrongLogColState(table, true);
+    }
     if (!data || data.length === 0) break;
     rows.push(...data);
     if (data.length < pageSize) break;
@@ -926,6 +1040,7 @@ export async function runBatchQuestionCalibration(
     if (!isMissingRpcOrSchemaError(error)) {
       throw new Error(`DB 일괄 보정 RPC 실행 오류: ${error?.message}`);
     }
+    markRpcTemporarilyUnavailable();
   }
 
   return runFullCalibrationTypeScript(supabaseAdmin, dryRun, hasAiPriorColumns);
@@ -1107,9 +1222,15 @@ export async function runRealtimeQuestionCalibration(
       }
 
       if (staleStudentIds.length > 0) {
-        await supabaseAdmin.rpc("refresh_student_ability_stats", {
-          p_student_ids: staleStudentIds,
-        });
+        const { error: stuRpcErr } = await supabaseAdmin.rpc(
+          "refresh_student_ability_stats",
+          {
+            p_student_ids: staleStudentIds,
+          }
+        );
+        if (stuRpcErr && isMissingRpcOrSchemaError(stuRpcErr)) {
+          markRpcTemporarilyUnavailable();
+        }
       }
     }
 
@@ -1153,6 +1274,9 @@ export async function runRealtimeQuestionCalibration(
         targetQuestionCount: staleQuestionIds.length,
         updatedCount: Number(data?.updatedCount || 0),
       };
+    }
+    if (isMissingRpcOrSchemaError(error)) {
+      markRpcTemporarilyUnavailable();
     }
   }
 
@@ -1215,25 +1339,38 @@ export async function runRealtimeQuestionCalibration(
   }
 
   const [saRes, shaByQidRes, shaByTqRes, sirByQidRes, sirByTqRes] = await Promise.all([
-    supabaseAdmin
-      .from("student_answer")
-      .select(
-        "student_id, exam_assignment_id, question_id, attempt_number, grading_code, is_correct, wrong_attempts_log, grading_status, updated_at, student(name), exam_assignment!inner(admission_session_id, status, exam_master(exam_type, title))"
-      )
-      .in("question_id", eligibleIds)
-      .not("grading_code", "is", null),
-    supabaseAdmin
-      .from("student_homework_answer")
-      .select("student_id, question_id, tq_id, grading_code, is_correct, wrong_attempts_log, updated_at, student(name)")
-      .in("question_id", eligibleIds)
-      .not("grading_code", "is", null),
-    linkedTqIds.length > 0
-      ? supabaseAdmin
-          .from("student_homework_answer")
-          .select("student_id, question_id, tq_id, grading_code, is_correct, wrong_attempts_log, updated_at, student(name)")
-          .in("tq_id", linkedTqIds)
+    queryAnswerTableSafe<any>(
+      "student_answer",
+      "student_id, exam_assignment_id, question_id, attempt_number, grading_code, is_correct, wrong_attempts_log, grading_status, updated_at, student(name), exam_assignment!inner(admission_session_id, status, exam_master(exam_type, title))",
+      (cols) =>
+        supabaseAdmin
+          .from("student_answer")
+          .select<string, any>(cols)
+          .in("question_id", eligibleIds)
           .not("grading_code", "is", null)
-      : Promise.resolve({ data: [] as any[] }),
+    ),
+    queryAnswerTableSafe<any>(
+      "student_homework_answer",
+      "student_id, question_id, tq_id, grading_code, is_correct, wrong_attempts_log, updated_at, student(name)",
+      (cols) =>
+        supabaseAdmin
+          .from("student_homework_answer")
+          .select<string, any>(cols)
+          .in("question_id", eligibleIds)
+          .not("grading_code", "is", null)
+    ),
+    linkedTqIds.length > 0
+      ? queryAnswerTableSafe<any>(
+          "student_homework_answer",
+          "student_id, question_id, tq_id, grading_code, is_correct, wrong_attempts_log, updated_at, student(name)",
+          (cols) =>
+            supabaseAdmin
+              .from("student_homework_answer")
+              .select<string, any>(cols)
+              .in("tq_id", linkedTqIds)
+              .not("grading_code", "is", null)
+        )
+      : Promise.resolve({ data: [] as any[], error: null }),
     supabaseAdmin
       .from("student_incorrect_record")
       .select("student_id, question_id, tq_id, source_type, student(name)")
@@ -1243,8 +1380,24 @@ export async function runRealtimeQuestionCalibration(
           .from("student_incorrect_record")
           .select("student_id, question_id, tq_id, source_type, student(name)")
           .in("tq_id", linkedTqIds)
-      : Promise.resolve({ data: [] as any[] }),
+      : Promise.resolve({ data: [] as any[], error: null }),
   ]);
+
+  // 관측치 조회 중 에러가 발생한 경우 N=0 오판으로 기존 표본 수(calibrated_sample_count)를 0으로 덮어쓰지 않도록 즉시 중단
+  if (
+    saRes.error ||
+    shaByQidRes.error ||
+    shaByTqRes.error ||
+    sirByQidRes.error ||
+    sirByTqRes.error
+  ) {
+    return {
+      ok: true,
+      engine: "typescript_fallback_skipped_on_query_error",
+      targetQuestionCount: eligibleIds.length,
+      updatedCount: 0,
+    };
+  }
 
   const dedup = new Map<string, DedupObservation>();
   const upsertRtDedup = (sid: string, qid: string, score: number, rank: number) => {
@@ -1459,26 +1612,38 @@ async function refreshSpecificStudentsAbilityFallback(
   const mem = getMemoryState();
 
   const [saRes, shaRes, sirRes] = await Promise.all([
-    supabaseAdmin
-      .from("student_answer")
-      .select(
-        "student_id, question_id, attempt_number, grading_code, is_correct, wrong_attempts_log, grading_status, updated_at, exam_assignment!inner(admission_session_id, status, exam_master(exam_type, title))"
-      )
-      .in("student_id", studentIds)
-      .not("grading_code", "is", null)
-      .limit(3000),
-    supabaseAdmin
-      .from("student_homework_answer")
-      .select("student_id, question_id, tq_id, grading_code, is_correct, wrong_attempts_log, updated_at")
-      .in("student_id", studentIds)
-      .not("grading_code", "is", null)
-      .limit(3000),
+    queryAnswerTableSafe<any>(
+      "student_answer",
+      "student_id, question_id, attempt_number, grading_code, is_correct, wrong_attempts_log, grading_status, updated_at, exam_assignment!inner(admission_session_id, status, exam_master(exam_type, title))",
+      (cols) =>
+        supabaseAdmin
+          .from("student_answer")
+          .select<string, any>(cols)
+          .in("student_id", studentIds)
+          .not("grading_code", "is", null)
+          .limit(3000)
+    ),
+    queryAnswerTableSafe<any>(
+      "student_homework_answer",
+      "student_id, question_id, tq_id, grading_code, is_correct, wrong_attempts_log, updated_at",
+      (cols) =>
+        supabaseAdmin
+          .from("student_homework_answer")
+          .select<string, any>(cols)
+          .in("student_id", studentIds)
+          .not("grading_code", "is", null)
+          .limit(3000)
+    ),
     supabaseAdmin
       .from("student_incorrect_record")
       .select("student_id, question_id, tq_id, source_type")
       .in("student_id", studentIds)
       .limit(3000),
   ]);
+
+  if (saRes.error || shaRes.error || sirRes.error) {
+    return;
+  }
 
   const needTqIds = Array.from(
     new Set(
