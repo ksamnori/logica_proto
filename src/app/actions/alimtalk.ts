@@ -490,7 +490,9 @@ export async function sendQueuedMessages(
         .eq("status", "대기")
         .select("queue_id");
 
-      if (claimErr || !claimedRows || claimedRows.length === 0) {
+      if (claimErr) {
+        console.error("[sendQueuedMessages] 선점 업데이트 경고:", claimErr);
+      } else if (!claimedRows || claimedRows.length === 0) {
         continue;
       }
 
@@ -672,7 +674,10 @@ export async function addToQueue(
       if (dErr) throw dErr;
     }
 
-    const encodedOrigin = options?.origin ? encodeQueueMeta(options.origin) : undefined;
+    const clampVarchar50 = (val: any): string =>
+      Array.from(String(val ?? "")).slice(0, 48).join("");
+
+    const encodedOrigin = options?.origin ? clampVarchar50(encodeQueueMeta(options.origin)) : undefined;
 
     const sanitizedRows = rows.map((r: any) => {
       const cleanedPName = cleanParentDisplayName(r.parent_name, "학부모", r.student_name);
@@ -683,15 +688,20 @@ export async function addToQueue(
         ? r.details.replace(/\(\s*\)/g, "").replace(/\s*학부모\s*(\([^)]+\))\s*학부모님/g, "$1 학부모님")
         : r.details;
       const isAttendance = r.template_id === ATTENDANCE_TEMPLATE_ID;
-      const nextStatusLabel = isAttendance
+      const rawStatusLabel = isAttendance
         ? r.status_label
-        : (typeof r.status_label === "string" && r.status_label.startsWith("__META__:")
+        : (typeof r.status_label === "string" &&
+          (r.status_label.startsWith("__M:") || r.status_label.startsWith("__META__:"))
             ? r.status_label
             : (encodedOrigin ?? r.status_label));
+      const nextStatusLabel =
+        rawStatusLabel !== undefined && rawStatusLabel !== null
+          ? clampVarchar50(rawStatusLabel)
+          : undefined;
 
       return {
         ...r,
-        parent_name: cleanedPName,
+        parent_name: clampVarchar50(cleanedPName),
         preview_desc: cleanedDesc,
         ...(nextStatusLabel !== undefined ? { status_label: nextStatusLabel } : {}),
         ...(cleanedDetails !== undefined ? { details: cleanedDetails } : {}),
@@ -751,10 +761,39 @@ export async function addToQueue(
 
     let insertedIds: string[] = [];
     if (toInsert.length > 0) {
-      const { data: insertedData, error } = await supabaseAdmin
+      let { data: insertedData, error } = await supabaseAdmin
         .from("alimtalk_queue")
         .insert(toInsert)
         .select("queue_id");
+
+      // 혹시 제목(preview_title)·요약(preview_desc)·일정명(schedule_name) 등 다른 단문 VARCHAR(50) 컬럼이 긴 입력으로 초과된 경우 자동 절삭 재시도
+      if (
+        error &&
+        (String((error as any).code || "") === "22001" ||
+          String(error.message || "").includes("value too long for type character varying"))
+      ) {
+        const fallbackRows = toInsert.map((row: any) => ({
+          ...row,
+          ...(row.status_label != null ? { status_label: clampVarchar50(row.status_label) } : {}),
+          ...(row.preview_title != null ? { preview_title: clampVarchar50(row.preview_title) } : {}),
+          ...(row.preview_desc != null ? { preview_desc: clampVarchar50(row.preview_desc) } : {}),
+          ...(row.student_name != null ? { student_name: clampVarchar50(row.student_name) } : {}),
+          ...(row.parent_name != null ? { parent_name: clampVarchar50(row.parent_name) } : {}),
+          ...(row.parent_phone != null ? { parent_phone: clampVarchar50(row.parent_phone) } : {}),
+          ...(row.time_string != null ? { time_string: clampVarchar50(row.time_string) } : {}),
+          ...(row.schedule_name != null ? { schedule_name: clampVarchar50(row.schedule_name) } : {}),
+          ...(row.apply_date != null ? { apply_date: clampVarchar50(row.apply_date) } : {}),
+          ...(row.old_date != null ? { old_date: clampVarchar50(row.old_date) } : {}),
+          ...(row.new_date != null ? { new_date: clampVarchar50(row.new_date) } : {}),
+        }));
+        const retryRes = await supabaseAdmin
+          .from("alimtalk_queue")
+          .insert(fallbackRows)
+          .select("queue_id");
+        insertedData = retryRes.data;
+        error = retryRes.error;
+      }
+
       if (error) throw error;
       insertedIds = (insertedData || []).map((row: any) => String(row.queue_id)).filter(Boolean);
     }
