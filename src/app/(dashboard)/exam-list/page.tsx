@@ -371,12 +371,14 @@ export default function ExamListPage() {
     }
   }, []);
 
-  // 정답지 모달 렌더링 후 수식 변환 트리거
+  // 정답지 모달 렌더링 후 수식 변환 트리거 (모달 영역으로 범위 한정)
   useEffect(() => {
     if (answerModal.isOpen && answerData.length > 0) {
       const timer = setTimeout(() => {
-        if (typeof window !== "undefined" && (window as any).MathJax && (window as any).MathJax.typesetPromise) {
-          (window as any).MathJax.typesetPromise().catch(() => {});
+        const mj = typeof window !== "undefined" ? (window as any).MathJax : null;
+        if (mj?.typesetPromise) {
+          const area = document.getElementById("print-answer-area");
+          mj.typesetPromise(area ? [area] : undefined).catch(() => {});
         }
       }, 150);
       return () => clearTimeout(timer);
@@ -575,32 +577,119 @@ export default function ExamListPage() {
     }
   };
 
-  // 🌟 [핵심 변경] 수식을 완벽하게 파싱하고 줄바꿈 및 한글 깨짐을 방지하는 로직
-  const formatMathTextForWeb = (text: string) => {
-    if (!text) return "";
-    let t = String(text);
-    
-    // 1. <br> 태그 보호
-    t = t.replace(/<br\s*\/?>/gi, '[[BR]]');
-    // 2. HTML 꺾쇠 이스케이프 처리
-    t = t.replace(/</g, ' &lt; ').replace(/>/g, ' &gt; ');
-    // 3. 보호된 <br> 태그 복구
-    t = t.replace(/\[\[BR\]\]/g, '<br>');
-    
-    // 4. 기존 $ 또는 $$ 기호 완벽 제거 (전체를 $로 감쌀 때 오류 방지)
-    t = t.replace(/\$\$/g, '');
-    t = t.replace(/\$/g, '');
+  // 🌟 [핵심 개선] 긴 수식·다문항 정답이 스크롤바 없이 자연스럽게 줄바꿈되도록 세그먼트 단위로 분리 렌더링
+  const escapeAnswerHtml = (str: string) =>
+    String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
 
-    // 5. 쉼표(,) 뒤에 띄어쓰기가 없으면 띄어쓰기 강제 추가 (자연스러운 줄바꿈 유도)
-    t = t.replace(/,(?=[^\s])/g, ', ');
+  const splitAnswerLineIntoChunks = (line: string): { text: string; sepAfter: string }[] => {
+    const chunks: { text: string; sepAfter: string }[] = [];
+    let buf = "";
+    let braceDepth = 0;
+    let parenDepth = 0;
 
-    // 6. 한글을 MathJax 변수(이탤릭체)로 인식하지 못하도록 \text{}로 감싸기
-    t = t.replace(/([가-힣]+([ \t]*[가-힣]+)*)/g, '\\text{$1}');
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      const prev = i > 0 ? line[i - 1] : "";
 
-    // 7. 동그라미 숫자(①~⑳)도 \text{}로 감싸기 (깨짐 방지)
-    t = t.replace(/([①-⑳])/g, '\\text{$1}');
-    
-    return t;
+      if (ch === "{" && prev !== "\\") braceDepth++;
+      else if (ch === "}" && prev !== "\\") braceDepth = Math.max(0, braceDepth - 1);
+      else if (ch === "(" && prev !== "\\") parenDepth++;
+      else if (ch === ")" && prev !== "\\") parenDepth = Math.max(0, parenDepth - 1);
+
+      if (braceDepth === 0 && parenDepth === 0) {
+        // 1) 천단위 구분자(예: 1,070,000)가 아닌 일반 쉼표(,)에서 줄바꿈 허용
+        if (ch === ",") {
+          const isThousands = /\d$/.test(buf) && /^\d{3}(?!\d)/.test(line.slice(i + 1));
+          if (!isThousands) {
+            buf += ",";
+            chunks.push({ text: buf.trim(), sepAfter: " " });
+            buf = "";
+            while (i + 1 < line.length && line[i + 1] === " ") i++;
+            continue;
+          }
+        }
+
+        // 2) 세미콜론(;)에서 줄바꿈 허용
+        if (ch === ";") {
+          buf += ";";
+          chunks.push({ text: buf.trim(), sepAfter: " " });
+          buf = "";
+          while (i + 1 < line.length && line[i + 1] === " ") i++;
+          continue;
+        }
+
+        // 3) '식 :', '답 :', '가로 :', '세로 :' 등 한글 항목명 콜론 뒤에서 줄바꿈 허용
+        if (ch === ":" && /(?:식|답|[가-힣]{2,})\s*$/.test(buf)) {
+          buf += ":";
+          chunks.push({ text: buf.trim(), sepAfter: " " });
+          buf = "";
+          while (i + 1 < line.length && line[i + 1] === " ") i++;
+          continue;
+        }
+
+        // 4) 긴 수식의 최상위 등호(=) 앞에서 줄바꿈 허용
+        if (
+          ch === "=" &&
+          buf.trim().length >= 8 &&
+          prev !== "<" &&
+          prev !== ">" &&
+          prev !== "!" &&
+          prev !== "=" &&
+          line[i + 1] !== "="
+        ) {
+          chunks.push({ text: buf.trim(), sepAfter: " " });
+          buf = "=";
+          continue;
+        }
+      }
+
+      buf += ch;
+    }
+
+    if (buf.trim()) {
+      chunks.push({ text: buf.trim(), sepAfter: "" });
+    }
+    return chunks;
+  };
+
+  const formatAnswerChunkHtml = (chunk: string): string => {
+    if (!chunk) return "";
+    const hasLatex = /[\\^_{}]/.test(chunk);
+    if (!hasLatex) {
+      return `<span class="ans-plain">${escapeAnswerHtml(chunk)}</span>`;
+    }
+
+    let t = chunk;
+    t = t.replace(/</g, " \\lt ").replace(/>/g, " \\gt ");
+    t = t.replace(/\\text\{([가-힣ㄱ-ㅎㅏ-ㅣ①-⑳㉠-㉻\s]+)\}/g, "$1");
+    t = t.replace(/([가-힣ㄱ-ㅎㅏ-ㅣ]+(?:[ \t]+[가-힣ㄱ-ㅎㅏ-ㅣ]+)*)/g, "\\text{$1}");
+    t = t.replace(/([①-⑳㉠-㉻])/g, "\\text{$1}");
+    return `<span class="ans-math">$${t}$</span>`;
+  };
+
+  const renderSegmentedAnswerHtml = (rawText: string): string => {
+    if (!rawText) return "";
+    const normalized = String(rawText)
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/\r\n/g, "\n")
+      .replace(/\$\$/g, "")
+      .replace(/\$/g, "");
+
+    const lines = normalized
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0);
+
+    return lines
+      .map((line) => {
+        const chunks = splitAnswerLineIntoChunks(line);
+        return chunks.map((c) => formatAnswerChunkHtml(c.text) + c.sepAfter).join("");
+      })
+      .join("<br>");
   };
 
   const handlePrintAnswers = () => {
@@ -609,27 +698,41 @@ export default function ExamListPage() {
       alert('팝업 차단이 설정되어 있습니다. 팝업을 허용해주세요.');
       return;
     }
-    
+
+    const safeTitle = escapeAnswerHtml(answerModal.title || '시험지');
+    // 문항 수에 따른 기본 열 개수: 20문항 이하는 4열, 21문항 이상은 5열을 기본으로 세팅해 1페이지 수납률 최적화
+    const defaultCols = answerData.length <= 20 ? 4 : 5;
+
     const content = answerData.map(item => {
       const isMulti = item.subItems.length > 1;
+      const plainLengthTotal = item.subItems.reduce(
+        (acc, sub) => acc + String(sub.answer || '').replace(/\\[a-zA-Z]+/g, ' ').length,
+        0
+      );
+      const lineBreakCount = item.subItems.reduce(
+        (acc, sub) => acc + (String(sub.answer || '').match(/<br|\n/gi)?.length || 0),
+        0
+      );
+      const isDense = isMulti || plainLengthTotal >= 26 || lineBreakCount >= 1;
+
       const subsHtml = item.subItems.map(sub => {
-        const prefixHtml = isMulti ? `<span style="color:#475569; font-weight:800; margin-right:6px;">(${sub.subIndex})</span>` : '';
+        const prefixHtml = isMulti ? `<span class="sub-idx">(${sub.subIndex})</span>` : '';
         const ansHtml = sub.answer
-          ? `$${formatMathTextForWeb(sub.answer)}$`
-          : (sub.answerImg1 || sub.answerImg2 ? '' : '<span style="color:#94a3b8; font-size:13px;">정답 없음</span>');
+          ? renderSegmentedAnswerHtml(sub.answer)
+          : (sub.answerImg1 || sub.answerImg2 ? '' : '<span class="ans-empty">정답 없음</span>');
         const img1Html = sub.answerImg1
-          ? `<div style="margin-top:4px;"><a href="${sub.answerImg1}" target="_blank" rel="noopener noreferrer" style="font-size:11px; color:#059669; font-weight:bold; text-decoration:underline;">🖼️ 해답 이미지 보기</a><div style="margin-top:4px;"><img src="${sub.answerImg1}" style="max-width:100%; max-height:120px; object-fit:contain; border-radius:4px; border:1px solid #e2e8f0;" /></div></div>`
+          ? `<div class="ans-img-wrap"><a class="no-print ans-img-link" href="${escapeAnswerHtml(sub.answerImg1)}" target="_blank" rel="noopener noreferrer">🖼️ 해답 이미지 보기 ↗</a><img class="ans-img" src="${escapeAnswerHtml(sub.answerImg1)}" alt="해답 이미지" /></div>`
           : '';
         const img2Html = sub.answerImg2
-          ? `<div style="margin-top:4px;"><a href="${sub.answerImg2}" target="_blank" rel="noopener noreferrer" style="font-size:11px; color:#059669; font-weight:bold; text-decoration:underline;">🖼️ 해답 이미지 2 보기</a><div style="margin-top:4px;"><img src="${sub.answerImg2}" style="max-width:100%; max-height:120px; object-fit:contain; border-radius:4px; border:1px solid #e2e8f0;" /></div></div>`
+          ? `<div class="ans-img-wrap"><a class="no-print ans-img-link" href="${escapeAnswerHtml(sub.answerImg2)}" target="_blank" rel="noopener noreferrer">🖼️ 해답 이미지 2 보기 ↗</a><img class="ans-img" src="${escapeAnswerHtml(sub.answerImg2)}" alt="해답 이미지 2" /></div>`
           : '';
-        return `<div style="margin-bottom:${isMulti ? '6px' : '0'}; text-align:${isMulti ? 'left' : 'center'}; width:100%;">${prefixHtml}${ansHtml}${img1Html}${img2Html}</div>`;
+        return `<div class="ans-sub ${isMulti ? 'is-multi' : 'is-single'}">${prefixHtml}<span class="ans-sub-content">${ansHtml}</span>${img1Html}${img2Html}</div>`;
       }).join('');
 
       return `
-      <div style="border: 1px solid #cbd5e1; padding: 12px; border-radius: 8px; text-align: center; break-inside: avoid; background-color: #fff; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: flex-start;">
-        <div style="font-size: 13px; font-weight: bold; color: #002864; background: #eff6ff; padding: 3px 10px; border-radius: 12px; display: inline-block; margin-bottom: 8px; flex-shrink: 0;">${item.num}번</div>
-        <div style="font-size: 15px; font-weight: bold; color: #334155; word-break: break-all; white-space: normal; line-height: 1.5; width: 100%; overflow-x: auto;">
+      <div class="ans-card ${isDense ? 'is-dense' : ''}">
+        <div class="ans-num">${item.num}번</div>
+        <div class="ans-card-body">
           ${subsHtml}
         </div>
       </div>
@@ -637,27 +740,321 @@ export default function ExamListPage() {
     }).join('');
 
     printWin.document.write(`
-      <html>
+      <!DOCTYPE html>
+      <html lang="ko">
         <head>
-          <title>${answerModal.title} - 정답지</title>
+          <meta charset="utf-8" />
+          <title>${safeTitle} - 정답지</title>
           <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css" />
           <style>
-            body { font-family: 'Pretendard', 'Nanum Gothic', 'Apple SD Gothic Neo', sans-serif; padding: 30px; background-color: #f8fafc; }
-            h2 { text-align: center; color: #002864; margin-bottom: 30px; font-size: 24px; border-bottom: 2px solid #e2e8f0; padding-bottom: 15px; }
-            .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 15px; }
-            /* 인쇄 시 MathJax 줄바꿈 강제 설정 및 본문 폰트 1:1 상속 */
-            mjx-container { white-space: normal !important; word-wrap: break-word !important; font-weight: inherit; }
-            mjx-container[jax="CHTML"] mjx-math { font-weight: inherit; }
-            mjx-container[jax="CHTML"] mjx-utext { font-family: 'Pretendard', 'Nanum Gothic', sans-serif !important; font-weight: inherit; line-height: 0 !important; padding-top: 0.72em !important; padding-bottom: 0.01em !important; }
+            :root {
+              --cols: ${defaultCols};
+              --ans-font: 11.5px;
+              --num-font: 10px;
+              --title-font: 15px;
+              --card-pad-y: 6px;
+              --card-pad-x: 7px;
+              --grid-gap: 6px;
+              --img-max-h: 82px;
+            }
+            * {
+              box-sizing: border-box;
+              scrollbar-width: none !important;
+              -ms-overflow-style: none !important;
+            }
+            *::-webkit-scrollbar {
+              display: none !important;
+              width: 0 !important;
+              height: 0 !important;
+            }
+            @page {
+              size: A4 portrait;
+              margin: 8mm 9mm;
+            }
+            body {
+              margin: 0;
+              padding: 72px 16px 32px;
+              font-family: 'Pretendard', 'Nanum Gothic', 'Apple SD Gothic Neo', sans-serif;
+              background-color: #e2e8f0;
+              color: #1e293b;
+              -webkit-print-color-adjust: exact;
+              print-color-adjust: exact;
+            }
+            /* 상단 인쇄·레이아웃 실시간 컨트롤 바 */
+            .toolbar {
+              position: fixed;
+              top: 0;
+              left: 0;
+              right: 0;
+              z-index: 999;
+              background: rgba(15, 23, 42, 0.96);
+              backdrop-filter: blur(8px);
+              color: #f8fafc;
+              padding: 10px 18px;
+              display: flex;
+              flex-wrap: wrap;
+              align-items: center;
+              justify-content: space-between;
+              gap: 10px;
+              box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+            }
+            .tb-group {
+              display: flex;
+              align-items: center;
+              gap: 6px;
+              flex-wrap: wrap;
+            }
+            .tb-label {
+              font-size: 11px;
+              font-weight: 700;
+              color: #94a3b8;
+              margin-right: 2px;
+            }
+            .tb-sep {
+              width: 1px;
+              height: 18px;
+              background: #334155;
+              margin: 0 6px;
+            }
+            .tb-btn {
+              padding: 5px 9px;
+              font-size: 11.5px;
+              font-weight: 700;
+              border-radius: 6px;
+              border: 1px solid #334155;
+              background: #1e293b;
+              color: #e2e8f0;
+              cursor: pointer;
+              font-family: inherit;
+              transition: all 0.12s;
+            }
+            .tb-btn:hover {
+              background: #334155;
+            }
+            .tb-btn.active {
+              background: #3b82f6;
+              border-color: #60a5fa;
+              color: #ffffff;
+            }
+            .tb-val {
+              min-width: 44px;
+              text-align: center;
+              font-size: 12px;
+              font-weight: 800;
+              color: #fbbf24;
+            }
+            .tb-status {
+              font-size: 11px;
+              font-weight: 700;
+              color: #cbd5e1;
+              background: #1e293b;
+              border: 1px solid #334155;
+              padding: 4px 10px;
+              border-radius: 999px;
+            }
+            .print-btn {
+              padding: 7px 16px;
+              font-size: 13px;
+              font-weight: 800;
+              cursor: pointer;
+              background: #2563eb;
+              color: white;
+              border: none;
+              border-radius: 8px;
+              font-family: inherit;
+              box-shadow: 0 2px 8px rgba(37, 99, 235, 0.4);
+            }
+            .print-btn:hover {
+              background: #1d4ed8;
+            }
+
+            /* 실제 A4 폭(210mm)과 1:1 동일한 화면 미리보기 시트 */
+            #print-sheet-wrap {
+              width: 210mm;
+              min-height: 297mm;
+              margin: 0 auto;
+              padding: 8mm 9mm;
+              background: #ffffff;
+              border-radius: 6px;
+              box-shadow: 0 8px 28px rgba(15, 23, 42, 0.14);
+            }
+            #print-sheet {
+              width: 100%;
+            }
+            .sheet-title {
+              text-align: center;
+              color: #002864;
+              margin: 0 0 8px 0;
+              font-size: var(--title-font);
+              font-weight: 800;
+              border-bottom: 1.5px solid #cbd5e1;
+              padding-bottom: 6px;
+              letter-spacing: -0.02em;
+            }
+            .grid {
+              display: grid;
+              grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+              gap: var(--grid-gap);
+              align-items: stretch;
+            }
+            .ans-card {
+              border: 1px solid #cbd5e1;
+              padding: var(--card-pad-y) var(--card-pad-x);
+              border-radius: 6px;
+              text-align: center;
+              break-inside: avoid;
+              page-break-inside: avoid;
+              background-color: #ffffff;
+              overflow: visible !important;
+              display: flex;
+              flex-direction: column;
+              align-items: center;
+              justify-content: flex-start;
+              min-width: 0;
+            }
+            .ans-num {
+              font-size: var(--num-font);
+              font-weight: 800;
+              color: #002864;
+              background: #eff6ff;
+              border: 1px solid #dbeafe;
+              padding: 1px 7px;
+              border-radius: 999px;
+              display: inline-block;
+              margin-bottom: 4px;
+              line-height: 1.35;
+              flex-shrink: 0;
+            }
+            .ans-card-body {
+              font-size: var(--ans-font);
+              font-weight: 700;
+              color: #1e293b;
+              line-height: 1.38;
+              width: 100%;
+              min-width: 0;
+              overflow: visible !important;
+              word-break: keep-all;
+              overflow-wrap: anywhere;
+              white-space: normal;
+            }
+            .ans-card.is-dense .ans-card-body {
+              font-size: calc(var(--ans-font) * 0.9);
+              line-height: 1.32;
+            }
+            .ans-sub {
+              width: 100%;
+              min-width: 0;
+              overflow: visible !important;
+            }
+            .ans-sub.is-multi {
+              text-align: left;
+              margin-bottom: 4px;
+              padding-bottom: 3px;
+              border-bottom: 1px dashed #e2e8f0;
+            }
+            .ans-sub.is-multi:last-child {
+              margin-bottom: 0;
+              padding-bottom: 0;
+              border-bottom: none;
+            }
+            .ans-sub.is-single {
+              text-align: center;
+            }
+            .sub-idx {
+              color: #475569;
+              font-weight: 800;
+              font-size: 0.92em;
+              margin-right: 4px;
+            }
+            .ans-sub-content {
+              overflow-wrap: anywhere;
+              word-break: keep-all;
+              white-space: normal;
+            }
+            .ans-plain {
+              overflow-wrap: anywhere;
+              word-break: keep-all;
+            }
+            .ans-math {
+              display: inline;
+              max-width: 100%;
+            }
+            .ans-empty {
+              color: #94a3b8;
+              font-size: 0.9em;
+              font-weight: 600;
+            }
+            .ans-img-wrap {
+              margin-top: 3px;
+              width: 100%;
+              text-align: center;
+              overflow: visible !important;
+            }
+            .ans-img-link {
+              display: inline-block;
+              font-size: 10px;
+              color: #059669;
+              font-weight: 700;
+              text-decoration: underline;
+              margin-bottom: 2px;
+            }
+            .ans-img {
+              display: block;
+              margin: 2px auto 0;
+              max-width: 100%;
+              max-height: var(--img-max-h);
+              height: auto;
+              object-fit: contain;
+              border-radius: 4px;
+              border: 1px solid #e2e8f0;
+              background: #fff;
+            }
+
+            /* MathJax 줄바꿈 및 스크롤바 원천 차단 + Pretendard 상속 */
+            mjx-container {
+              display: inline-block !important;
+              max-width: 100% !important;
+              overflow: visible !important;
+              white-space: normal !important;
+              vertical-align: middle;
+              margin: 1px 0 !important;
+              font-weight: inherit;
+            }
+            mjx-container[jax="CHTML"] mjx-math {
+              font-weight: inherit;
+              white-space: normal !important;
+            }
+            mjx-container[jax="CHTML"] mjx-utext {
+              font-family: 'Pretendard', 'Nanum Gothic', sans-serif !important;
+              font-weight: inherit;
+              line-height: 0 !important;
+              padding-top: 0.72em !important;
+              padding-bottom: 0.01em !important;
+            }
             mjx-container[jax="CHTML"] .logica-mjx-script { display: inline-block !important; transform: scale(0.70); transform-origin: 0 100%; }
             mjx-container[jax="CHTML"] .logica-mjx-script-sm { display: inline-block !important; transform: scale(0.54); transform-origin: 0 100%; }
             mjx-container[jax="CHTML"] mjx-msup > mjx-script, mjx-container[jax="CHTML"] mjx-msubsup > mjx-script { padding-right: 0.18em !important; }
             mjx-container[jax="CHTML"] mjx-c::before { font-weight: normal; }
             mjx-container[jax="CHTML"] mjx-line { border-bottom-width: 0.08em !important; }
             mjx-container[jax="CHTML"] :is(mjx-mo > mjx-c, mjx-c.TEX-A, mjx-c.TEX-I)::before { -webkit-text-stroke: 0.02em currentColor; }
-            @media print { 
-              .no-print { display: none; } 
-              body { background-color: white; padding: 10px; }
+
+            @media print {
+              .no-print {
+                display: none !important;
+              }
+              html, body {
+                background: #ffffff !important;
+                padding: 0 !important;
+                margin: 0 !important;
+              }
+              #print-sheet-wrap {
+                width: 100% !important;
+                min-height: 0 !important;
+                margin: 0 !important;
+                padding: 0 !important;
+                box-shadow: none !important;
+                border-radius: 0 !important;
+              }
             }
           </style>
           <script>${MATHJAX_FONT_INIT_SCRIPT}</script>
@@ -671,13 +1068,201 @@ export default function ExamListPage() {
           <script src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js"></script>
         </head>
         <body>
-          <div class="no-print" style="text-align: right; margin-bottom: 20px;">
-            <button onclick="window.print()" style="padding: 10px 20px; font-size: 15px; font-weight: bold; cursor: pointer; background: #002864; color: white; border: none; border-radius: 6px; box-shadow: 0 4px 6px rgba(0,0,0,0.1);">🖨️ 인쇄하기</button>
+          <div class="toolbar no-print">
+            <div class="tb-group">
+              <span class="tb-label">글자 크기</span>
+              <button type="button" class="tb-btn" onclick="changeFont(-0.5)">－</button>
+              <span id="font-val" class="tb-val">11.5px</span>
+              <button type="button" class="tb-btn" onclick="changeFont(0.5)">＋</button>
+
+              <div class="tb-sep"></div>
+
+              <span class="tb-label">칸 배열</span>
+              <button type="button" class="tb-btn col-btn" data-col="3" onclick="setCols(3)">3열</button>
+              <button type="button" class="tb-btn col-btn" data-col="4" onclick="setCols(4)">4열</button>
+              <button type="button" class="tb-btn col-btn" data-col="5" onclick="setCols(5)">5열</button>
+              <button type="button" class="tb-btn col-btn" data-col="6" onclick="setCols(6)">6열</button>
+
+              <div class="tb-sep"></div>
+
+              <span class="tb-label">여백</span>
+              <button type="button" class="tb-btn pad-btn" data-pad="tight" onclick="setDensity('tight')">좁게</button>
+              <button type="button" class="tb-btn pad-btn active" data-pad="normal" onclick="setDensity('normal')">보통</button>
+              <button type="button" class="tb-btn pad-btn" data-pad="wide" onclick="setDensity('wide')">넓게</button>
+
+              <div class="tb-sep"></div>
+
+              <span class="tb-label">페이지</span>
+              <button type="button" id="mode-auto" class="tb-btn active" onclick="setPageMode('auto')">자동 나눔</button>
+              <button type="button" id="mode-fit" class="tb-btn" onclick="setPageMode('fit')">1페이지 맞춤</button>
+            </div>
+
+            <div class="tb-group">
+              <span id="page-est" class="tb-status">계산 중...</span>
+              <button type="button" class="print-btn" onclick="triggerPrint()">🖨️ 인쇄하기</button>
+            </div>
           </div>
-          <h2>📑 [정답지] ${answerModal.title}</h2>
-          <div class="grid">
-            ${content}
+
+          <div id="print-sheet-wrap">
+            <div id="print-sheet">
+              <h2 class="sheet-title">📑 [정답지] ${safeTitle}</h2>
+              <div class="grid">
+                ${content}
+              </div>
+            </div>
           </div>
+
+          <script>
+            (function () {
+              var state = {
+                font: 11.5,
+                cols: ${defaultCols},
+                density: 'normal',
+                pageMode: 'auto'
+              };
+              // A4 세로(297mm) - 상하여백(16mm) = 281mm (96dpi 기준 약 1062px, 브라우저 헤더/오차 감안 안전 높이 990px)
+              var A4_SAFE_HEIGHT_PX = 990;
+
+              function syncActiveButtons() {
+                document.getElementById('font-val').textContent = state.font.toFixed(1).replace(/\\.0$/, '') + 'px';
+                var colBtns = document.querySelectorAll('.col-btn');
+                for (var i = 0; i < colBtns.length; i++) {
+                  colBtns[i].classList.toggle('active', Number(colBtns[i].getAttribute('data-col')) === state.cols);
+                }
+                var padBtns = document.querySelectorAll('.pad-btn');
+                for (var j = 0; j < padBtns.length; j++) {
+                  padBtns[j].classList.toggle('active', padBtns[j].getAttribute('data-pad') === state.density);
+                }
+                document.getElementById('mode-auto').classList.toggle('active', state.pageMode === 'auto');
+                document.getElementById('mode-fit').classList.toggle('active', state.pageMode === 'fit');
+              }
+
+              // 개별 카드 내 단일 수식이 칸 너비를 초과할 경우 스크롤바 대신 비율 축소하여 100% 표시 보장
+              function fitWideFormulas() {
+                var sheet = document.getElementById('print-sheet');
+                if (!sheet) return;
+                sheet.style.zoom = '1';
+
+                var bodies = document.querySelectorAll('.ans-card-body');
+                for (var i = 0; i < bodies.length; i++) {
+                  var body = bodies[i];
+                  var mjxs = body.querySelectorAll('mjx-container');
+                  for (var k = 0; k < mjxs.length; k++) {
+                    mjxs[k].style.fontSize = '';
+                  }
+                  var availW = body.clientWidth - 2;
+                  if (availW <= 20) continue;
+                  for (var m = 0; m < mjxs.length; m++) {
+                    var el = mjxs[m];
+                    var w = el.scrollWidth || el.getBoundingClientRect().width;
+                    if (w > availW + 1) {
+                      var ratio = Math.max(0.52, (availW / w) * 0.96);
+                      el.style.fontSize = (ratio * 100).toFixed(1) + '%';
+                    }
+                  }
+                }
+              }
+
+              function updatePageLayout() {
+                fitWideFormulas();
+                var sheet = document.getElementById('print-sheet');
+                var estEl = document.getElementById('page-est');
+                if (!sheet || !estEl) return;
+
+                var rawH = sheet.scrollHeight;
+                if (state.pageMode === 'fit' && rawH > A4_SAFE_HEIGHT_PX) {
+                  var zoomRatio = Math.max(0.45, A4_SAFE_HEIGHT_PX / rawH);
+                  sheet.style.zoom = zoomRatio.toFixed(3);
+                  estEl.textContent = '1페이지 맞춤 (' + Math.round(zoomRatio * 100) + '% 축소)';
+                } else {
+                  sheet.style.zoom = '1';
+                  var pages = Math.max(1, Math.ceil(rawH / A4_SAFE_HEIGHT_PX));
+                  estEl.textContent = '예상 ' + pages + '페이지';
+                }
+              }
+
+              window.changeFont = function (delta) {
+                state.font = Math.min(16, Math.max(8, Math.round((state.font + delta) * 2) / 2));
+                document.documentElement.style.setProperty('--ans-font', state.font + 'px');
+                syncActiveButtons();
+                updatePageLayout();
+              };
+
+              window.setCols = function (cols) {
+                state.cols = cols;
+                document.documentElement.style.setProperty('--cols', String(cols));
+                syncActiveButtons();
+                updatePageLayout();
+              };
+
+              window.setDensity = function (mode) {
+                state.density = mode;
+                if (mode === 'tight') {
+                  document.documentElement.style.setProperty('--card-pad-y', '4px');
+                  document.documentElement.style.setProperty('--card-pad-x', '5px');
+                  document.documentElement.style.setProperty('--grid-gap', '4px');
+                  document.documentElement.style.setProperty('--img-max-h', '64px');
+                } else if (mode === 'wide') {
+                  document.documentElement.style.setProperty('--card-pad-y', '9px');
+                  document.documentElement.style.setProperty('--card-pad-x', '9px');
+                  document.documentElement.style.setProperty('--grid-gap', '9px');
+                  document.documentElement.style.setProperty('--img-max-h', '115px');
+                } else {
+                  document.documentElement.style.setProperty('--card-pad-y', '6px');
+                  document.documentElement.style.setProperty('--card-pad-x', '7px');
+                  document.documentElement.style.setProperty('--grid-gap', '6px');
+                  document.documentElement.style.setProperty('--img-max-h', '82px');
+                }
+                syncActiveButtons();
+                updatePageLayout();
+              };
+
+              window.setPageMode = function (mode) {
+                state.pageMode = mode;
+                syncActiveButtons();
+                updatePageLayout();
+              };
+
+              window.triggerPrint = function () {
+                updatePageLayout();
+                setTimeout(function () {
+                  window.print();
+                }, 60);
+              };
+
+              window.addEventListener('beforeprint', function () {
+                updatePageLayout();
+              });
+
+              syncActiveButtons();
+
+              function onReady() {
+                updatePageLayout();
+                var imgs = document.querySelectorAll('img');
+                for (var i = 0; i < imgs.length; i++) {
+                  if (!imgs[i].complete) {
+                    imgs[i].addEventListener('load', updatePageLayout);
+                  }
+                }
+              }
+
+              if (window.MathJax && window.MathJax.startup && window.MathJax.startup.promise) {
+                window.MathJax.startup.promise.then(function () {
+                  setTimeout(onReady, 80);
+                });
+              } else {
+                window.addEventListener('load', function () {
+                  if (window.MathJax && window.MathJax.startup && window.MathJax.startup.promise) {
+                    window.MathJax.startup.promise.then(function () {
+                      setTimeout(onReady, 80);
+                    });
+                  } else {
+                    setTimeout(onReady, 200);
+                  }
+                });
+              }
+            })();
+          </script>
         </body>
       </html>
     `);
@@ -1353,34 +1938,34 @@ export default function ExamListPage() {
               ) : answerData.length === 0 ? (
                 <div className="text-center py-10 text-slate-400 font-bold">등록된 정답이 없습니다.</div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3">
                   {answerData.map(item => {
                     const isMulti = item.subItems.length > 1;
                     return (
-                      <div key={item.num} className="bg-white border border-slate-200 pt-4 pb-3 px-3 rounded-xl shadow-sm flex flex-col items-center justify-start text-center overflow-hidden">
-                        <span className="text-xs font-bold text-brand bg-blue-50 px-2.5 py-0.5 rounded-full mb-2.5 shadow-sm shrink-0">
+                      <div key={item.num} className="bg-white border border-slate-200 pt-3 pb-2.5 px-2.5 rounded-xl shadow-sm flex flex-col items-center justify-start text-center min-w-0">
+                        <span className="text-[11px] font-bold text-brand bg-blue-50 px-2 py-0.5 rounded-full mb-2 shadow-sm shrink-0">
                           {item.num}번{isMulti ? ` (${item.subItems.length})` : ''}
                         </span>
-                        {/* 🌟 서브문항별 정답 및 해답 이미지 링크 표시 */}
-                        <div className="w-full overflow-x-auto custom-scroll pb-1 flex flex-col gap-2">
+                        {/* 🌟 서브문항별 정답 및 해답 이미지 링크 표시 (스크롤바 없이 자연 줄바꿈) */}
+                        <div className="w-full min-w-0 flex flex-col gap-1.5">
                           {item.subItems.map((sub) => {
                             const hasText = Boolean(sub.answer);
                             const hasImg = Boolean(sub.answerImg1 || sub.answerImg2);
                             return (
                               <div
                                 key={sub.subIndex}
-                                className={`w-full flex flex-col ${isMulti ? 'items-start text-left border-b border-dashed border-slate-100 last:border-b-0 pb-1.5 last:pb-0' : 'items-center text-center'}`}
+                                className={`w-full min-w-0 flex flex-col ${isMulti ? 'items-start text-left border-b border-dashed border-slate-100 last:border-b-0 pb-1.5 last:pb-0' : 'items-center text-center'}`}
                               >
-                                <div className="flex items-start gap-1.5 w-full">
+                                <div className="flex items-start gap-1.5 w-full min-w-0">
                                   {isMulti && (
-                                    <span className="text-[12px] font-extrabold text-slate-500 shrink-0 mt-0.5">
+                                    <span className="text-[11px] font-extrabold text-slate-500 shrink-0 mt-0.5">
                                       ({sub.subIndex})
                                     </span>
                                   )}
                                   {hasText ? (
                                     <div
-                                      className="math-text text-[14px] font-bold text-slate-700 break-all whitespace-normal leading-relaxed px-0.5 flex-1"
-                                      dangerouslySetInnerHTML={{ __html: `$${formatMathTextForWeb(sub.answer)}$` }}
+                                      className="math-text text-[12.5px] font-bold text-slate-700 [overflow-wrap:anywhere] [word-break:keep-all] whitespace-normal leading-snug px-0.5 flex-1 min-w-0"
+                                      dangerouslySetInnerHTML={{ __html: renderSegmentedAnswerHtml(sub.answer) }}
                                     />
                                   ) : !hasImg ? (
                                     <span className="text-xs font-bold text-slate-400">정답 없음</span>
