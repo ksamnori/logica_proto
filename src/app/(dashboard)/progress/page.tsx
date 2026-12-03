@@ -89,6 +89,8 @@ export default function ProgressPage() {
   const [modalQuestion, setModalQuestion] = useState<any>(null);
   const [toastMsg, setToastMsg] = useState("");
   const mathJaxRef = useRef<boolean>(false);
+  const mainQuestionsRef = useRef<HTMLDivElement>(null);
+  const wbQuestionsRef = useRef<HTMLDivElement>(null);
 
   const [progressModalData, setProgressModalData] = useState<any>(null);
   const [classScheduleInfo, setClassScheduleInfo] = useState<{days: string[], holidays: string[], extras: string[]}>({days: [], holidays: [], extras: []});
@@ -152,18 +154,33 @@ export default function ProgressPage() {
 
   useEffect(() => {
     const renderMath = () => {
-      if ((window as any).MathJax && (window as any).MathJax.typesetPromise) {
-        (window as any).MathJax.typesetPromise().catch((err: any) => console.log("MathJax 에러:", err));
+      const mj = (window as any).MathJax;
+      if (mj && mj.typesetPromise) {
+        const targets = [mainQuestionsRef.current, wbQuestionsRef.current].filter(Boolean);
+        if (targets.length > 0) {
+          mj.typesetPromise(targets).catch((err: any) => console.log("MathJax 에러:", err));
+        }
       }
     };
     const timer = setTimeout(renderMath, 150);
     return () => clearTimeout(timer);
-  }, [activeMainPage, activeWbPage, selectedStudentId, selectedBookId, selectedWbId]);
+  }, [activeMainPage, activeWbPage, selectedStudentId, selectedBookId, selectedWbId, groupedMainQs, groupedWbQs]);
 
   const loadMathJax = () => {
-    if (!document.getElementById("MathJax-script") && !mathJaxRef.current) {
+    if (
+      !document.getElementById("MathJax-script") &&
+      !document.getElementById("mathjax-script") &&
+      !(window as any).MathJax?.version &&
+      !mathJaxRef.current
+    ) {
       mathJaxRef.current = true;
-      (window as any).MathJax = { tex: { inlineMath: [["$", "$"], ["\\(", "\\)"]], displayMath: [["$$", "$$"], ["\\[", "\\]"]] }, startup: { typeset: false } };
+      (window as any).MathJax = {
+        tex: { inlineMath: [["$", "$"], ["\\(", "\\)"]], displayMath: [["$$", "$$"], ["\\[", "\\]"]] },
+        options: {
+          skipHtmlTags: ["script", "noscript", "style", "textarea", "pre", "code", "annotation", "annotation-xml", "select", "option", "optgroup", "mjx-assistive-mml"],
+        },
+        startup: { typeset: false },
+      };
       const script = document.createElement("script"); script.id = "MathJax-script"; script.src = "https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js"; script.async = true;
       document.head.appendChild(script);
     }
@@ -916,21 +933,29 @@ export default function ProgressPage() {
       <div className="bg-white px-6 py-4 border border-slate-200 rounded-xl flex flex-col gap-3 shrink-0 shadow-sm">
         <div className="flex items-center gap-3 w-full">
           <span className="text-xs font-bold text-slate-500 mr-1">수강반:</span>
-          <select value={selectedClassId} onChange={(e) => setSelectedClassId(e.target.value)} className="px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-brand bg-slate-50 w-48 shadow-sm text-sm">
+          <select translate="no" value={selectedClassId} onChange={(e) => setSelectedClassId(e.target.value)} className="notranslate px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-slate-700 focus:outline-none focus:ring-2 focus:ring-brand bg-slate-50 w-48 shadow-sm text-sm">
             <option value="">수강반 선택...</option>
             {classes.map(c => <option key={c.class_id} value={c.class_id}>{c.name}</option>)}
           </select>
           <div className="w-px h-5 bg-slate-300 mx-2"></div>
           <span className="text-xs font-bold text-slate-500">본교재:</span>
-          <select value={selectedBookId} onChange={(e) => setSelectedBookId(e.target.value)} disabled={!selectedClassId} className="px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-brand focus:outline-none focus:ring-2 focus:ring-brand bg-white w-64 shadow-sm text-sm disabled:opacity-50">
+          <select translate="no" value={selectedBookId} onChange={(e) => setSelectedBookId(e.target.value)} disabled={!selectedClassId} className="notranslate px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-brand focus:outline-none focus:ring-2 focus:ring-brand bg-white w-64 shadow-sm text-sm disabled:opacity-50">
             <option value="">본교재 선택...</option>
-            {textbooks.map((b: any) => <option key={b.book_id} value={b.book_id}>[{b.textbook.book_type}] {b.textbook.title}</option>)}
+            {textbooks.map((b) => {
+              const tb = unwrap(b.textbook);
+              const label = tb ? `[${tb.book_type}] ${tb.title}` : b.book_id;
+              return <option key={b.book_id} value={b.book_id}>{label}</option>;
+            })}
           </select>
           
           <span className="text-xs font-bold text-slate-500 ml-2">워크북/과제:</span>
-          <select value={selectedWbId} onChange={(e) => setSelectedWbId(e.target.value)} disabled={!selectedClassId} className="px-3 py-1.5 border border-emerald-300 rounded-lg font-bold text-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-600 bg-emerald-50 w-64 shadow-sm text-sm disabled:opacity-50">
+          <select translate="no" value={selectedWbId} onChange={(e) => setSelectedWbId(e.target.value)} disabled={!selectedClassId} className="notranslate px-3 py-1.5 border border-emerald-300 rounded-lg font-bold text-emerald-700 focus:outline-none focus:ring-2 focus:ring-emerald-600 bg-emerald-50 w-64 shadow-sm text-sm disabled:opacity-50">
             <option value="">부교재/과제 선택 안함</option>
-            {workbooks.map((b: any) => <option key={b.book_id} value={b.book_id}>[{b.textbook.book_type}] {b.textbook.title}</option>)}
+            {workbooks.map((b) => {
+              const tb = unwrap(b.textbook);
+              const label = tb ? `[${tb.book_type}] ${tb.title}` : b.book_id;
+              return <option key={b.book_id} value={b.book_id}>{label}</option>;
+            })}
           </select>
         </div>
       </div>
@@ -1030,7 +1055,7 @@ export default function ProgressPage() {
                 </label>
               </div>
 
-              <div className="flex-1 overflow-y-auto custom-scroll p-4 pb-6">
+              <div ref={mainQuestionsRef} className="flex-1 overflow-y-auto custom-scroll p-4 pb-6">
                 {activeMainPage !== null && groupedMainQs[activeMainPage]?.length > 0 ? (
                   <div className="bg-white border border-slate-200 shadow-sm rounded-xl overflow-hidden">
                     {groupedMainQs[activeMainPage].map((q: any) => (
@@ -1137,7 +1162,7 @@ export default function ProgressPage() {
                 </label>
               </div>
 
-              <div className="flex-1 overflow-y-auto custom-scroll p-4 pb-6">
+              <div ref={wbQuestionsRef} className="flex-1 overflow-y-auto custom-scroll p-4 pb-6">
                 {!selectedWbId ? <div className="flex h-full items-center justify-center text-slate-400 font-bold">상단에서 워크북/과제를 선택해주세요.</div>
                 : activeWbPage !== null && groupedWbQs[activeWbPage]?.length > 0 ? (
                   <div className="bg-white border border-emerald-200 shadow-sm rounded-xl overflow-hidden">

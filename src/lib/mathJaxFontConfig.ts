@@ -289,6 +289,40 @@ export const MATHJAX_FONT_INIT_SCRIPT = `
     transformTree(root, factory, null, !!isDisplay, 0);
   };
 
+  var DEFAULT_SKIP_TAGS = ['script', 'noscript', 'style', 'textarea', 'pre', 'code', 'annotation', 'annotation-xml'];
+  var EXTRA_SKIP_TAGS = ['select', 'option', 'optgroup', 'mjx-assistive-mml'];
+
+  function ensureSafeSkipTags(optionsObj) {
+    if (!optionsObj || typeof optionsObj !== 'object') return;
+    var base = Array.isArray(optionsObj.skipHtmlTags) ? optionsObj.skipHtmlTags.slice() : DEFAULT_SKIP_TAGS.slice();
+    for (var i = 0; i < EXTRA_SKIP_TAGS.length; i++) {
+      if (base.indexOf(EXTRA_SKIP_TAGS[i]) === -1) base.push(EXTRA_SKIP_TAGS[i]);
+    }
+    optionsObj.skipHtmlTags = base;
+  }
+
+  function sanitizeDelimiterPairs(pairs, fallback) {
+    if (!Array.isArray(pairs)) return pairs;
+    var BS = String.fromCharCode(92);
+    var out = [];
+    for (var i = 0; i < pairs.length; i++) {
+      var p = pairs[i];
+      if (!Array.isArray(p) || p.length !== 2) continue;
+      var open = String(p[0] || '');
+      var close = String(p[1] || '');
+      if (open === '(' && close === ')') {
+        out.push([BS + '(', BS + ')']);
+      } else if (open === '[' && close === ']') {
+        out.push([BS + '[', BS + ']']);
+      } else if (/^[0-9]+$/.test(open) && open === close) {
+        out.push(['$$', '$$']);
+      } else {
+        out.push(p);
+      }
+    }
+    return out.length > 0 ? out : fallback;
+  }
+
   function installOnMathJaxInstance(MJ, retypeset) {
     if (!MJ || !MJ.startup) return false;
     var installedNow = false;
@@ -302,12 +336,15 @@ export const MATHJAX_FONT_INIT_SCRIPT = `
         if (patchOutputJaxMeasure(outJax)) installedNow = true;
       }
       var doc = MJ.startup.document;
-      if (doc && doc.outputJax) {
-        if (doc.outputJax.options) {
-          doc.outputJax.options.mtextInheritFont = true;
-          doc.outputJax.options.merrorInheritFont = true;
+      if (doc) {
+        if (doc.options) ensureSafeSkipTags(doc.options);
+        if (doc.outputJax) {
+          if (doc.outputJax.options) {
+            doc.outputJax.options.mtextInheritFont = true;
+            doc.outputJax.options.merrorInheritFont = true;
+          }
+          if (patchOutputJaxMeasure(doc.outputJax)) installedNow = true;
         }
-        if (patchOutputJaxMeasure(doc.outputJax)) installedNow = true;
       }
       var inputs = MJ.startup.input || [];
       for (var i = 0; i < inputs.length; i++) {
@@ -342,6 +379,17 @@ export const MATHJAX_FONT_INIT_SCRIPT = `
   function enhanceConfig(cfg) {
     if (!cfg || typeof cfg !== 'object' || cfg.version || cfg.__logicaConfigEnhanced) return cfg;
     cfg.__logicaConfigEnhanced = true;
+    cfg.options = Object.assign({}, cfg.options || {});
+    ensureSafeSkipTags(cfg.options);
+    if (cfg.tex && typeof cfg.tex === 'object') {
+      var BS = String.fromCharCode(92);
+      if (Array.isArray(cfg.tex.inlineMath)) {
+        cfg.tex.inlineMath = sanitizeDelimiterPairs(cfg.tex.inlineMath, [['$', '$'], [BS + '(', BS + ')']]);
+      }
+      if (Array.isArray(cfg.tex.displayMath)) {
+        cfg.tex.displayMath = sanitizeDelimiterPairs(cfg.tex.displayMath, [['$$', '$$'], [BS + '[', BS + ']']]);
+      }
+    }
     cfg.chtml = Object.assign({ mtextInheritFont: true, merrorInheritFont: true }, cfg.chtml || {});
     var prevStartup = cfg.startup || {};
     var prevReady = prevStartup.ready;

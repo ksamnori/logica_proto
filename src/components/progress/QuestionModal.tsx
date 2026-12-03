@@ -1,7 +1,7 @@
 // src/components/progress/QuestionModal.tsx
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import { supabase } from "@/lib/supabase";
 
 interface QuestionModalProps {
@@ -12,6 +12,7 @@ interface QuestionModalProps {
 
 export default function QuestionModal({ isOpen, question, onClose }: QuestionModalProps) {
   const [qData, setQData] = useState<any>(null);
+  const modalBodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (isOpen && question) {
@@ -39,8 +40,9 @@ export default function QuestionModal({ isOpen, question, onClose }: QuestionMod
   useEffect(() => {
     if (qData) {
       const timer = setTimeout(() => {
-        if (typeof window !== "undefined" && (window as any).MathJax && (window as any).MathJax.typesetPromise) {
-          (window as any).MathJax.typesetPromise().catch(() => {});
+        const mj = typeof window !== "undefined" ? (window as any).MathJax : null;
+        if (mj?.typesetPromise && modalBodyRef.current) {
+          mj.typesetPromise([modalBodyRef.current]).catch(() => {});
         }
       }, 150);
       return () => clearTimeout(timer);
@@ -79,7 +81,7 @@ export default function QuestionModal({ isOpen, question, onClose }: QuestionMod
           <button onClick={onClose} className="text-white/80 hover:text-rose-400 transition-colors font-bold text-2xl leading-none">&times;</button>
         </div>
 
-        <div className="p-6 overflow-y-auto custom-scroll bg-slate-50 space-y-4">
+        <div ref={modalBodyRef} className="p-6 overflow-y-auto custom-scroll bg-slate-50 space-y-4">
            <div className="bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
               <div className="text-xs font-bold text-slate-400 mb-2.5 border-b border-slate-100 pb-2">질문 내용</div>
               <div className="math-text text-slate-800 font-medium whitespace-pre-wrap leading-relaxed"

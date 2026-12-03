@@ -11,11 +11,19 @@ import UnlockPanel from "@/components/clinic/UnlockPanel";
 let mathJaxInitStarted = false;
 
 const initMathJax = () => {
-  if (typeof window === 'undefined' || mathJaxInitStarted || document.getElementById('mathjax-script')) return;
+  if (
+    typeof window === 'undefined' ||
+    mathJaxInitStarted ||
+    document.getElementById('MathJax-script') ||
+    document.getElementById('mathjax-script') ||
+    (window as any).MathJax?.version
+  ) {
+    return;
+  }
   mathJaxInitStarted = true;
   (window as any).MathJax = { tex: { inlineMath: [["$", "$"], ["\\(", "\\)"]], displayMath: [["$$", "$$"], ["\\[", "\\]"]] }, chtml: { displayAlign: 'left' } };
   const script = document.createElement('script');
-  script.id = 'mathjax-script';
+  script.id = 'MathJax-script';
   script.src = 'https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-mml-chtml.js';
   script.async = true;
   document.head.appendChild(script);
