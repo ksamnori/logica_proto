@@ -228,7 +228,7 @@ export default function TaHandheldDashboard() {
                 </div>
                 {currentRecheck.recognizedText && (
                   <div className="mt-5 pt-4 border-t-2 border-dashed border-slate-200">
-                    <span className="text-xs font-bold px-2 py-1 rounded border border-slate-300 bg-slate-100 text-slate-600">AI 인식 결과</span>
+                    <span className="text-xs font-bold px-2 py-1 rounded border border-slate-300 bg-slate-100 text-slate-600">인식된 답안</span>
                     <p className="text-base text-slate-600 font-medium leading-relaxed mt-2.5 bg-slate-50 p-4 rounded-xl border border-slate-100">{currentRecheck.recognizedText}</p>
                   </div>
                 )}

@@ -55,7 +55,8 @@ export async function POST(req: NextRequest) {
     const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
 
     if (!apiKey) {
-      return NextResponse.json({ error: '서버에 GEMINI_API_KEY 환경변수가 설정되지 않았습니다.' }, { status: 500 });
+      console.error('[clinic-grade] GEMINI_API_KEY is not configured');
+      return NextResponse.json({ error: '채점 서버 설정이 준비되지 않았습니다. 선생님께 문의해주세요.' }, { status: 500 });
     }
 
     const mimeMatch = imageDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);base64,/);
@@ -85,6 +86,7 @@ export async function POST(req: NextRequest) {
 - 학생이 답을 지우거나 위에 덧쓴 경우, 최종적으로 남긴 답을 기준으로 판단하세요.
 - 표기 형식이 정답과 다르더라도 수학적으로 동일하면 정답으로 처리하세요 (예: "4"와 "4.0", "1/2"와 "0.5", "-3"과 "－3", 여러 빈칸의 값을 순서대로 모두 맞힌 경우 등).
 - 글씨가 불명확해서 여러 숫자/기호로 읽힐 수 있으면, 가장 가능성 높은 해석을 recognized_text에 적고 confidence를 낮게 주세요.
+- explanation에는 "AI"나 "인공지능" 같은 표현을 사용하지 마세요.
 - 반드시 아래 JSON 스키마의 필드명을 정확히 그대로 사용해 응답하세요.`;
 
     const controller = new AbortController();
@@ -115,7 +117,7 @@ export async function POST(req: NextRequest) {
       });
     } catch (fetchErr: unknown) {
       if (fetchErr instanceof Error && fetchErr.name === 'AbortError') {
-        return NextResponse.json({ error: 'AI 채점 응답 시간이 초과되었습니다. 잠시 후 다시 시도해주세요.' }, { status: 504 });
+        return NextResponse.json({ error: '답안 채점 확인 시간이 초과되었습니다. 잠시 후 다시 제출해주세요.' }, { status: 504 });
       }
       throw fetchErr;
     } finally {
@@ -125,17 +127,18 @@ export async function POST(req: NextRequest) {
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
       console.error('[clinic-grade] Gemini API error:', res.status, errText.slice(0, 300));
-      return NextResponse.json({ error: `AI 채점 서버 응답 오류 (${res.status})` }, { status: 502 });
+      return NextResponse.json({ error: `채점 서버 응답이 지연되고 있습니다. 잠시 후 다시 시도해주세요. (${res.status})` }, { status: 502 });
     }
     
     const data = await res.json();
     const text = data.candidates?.[0]?.content?.parts?.[0]?.text || '';
     if (!text) {
-      return NextResponse.json({ error: 'AI 채점 결과를 해석할 수 없습니다. 다시 시도해주세요.' }, { status: 502 });
+      return NextResponse.json({ error: '답안을 정확히 인식하지 못했습니다. 글씨를 또렷하게 적은 뒤 다시 제출해주세요.' }, { status: 502 });
     }
     
     return NextResponse.json(JSON.parse(text.replace(/```json|```/g, '').trim()));
   } catch (error: any) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    console.error('[clinic-grade] Unexpected error:', error);
+    return NextResponse.json({ error: '답안 채점 확인 중 일시적인 오류가 발생했습니다. 잠시 후 다시 시도해주세요.' }, { status: 500 });
   }
 }

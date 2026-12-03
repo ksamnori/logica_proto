@@ -77,7 +77,7 @@ export function ViewerModals({
             </button>
             {resultModal.canRecheck && (
               <button onClick={() => { onRequestRecheck(); setResultModal(null); }} className="w-full mt-2.5 bg-white border-2 border-indigo-200 text-indigo-600 hover:bg-indigo-50 font-bold px-6 py-3 rounded-xl text-sm transition-all">
-                🔄 AI 채점이 이상해요 — 조교에게 재확인 요청
+                🔄 채점 결과가 이상해요 — 선생님께 재확인 요청
               </button>
             )}
           </div>
@@ -143,7 +143,7 @@ export function ViewerModals({
             
             {pendingRecheckReview.length > 0 && (
               <div className="text-left bg-indigo-50 border border-indigo-200 rounded-xl p-4 mb-6">
-                <p className="text-xs font-bold text-indigo-700 mb-3">🔄 AI가 손글씨로 채점해서 오답 처리된 문제예요. 채점이 이상하다면 재확인을 요청하세요.</p>
+                <p className="text-xs font-bold text-indigo-700 mb-3">🔄 손글씨 답안 중 오답으로 확인된 문제예요. 채점 결과가 이상하다면 재확인을 요청하세요.</p>
                 <div className="flex flex-col gap-2 max-h-56 overflow-y-auto custom-scrollbar">
                   {pendingRecheckReview.map(item => (
                     <div key={item.uid} className="bg-white border border-slate-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2">

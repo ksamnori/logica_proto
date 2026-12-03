@@ -53,7 +53,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ hint: null });
     }
 
-    const prompt = `당신은 초중고 수학 과외 선생님입니다. 문제: ${cleanQuestion}\n\n학생이 문제를 풀 수 있도록 핵심 개념과 접근 방향에 대한 힌트를 2~3문장으로 주세요. 정답은 절대 말하지 마세요.`;
+    const prompt = `당신은 초중고 수학 과외 선생님입니다. 문제: ${cleanQuestion}\n\n학생이 문제를 풀 수 있도록 핵심 개념과 접근 방향에 대한 힌트를 2~3문장으로 주세요. 정답은 절대 말하지 마세요. ("AI"나 "인공지능"이라는 표현은 사용하지 마세요.)`;
 
     const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
       method: 'POST', 

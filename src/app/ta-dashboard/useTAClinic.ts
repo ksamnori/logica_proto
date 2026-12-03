@@ -319,7 +319,7 @@ export function useTAClinic() {
     } else if (action === 'recheck_request') {
       if (!st.rechecks) st.rechecks = {};
       st.rechecks[data.uid] = { ...data, seat };
-      addLog({ borderClass: 'border-indigo-500', badgeBg: 'bg-indigo-100 text-indigo-600', badgeText: '재확인요청', title: `[${seat}] ${data.name} · AI 채점 재확인 요청`, subtitle: `${data.qNum}번 문항 · AI가 오답으로 채점했습니다. 상세정보를 확인하세요.`, seat, actionType: 'cancel_call', qNum: data.qNum });
+      addLog({ borderClass: 'border-indigo-500', badgeBg: 'bg-indigo-100 text-indigo-600', badgeText: '재확인요청', title: `[${seat}] ${data.name} · 채점 재확인 요청`, subtitle: `${data.qNum}번 문항 · 1차 오답으로 판정된 문항입니다. 상세정보를 확인하세요.`, seat, actionType: 'cancel_call', qNum: data.qNum });
     }
     flushGridToState();
   }, [addLog, flushGridToState, removeLogBySeatAndType]);

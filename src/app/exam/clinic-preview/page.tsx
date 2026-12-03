@@ -862,7 +862,7 @@ export default function ExamClinicPreviewPage() {
       body: JSON.stringify({ imageDataUrl: dataUrl, correct, questionText: qText }),
     });
     const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "AI 채점 API 오류");
+    if (!res.ok) throw new Error(data.error || "채점 서버 응답 오류");
     return data;
   };
 
@@ -1065,7 +1065,12 @@ export default function ExamClinicPreviewPage() {
         isCorrect = !!gradingMeta.is_correct;
       } catch (err: any) {
         setIsSubmitting(false);
-        alert("AI 채점 중 오류 발생:\n" + err.message);
+        const safeMsg = String(err?.message || "잠시 후 다시 시도해주세요.")
+          .replace(/AI\s*/gi, "")
+          .replace(/Gemini\s*/gi, "")
+          .replace(/제미나이\s*/g, "")
+          .trim();
+        alert("답안 확인 중 일시적인 문제가 발생했습니다.\n" + safeMsg);
         return;
       }
     } else if (isSubjective) {
@@ -3281,14 +3286,14 @@ export default function ExamClinicPreviewPage() {
               {activeRecheckItem.recognizedText && (
                 <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 text-xs text-slate-600">
                   <span className="font-bold text-slate-700">
-                    AI 인식 답안:
+                    인식된 답안:
                   </span>{" "}
                   {activeRecheckItem.recognizedText}
                 </div>
               )}
               {activeRecheckItem.aiExplanation && (
                 <div className="bg-indigo-50/60 border border-indigo-100 rounded-lg px-3.5 py-2 text-xs text-indigo-800">
-                  <span className="font-bold">AI 채점 코멘트:</span>{" "}
+                  <span className="font-bold">채점 참고 메모:</span>{" "}
                   {activeRecheckItem.aiExplanation}
                 </div>
               )}

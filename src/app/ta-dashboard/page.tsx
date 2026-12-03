@@ -138,7 +138,7 @@ export default function TACinicDashboard() {
         <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center z-50 px-4">
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden animate-[fadeIn_0.2s_ease-out]">
             <div className="bg-indigo-600 text-white px-5 py-3 flex justify-between items-center">
-              <span className="font-bold text-sm">🔄 AI 채점 재확인 — [{recheckModal.seat}] {recheckModal.name} · {recheckModal.qNum}번</span>
+              <span className="font-bold text-sm">🔄 채점 재확인 — [{recheckModal.seat}] {recheckModal.name} · {recheckModal.qNum}번</span>
               <button onClick={() => setRecheckModal(null)} className="text-white/80 hover:text-white text-lg leading-none">&times;</button>
             </div>
             <div className="p-5 space-y-3 max-h-[70vh] overflow-y-auto custom-scrollbar">
@@ -146,10 +146,10 @@ export default function TACinicDashboard() {
               <div><p className="text-xs font-bold text-slate-400 mb-1">정답(원문)</p><p className="text-sm font-bold text-slate-800">{recheckModal.correctAnswer}</p></div>
               <div><p className="text-xs font-bold text-slate-400 mb-1">제출 이미지</p><img className="w-full rounded-lg border border-slate-200 bg-white" src={recheckModal.imageDataUrl} /></div>
               <div className="bg-indigo-50 rounded-lg p-3">
-                <p className="text-xs font-bold text-indigo-500 mb-1">🤖 제미나이가 인식한 내용</p>
+                <p className="text-xs font-bold text-indigo-500 mb-1">📝 인식된 답안 내용</p>
                 <p className="text-sm text-slate-700 mb-1">"{recheckModal.recognizedText}"</p>
                 <p className="text-xs text-slate-500 leading-relaxed">{recheckModal.aiExplanation}</p>
-                {recheckModal.aiConfidence && <p className="text-xs text-slate-400 mt-1">AI 확신도: {Math.round(recheckModal.aiConfidence * 100)}%</p>}
+                {recheckModal.aiConfidence && <p className="text-xs text-slate-400 mt-1">인식 정확도: {Math.round(recheckModal.aiConfidence * 100)}%</p>}
               </div>
             </div>
             <div className="flex gap-2 p-4 border-t border-slate-100 bg-slate-50">

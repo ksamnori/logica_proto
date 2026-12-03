@@ -804,7 +804,7 @@ export default function ClinicViewer() {
       } catch {
         throw new Error(`채점 서버 응답 오류 (${res.status})`);
       }
-      if (!res.ok) throw new Error(data?.error || `API 오류 (${res.status})`);
+      if (!res.ok) throw new Error(data?.error || `채점 서버 연결 오류 (${res.status})`);
       return data;
     } catch (err: any) {
       if (err?.name === 'AbortError') {
@@ -1135,7 +1135,15 @@ export default function ClinicViewer() {
         try {
           gradingMeta = await gradeHandwrittenAnswerWithGemini(aiCompositeAns, qItem.answer, qItem.questionText);
           isCorrect = !!gradingMeta.is_correct;
-        } catch (err: any) { alert('채점 중 문제 발생:\n' + (err?.message || '알 수 없는 오류')); return; }
+        } catch (err: any) {
+          const safeMsg = String(err?.message || '잠시 후 다시 시도해주세요.')
+            .replace(/AI\s*/gi, '')
+            .replace(/Gemini\s*/gi, '')
+            .replace(/제미나이\s*/g, '')
+            .trim();
+          alert('답안 확인 중 일시적인 문제가 발생했습니다.\n' + (safeMsg || '잠시 후 다시 제출해주세요.'));
+          return;
+        }
       } else if (isSubjective) { isCorrect = keypadAnswersMatch(myAns, qItem.answer) || mcAnswersMatch(myAns, qItem.answer); } 
       else { isCorrect = mcAnswersMatch(myAns, qItem.answer) || keypadAnswersMatch(myAns, qItem.answer); }
 
@@ -1819,7 +1827,7 @@ export default function ClinicViewer() {
                         </div>
                       </div>
                       <p className="text-xs md:text-xs text-slate-400 font-medium text-center shrink-0 px-2 break-keep">
-                        {isKeypadEnterable(q?.answer) ? '🤖 손글씨 정답도 똑똑한 AI가 자동으로 채점해 줄 거예요' : '✍️ 이 문제는 정답의 형태가 복잡해서 손글씨로만 답을 적을 수 있어요'}
+                        {isKeypadEnterable(q?.answer) ? '✍️ 손글씨로 작성한 정답도 또렷하게 적으면 바로 채점돼요' : '✍️ 이 문제는 정답의 형태가 복잡해서 손글씨로만 답을 적을 수 있어요'}
                       </p>
                     </div>
                   ) : (

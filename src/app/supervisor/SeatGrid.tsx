@@ -166,7 +166,7 @@ export default function SeatGrid({ data }: { data: any }) {
                     <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden">
                         <div className="bg-indigo-600 text-white px-5 py-3 flex justify-between items-center">
                             <span className="font-bold text-sm">
-                                🔄 AI 채점 재확인 {activeRecheckItem?.qNum ? `(${activeRecheckItem.qNum}번 문항)` : ''}
+                                🔄 채점 재확인 {activeRecheckItem?.qNum ? `(${activeRecheckItem.qNum}번 문항)` : ''}
                             </span>
                             <button onClick={() => setRecheckModal({ isOpen: false, seat: null, uid: null })} className="text-white/80 hover:text-white">✕</button>
                         </div>
@@ -201,7 +201,7 @@ export default function SeatGrid({ data }: { data: any }) {
                             )}
                             {activeRecheckItem?.recognizedText && (
                                 <div className="bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2 text-xs text-slate-600">
-                                    <span className="font-bold text-slate-700">AI 인식 답안:</span> {activeRecheckItem.recognizedText}
+                                    <span className="font-bold text-slate-700">인식된 답안:</span> {activeRecheckItem.recognizedText}
                                 </div>
                             )}
                         </div>
