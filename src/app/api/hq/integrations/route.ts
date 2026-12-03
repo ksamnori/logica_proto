@@ -33,7 +33,10 @@ export async function GET(req: NextRequest) {
       data: {
         hasGoogleServiceAccount,
         serviceAccountEmail: process.env.GOOGLE_CLIENT_EMAIL || "",
-        defaultTargetCalendarId: resolveHqCalendarId(""),
+        defaultTargetCalendarId: resolveHqCalendarId(
+          "",
+          caller.workspaceTenantId
+        ),
       },
     });
   } catch (e: any) {
@@ -59,7 +62,10 @@ export async function POST(req: NextRequest) {
 
     if (action === "TEST_GCAL") {
       const calendarId = String(body?.calendar_id || "");
-      const res = await testGoogleCalendarConnection(calendarId);
+      const res = await testGoogleCalendarConnection(
+        calendarId,
+        caller.workspaceTenantId
+      );
       return NextResponse.json({
         success: true,
         data: res,
@@ -68,7 +74,11 @@ export async function POST(req: NextRequest) {
 
     if (action === "SYNC_GCAL_NOW") {
       const calendarId = String(body?.calendar_id || "");
-      const res = await batchSyncHqToGoogleCalendar(supabaseAdmin, calendarId);
+      const res = await batchSyncHqToGoogleCalendar(
+        supabaseAdmin,
+        calendarId,
+        caller.workspaceTenantId
+      );
       await appendHqAuditLog(supabaseAdmin, req, {
         activity_type: "개인정보 접근",
         user_id: caller.userId,
@@ -88,10 +98,10 @@ export async function POST(req: NextRequest) {
 
     if (action === "TEST_SLACK") {
       const webhookUrl = String(body?.webhook_url || "");
-      const channelName = String(body?.channel_name || "#본사-근태알림");
+      const channelName = String(body?.channel_name || "#사내-근태알림");
       await sendSlackWebhookMessage(
         webhookUrl,
-        `✅ *[천종현수학연구소 HQ]* Slack 연동 테스트 메시지입니다.\n• 채널 표기: ${channelName}\n• 테스트 실행자: ${caller.name} (${caller.jobTitle})`
+        `✅ *[${caller.workspaceTenantName || "HQ"}]* Slack 연동 테스트 메시지입니다.\n• 채널 표기: ${channelName}\n• 테스트 실행자: ${caller.name} (${caller.jobTitle})`
       );
       return NextResponse.json({ success: true });
     }

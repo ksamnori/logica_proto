@@ -123,6 +123,51 @@ export default function TopHeader({
   const [isSavingProfile, setIsSavingProfile] = useState(false);
 
   const [isGuest, setIsGuest] = useState(false);
+  const [isLaunchingBoard, setIsLaunchingBoard] = useState(false);
+
+  const handleLaunchBoardSso = useCallback(async () => {
+    if (isGuest || isLaunchingBoard) return;
+    const popup = window.open("about:blank", "_blank");
+    setIsLaunchingBoard(true);
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const tenantId = localStorage.getItem("logica_tenant_id") || undefined;
+      const res = await fetch("/api/bridge/sso/issue", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(session?.access_token
+            ? { Authorization: `Bearer ${session.access_token}` }
+            : {}),
+        },
+        body: JSON.stringify({ tenantId }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success || !json?.launchUrl) {
+        if (popup && !popup.closed) popup.close();
+        alert(
+          json?.error ||
+            "전자칠판(logica_board) SSO 실행 링크를 발급하지 못했습니다."
+        );
+        return;
+      }
+      if (popup && !popup.closed) {
+        popup.location.href = json.launchUrl;
+      } else {
+        window.open(json.launchUrl, "_blank", "noopener,noreferrer");
+      }
+    } catch (err: any) {
+      if (popup && !popup.closed) popup.close();
+      alert(
+        "전자칠판 연결 중 네트워크 오류가 발생했습니다: " +
+          (err?.message || "알 수 없는 오류")
+      );
+    } finally {
+      setIsLaunchingBoard(false);
+    }
+  }, [isGuest, isLaunchingBoard]);
 
   const [imageSrc, setImageSrc] = useState<string | null>(null);
   const [position, setPosition] = useState({ x: 0, y: 0 });
@@ -1202,6 +1247,38 @@ export default function TopHeader({
               true
             )}
         </div>
+
+        {/* 5. 로지카 전자칠판(logica_board) 원클릭 서명 SSO 실행 버튼 */}
+        {!isGuest && (
+          <div className="relative shrink-0 ml-1.5">
+            <button
+              type="button"
+              onClick={handleLaunchBoardSso}
+              disabled={isLaunchingBoard}
+              title="로지카 전자칠판(logica_board) 서명 SSO로 바로 열기"
+              aria-label="로지카 전자칠판 열기"
+              className={`relative w-10 h-10 rounded-full border flex items-center justify-center transition-colors focus:outline-none ${
+                isLaunchingBoard
+                  ? "bg-slate-100 border-slate-200 text-slate-400 cursor-wait"
+                  : "bg-sky-50/80 border-sky-200 text-sky-700 hover:bg-sky-100"
+              }`}
+            >
+              <svg
+                className="w-5 h-5 pointer-events-none"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth="2"
+                  d="M9.75 17L9 20l-1 1h8l-1-1-.75-3M3 13h18M5 17h14a2 2 0 002-2V5a2 2 0 00-2-2H5a2 2 0 00-2 2v10a2 2 0 002 2z"
+                />
+              </svg>
+            </button>
+          </div>
+        )}
 
         <div
           className={`flex items-center transition-all duration-500 ease-in-out ${

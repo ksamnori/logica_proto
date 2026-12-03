@@ -212,14 +212,15 @@ export async function GET(req: NextRequest) {
     const windowEnd = winEndDt.toISOString().slice(0, 10);
 
     const supabaseAdmin = getSupabaseAdmin();
+    const tid = caller.workspaceTenantId;
     const { integrations, holidaysByYear } =
-      await getMergedIntegrationSettings(supabaseAdmin);
+      await getMergedIntegrationSettings(supabaseAdmin, tid);
 
     const gcalCfg = integrations.google_calendar;
     const customCalId = (gcalCfg.calendar_id || "").trim();
     const envCalId = (process.env.TARGET_CALENDAR_ID || "").trim();
-    // 본부 캘린더(01000math@gmail.com 등) 우선 — 학원 공용 캘린더로 폴백하지 않음
-    const targetCalId = resolveHqCalendarId(customCalId);
+    // 본부 캘린더(01000math@gmail.com 등) 우선 — 외부 분양 기업은 자체 등록한 캘린더만 허용
+    const targetCalId = resolveHqCalendarId(customCalId, tid);
     const isAcademySharedCalendar = Boolean(envCalId) && targetCalId === envCalId;
     const usingSavedHqCalendar =
       Boolean(customCalId) && customCalId === targetCalId;
@@ -286,9 +287,10 @@ export async function GET(req: NextRequest) {
 
     // 본부 구성원 목록 (이름·부서·생일 매핑용)
     const hqTenantIds = Array.from(caller.hqTenantIds);
-    if (hqTenantIds.length === 0) hqTenantIds.push(FALLBACK_HQ_TENANT_ID);
+    if (hqTenantIds.length === 0) {
+      hqTenantIds.push(tid || FALLBACK_HQ_TENANT_ID);
+    }
 
-    const tid = caller.workspaceTenantId;
     const [
       instRes,
       profRes,
@@ -305,11 +307,20 @@ export async function GET(req: NextRequest) {
         .in("tenant_id", hqTenantIds)
         .neq("status", "퇴사")
         .neq("status", "퇴직"),
-      supabaseAdmin
-        .from("hq_member_profile")
-        .select(
-          "instructor_id, department, job_title, work_status, birth_date, profile_extra"
-        ),
+      selectHqRowsByTenant(
+        supabaseAdmin,
+        tid,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_member_profile")
+            .select(
+              "instructor_id, department, job_title, work_status, birth_date, profile_extra"
+            );
+          if (withTid) q = q.eq("tenant_id", tid);
+          return q;
+        },
+        ["instructor_id"]
+      ),
       selectHqRowsByTenant(
         supabaseAdmin,
         tid,
@@ -365,7 +376,8 @@ export async function GET(req: NextRequest) {
       readHqKvPayload<{ meetings?: HqMeetingItem[] }>(
         supabaseAdmin,
         MEETINGS_SETTING_KEY,
-        MEETINGS_STORAGE_PATH
+        MEETINGS_STORAGE_PATH,
+        tid
       ).catch(() => null),
     ]);
 
@@ -647,9 +659,10 @@ export async function GET(req: NextRequest) {
           connected: googleConnected,
           usingCustomHqCalendar: !isAcademySharedCalendar,
           calendarId: targetCalId,
-          calendarTitle:
-            (usingSavedHqCalendar && gcalCfg.verified_calendar_title) ||
-            `본부 Google 캘린더 (${targetCalId})`,
+          calendarTitle: targetCalId
+            ? (usingSavedHqCalendar && gcalCfg.verified_calendar_title) ||
+              `연동 Google 캘린더 (${targetCalId})`
+            : "Google 캘린더 미연동",
           error: googleError,
         },
         events,
@@ -680,9 +693,13 @@ export async function POST(req: NextRequest) {
     }
 
     const supabaseAdmin = getSupabaseAdmin();
-    const { integrations } = await getMergedIntegrationSettings(supabaseAdmin);
+    const { integrations } = await getMergedIntegrationSettings(
+      supabaseAdmin,
+      caller.workspaceTenantId
+    );
     const targetCalId = resolveHqCalendarId(
-      integrations.google_calendar.calendar_id
+      integrations.google_calendar.calendar_id,
+      caller.workspaceTenantId
     );
 
     const gcalClient = targetCalId ? getGoogleCalendarClientOrNull() : null;

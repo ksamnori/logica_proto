@@ -36,18 +36,38 @@ export interface HqRequestTenantContext {
   isExternalHq: boolean;
 }
 
-const hqTenantAsyncStorage = new AsyncLocalStorage<HqRequestTenantContext>();
+interface HqTenantContextBox {
+  current?: HqRequestTenantContext;
+}
+
+const hqTenantAsyncStorage = new AsyncLocalStorage<HqTenantContextBox>();
+
+/**
+ * Route Handler 진입 직후(첫 await 이전 동기 프레임)에 요청 전용 가변 박스를 생성합니다.
+ * 이를 통해 requireHqCaller 내부에서 비동기(await) 조회 후 바인딩한 테넌트 컨텍스트가
+ * 상위 Route Handler 의 이후 await 구간 전체로 유실 없이 100% 전파됩니다.
+ */
+export function initHqRequestTenantScope(): void {
+  if (!hqTenantAsyncStorage.getStore()) {
+    hqTenantAsyncStorage.enterWith({ current: undefined });
+  }
+}
 
 export function bindHqRequestTenantContext(ctx: HqRequestTenantContext): void {
-  hqTenantAsyncStorage.enterWith(ctx);
+  const box = hqTenantAsyncStorage.getStore();
+  if (box) {
+    box.current = ctx;
+  } else {
+    hqTenantAsyncStorage.enterWith({ current: ctx });
+  }
 }
 
 export function getActiveHqTenantContext(): HqRequestTenantContext | undefined {
-  return hqTenantAsyncStorage.getStore();
+  return hqTenantAsyncStorage.getStore()?.current;
 }
 
 export function getActiveHqWorkspaceTenantId(): string | undefined {
-  return hqTenantAsyncStorage.getStore()?.workspaceTenantId;
+  return hqTenantAsyncStorage.getStore()?.current?.workspaceTenantId;
 }
 
 export interface RawTenantRow {

@@ -206,7 +206,13 @@ function formatKoreanDateLabel(ymd: string): string {
 export default function HqCalendarSidebar() {
   const router = useRouter();
   const hqHref = useHqHref();
-  const { canAccessMenu, openSettingsModal } = useHqShell();
+  const {
+    canAccessMenu,
+    openSettingsModal,
+    workspaceTenantId,
+    isExternalHq,
+  } = useHqShell();
+  const reqSeqRef = useRef(0);
 
   const [calendarMonth, setCalendarMonth] = useState<Date>(() => new Date());
   const [selectedYmd, setSelectedYmd] = useState<string | null>(null);
@@ -280,6 +286,7 @@ export default function HqCalendarSidebar() {
   const todayYmd = useMemo(() => toLocalYmd(new Date()), []);
 
   const loadCalendar = useCallback(async () => {
+    const seq = ++reqSeqRef.current;
     setLoading(true);
     try {
       const res = await hqFetch<{
@@ -290,6 +297,7 @@ export default function HqCalendarSidebar() {
         };
       }>(`/api/hq/calendar?year=${viewedYear}&month=${viewedMonth}`);
 
+      if (seq !== reqSeqRef.current) return;
       if (res.success && res.data) {
         setEvents(res.data.events || []);
         setGoogleStatus(res.data.googleStatus);
@@ -297,9 +305,11 @@ export default function HqCalendarSidebar() {
     } catch {
       // ignore transient error
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [viewedYear, viewedMonth]);
+  }, [viewedYear, viewedMonth, workspaceTenantId]);
 
   useEffect(() => {
     loadCalendar();
@@ -464,10 +474,14 @@ export default function HqCalendarSidebar() {
             <div className="px-4 py-2 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2">
               <div
                 className="flex items-center gap-1.5 min-w-0"
-                title="구글 일정 · 휴가/재택 · 하판 마감 · 미팅"
+                title={
+                  isExternalHq
+                    ? "연차/유연근무 · 사내 미팅 · 공휴일/생일 · Google 연동"
+                    : "구글 일정 · 휴가/재택 · 하판 마감 · 미팅"
+                }
               >
                 <span className="text-sm font-extrabold text-slate-900 whitespace-nowrap">
-                  📅 본부 통합 캘린더
+                  📅 {isExternalHq ? "사내 통합 캘린더" : "본부 통합 캘린더"}
                 </span>
                 {googleStatus.connected ? (
                   <span
@@ -577,10 +591,22 @@ export default function HqCalendarSidebar() {
           <div className="overflow-hidden min-h-0">
             <div className="px-3 py-1.5 border-b border-slate-100 flex flex-wrap items-center gap-1 bg-white">
               {(
-                [
-                  { id: "ALL", label: "전체" },
-                  { id: "GOOGLE", label: "📆 구글" },
-                ] as { id: FilterTab; label: string }[]
+                googleStatus.connected
+                  ? ([
+                      { id: "ALL", label: "전체" },
+                      { id: "GOOGLE", label: "📆 구글" },
+                    ] as { id: FilterTab; label: string }[])
+                  : ([
+                      { id: "ALL", label: "전체" },
+                      { id: "LEAVE_WORK", label: "🌴 연차·근무" },
+                      {
+                        id: "PUB_MEETING",
+                        label: canAccessMenu("/hq/publishing")
+                          ? "📚 하판·미팅"
+                          : "💬 사내 미팅",
+                      },
+                      { id: "HOLIDAY_BDAY", label: "🎌 공휴·생일" },
+                    ] as { id: FilterTab; label: string }[])
               ).map((t) => (
                 <button
                   key={t.id}
@@ -601,8 +627,9 @@ export default function HqCalendarSidebar() {
                 </button>
               ))}
 
-              {/* 구글 일정 세부 색상 범례 (클릭 시 해당 유형만 필터링 가능) */}
-              {(filterTab === "ALL" || filterTab === "GOOGLE") &&
+              {/* 구글 일정 세부 색상 범례 (Google 연동 시에만 노출) */}
+              {googleStatus.connected &&
+                (filterTab === "ALL" || filterTab === "GOOGLE") &&
                 (
                   [
                     "MEETING",

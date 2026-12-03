@@ -33,18 +33,34 @@ export function resolveHqCalendarId(
 ): string {
   const custom = String(customCalendarId || "").trim();
   const academyCalId = (process.env.TARGET_CALENDAR_ID || "").trim();
-  if (custom && custom !== academyCalId) return custom;
+  const primaryHqCalId =
+    (process.env.HQ_TARGET_CALENDAR_ID || "").trim() ||
+    HQ_DEFAULT_GOOGLE_CALENDAR_ID;
 
-  const effectiveTid =
-    tenantId !== undefined ? tenantId : getActiveHqWorkspaceTenantId();
-  if (!isPrimaryHqTenant(effectiveTid)) {
+  const effectiveTid = String(
+    tenantId !== undefined ? tenantId || "" : getActiveHqWorkspaceTenantId() || ""
+  ).trim();
+
+  // 테넌트 식별자가 비어 있으면 안전을 위해 기본 본사 캘린더를 절대 노출하지 않음 (Fail-Closed)
+  if (!effectiveTid) {
     return "";
   }
 
-  return (
-    (process.env.HQ_TARGET_CALENDAR_ID || "").trim() ||
-    HQ_DEFAULT_GOOGLE_CALENDAR_ID
-  );
+  // 외부 분양 기업(EXTERNAL_HQ)은 본사 캘린더(01000math@gmail.com) 및 학원 공용 캘린더 접근 원천 차단
+  if (!isPrimaryHqTenant(effectiveTid)) {
+    if (
+      !custom ||
+      custom.toLowerCase() === academyCalId.toLowerCase() ||
+      custom.toLowerCase() === primaryHqCalId.toLowerCase() ||
+      custom.toLowerCase() === HQ_DEFAULT_GOOGLE_CALENDAR_ID.toLowerCase()
+    ) {
+      return "";
+    }
+    return custom;
+  }
+
+  if (custom && custom !== academyCalId) return custom;
+  return primaryHqCalId;
 }
 
 export const TERMINAL_PROVIDER_LABELS: Record<
@@ -82,12 +98,16 @@ function addDaysIsoDate(isoDate: string, days: number): string {
 }
 
 export async function getMergedIntegrationSettings(
-  supabaseAdmin: SupabaseClient
+  supabaseAdmin: SupabaseClient,
+  tenantId?: string | null
 ): Promise<{
   integrations: HqIntegrationSettings;
   holidaysByYear: Record<string, any[]>;
 }> {
-  const { settings } = await readCompanySettingsServer(supabaseAdmin);
+  const { settings } = await readCompanySettingsServer(
+    supabaseAdmin,
+    tenantId !== undefined ? { tenantId } : undefined
+  );
   const raw = settings.extra_settings?.integration_settings;
   return {
     integrations: {
@@ -114,9 +134,10 @@ export async function getMergedIntegrationSettings(
  * 1) Google Calendar 연결 테스트
  */
 export async function testGoogleCalendarConnection(
-  customCalendarId?: string
+  customCalendarId?: string,
+  tenantId?: string | null
 ): Promise<{ calendarId: string; summary: string }> {
-  const calId = resolveHqCalendarId(customCalendarId);
+  const calId = resolveHqCalendarId(customCalendarId, tenantId);
   if (!calId) {
     throw new Error("연동할 Google Calendar ID를 입력해 주세요.");
   }
@@ -134,13 +155,19 @@ export async function testGoogleCalendarConnection(
 export async function syncApprovalDocToGoogleCalendar(
   supabaseAdmin: SupabaseClient,
   doc: any,
-  forceRun = false
+  forceRun = false,
+  tenantId?: string | null
 ): Promise<boolean> {
-  const { integrations } = await getMergedIntegrationSettings(supabaseAdmin);
+  const effectiveTid =
+    tenantId !== undefined ? tenantId : getActiveHqWorkspaceTenantId();
+  const { integrations } = await getMergedIntegrationSettings(
+    supabaseAdmin,
+    effectiveTid
+  );
   const cfg = integrations.google_calendar;
   if (!forceRun && !cfg.enabled) return false;
 
-  const calId = resolveHqCalendarId(cfg.calendar_id);
+  const calId = resolveHqCalendarId(cfg.calendar_id, effectiveTid);
   if (!calId) return false;
 
   const isLeave = doc.doc_type === "LEAVE";
@@ -208,19 +235,27 @@ export async function syncApprovalDocToGoogleCalendar(
  */
 export async function batchSyncHqToGoogleCalendar(
   supabaseAdmin: SupabaseClient,
-  overrideCalendarId?: string
+  overrideCalendarId?: string,
+  tenantId?: string | null
 ): Promise<{ syncedCount: number; calendarSummary: string }> {
+  const effectiveTid =
+    (tenantId !== undefined ? tenantId : getActiveHqWorkspaceTenantId()) ||
+    PRIMARY_HQ_TENANT_ID;
   const { integrations, holidaysByYear } =
-    await getMergedIntegrationSettings(supabaseAdmin);
+    await getMergedIntegrationSettings(supabaseAdmin, effectiveTid);
   const cfg = integrations.google_calendar;
-  const calId = resolveHqCalendarId(overrideCalendarId || cfg.calendar_id);
+  const calId = resolveHqCalendarId(
+    overrideCalendarId || cfg.calendar_id,
+    effectiveTid
+  );
 
-  const { summary: calendarSummary } = await testGoogleCalendarConnection(calId);
+  const { summary: calendarSummary } = await testGoogleCalendarConnection(
+    calId,
+    effectiveTid
+  );
   const calendar = getGoogleCalendarClient();
 
   let syncedCount = 0;
-
-  const effectiveTid = getActiveHqWorkspaceTenantId() || PRIMARY_HQ_TENANT_ID;
 
   // 승인 완료 문서 동기화 (현재 워크스페이스 소속 문서만)
   let approvedDocs: any[] = [];

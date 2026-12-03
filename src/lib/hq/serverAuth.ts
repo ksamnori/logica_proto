@@ -20,6 +20,7 @@ import {
   bindHqRequestTenantContext,
   HQ_WORKSPACE_OVERRIDE_COOKIE,
   HQ_WORKSPACE_OVERRIDE_HEADER,
+  initHqRequestTenantScope,
   isPrimaryHqTenant,
   isUuidLike,
   type NormalizedTenantInfo,
@@ -678,6 +679,9 @@ async function resolveHqCallerBaseUncached(
 export async function requireHqCaller(
   req: NextRequest
 ): Promise<HqCallerInfo | NextResponse> {
+  // 첫 await 이전에 현재 HTTP 요청 전용 AsyncLocalStorage 가변 박스를 선점
+  initHqRequestTenantScope();
+
   const token = extractBearerOrCookieToken(req);
   if (!token) return apiFail("본부 로그인이 필요합니다.", 401);
 

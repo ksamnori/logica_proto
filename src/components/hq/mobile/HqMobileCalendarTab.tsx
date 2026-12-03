@@ -279,7 +279,8 @@ export default function HqMobileCalendarTab({
   defaultOpenAiRecorder = false,
   onJumpToLeaveRequest,
 }: Props) {
-  const { me, members, companySettings } = useHqShell();
+  const { me, members, companySettings, isExternalHq, canAccessMenu } =
+    useHqShell();
 
   const [subView, setSubView] = useState<CalendarSubView>(
     defaultOpenAiRecorder ? "MEETINGS" : defaultSubView
@@ -709,7 +710,7 @@ export default function HqMobileCalendarTab({
               <div className="px-3.5 py-2.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-[15px] font-extrabold text-slate-900 whitespace-nowrap">
-                    📅 본부 통합 캘린더
+                    📅 {isExternalHq ? "사내 통합 캘린더" : "본부 통합 캘린더"}
                   </span>
                   {googleStatus.connected && (
                     <span
@@ -815,9 +816,19 @@ export default function HqMobileCalendarTab({
                 {(
                   [
                     { id: "ALL", label: "전체" },
-                    { id: "GOOGLE", label: "📆 구글" },
+                    ...(googleStatus.connected
+                      ? ([{ id: "GOOGLE", label: "📆 구글" }] as {
+                          id: FilterTab;
+                          label: string;
+                        }[])
+                      : []),
                     { id: "LEAVE_WORK", label: "🌴 휴가·외근" },
-                    { id: "PUB_MEETING", label: "📚 하판·미팅" },
+                    {
+                      id: "PUB_MEETING",
+                      label: canAccessMenu("/hq/publishing")
+                        ? "📚 하판·미팅"
+                        : "💬 사내 미팅",
+                    },
                     { id: "HOLIDAY_BDAY", label: "🎌 공휴·생일" },
                   ] as { id: FilterTab; label: string }[]
                 ).map((t) => (
@@ -841,7 +852,8 @@ export default function HqMobileCalendarTab({
                   </button>
                 ))}
 
-                {(filterTab === "ALL" || filterTab === "GOOGLE") &&
+                {googleStatus.connected &&
+                  (filterTab === "ALL" || filterTab === "GOOGLE") &&
                   (
                     [
                       "MEETING",
