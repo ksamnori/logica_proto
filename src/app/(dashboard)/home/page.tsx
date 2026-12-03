@@ -6,7 +6,15 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
 import AgendaSidebar from "@/components/dashboard/AgendaSidebar";
-import { queueAttendanceNotice, queueAttendanceNoticeBulk, addToQueue, sendQueuedMessages, deleteQueueItem } from "@/app/actions/alimtalk";
+import {
+  queueAttendanceNotice,
+  queueAttendanceNoticeBulk,
+  addToQueue,
+  sendQueuedMessages,
+  deleteQueueItem,
+  deleteQueueItems,
+} from "@/app/actions/alimtalk";
+import { parseQueueMeta } from "@/lib/alimtalkQueueMeta";
 
 import LessonLogModal from "@/components/dashboard/LessonLogModal";
 
@@ -88,7 +96,10 @@ export default function TeacherDashboardPage() {
   const [msgStudents, setMsgStudents] = useState<any[]>([]); 
   
   const [myQueue, setMyQueue] = useState<any[]>([]);
+  const [uncheckedMyQueueIds, setUncheckedMyQueueIds] = useState<string[]>([]);
   const [isSendingMyQueue, setIsSendingMyQueue] = useState(false);
+  const [msgModalAction, setMsgModalAction] = useState<'queue' | 'send' | null>(null);
+  const msgSubmitLockRef = useRef<boolean>(false);
 
   const [allowedMenus, setAllowedMenus] = useState<string[]>([]);
   const isBulkProcessing = useRef<boolean>(false);
@@ -202,30 +213,40 @@ export default function TeacherDashboardPage() {
   }, [selectedClassId, myClasses.length]);
 
   const fetchMyQueue = async () => {
-    if (myClasses.length === 0) return;
-    const classIds = myClasses.map(c => c.class_id);
-    const { data: enrolls } = await supabase.from('enrollment').select('student_id, status, end_date').in('class_id', classIds);
-    const sIds = (enrolls || []).filter((e: any) => !isEndedEnrollment(e)).map((e: any) => e.student_id);
-    
-    if (sIds.length === 0) {
-      setMyQueue([]);
-      return;
+    const myInstId = currentUser.instId || localStorage.getItem("logica_instructor_id") || "";
+    const validTenantId = tenantId === 'hq' ? '1ff4299c-d72b-4d99-97b0-45fee08e3b73' : tenantId;
+    if (!validTenantId) return;
+
+    let myStudentIdSet = new Set<string>();
+    if (myClasses.length > 0) {
+      const classIds = myClasses.map(c => c.class_id);
+      const { data: enrolls } = await supabase.from('enrollment').select('student_id, status, end_date').in('class_id', classIds);
+      myStudentIdSet = new Set(
+        (enrolls || []).filter((e: any) => !isEndedEnrollment(e)).map((e: any) => String(e.student_id))
+      );
     }
 
-    const validTenantId = tenantId === 'hq' ? '1ff4299c-d72b-4d99-97b0-45fee08e3b73' : tenantId;
     const { data } = await supabase.from('alimtalk_queue')
       .select('*')
       .eq('tenant_id', validTenantId)
       .eq('status', '대기')
-      .in('student_id', sIds)
       .order('created_at', { ascending: false });
     
-    const uniqueMap = new Map();
-    (data || []).forEach((item: any) => {
-        const key = item.template_id === 'KA01TP260921034958500GAtQOl600yJ' ? `${item.student_id}_${item.parent_phone}_ATT` : item.queue_id;
-        if (!uniqueMap.has(key)) uniqueMap.set(key, item);
+    const filtered = (data || []).filter((item: any) => {
+      const meta = parseQueueMeta(item);
+      // 데스크 출결 알림톡 및 데스크 행정 공지는 강사 개인 대기열에 섞이지 않도록 제외
+      if (meta.category === 'ATTENDANCE' || meta.category === 'DESK') return false;
+      if (meta.createdById) {
+        return Boolean(myInstId) && meta.createdById === myInstId;
+      }
+      return myStudentIdSet.has(String(item.student_id));
     });
-    setMyQueue(Array.from(uniqueMap.values()));
+
+    setMyQueue(filtered);
+    setUncheckedMyQueueIds(prev => {
+      const validSet = new Set(filtered.map((m: any) => String(m.queue_id)));
+      return prev.filter(id => validSet.has(id));
+    });
   };
 
   const fetchMyQueueRef = useRef(fetchMyQueue);
@@ -234,14 +255,14 @@ export default function TeacherDashboardPage() {
   requestFetchRef.current = requestFetch;
 
   useEffect(() => {
-    if (!tenantId || myClasses.length === 0) return;
+    if (!tenantId) return;
     fetchMyQueueRef.current();
-  }, [tenantId, myClasses.length]);
+  }, [tenantId, myClasses.length, currentUser.instId]);
 
   const hasMyClasses = myClasses.length > 0;
 
   useEffect(() => {
-    if (!tenantId || !hasMyClasses) return;
+    if (!tenantId) return;
 
     const unsubQueue = subscribePostgresChanges(
       { table: 'alimtalk_queue' },
@@ -249,6 +270,12 @@ export default function TeacherDashboardPage() {
         fetchMyQueueRef.current();
       }
     );
+
+    if (!hasMyClasses) {
+      return () => {
+        unsubQueue();
+      };
+    }
 
     const unsubAttendance = subscribePostgresChanges(
       { table: 'attendance' },
@@ -822,7 +849,8 @@ export default function TeacherDashboardPage() {
     })));
   };
 
-  const handleQueueMessage = async () => {
+  const submitInstructorMessages = async (mode: 'queue' | 'send') => {
+    if (msgSubmitLockRef.current) return;
     if (msgForm.type === 'homework' && (!msgForm.title || !msgForm.dueDate || !msgForm.details)) return alert('공통 항목을 모두 입력해주세요.');
     if (msgForm.type === 'general' && !msgForm.details) return alert('내용을 입력해주세요.');
     
@@ -831,6 +859,8 @@ export default function TeacherDashboardPage() {
 
     const currentTimeStr = new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
     const validTenantId = tenantId === 'hq' ? '1ff4299c-d72b-4d99-97b0-45fee08e3b73' : tenantId;
+    const myInstId = currentUser.instId || localStorage.getItem('logica_instructor_id') || '';
+    const myInstName = currentUser.name || localStorage.getItem('logica_instructor_name') || '선생님';
 
     const newMessages: any[] = [];
 
@@ -883,33 +913,100 @@ export default function TeacherDashboardPage() {
 
     if (newMessages.length === 0) return alert('유효한 발송 연락처가 없습니다.');
 
-    const res = await addToQueue(newMessages);
-    if (!res.success) {
-      alert(`대기열 등록 실패: ${res.message}`);
-      return;
+    if (mode === 'send') {
+      if (!confirm(`선택한 ${selectedStudents.length}명의 학부모님(총 ${newMessages.length}건)께 지금 바로 문자를 발송하시겠습니까?\n(데스크 대기열의 다른 문자에는 영향을 주지 않습니다)`)) {
+        return;
+      }
     }
-    alert(`성공적으로 ${res.inserted}건이 강사님의 발송 대기열에 등록되었습니다!`);
-    setIsMessageModalOpen(false);
-    fetchMyQueue(); 
+
+    msgSubmitLockRef.current = true;
+    setMsgModalAction(mode);
+
+    try {
+      const res = await addToQueue(newMessages, {
+        origin: {
+          category: 'INSTRUCTOR',
+          createdById: myInstId,
+          createdByName: myInstName,
+        },
+      });
+
+      if (!res.success) {
+        alert(`대기열 등록 실패: ${res.message}`);
+        return;
+      }
+
+      if (mode === 'send') {
+        const targetIds = res.queueIds || [];
+        if (targetIds.length === 0) {
+          alert('발송할 대상이 생성되지 않았습니다.');
+          return;
+        }
+        const sendRes = await sendQueuedMessages(validTenantId, { queueIds: targetIds });
+        await fetchMyQueue();
+        if (!sendRes.success) {
+          alert(`즉시 발송 중 오류가 발생했습니다.\n(생성된 문자는 내 대기열에 안전하게 보관되어 있습니다)\n${sendRes.message || ''}`);
+          return;
+        }
+        alert(`메시지 즉시 발송 완료!\n(성공: ${sendRes.sent}건, 실패: ${sendRes.failed}건)`);
+        setIsMessageModalOpen(false);
+        return;
+      }
+
+      await fetchMyQueue();
+      if (res.inserted === 0 && (res.skippedDuplicates || 0) > 0) {
+        alert('이미 동일한 내용의 문자가 대기열에 있어 중복 등록하지 않았습니다.');
+      } else if ((res.skippedDuplicates || 0) > 0) {
+        alert(`내 발송 대기열에 ${res.inserted}건 등록되었습니다!\n(동일 내용 중복 ${res.skippedDuplicates}건 자동 제외)`);
+      } else {
+        alert(`성공적으로 ${res.inserted}건이 내 발송 대기열에 등록되었습니다!`);
+      }
+      setIsMessageModalOpen(false);
+    } finally {
+      msgSubmitLockRef.current = false;
+      setMsgModalAction(null);
+    }
   };
 
+  const checkedMyQueueIds = useMemo(
+    () =>
+      myQueue
+        .map((m: any) => String(m.queue_id))
+        .filter((id: string) => Boolean(id) && !uncheckedMyQueueIds.includes(id)),
+    [myQueue, uncheckedMyQueueIds]
+  );
+
   const handleSendMyQueue = async () => {
-    if (myQueue.length === 0) return;
-    if (!confirm(`대기 중인 ${myQueue.length}건의 메시지를 즉시 발송하시겠습니까?\n(발송 내역은 운영 대시보드에 기록됩니다)`)) return;
-
-    setIsSendingMyQueue(true);
-    const validTenantId = tenantId === 'hq' ? '1ff4299c-d72b-4d99-97b0-45fee08e3b73' : tenantId;
-    
-    const res = await sendQueuedMessages(validTenantId);
-
-    setIsSendingMyQueue(false);
-    fetchMyQueue();
-
-    if (!res.success) {
-      alert(`발송 중 오류가 발생했습니다.\n${res.message || ""}`);
+    if (checkedMyQueueIds.length === 0) {
+      alert('발송할 메시지를 1건 이상 선택해주세요.');
       return;
     }
-    alert(`메시지 전송 완료!\n(성공: ${res.sent}건, 실패: ${res.failed}건)`);
+    if (!confirm(`내 대기열에서 선택한 ${checkedMyQueueIds.length}건의 메시지만 발송하시겠습니까?\n(데스크 출결 문자나 다른 강사님의 문자는 발송되지 않습니다)`)) return;
+
+    setIsSendingMyQueue(true);
+    try {
+      const validTenantId = tenantId === 'hq' ? '1ff4299c-d72b-4d99-97b0-45fee08e3b73' : tenantId;
+      const res = await sendQueuedMessages(validTenantId, { queueIds: checkedMyQueueIds });
+
+      await fetchMyQueue();
+
+      if (!res.success) {
+        alert(`발송 중 오류가 발생했습니다.\n${res.message || ""}`);
+        return;
+      }
+      alert(`메시지 전송 완료!\n(성공: ${res.sent}건, 실패: ${res.failed}건)`);
+    } finally {
+      setIsSendingMyQueue(false);
+    }
+  };
+
+  const handleDeleteSelectedMyQueue = async () => {
+    if (checkedMyQueueIds.length === 0) return;
+    if (!confirm(`내 대기열에서 선택한 ${checkedMyQueueIds.length}건을 삭제하시겠습니까?`)) return;
+    const validTenantId = tenantId === 'hq' ? '1ff4299c-d72b-4d99-97b0-45fee08e3b73' : tenantId;
+    const res = await deleteQueueItems(validTenantId, checkedMyQueueIds);
+    if (!res.success) alert(`삭제 실패: ${res.message}`);
+    await fetchMyQueue();
   };
 
   const attSummary = useMemo(() => {
@@ -1530,55 +1627,119 @@ export default function TeacherDashboardPage() {
 
         <section className="mt-4 grid grid-cols-1 gap-4 overflow-hidden min-h-[300px]">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col overflow-hidden h-full">
-            <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50 shrink-0">
-              <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                📬 나의 발송 대기열 (내 클래스 학생 대상)
-                {myQueue.length > 0 && <span className="text-xs font-bold text-[#3a2929] bg-[#fef01b] px-2 py-0.5 rounded-full shadow-sm">{myQueue.length}건 대기중</span>}
-              </h3>
+            <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap justify-between items-center gap-2 bg-slate-50 shrink-0">
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                  📬 나의 발송 대기열 (내가 작성한 문자 전용)
+                  {myQueue.length > 0 && <span className="text-xs font-bold text-[#3a2929] bg-[#fef01b] px-2 py-0.5 rounded-full shadow-sm">{checkedMyQueueIds.length} / {myQueue.length}건 선택됨</span>}
+                </h3>
+                <span className="text-[11px] font-medium text-slate-400 hidden sm:inline">
+                  * 데스크 출결 문자와 완전히 분리되어 내 문자만 안전하게 발송됩니다.
+                </span>
+              </div>
+              {myQueue.length > 0 && (
+                <div className="flex items-center gap-2.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setUncheckedMyQueueIds([])}
+                    className="font-bold text-indigo-600 hover:underline"
+                  >
+                    전체 선택
+                  </button>
+                  <span className="text-slate-300">|</span>
+                  <button
+                    type="button"
+                    onClick={() => setUncheckedMyQueueIds(myQueue.map((m: any) => String(m.queue_id)))}
+                    className="font-bold text-slate-500 hover:underline"
+                  >
+                    전체 해제
+                  </button>
+                  <span className="text-slate-300">|</span>
+                  <button
+                    type="button"
+                    disabled={checkedMyQueueIds.length === 0}
+                    onClick={handleDeleteSelectedMyQueue}
+                    className="font-bold text-rose-500 hover:text-rose-600 disabled:opacity-40"
+                  >
+                    선택 삭제
+                  </button>
+                </div>
+              )}
             </div>
             
             <div className="flex-1 overflow-y-auto custom-scroll p-4 bg-slate-50/30">
               {myQueue.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-slate-400 opacity-80 min-h-[150px]">
                   <span className="text-5xl mb-3 drop-shadow-sm">📬</span>
-                  <p className="font-bold text-sm">대기 중인 메시지가 없습니다.</p>
+                  <p className="font-bold text-sm">내 대기열에 보관 중인 메시지가 없습니다.</p>
                 </div>
               ) : (
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                  {myQueue.map((msg: any, idx: number) => (
-                    <div key={msg.queue_id || idx} className="bg-white px-3 py-2 rounded-xl border border-slate-200 shadow-sm flex flex-col group hover:border-indigo-300 transition-colors relative gap-1">
-                      <div className="flex items-center justify-between border-b border-slate-100 pb-1.5 mb-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className={`text-xs font-bold px-1.5 py-0.5 rounded shadow-sm border truncate max-w-[80px] ${getBadgeColor(msg.preview_title)}`}>{msg.preview_title}</span>
-                          <div className="flex items-baseline gap-1">
-                            <span className="text-[12px] font-bold text-slate-700">{msg.student_name}</span>
-                            <span className="text-xs text-indigo-500 font-bold">{msg.parent_name}</span>
+                  {myQueue.map((msg: any, idx: number) => {
+                    const qId = String(msg.queue_id || "");
+                    const isChecked = qId ? !uncheckedMyQueueIds.includes(qId) : true;
+                    return (
+                      <div
+                        key={qId || idx}
+                        onClick={() => {
+                          if (!qId) return;
+                          setUncheckedMyQueueIds(prev =>
+                            prev.includes(qId) ? prev.filter(id => id !== qId) : [...prev, qId]
+                          );
+                        }}
+                        className={`px-3 py-2 rounded-xl border shadow-sm flex flex-col group cursor-pointer transition-colors relative gap-1 ${
+                          isChecked
+                            ? "bg-white border-indigo-200 hover:border-indigo-400"
+                            : "bg-slate-100/70 border-slate-200 opacity-65"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between border-b border-slate-100 pb-1.5 mb-1">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => {}}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (!qId) return;
+                                setUncheckedMyQueueIds(prev =>
+                                  prev.includes(qId) ? prev.filter(id => id !== qId) : [...prev, qId]
+                                );
+                              }}
+                              className="w-3.5 h-3.5 accent-indigo-600 rounded cursor-pointer shrink-0"
+                            />
+                            <span className={`text-xs font-bold px-1.5 py-0.5 rounded shadow-sm border truncate max-w-[80px] ${getBadgeColor(msg.preview_title)}`}>{msg.preview_title}</span>
+                            <div className="flex items-baseline gap-1 truncate">
+                              <span className="text-[12px] font-bold text-slate-700">{msg.student_name}</span>
+                              <span className="text-xs text-indigo-500 font-bold">{msg.parent_name}</span>
+                            </div>
                           </div>
+                          <div className="flex items-center pr-6 shrink-0">
+                            <span className="text-xs font-bold text-slate-400">{msg.time_string || ''}</span>
+                          </div>
+                          <button onClick={async (e) => {
+                             e.stopPropagation();
+                             const res = await deleteQueueItem(msg.queue_id);
+                             if (!res.success) alert(`삭제 실패: ${res.message}`);
+                             fetchMyQueue(); 
+                          }} className="w-5 h-5 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center hover:bg-rose-100 hover:text-rose-500 transition-colors opacity-0 group-hover:opacity-100 font-bold shrink-0 absolute right-2 top-2">×</button>
                         </div>
-                        <div className="flex items-center pr-6">
-                          <span className="text-xs font-bold text-slate-400">{msg.time_string || ''}</span>
-                        </div>
-                        <button onClick={async () => {
-                           const res = await deleteQueueItem(msg.queue_id);
-                           if (!res.success) alert(`삭제 실패: ${res.message}`);
-                           fetchMyQueue(); 
-                        }} className="w-5 h-5 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center hover:bg-rose-100 hover:text-rose-500 transition-colors opacity-0 group-hover:opacity-100 font-bold shrink-0 absolute right-2 top-2">×</button>
+                        
+                        {msg.template_id !== "KA01TP260921034958500GAtQOl600yJ" && msg.details && (
+                          <div className="bg-slate-50 px-2.5 py-2 rounded-lg text-xs text-slate-600 border border-slate-100 whitespace-pre-wrap leading-relaxed max-h-[80px] overflow-y-auto custom-scroll">
+                            {msg.details}
+                          </div>
+                        )}
                       </div>
-                      
-                      {msg.template_id !== "KA01TP260921034958500GAtQOl600yJ" && msg.details && (
-                        <div className="bg-slate-50 px-2.5 py-2 rounded-lg text-xs text-slate-600 border border-slate-100 whitespace-pre-wrap leading-relaxed max-h-[80px] overflow-y-auto custom-scroll">
-                          {msg.details}
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
             
             <div className="p-4 bg-white border-t border-slate-200 flex justify-end shrink-0">
-              <button onClick={handleSendMyQueue} disabled={myQueue.length === 0 || isSendingMyQueue} className="px-6 py-2.5 bg-[#fef01b] hover:bg-[#eade16] disabled:opacity-50 disabled:bg-slate-100 disabled:text-slate-400 text-[#3a2929] text-sm font-bold rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2">
-                {isSendingMyQueue ? <>발송 중... <span className="animate-spin">⏳</span></> : <>🚀 {myQueue.length}건 전체 발송</>}
+              <button onClick={handleSendMyQueue} disabled={checkedMyQueueIds.length === 0 || isSendingMyQueue} className="px-6 py-2.5 bg-[#fef01b] hover:bg-[#eade16] disabled:opacity-50 disabled:bg-slate-100 disabled:text-slate-400 text-[#3a2929] text-sm font-bold rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2">
+                {isSendingMyQueue ? <>발송 중... <span className="animate-spin">⏳</span></> : <>🚀 선택한 {checkedMyQueueIds.length}건 발송</>}
               </button>
             </div>
           </div>
@@ -1778,13 +1939,43 @@ export default function TeacherDashboardPage() {
               
             </div>
 
-            <div className="p-4 bg-slate-100 border-t border-slate-200 flex justify-between items-center shrink-0">
+            <div className="p-4 bg-slate-100 border-t border-slate-200 flex flex-wrap justify-between items-center gap-2 shrink-0">
               <span className="text-xs font-bold text-slate-500 ml-2">
-                총 <span className="text-indigo-600 font-bold">{msgStudents.filter(s=>s.checked).length}</span> 명에게 발송
+                총 <span className="text-indigo-600 font-bold">{msgStudents.filter(s=>s.checked).length}</span> 명 대상 (중복 생성 자동 방지 적용)
               </span>
-              <div className="flex gap-2">
-                <button onClick={() => setIsMessageModalOpen(false)} className="px-6 py-2.5 bg-white border border-slate-300 text-slate-600 text-xs font-bold rounded-xl hover:bg-slate-50 transition-colors shadow-sm">취소</button>
-                <button onClick={handleQueueMessage} className="px-6 py-2.5 bg-brand hover:bg-blue-900 text-white text-xs font-bold rounded-xl transition-colors shadow-sm flex items-center gap-1.5">선택한 인원 내 대기열에 담기 ➡️</button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={msgModalAction !== null}
+                  onClick={() => setIsMessageModalOpen(false)}
+                  className="px-5 py-2.5 bg-white border border-slate-300 text-slate-600 text-xs font-bold rounded-xl hover:bg-slate-50 transition-colors shadow-sm disabled:opacity-50"
+                >
+                  취소
+                </button>
+                <button
+                  type="button"
+                  disabled={msgModalAction !== null}
+                  onClick={() => submitInstructorMessages('queue')}
+                  className="px-5 py-2.5 bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold rounded-xl transition-colors shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {msgModalAction === 'queue' ? (
+                    <>⏳ 대기열 등록 중...</>
+                  ) : (
+                    <>📥 내 대기열에 담아두기</>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  disabled={msgModalAction !== null}
+                  onClick={() => submitInstructorMessages('send')}
+                  className="px-6 py-2.5 bg-brand hover:bg-blue-900 text-white text-xs font-bold rounded-xl transition-colors shadow-sm flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  {msgModalAction === 'send' ? (
+                    <>⏳ 즉시 발송 중...</>
+                  ) : (
+                    <>🚀 바로 발송하기 ({msgStudents.filter(s=>s.checked).length}명)</>
+                  )}
+                </button>
               </div>
             </div>
 

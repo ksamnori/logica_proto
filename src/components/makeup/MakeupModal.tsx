@@ -1,9 +1,10 @@
 // src/components/makeup/MakeupModal.tsx
 "use client";
 
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { supabase } from "@/lib/supabase";
-import { addToQueue } from "@/app/actions/alimtalk";
+import { addToQueue, sendQueuedMessages } from "@/app/actions/alimtalk";
+import { resolveClientQueueOrigin } from "@/lib/alimtalkQueueMeta";
 
 const hours = Array.from({ length: 15 }, (_, i) => String(i + 8).padStart(2, "0")); // 08시 ~ 22시
 const minutes = ["00", "10", "20", "30", "40", "50"];
@@ -282,8 +283,15 @@ export default function MakeupModal({
     return `[로지카대치본원학원] 보강 안내\n\n${parentName} 학부모님,\n${studentName}학생의 보강 일정을 안내해 드립니다.\n\n■ 보강 일시 : ${schStr}\n■ 강의실 : ${roomStr}\n■ 상세 내용 : ${detailStr}`;
   };
 
-  // 보강 안내 일반 문자를 발송 대기열(alimtalk_queue)에 등록하는 함수
-  const handleQueueMakeupSms = async (silentSuccess = false): Promise<boolean> => {
+  // 보강 안내 일반 문자를 발송 대기열(alimtalk_queue)에 등록하거나 즉시 발송하는 함수
+  const smsLockRef = useRef(false);
+  const [isSendingSmsDirect, setIsSendingSmsDirect] = useState(false);
+
+  const handleQueueMakeupSms = async (
+    silentSuccess = false,
+    sendImmediately = false
+  ): Promise<boolean> => {
+    if (smsLockRef.current) return false;
     if (!mStudentId || !selectedStudentObj) {
       alert("먼저 보강 대상 학생을 선택해주세요.");
       return false;
@@ -308,7 +316,15 @@ export default function MakeupModal({
       return false;
     }
 
-    setIsQueueingSms(true);
+    if (sendImmediately) {
+      if (!confirm(`${selectedStudentObj.name} 학생 학부모님께 보강 안내 문자를 지금 바로 발송하시겠습니까?\n(데스크 대기열의 다른 문자는 발송되지 않습니다)`)) {
+        return false;
+      }
+    }
+
+    smsLockRef.current = true;
+    if (sendImmediately) setIsSendingSmsDirect(true);
+    else setIsQueueingSms(true);
     try {
       let targets = [...parentTargets];
 
@@ -370,14 +386,32 @@ export default function MakeupModal({
         };
       });
 
-      const res = await addToQueue(newMessages);
+      const res = await addToQueue(newMessages, {
+        origin: resolveClientQueueOrigin("INSTRUCTOR"),
+      });
       if (!res.success) {
         alert(`발송 대기열 등록 실패: ${res.message}`);
         return false;
       }
 
+      if (sendImmediately) {
+        const targetIds = res.queueIds || [];
+        const sendRes = await sendQueuedMessages(validTenantId, { queueIds: targetIds });
+        if (!sendRes.success) {
+          alert(`즉시 발송 실패: ${sendRes.message || ""}\n(문자는 내 대기열에 보관되어 있습니다)`);
+          return false;
+        }
+        alert(`✅ ${selectedStudentObj.name} 학생 학부모님께 보강 안내 문자가 즉시 발송되었습니다! (성공: ${sendRes.sent}건)`);
+        onSuccess();
+        return true;
+      }
+
       if (!silentSuccess) {
-        alert(`✅ ${selectedStudentObj.name} 학생 학부모님(${res.inserted}건)께 보강 안내 일반 문자가 발송 대기열에 등록되었습니다.`);
+        if (res.inserted === 0 && (res.skippedDuplicates || 0) > 0) {
+          alert("이미 동일한 내용의 보강 안내 문자가 대기열에 등록되어 있습니다.");
+        } else {
+          alert(`✅ ${selectedStudentObj.name} 학생 학부모님(${res.inserted}건)께 보강 안내 일반 문자가 발송 대기열에 등록되었습니다.`);
+        }
         onSuccess();
       }
       return true;
@@ -385,7 +419,9 @@ export default function MakeupModal({
       alert("대기열 등록 중 오류: " + (e?.message || String(e)));
       return false;
     } finally {
+      smsLockRef.current = false;
       setIsQueueingSms(false);
+      setIsSendingSmsDirect(false);
     }
   };
 
@@ -871,14 +907,22 @@ export default function MakeupModal({
               </div>
             )}
 
-            <div className="flex justify-end pt-1">
+            <div className="flex justify-end gap-2 pt-1 flex-wrap">
               <button
                 type="button"
-                onClick={() => handleQueueMakeupSms(false)}
-                disabled={isQueueingSms}
+                onClick={() => handleQueueMakeupSms(false, false)}
+                disabled={isQueueingSms || isSendingSmsDirect}
                 className="px-4 py-2 bg-slate-800 hover:bg-slate-900 text-white font-bold text-xs rounded-xl shadow-sm transition-colors disabled:opacity-50 flex items-center gap-1.5"
               >
-                {isQueueingSms ? "대기열 등록 중..." : "✉️ 문자 발송 대기열에 바로 담기"}
+                {isQueueingSms ? "⏳ 대기열 등록 중..." : "📥 내 대기열에 담아두기"}
+              </button>
+              <button
+                type="button"
+                onClick={() => handleQueueMakeupSms(false, true)}
+                disabled={isQueueingSms || isSendingSmsDirect}
+                className="px-4 py-2 bg-brand hover:bg-blue-900 text-white font-bold text-xs rounded-xl shadow-sm transition-colors disabled:opacity-50 flex items-center gap-1.5"
+              >
+                {isSendingSmsDirect ? "⏳ 즉시 발송 중..." : "🚀 문자만 바로 발송"}
               </button>
             </div>
           </div>

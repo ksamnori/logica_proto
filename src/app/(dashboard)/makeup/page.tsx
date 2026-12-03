@@ -8,9 +8,10 @@ import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
 import {
   addToQueue,
   sendQueuedMessages,
-  clearQueue,
   deleteQueueItem,
+  deleteQueueItems,
 } from "@/app/actions/alimtalk";
+import { parseQueueMeta, resolveClientQueueOrigin } from "@/lib/alimtalkQueueMeta";
 import MakeupModal from "@/components/makeup/MakeupModal";
 
 const ENDED_ENROLLMENT_STATUSES = ["수강종료", "종료", "퇴원", "취소"];
@@ -118,6 +119,7 @@ export default function MakeupPage() {
 
   // 우측 발송 대기열 & 최근 발송 목록 상태
   const [queuedMessages, setQueuedMessages] = useState<any[]>([]);
+  const [uncheckedQueueIds, setUncheckedQueueIds] = useState<string[]>([]);
   const [liveFeeds, setLiveFeeds] = useState<any[]>([]);
   const [isSendingAlimtalk, setIsSendingAlimtalk] = useState(false);
   const [queueingMakeupId, setQueueingMakeupId] = useState<string | null>(null);
@@ -185,6 +187,10 @@ export default function MakeupPage() {
     const validTenantId = getValidTenantId();
     if (!validTenantId) return;
 
+    const originInfo = resolveClientQueueOrigin("INSTRUCTOR");
+    const myInstId = originInfo.createdById || "";
+    const isDeskViewer = isSuperAdmin || originInfo.category === "DESK";
+
     const { data } = await supabase
       .from("alimtalk_queue")
       .select("*")
@@ -193,31 +199,44 @@ export default function MakeupPage() {
       .order("created_at", { ascending: false });
 
     const raw = data || [];
-    const uniqueMap = new Map();
-    raw.forEach((item: any) => {
-      const key =
-        item.template_id === "KA01TP260921034958500GAtQOl600yJ"
-          ? `${item.student_id}_${item.parent_phone}_ATT`
-          : item.queue_id;
-      if (!uniqueMap.has(key)) {
-        const cleanedParent = formatParentDisplayName(
-          item.parent_name,
-          "학부모",
-          item.student_name
-        );
-        const cleanedDesc =
-          typeof item.preview_desc === "string"
-            ? item.preview_desc.replace(/\s*학부모\s*(\([^)]+\))/g, "$1")
-            : item.preview_desc;
-        uniqueMap.set(key, {
-          ...item,
-          parent_name: cleanedParent,
-          preview_desc: cleanedDesc,
-        });
+    const filtered = raw.filter((item: any) => {
+      const meta = parseQueueMeta(item);
+      // 출결 문자는 보강 대기열에 섞이지 않도록 제외
+      if (meta.category === "ATTENDANCE") return false;
+      if (!isDeskViewer) {
+        if (meta.createdById) return Boolean(myInstId) && meta.createdById === myInstId;
+        return String(item.preview_title || "").includes("보강");
       }
+      return (
+        String(item.preview_title || "").includes("보강") ||
+        item.template_id === "KA01TP26092103514300371OMrxorSxG" ||
+        (Boolean(myInstId) && meta.createdById === myInstId)
+      );
     });
-    setQueuedMessages(Array.from(uniqueMap.values()));
-  }, [getValidTenantId]);
+
+    const formatted = filtered.map((item: any) => {
+      const cleanedParent = formatParentDisplayName(
+        item.parent_name,
+        "학부모",
+        item.student_name
+      );
+      const cleanedDesc =
+        typeof item.preview_desc === "string"
+          ? item.preview_desc.replace(/\s*학부모\s*(\([^)]+\))/g, "$1")
+          : item.preview_desc;
+      return {
+        ...item,
+        parent_name: cleanedParent,
+        preview_desc: cleanedDesc,
+      };
+    });
+
+    setQueuedMessages(formatted);
+    setUncheckedQueueIds((prev) => {
+      const validSet = new Set(formatted.map((m: any) => String(m.queue_id)));
+      return prev.filter((id) => validSet.has(id));
+    });
+  }, [getValidTenantId, isSuperAdmin]);
 
   const fetchLiveFeeds = useCallback(async () => {
     const rawTenantId = tenantId || localStorage.getItem("logica_tenant_id") || "";
@@ -543,10 +562,15 @@ export default function MakeupPage() {
         };
       });
 
-      const res = await addToQueue(newMessages);
+      const res = await addToQueue(newMessages, {
+        origin: resolveClientQueueOrigin("INSTRUCTOR"),
+      });
       if (!res.success) {
         alert(`발송 대기열 등록 실패: ${res.message}`);
         return;
+      }
+      if (res.inserted === 0 && (res.skippedDuplicates || 0) > 0) {
+        alert("이미 동일한 내용의 보강 문자가 대기열에 등록되어 있습니다.");
       }
 
       await fetchQueue();
@@ -557,15 +581,26 @@ export default function MakeupPage() {
     }
   };
 
-  // 발송 대기열 전체 발송 핸들러
+  const checkedMakeupQueueIds = useMemo(
+    () =>
+      queuedMessages
+        .map((m: any) => String(m.queue_id))
+        .filter((id: string) => Boolean(id) && !uncheckedQueueIds.includes(id)),
+    [queuedMessages, uncheckedQueueIds]
+  );
+
+  // 발송 대기열 선택 발송 핸들러 (현재 화면에서 체크된 항목만 발송)
   const handleSendQueuedMessages = async () => {
-    if (queuedMessages.length === 0) return;
-    if (!confirm(`대기 중인 ${queuedMessages.length}건의 메시지를 발송하시겠습니까?`)) return;
+    if (checkedMakeupQueueIds.length === 0) {
+      alert("발송할 메시지를 1건 이상 선택해주세요.");
+      return;
+    }
+    if (!confirm(`선택한 ${checkedMakeupQueueIds.length}건의 보강 메시지만 발송하시겠습니까?\n(데스크 출결 문자나 다른 강사님의 문자는 발송되지 않습니다)`)) return;
 
     setIsSendingAlimtalk(true);
     try {
       const validTenantId = getValidTenantId();
-      const res = await sendQueuedMessages(validTenantId);
+      const res = await sendQueuedMessages(validTenantId, { queueIds: checkedMakeupQueueIds });
       await Promise.all([fetchQueue(), fetchLiveFeeds()]);
 
       if (!res.success) {
@@ -848,17 +883,31 @@ export default function MakeupPage() {
         <div className="flex flex-col gap-4 min-h-0 overflow-hidden">
           {/* 우측 상단: 발송 대기열 */}
           <div className="flex-1 min-h-0 bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 flex justify-between items-center bg-slate-50 shrink-0">
+            <div className="px-4 py-3 border-b border-slate-200 flex flex-wrap justify-between items-center gap-1.5 bg-slate-50 shrink-0">
               <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                <span>💬 발송 대기열</span>
+                <span>💬 보강 발송 대기열</span>
                 {queuedMessages.length > 0 && (
                   <span className="text-xs font-bold text-[#3a2929] bg-[#fef01b] px-2 py-0.5 rounded-full shadow-sm">
-                    {queuedMessages.length}건 대기중
+                    {checkedMakeupQueueIds.length} / {queuedMessages.length}건 선택
                   </span>
                 )}
               </h3>
               {queuedMessages.length > 0 && (
                 <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setUncheckedQueueIds([])}
+                    className="text-[11px] text-indigo-600 font-bold hover:underline"
+                  >
+                    전체선택
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUncheckedQueueIds(queuedMessages.map((m: any) => String(m.queue_id)))}
+                    className="text-[11px] text-slate-500 font-bold hover:underline"
+                  >
+                    해제
+                  </button>
                   <button
                     type="button"
                     onClick={() => setPreviewQueueIdx(0)}
@@ -868,15 +917,17 @@ export default function MakeupPage() {
                   </button>
                   <button
                     type="button"
+                    disabled={checkedMakeupQueueIds.length === 0}
                     onClick={async () => {
+                      if (!confirm(`현재 선택한 보강 대기 문자 ${checkedMakeupQueueIds.length}건만 삭제하시겠습니까?`)) return;
                       const validTenantId = getValidTenantId();
-                      const res = await clearQueue(validTenantId);
+                      const res = await deleteQueueItems(validTenantId, checkedMakeupQueueIds);
                       if (!res.success) alert(`삭제 실패: ${res.message}`);
                       fetchQueue();
                     }}
-                    className="text-[11px] text-slate-400 hover:text-rose-500 font-bold transition-colors"
+                    className="text-[11px] text-slate-400 hover:text-rose-500 font-bold transition-colors disabled:opacity-40"
                   >
-                    전체 비우기
+                    선택 삭제
                   </button>
                 </div>
               )}
@@ -886,67 +937,88 @@ export default function MakeupPage() {
               {queuedMessages.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-slate-400 opacity-80 py-6">
                   <span className="text-3xl mb-2 drop-shadow-sm">📬</span>
-                  <p className="font-bold text-xs">대기 중인 메시지가 없습니다.</p>
+                  <p className="font-bold text-xs">보강 대기열에 메시지가 없습니다.</p>
                   <p className="text-[11px] mt-1 px-4 text-center leading-relaxed">
-                    좌측 목록의 [알림] 버튼이나 보강 등록 창에서 담으면 이곳에 표시됩니다.
+                    좌측 목록의 [알림] 버튼이나 보강 등록 창에서 담으면 이곳에 안전하게 분리 보관됩니다.
                   </p>
                 </div>
               ) : (
                 <div className="flex flex-col gap-1.5">
-                  {queuedMessages.map((msg: any, idx: number) => (
-                    <div
-                      key={msg.queue_id || idx}
-                      onClick={() => setPreviewQueueIdx(idx)}
-                      className="bg-white px-2.5 py-2 rounded-lg border border-slate-200 shadow-sm flex flex-col group hover:border-indigo-400 hover:bg-indigo-50/20 cursor-pointer transition-colors relative gap-1"
-                      title="클릭하여 발송될 문자 전문 미리보기"
-                    >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-1.5 min-w-0 pr-5">
-                          <span
-                            className={`text-[11px] font-bold px-1.5 py-0.5 rounded shadow-sm border truncate max-w-[72px] shrink-0 ${getBadgeColor(
-                              msg.preview_title
-                            )}`}
+                  {queuedMessages.map((msg: any, idx: number) => {
+                    const qId = String(msg.queue_id || "");
+                    const isChecked = qId ? !uncheckedQueueIds.includes(qId) : true;
+                    return (
+                      <div
+                        key={qId || idx}
+                        onClick={() => setPreviewQueueIdx(idx)}
+                        className={`px-2.5 py-2 rounded-lg border shadow-sm flex flex-col group cursor-pointer transition-colors relative gap-1 ${
+                          isChecked
+                            ? "bg-white border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/20"
+                            : "bg-slate-100/70 border-slate-200 opacity-65"
+                        }`}
+                        title="클릭하여 발송될 문자 전문 미리보기"
+                      >
+                        <div className="flex items-center justify-between">
+                          <div className="flex items-center gap-1.5 min-w-0 pr-5">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => {}}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (!qId) return;
+                                setUncheckedQueueIds((prev) =>
+                                  prev.includes(qId) ? prev.filter((id) => id !== qId) : [...prev, qId]
+                                );
+                              }}
+                              className="w-3.5 h-3.5 accent-indigo-600 rounded cursor-pointer shrink-0"
+                            />
+                            <span
+                              className={`text-[11px] font-bold px-1.5 py-0.5 rounded shadow-sm border truncate max-w-[72px] shrink-0 ${getBadgeColor(
+                                msg.preview_title
+                              )}`}
+                            >
+                              {msg.preview_title}
+                            </span>
+                            <span className="text-xs font-bold text-slate-700 shrink-0">
+                              {msg.student_name}
+                            </span>
+                            <span className="text-xs text-indigo-500 font-bold truncate">
+                              {msg.parent_name}
+                            </span>
+                            <span className="text-[11px] text-slate-400 font-medium shrink-0">
+                              {msg.parent_phone}
+                            </span>
+                          </div>
+                          <span className="text-[11px] font-bold text-slate-400 pr-5 shrink-0">
+                            {msg.time_string || ""}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              const res = await deleteQueueItem(msg.queue_id);
+                              if (!res.success) alert(`삭제 실패: ${res.message}`);
+                              fetchQueue();
+                            }}
+                            className="w-5 h-5 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center hover:bg-rose-100 hover:text-rose-500 transition-colors opacity-0 group-hover:opacity-100 font-bold shrink-0 absolute right-1.5 top-1.5"
+                            title="대기열에서 제외"
                           >
-                            {msg.preview_title}
-                          </span>
-                          <span className="text-xs font-bold text-slate-700 shrink-0">
-                            {msg.student_name}
-                          </span>
-                          <span className="text-xs text-indigo-500 font-bold truncate">
-                            {msg.parent_name}
-                          </span>
-                          <span className="text-[11px] text-slate-400 font-medium shrink-0">
-                            {msg.parent_phone}
-                          </span>
+                            ×
+                          </button>
                         </div>
-                        <span className="text-[11px] font-bold text-slate-400 pr-5 shrink-0">
-                          {msg.time_string || ""}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={async (e) => {
-                            e.stopPropagation();
-                            const res = await deleteQueueItem(msg.queue_id);
-                            if (!res.success) alert(`삭제 실패: ${res.message}`);
-                            fetchQueue();
-                          }}
-                          className="w-5 h-5 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center hover:bg-rose-100 hover:text-rose-500 transition-colors opacity-0 group-hover:opacity-100 font-bold shrink-0 absolute right-1.5 top-1.5"
-                          title="대기열에서 제외"
-                        >
-                          ×
-                        </button>
-                      </div>
 
-                      {(msg.preview_desc || msg.details) && (
-                        <div
-                          className="bg-slate-50 px-2 py-1 rounded text-[11px] text-slate-600 border border-slate-100 line-clamp-1 leading-snug"
-                          title={msg.details || msg.preview_desc}
-                        >
-                          {msg.preview_desc || msg.details}
-                        </div>
-                      )}
-                    </div>
-                  ))}
+                        {(msg.preview_desc || msg.details) && (
+                          <div
+                            className="bg-slate-50 px-2 py-1 rounded text-[11px] text-slate-600 border border-slate-100 line-clamp-1 leading-snug"
+                            title={msg.details || msg.preview_desc}
+                          >
+                            {msg.preview_desc || msg.details}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -955,7 +1027,7 @@ export default function MakeupPage() {
               <button
                 type="button"
                 onClick={handleSendQueuedMessages}
-                disabled={queuedMessages.length === 0 || isSendingAlimtalk}
+                disabled={checkedMakeupQueueIds.length === 0 || isSendingAlimtalk}
                 className="w-full py-2 bg-[#fef01b] hover:bg-[#eade16] disabled:opacity-50 disabled:bg-slate-100 disabled:text-slate-400 text-[#3a2929] text-xs sm:text-sm font-bold rounded-xl shadow-sm transition-colors flex items-center justify-center gap-1.5"
               >
                 {isSendingAlimtalk ? (
@@ -963,7 +1035,7 @@ export default function MakeupPage() {
                     발송 중... <span className="animate-spin">⏳</span>
                   </>
                 ) : (
-                  <>🚀 {queuedMessages.length}건 전체 발송</>
+                  <>🚀 선택한 {checkedMakeupQueueIds.length}건 발송</>
                 )}
               </button>
             </div>

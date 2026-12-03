@@ -1,7 +1,7 @@
 // src/app/(dashboard)/admin-dashboard/page.tsx
 "use client";
 
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useMemo } from "react";
 import React from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
@@ -12,7 +12,21 @@ import QuickSearchWidget from "@/components/admin/QuickSearchWidget";
 import MemoCreateModal from "@/components/admin/MemoCreateModal";
 import ClassDetailModal from "@/components/admin/ClassDetailModal";
 import InstructorPerformance from "@/components/admin/InstructorPerformance";
-import { sendAttendanceAlimtalk, sendScheduleNoticeAlimtalk, sendClassChangeAlimtalk, sendGeneralMessage, sendQueuedMessages, clearQueue, deleteQueueItem, addToQueue } from "@/app/actions/alimtalk";
+import {
+  sendAttendanceAlimtalk,
+  sendScheduleNoticeAlimtalk,
+  sendClassChangeAlimtalk,
+  sendGeneralMessage,
+  sendQueuedMessages,
+  deleteQueueItem,
+  deleteQueueItems,
+  addToQueue,
+} from "@/app/actions/alimtalk";
+import {
+  QueueCategory,
+  parseQueueMeta,
+  getDisplayStatusLabel,
+} from "@/lib/alimtalkQueueMeta";
 
 const unwrap = <T,>(obj: T | T[] | undefined | null): T | undefined => {
   if (Array.isArray(obj)) return obj[0];
@@ -201,7 +215,12 @@ export default function AdminDashboardPage() {
   const [classSchedules, setClassSchedules] = useState<any[]>([]);
 
   const [queuedMessages, setQueuedMessages] = useState<any[]>([]);
+  const [activeQueueTab, setActiveQueueTab] = useState<QueueCategory>("ATTENDANCE");
+  const [uncheckedDeskQueueIds, setUncheckedDeskQueueIds] = useState<string[]>([]);
+  const [checkedInstructorQueueIds, setCheckedInstructorQueueIds] = useState<string[]>([]);
   const [isSendingAlimtalk, setIsSendingAlimtalk] = useState(false);
+  const [bulkSubmitMode, setBulkSubmitMode] = useState<'queue' | 'send' | null>(null);
+  const bulkSubmitLockRef = useRef<boolean>(false);
   
   const [bulkType, setBulkType] = useState('schedule');
   const [bulkTarget, setBulkTarget] = useState('all');
@@ -250,10 +269,19 @@ export default function AdminDashboardPage() {
           const cleanedDesc = typeof item.preview_desc === "string"
             ? item.preview_desc.replace(/\s*학부모\s*(\([^)]+\))/g, "$1")
             : item.preview_desc;
-          uniqueMap.set(key, { ...item, parent_name: cleanedParent, preview_desc: cleanedDesc });
+          uniqueMap.set(key, {
+            ...item,
+            parent_name: cleanedParent,
+            preview_desc: cleanedDesc,
+            __meta: parseQueueMeta(item),
+          });
         }
     });
-    setQueuedMessages(Array.from(uniqueMap.values()));
+    const nextList = Array.from(uniqueMap.values());
+    setQueuedMessages(nextList);
+    const validIdSet = new Set(nextList.map((m: any) => String(m.queue_id)));
+    setUncheckedDeskQueueIds((prev) => prev.filter((id) => validIdSet.has(id)));
+    setCheckedInstructorQueueIds((prev) => prev.filter((id) => validIdSet.has(id)));
   };
 
   useEffect(() => {
@@ -831,7 +859,8 @@ export default function AdminDashboardPage() {
     }
   };
 
-  const handleAddBulkToQueue = async () => {
+  const submitBulkMessages = async (mode: 'queue' | 'send') => {
+    if (bulkSubmitLockRef.current) return;
     if (bulkType === 'schedule' && (!bulkForm.scheduleName || !bulkForm.applyDate || !bulkForm.details)) return alert('모든 항목을 입력해주세요.');
     if (bulkType === 'makeup' && (!bulkForm.oldDate || !bulkForm.newDate || !bulkForm.details)) return alert('모든 항목을 입력해주세요.');
     if (bulkType === 'homework' && (!bulkForm.homeworkTitle || !bulkForm.dueDate || !bulkForm.details)) return alert('모든 항목을 입력해주세요.');
@@ -898,33 +927,175 @@ export default function AdminDashboardPage() {
       pushTarget(pInfo.phone_2, pInfo.name_2, pInfo.relationship_2);
     });
 
-    const res = await addToQueue(newMessages);
-    fetchQueue(); 
-    if (!res.success) {
-      alert(`대기열 등록 실패: ${res.message}`);
-      return;
+    if (newMessages.length === 0) return alert('유효한 발송 연락처가 없습니다.');
+
+    if (mode === 'send') {
+      if (!confirm(`작성한 단체 알림/문자(총 ${newMessages.length}건)를 지금 바로 발송하시겠습니까?\n(출결 대기열 및 강사 대기열의 다른 문자는 발송되지 않습니다)`)) {
+        return;
+      }
     }
-    alert(`${res.inserted}건이 발송 대기열에 등록되었습니다.`);
-    setBulkForm({ scheduleName: '', applyDate: '', oldDate: '', newDate: '', homeworkTitle: '', dueDate: '', details: '' });
+
+    bulkSubmitLockRef.current = true;
+    setBulkSubmitMode(mode);
+    try {
+      const res = await addToQueue(newMessages, {
+        origin: {
+          category: "DESK",
+          createdById: currentUser.instId || localStorage.getItem("logica_instructor_id") || "",
+          createdByName: currentUser.name || localStorage.getItem("logica_instructor_name") || "데스크",
+        },
+      });
+
+      if (!res.success) {
+        alert(`대기열 등록 실패: ${res.message}`);
+        return;
+      }
+
+      if (mode === 'send') {
+        const targetIds = res.queueIds || [];
+        const sendRes = await sendQueuedMessages(validTenantId, { queueIds: targetIds });
+        await fetchQueue();
+        if (!sendRes.success) {
+          alert(`즉시 발송 중 오류가 발생했습니다.\n(문자는 [행정·공지] 대기 탭에 보관되어 있습니다)\n${sendRes.message || ""}`);
+          setActiveQueueTab("DESK");
+          return;
+        }
+        alert(`단체 메시지 즉시 발송 완료!\n(성공: ${sendRes.sent}건, 실패: ${sendRes.failed}건)`);
+        setBulkForm({ scheduleName: '', applyDate: '', oldDate: '', newDate: '', homeworkTitle: '', dueDate: '', details: '' });
+        return;
+      }
+
+      setActiveQueueTab("DESK");
+      setPreviewQueueIdx(null);
+      await fetchQueue();
+      if (res.inserted === 0 && (res.skippedDuplicates || 0) > 0) {
+        alert("이미 동일한 내용의 메시지가 대기열에 등록되어 있습니다.");
+      } else if ((res.skippedDuplicates || 0) > 0) {
+        alert(`${res.inserted}건이 [행정·공지] 대기열에 등록되었습니다. (중복 ${res.skippedDuplicates}건 제외)`);
+      } else {
+        alert(`${res.inserted}건이 [행정·공지] 대기열에 등록되었습니다.`);
+      }
+      setBulkForm({ scheduleName: '', applyDate: '', oldDate: '', newDate: '', homeworkTitle: '', dueDate: '', details: '' });
+    } finally {
+      bulkSubmitLockRef.current = false;
+      setBulkSubmitMode(null);
+    }
+  };
+
+  const queueByCategory = useMemo(() => {
+    const attendance: any[] = [];
+    const desk: any[] = [];
+    const instructor: any[] = [];
+    queuedMessages.forEach((msg: any) => {
+      const meta = msg.__meta || parseQueueMeta(msg);
+      if (meta.category === "ATTENDANCE") attendance.push(msg);
+      else if (meta.category === "INSTRUCTOR") instructor.push(msg);
+      else desk.push(msg);
+    });
+    return { ATTENDANCE: attendance, DESK: desk, INSTRUCTOR: instructor };
+  }, [queuedMessages]);
+
+  const visibleQueueMessages = queueByCategory[activeQueueTab];
+
+  const isQueueItemChecked = (msg: any): boolean => {
+    const qId = String(msg?.queue_id || "");
+    if (!qId) return false;
+    if (activeQueueTab === "INSTRUCTOR") {
+      return checkedInstructorQueueIds.includes(qId);
+    }
+    return !uncheckedDeskQueueIds.includes(qId);
+  };
+
+  const toggleQueueItemChecked = (qId: string) => {
+    if (!qId) return;
+    if (activeQueueTab === "INSTRUCTOR") {
+      setCheckedInstructorQueueIds((prev) =>
+        prev.includes(qId) ? prev.filter((id) => id !== qId) : [...prev, qId]
+      );
+    } else {
+      setUncheckedDeskQueueIds((prev) =>
+        prev.includes(qId) ? prev.filter((id) => id !== qId) : [...prev, qId]
+      );
+    }
+  };
+
+  const selectAllInActiveTab = () => {
+    const tabIds = visibleQueueMessages.map((m: any) => String(m.queue_id)).filter(Boolean);
+    if (activeQueueTab === "INSTRUCTOR") {
+      setCheckedInstructorQueueIds(tabIds);
+    } else {
+      const tabSet = new Set(tabIds);
+      setUncheckedDeskQueueIds((prev) => prev.filter((id) => !tabSet.has(id)));
+    }
+  };
+
+  const deselectAllInActiveTab = () => {
+    const tabIds = visibleQueueMessages.map((m: any) => String(m.queue_id)).filter(Boolean);
+    if (activeQueueTab === "INSTRUCTOR") {
+      setCheckedInstructorQueueIds([]);
+    } else {
+      setUncheckedDeskQueueIds((prev) => Array.from(new Set([...prev, ...tabIds])));
+    }
+  };
+
+  const selectedIdsInActiveTab = useMemo(
+    () =>
+      visibleQueueMessages
+        .filter((m: any) => isQueueItemChecked(m))
+        .map((m: any) => String(m.queue_id))
+        .filter(Boolean),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [visibleQueueMessages, activeQueueTab, uncheckedDeskQueueIds, checkedInstructorQueueIds]
+  );
+
+  const tabLabelMap: Record<QueueCategory, string> = {
+    ATTENDANCE: "출결 대기",
+    DESK: "행정·공지 대기",
+    INSTRUCTOR: "강사 대기",
   };
 
   const handleSendQueuedMessages = async () => {
-    if (queuedMessages.length === 0) return;
-    if (!confirm(`대기 중인 ${queuedMessages.length}건의 메시지를 발송하시겠습니까?`)) return;
-
-    setIsSendingAlimtalk(true);
-    const validTenantId = tenantId === 'hq' ? '1ff4299c-d72b-4d99-97b0-45fee08e3b73' : tenantId;
-
-    const res = await sendQueuedMessages(validTenantId);
-
-    setIsSendingAlimtalk(false);
-    fetchQueue();
-
-    if (!res.success) {
-      alert(`발송 중 오류가 발생했습니다.\n${res.message || ""}`);
+    if (selectedIdsInActiveTab.length === 0) {
+      alert("발송할 항목을 체크박스로 1건 이상 선택해주세요.");
       return;
     }
-    alert(`메시지 전송 완료!\n(성공: ${res.sent}건, 실패: ${res.failed}건)`);
+    const tabName = tabLabelMap[activeQueueTab];
+    const extraNotice =
+      activeQueueTab === "INSTRUCTOR"
+        ? "\n\n※ 강사님이 작성해 둔 대기열입니다. 강사님 대신 지금 발송하시겠습니까?"
+        : "\n(체크 해제한 항목과 다른 탭의 문자는 삭제되지 않고 그대로 보존됩니다)";
+    if (!confirm(`[${tabName}] 탭에서 선택한 ${selectedIdsInActiveTab.length}건만 발송하시겠습니까?${extraNotice}`)) return;
+
+    setIsSendingAlimtalk(true);
+    try {
+      const validTenantId = tenantId === 'hq' ? '1ff4299c-d72b-4d99-97b0-45fee08e3b73' : tenantId;
+      const res = await sendQueuedMessages(validTenantId, { queueIds: selectedIdsInActiveTab });
+      await fetchQueue();
+
+      if (!res.success) {
+        alert(`발송 중 오류가 발생했습니다.\n${res.message || ""}`);
+        return;
+      }
+      alert(`[${tabName}] 선택 발송 완료!\n(성공: ${res.sent}건, 실패: ${res.failed}건)`);
+    } finally {
+      setIsSendingAlimtalk(false);
+    }
+  };
+
+  const handleDeleteSelectedInActiveTab = async () => {
+    if (selectedIdsInActiveTab.length === 0) return;
+    const tabName = tabLabelMap[activeQueueTab];
+    const warn =
+      activeQueueTab === "INSTRUCTOR"
+        ? `\n⚠️ 주의: 강사님이 작성해 둔 과제/안내 문자가 삭제됩니다. 정말 삭제하시겠습니까?`
+        : `\n(다른 탭이나 체크하지 않은 문자는 그대로 유지됩니다)`;
+    if (!confirm(`[${tabName}] 탭에서 선택한 ${selectedIdsInActiveTab.length}건을 삭제하시겠습니까?${warn}`)) return;
+
+    const validTenantId = tenantId === 'hq' ? '1ff4299c-d72b-4d99-97b0-45fee08e3b73' : tenantId;
+    const res = await deleteQueueItems(validTenantId, selectedIdsInActiveTab);
+    if (!res.success) alert(`삭제 실패: ${res.message}`);
+    setPreviewQueueIdx(null);
+    await fetchQueue();
   };
 
   const getBadgeColor = (title: string) => {
@@ -1207,100 +1378,225 @@ export default function AdminDashboardPage() {
                     </>
                   )}
                 </div>
-                <button onClick={handleAddBulkToQueue} className="w-full py-2.5 bg-slate-800 text-white font-bold text-xs rounded-xl shadow-sm hover:bg-slate-900 mt-2 transition-colors">대기열에 담기 ➡️</button>
+                <div className="grid grid-cols-2 gap-2 mt-2">
+                  <button
+                    type="button"
+                    disabled={bulkSubmitMode !== null}
+                    onClick={() => submitBulkMessages('queue')}
+                    className="py-2.5 bg-slate-800 text-white font-bold text-xs rounded-xl shadow-sm hover:bg-slate-900 transition-colors disabled:opacity-50"
+                  >
+                    {bulkSubmitMode === 'queue' ? "⏳ 대기열 등록 중..." : "📥 대기열에 담기"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkSubmitMode !== null}
+                    onClick={() => submitBulkMessages('send')}
+                    className="py-2.5 bg-brand text-white font-bold text-xs rounded-xl shadow-sm hover:bg-blue-900 transition-colors disabled:opacity-50"
+                  >
+                    {bulkSubmitMode === 'send' ? "⏳ 즉시 발송 중..." : "🚀 바로 발송하기"}
+                  </button>
+                </div>
               </div>
             </div>
 
             <div className="lg:col-span-1 bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col overflow-hidden h-[520px]">
-              <div className="px-6 py-4 border-b border-slate-200 flex justify-between items-center bg-slate-50 shrink-0">
-                <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                  💬 발송 대기열
-                  {queuedMessages.length > 0 && <span className="text-xs font-bold text-[#3a2929] bg-[#fef01b] px-2 py-0.5 rounded-full shadow-sm">{queuedMessages.length}건 대기중</span>}
-                </h3>
-                  {queuedMessages.length > 0 && (
-                    <div className="flex items-center gap-2.5">
+              <div className="px-4 pt-3.5 pb-2.5 border-b border-slate-200 flex flex-col gap-2.5 bg-slate-50 shrink-0">
+                <div className="flex justify-between items-center">
+                  <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
+                    💬 발송 대기열
+                    {visibleQueueMessages.length > 0 && (
+                      <span className="text-[11px] font-bold text-[#3a2929] bg-[#fef01b] px-2 py-0.5 rounded-full shadow-sm">
+                        {selectedIdsInActiveTab.length} / {visibleQueueMessages.length}건 선택
+                      </span>
+                    )}
+                  </h3>
+                  {visibleQueueMessages.length > 0 && (
+                    <div className="flex items-center gap-2">
                       <button
                         type="button"
                         onClick={() => setPreviewQueueIdx(0)}
-                        className="text-xs text-indigo-600 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-1 rounded-lg font-bold transition-colors shadow-sm"
+                        className="text-[11px] text-indigo-600 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2 py-0.5 rounded-lg font-bold transition-colors shadow-sm"
                       >
                         🔍 내용 미리보기
                       </button>
-                      <button
-                        onClick={async () => {
-                          const validTenantId = tenantId === "hq" ? "1ff4299c-d72b-4d99-97b0-45fee08e3b73" : tenantId;
-                          const res = await clearQueue(validTenantId);
-                          if (!res.success) alert(`삭제 실패: ${res.message}`);
-                          fetchQueue();
-                        }}
-                        className="text-xs text-slate-400 hover:text-rose-500 font-bold transition-colors"
-                      >
-                        전체 비우기
-                      </button>
                     </div>
                   )}
-              </div>
-              
-              <div className="flex-1 overflow-y-auto custom-scroll p-3 bg-slate-50/50">
-                {queuedMessages.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-slate-400 opacity-80">
-                    <span className="text-5xl mb-3 drop-shadow-sm">📬</span>
-                    <p className="font-bold text-sm">대기 중인 메시지가 없습니다.</p>
-                    <p className="text-xs mt-1 px-4 text-center leading-relaxed">출결 패널이나 좌측 작성 폼에서<br/>요청을 넘기면 이곳에 담깁니다.</p>
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-1.5">
-                    {queuedMessages.map((msg: any, idx: number) => (
-                      <div
-                        key={msg.queue_id || idx}
-                        onClick={() => setPreviewQueueIdx(idx)}
-                        className="bg-white px-2.5 py-1.5 rounded-lg border border-slate-200 shadow-sm flex flex-col group hover:border-indigo-400 hover:bg-indigo-50/20 cursor-pointer transition-colors relative gap-0.5"
-                        title="클릭하여 발송될 카톡/문자 전문 미리보기"
-                      >
-                        <div className="flex items-center justify-between">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span className={`text-xs font-bold px-1.5 py-0.5 rounded shadow-sm border truncate max-w-[70px] ${getBadgeColor(msg.preview_title)}`}>
-                              {msg.preview_title}
-                            </span>
-                            <div className="flex items-baseline gap-1 truncate">
-                              <span className="text-xs font-bold text-slate-700">{msg.student_name}</span>
-                              <span className="text-xs text-indigo-500 font-bold">{msg.parent_name}</span>
-                              <span className="text-xs text-slate-400 font-medium">{msg.parent_phone}</span>
-                            </div>
-                          </div>
-                          <div className="flex items-center gap-1.5 pr-6 shrink-0">
-                            <span className="text-[11px] font-bold text-indigo-500 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-100 opacity-0 group-hover:opacity-100 transition-opacity">
-                              미리보기
-                            </span>
-                            <span className="text-xs font-bold text-slate-400">{msg.time_string || ""}</span>
-                          </div>
-                          <button
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              const res = await deleteQueueItem(msg.queue_id);
-                              if (!res.success) alert(`삭제 실패: ${res.message}`);
-                              fetchQueue();
-                            }}
-                            className="w-5 h-5 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center hover:bg-rose-100 hover:text-rose-500 transition-colors opacity-0 group-hover:opacity-100 font-bold shrink-0 absolute right-1.5 top-1.5"
-                          >
-                            ×
-                          </button>
-                        </div>
+                </div>
 
-                        {msg.template_id !== "KA01TP260921034958500GAtQOl600yJ" && msg.details && (
-                          <div className="mt-0.5 bg-slate-50 px-2 py-1 rounded text-xs text-slate-600 border border-slate-100 line-clamp-1 leading-snug" title={msg.details}>
-                            {msg.details}
-                          </div>
-                        )}
-                      </div>
-                    ))}
+                {/* 3분할 탭: 출결 / 행정·공지 / 강사 대기 */}
+                <div className="grid grid-cols-3 gap-1 bg-slate-200/70 p-1 rounded-xl">
+                  {(
+                    [
+                      { key: "ATTENDANCE" as QueueCategory, label: "🏫 출결", count: queueByCategory.ATTENDANCE.length },
+                      { key: "DESK" as QueueCategory, label: "📢 행정·공지", count: queueByCategory.DESK.length },
+                      { key: "INSTRUCTOR" as QueueCategory, label: "👩‍🏫 강사 대기", count: queueByCategory.INSTRUCTOR.length },
+                    ]
+                  ).map((tab) => {
+                    const isActive = activeQueueTab === tab.key;
+                    return (
+                      <button
+                        key={tab.key}
+                        type="button"
+                        onClick={() => {
+                          setActiveQueueTab(tab.key);
+                          setPreviewQueueIdx(null);
+                        }}
+                        className={`py-1.5 px-1.5 rounded-lg text-[11px] font-bold transition-all flex items-center justify-center gap-1 ${
+                          isActive
+                            ? "bg-white text-slate-900 shadow-sm"
+                            : "text-slate-500 hover:text-slate-800"
+                        }`}
+                      >
+                        <span className="truncate">{tab.label}</span>
+                        <span
+                          className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                            tab.count > 0
+                              ? isActive
+                                ? "bg-indigo-600 text-white"
+                                : "bg-slate-300 text-slate-700"
+                              : "bg-slate-100 text-slate-400"
+                          }`}
+                        >
+                          {tab.count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {visibleQueueMessages.length > 0 && (
+                  <div className="flex items-center justify-between text-[11px] pt-0.5 px-0.5">
+                    <span className="text-slate-500 font-medium truncate">
+                      {activeQueueTab === "INSTRUCTOR"
+                        ? "💡 강사님 전용 대기열 (확인용 · 필요시만 체크 후 대리 발송)"
+                        : "💡 보류할 항목은 삭제 대신 체크만 해제하세요"}
+                    </span>
+                    <div className="flex items-center gap-2 shrink-0 ml-2">
+                      <button
+                        type="button"
+                        onClick={selectAllInActiveTab}
+                        className="font-bold text-indigo-600 hover:underline"
+                      >
+                        전체선택
+                      </button>
+                      <button
+                        type="button"
+                        onClick={deselectAllInActiveTab}
+                        className="font-bold text-slate-500 hover:underline"
+                      >
+                        해제
+                      </button>
+                      <button
+                        type="button"
+                        disabled={selectedIdsInActiveTab.length === 0}
+                        onClick={handleDeleteSelectedInActiveTab}
+                        className="font-bold text-rose-500 hover:text-rose-600 disabled:opacity-40"
+                      >
+                        선택삭제
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
               
-              <div className="p-4 bg-white border-t border-slate-200 flex justify-end shrink-0">
-                <button onClick={handleSendQueuedMessages} disabled={queuedMessages.length === 0 || isSendingAlimtalk} className="w-full py-2.5 bg-[#fef01b] hover:bg-[#eade16] disabled:opacity-50 disabled:bg-slate-100 disabled:text-slate-400 text-[#3a2929] text-sm font-bold rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2">
-                  {isSendingAlimtalk ? <>발송 중... <span className="animate-spin">⏳</span></> : <>🚀 {queuedMessages.length}건 전체 발송</>}
+              <div className="flex-1 overflow-y-auto custom-scroll p-3 bg-slate-50/50">
+                {visibleQueueMessages.length === 0 ? (
+                  <div className="h-full flex flex-col items-center justify-center text-slate-400 opacity-80">
+                    <span className="text-5xl mb-3 drop-shadow-sm">📬</span>
+                    <p className="font-bold text-sm">[{tabLabelMap[activeQueueTab]}] 메시지가 없습니다.</p>
+                    <p className="text-xs mt-1 px-4 text-center leading-relaxed">
+                      {activeQueueTab === "ATTENDANCE" && "키오스크 등·하원이나 상단 출결 패널에서 넘기면 이곳에 모입니다."}
+                      {activeQueueTab === "DESK" && "좌측 단체 알림톡/문자 작성 폼에서 담으면 이곳에 모입니다."}
+                      {activeQueueTab === "INSTRUCTOR" && "강사님들이 개인 대기열에 담아둔 미발송 과제·공지 문자가 표시됩니다."}
+                    </p>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-1.5">
+                    {visibleQueueMessages.map((msg: any, idx: number) => {
+                      const qId = String(msg.queue_id || "");
+                      const isChecked = isQueueItemChecked(msg);
+                      const meta = msg.__meta || parseQueueMeta(msg);
+                      return (
+                        <div
+                          key={qId || idx}
+                          onClick={() => setPreviewQueueIdx(idx)}
+                          className={`px-2.5 py-1.5 rounded-lg border shadow-sm flex flex-col group cursor-pointer transition-colors relative gap-0.5 ${
+                            isChecked
+                              ? "bg-white border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/20"
+                              : "bg-slate-100/80 border-slate-200 opacity-70 hover:opacity-95"
+                          }`}
+                          title="클릭하여 발송될 카톡/문자 전문 미리보기"
+                        >
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={isChecked}
+                                onChange={() => {}}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleQueueItemChecked(qId);
+                                }}
+                                className="w-3.5 h-3.5 accent-indigo-600 rounded cursor-pointer shrink-0"
+                              />
+                              <span className={`text-xs font-bold px-1.5 py-0.5 rounded shadow-sm border truncate max-w-[70px] ${getBadgeColor(msg.preview_title)}`}>
+                                {msg.preview_title}
+                              </span>
+                              {activeQueueTab === "INSTRUCTOR" && meta.createdByName && (
+                                <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 border border-violet-200 shrink-0">
+                                  👩‍🏫 {meta.createdByName}
+                                </span>
+                              )}
+                              <div className="flex items-baseline gap-1 truncate">
+                                <span className="text-xs font-bold text-slate-700">{msg.student_name}</span>
+                                <span className="text-xs text-indigo-500 font-bold">{msg.parent_name}</span>
+                                <span className="text-xs text-slate-400 font-medium">{msg.parent_phone}</span>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 pr-6 shrink-0">
+                              <span className="text-[11px] font-bold text-indigo-500 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-100 opacity-0 group-hover:opacity-100 transition-opacity">
+                                미리보기
+                              </span>
+                              <span className="text-xs font-bold text-slate-400">{msg.time_string || ""}</span>
+                            </div>
+                            <button
+                              onClick={async (e) => {
+                                e.stopPropagation();
+                                if (
+                                  activeQueueTab === "INSTRUCTOR" &&
+                                  !confirm(`강사님(${meta.createdByName || "강사"})이 작성한 [${msg.student_name}] 문자를 삭제하시겠습니까?`)
+                                ) {
+                                  return;
+                                }
+                                const res = await deleteQueueItem(msg.queue_id);
+                                if (!res.success) alert(`삭제 실패: ${res.message}`);
+                                fetchQueue();
+                              }}
+                              className="w-5 h-5 rounded-full bg-slate-100 text-slate-400 flex items-center justify-center hover:bg-rose-100 hover:text-rose-500 transition-colors opacity-0 group-hover:opacity-100 font-bold shrink-0 absolute right-1.5 top-1.5"
+                            >
+                              ×
+                            </button>
+                          </div>
+
+                          {msg.template_id !== "KA01TP260921034958500GAtQOl600yJ" && msg.details && (
+                            <div className="mt-0.5 bg-slate-50 px-2 py-1 rounded text-xs text-slate-600 border border-slate-100 line-clamp-1 leading-snug" title={msg.details}>
+                              {msg.details}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+              
+              <div className="p-3.5 bg-white border-t border-slate-200 flex justify-end shrink-0">
+                <button onClick={handleSendQueuedMessages} disabled={selectedIdsInActiveTab.length === 0 || isSendingAlimtalk} className="w-full py-2.5 bg-[#fef01b] hover:bg-[#eade16] disabled:opacity-50 disabled:bg-slate-100 disabled:text-slate-400 text-[#3a2929] text-sm font-bold rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2">
+                  {isSendingAlimtalk ? (
+                    <>발송 중... <span className="animate-spin">⏳</span></>
+                  ) : (
+                    <>🚀 [{tabLabelMap[activeQueueTab]}] 선택한 {selectedIdsInActiveTab.length}건 발송</>
+                  )}
                 </button>
               </div>
             </div>
@@ -1442,8 +1738,16 @@ export default function AdminDashboardPage() {
                       status: '대기'
                   }));
 
-                  const res = await addToQueue(inserts, { replaceAttendanceFor: replaceIds });
+                  const res = await addToQueue(inserts, {
+                    replaceAttendanceFor: replaceIds,
+                    origin: {
+                      category: "DESK",
+                      createdById: currentUser.instId || localStorage.getItem("logica_instructor_id") || "",
+                      createdByName: currentUser.name || localStorage.getItem("logica_instructor_name") || "데스크",
+                    },
+                  });
                   if (!res.success) alert(`대기열 등록 실패: ${res.message}`);
+                  if (attMsgs.length > 0) setActiveQueueTab("ATTENDANCE");
                   fetchQueue();
                 }} 
               />
@@ -1659,8 +1963,10 @@ export default function AdminDashboardPage() {
       })()}
 
       {/* 발송 대기열 메시지 상세 미리보기 모달 */}
-      {previewQueueIdx !== null && queuedMessages[previewQueueIdx] && (() => {
-        const msg = queuedMessages[previewQueueIdx];
+      {previewQueueIdx !== null && visibleQueueMessages[previewQueueIdx] && (() => {
+        const msg = visibleQueueMessages[previewQueueIdx];
+        const meta = msg.__meta || parseQueueMeta(msg);
+        const safeAttLabel = getDisplayStatusLabel(msg);
         const isGeneralSms = msg.template_id === "GENERAL_SMS";
         const isAttendance = msg.template_id === "KA01TP260921034958500GAtQOl600yJ";
         const isSchedule = msg.template_id === "KA01TP260921035109788D7zIQYMgqvp";
@@ -1698,10 +2004,11 @@ export default function AdminDashboardPage() {
                   <span className="text-lg">🔍</span>
                   <div>
                     <h3 className="font-bold text-sm">
-                      발송 대기열 메시지 미리보기 ({previewQueueIdx + 1} / {queuedMessages.length})
+                      [{tabLabelMap[activeQueueTab]}] 미리보기 ({previewQueueIdx + 1} / {visibleQueueMessages.length})
                     </h3>
                     <p className="text-[11px] text-slate-300 mt-0.5">
                       {isGeneralSms ? "일반 문자(SMS/LMS) 발송 예정" : "카카오 알림톡 템플릿 발송 예정"}
+                      {meta.createdByName ? ` · 작성: ${meta.createdByName}` : ""}
                     </p>
                   </div>
                 </div>
@@ -1742,7 +2049,7 @@ export default function AdminDashboardPage() {
 
                     <div className="p-4 text-xs text-slate-800 space-y-2.5 leading-relaxed font-medium whitespace-pre-wrap">
                       {isAttendance && (
-                        `[로지카대치본원학원] 출결 안내\n\n${displayParentName} 학부모님,\n${msg.student_name || ""} 학생의 출결 상태를 안내해 드립니다.\n\n■ 학생명 : ${msg.student_name || "-"}\n■ 출결상태 : ${msg.status_label || String(msg.preview_title || "").replace("[출결] ", "")}\n■ 일시 : ${msg.time_string || "-"}\n\n문의: 02-555-8875`
+                        `[로지카대치본원학원] 출결 안내\n\n${displayParentName} 학부모님,\n${msg.student_name || ""} 학생의 출결 상태를 안내해 드립니다.\n\n■ 학생명 : ${msg.student_name || "-"}\n■ 출결상태 : ${safeAttLabel || String(msg.preview_title || "").replace("[출결] ", "")}\n■ 일시 : ${msg.time_string || "-"}\n\n문의: 02-555-8875`
                       )}
                       {isSchedule && scheduleAlimtalkText}
                       {isMakeup && makeupAlimtalkText}
@@ -1767,10 +2074,10 @@ export default function AdminDashboardPage() {
                   </button>
                   <button
                     type="button"
-                    disabled={previewQueueIdx >= queuedMessages.length - 1}
+                    disabled={previewQueueIdx >= visibleQueueMessages.length - 1}
                     onClick={() =>
                       setPreviewQueueIdx((prev) =>
-                        prev !== null && prev < queuedMessages.length - 1 ? prev + 1 : prev
+                        prev !== null && prev < visibleQueueMessages.length - 1 ? prev + 1 : prev
                       )
                     }
                     className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 text-xs font-bold rounded-lg transition-colors"
@@ -1783,16 +2090,22 @@ export default function AdminDashboardPage() {
                   <button
                     type="button"
                     onClick={async () => {
+                      if (
+                        activeQueueTab === "INSTRUCTOR" &&
+                        !confirm(`강사님(${meta.createdByName || "강사"})이 작성한 [${msg.student_name}] 문자를 삭제하시겠습니까?`)
+                      ) {
+                        return;
+                      }
                       const res = await deleteQueueItem(msg.queue_id);
                       if (!res.success) {
                         alert(`삭제 실패: ${res.message}`);
                         return;
                       }
                       await fetchQueue();
-                      if (queuedMessages.length <= 1) {
+                      if (visibleQueueMessages.length <= 1) {
                         setPreviewQueueIdx(null);
-                      } else if (previewQueueIdx >= queuedMessages.length - 1) {
-                        setPreviewQueueIdx(Math.max(0, queuedMessages.length - 2));
+                      } else if (previewQueueIdx >= visibleQueueMessages.length - 1) {
+                        setPreviewQueueIdx(Math.max(0, visibleQueueMessages.length - 2));
                       }
                     }}
                     className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-xs font-bold rounded-lg transition-colors"

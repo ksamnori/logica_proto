@@ -3,13 +3,18 @@
 
 import { SolapiMessageService } from "solapi";
 import { createClient } from "@supabase/supabase-js";
+import {
+  ATTENDANCE_TEMPLATE_ID,
+  QueueOriginMeta,
+  encodeQueueMeta,
+  getDisplayStatusLabel,
+  buildQueueDedupSignature,
+} from "@/lib/alimtalkQueueMeta";
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL || "",
   process.env.SUPABASE_SERVICE_ROLE_KEY || ""
 );
-
-const ATTENDANCE_TEMPLATE_ID = "KA01TP260921034958500GAtQOl600yJ";
 
 // 🌟 학부모 표기 정리: 관계(relationship)가 공란이거나 빈 괄호 '()'인 경우 괄호를 아예 쓰지 않고 이름만 반환
 function cleanParentDisplayName(
@@ -441,17 +446,30 @@ export async function queueAttendanceNoticeBulk(
 }
 
 // ------------------------------------------------------------------
-// 8. 대기열 일괄 발송 (운영 대시보드 "발송" 버튼)
+// 8. 대기열 발송 (선택된 queueIds 지정 발송 우선, 미지정 시 지점 전체)
 // ------------------------------------------------------------------
-export async function sendQueuedMessages(tenantId: string) {
+export async function sendQueuedMessages(
+  tenantId: string,
+  options?: { queueIds?: string[] }
+) {
   if (!tenantId) return { success: false, sent: 0, failed: 0, message: "tenantId 누락" };
 
   try {
-    const { data: toSend, error: qErr } = await supabaseAdmin
+    let query = supabaseAdmin
       .from("alimtalk_queue")
       .select("*")
       .eq("tenant_id", tenantId)
       .eq("status", "대기");
+
+    if (options?.queueIds !== undefined) {
+      const targetIds = Array.from(new Set((options.queueIds || []).filter(Boolean)));
+      if (targetIds.length === 0) {
+        return { success: true, sent: 0, failed: 0, message: "선택된 발송 대상 메시지가 없습니다." };
+      }
+      query = query.in("queue_id", targetIds);
+    }
+
+    const { data: toSend, error: qErr } = await query;
 
     if (qErr) throw qErr;
     if (!toSend || toSend.length === 0) {
@@ -464,16 +482,24 @@ export async function sendQueuedMessages(tenantId: string) {
     const portalBaseUrl = process.env.NEXT_PUBLIC_BASE_URL || "https://www.logicaclass.com";
 
     for (const msg of toSend) {
-      await supabaseAdmin
+      // 🌟 동시 클릭/중복 발송 원천 차단: status='대기'인 행만 원자적으로 선점(claim)
+      const { data: claimedRows, error: claimErr } = await supabaseAdmin
         .from("alimtalk_queue")
         .update({ status: "발송중" })
-        .eq("queue_id", msg.queue_id);
+        .eq("queue_id", msg.queue_id)
+        .eq("status", "대기")
+        .select("queue_id");
+
+      if (claimErr || !claimedRows || claimedRows.length === 0) {
+        continue;
+      }
 
       const cleanedMsgParentName = cleanParentDisplayName(msg.parent_name, "학부모", msg.student_name);
+      const safeStatusLabel = getDisplayStatusLabel(msg);
       const payload = {
         id: msg.queue_id, templateId: msg.template_id, parentPhone: msg.parent_phone,
         parentName: cleanedMsgParentName, studentName: msg.student_name,
-        statusLabel: msg.status_label, timeString: msg.time_string,
+        statusLabel: safeStatusLabel, timeString: msg.time_string,
         scheduleName: msg.schedule_name, applyDate: msg.apply_date,
         oldDate: msg.old_date, newDate: msg.new_date, details: msg.details,
         previewTitle: msg.preview_title, previewDesc: msg.preview_desc,
@@ -509,7 +535,7 @@ export async function sendQueuedMessages(tenantId: string) {
       if (msg.template_id === "KA01TP260921034958500GAtQOl600yJ") {
         // 출결 알림톡: 일시 및 출결상태 상세 포함
         const parts = [
-          msg.preview_title || `[출결] ${msg.status_label || ""}`,
+          msg.preview_title || `[출결] ${safeStatusLabel}`,
           msg.time_string ? `(${msg.time_string})` : "",
         ].filter(Boolean);
         logMessage = parts.join(" ");
@@ -573,22 +599,37 @@ export async function sendQueuedMessages(tenantId: string) {
 }
 
 // ------------------------------------------------------------------
-// 9. 대기열 삭제 (전체 비우기 / 개별 ×)
+// 9. 대기열 삭제 (선택 삭제 / 탭별 비우기 / 개별 ×)
 // ------------------------------------------------------------------
-export async function clearQueue(tenantId: string) {
+export async function clearQueue(
+  tenantId: string,
+  options?: { queueIds?: string[] }
+) {
   if (!tenantId) return { success: false, message: "tenantId 누락" };
   try {
-    const { error } = await supabaseAdmin
+    let query = supabaseAdmin
       .from("alimtalk_queue")
       .delete()
       .eq("tenant_id", tenantId)
       .eq("status", "대기");
+
+    if (options?.queueIds !== undefined) {
+      const targetIds = Array.from(new Set((options.queueIds || []).filter(Boolean)));
+      if (targetIds.length === 0) return { success: true };
+      query = query.in("queue_id", targetIds);
+    }
+
+    const { error } = await query;
     if (error) throw error;
     return { success: true };
   } catch (error: any) {
     console.error("[clearQueue]", error);
     return { success: false, message: error?.message || String(error) };
   }
+}
+
+export async function deleteQueueItems(tenantId: string, queueIds: string[]) {
+  return clearQueue(tenantId, { queueIds });
 }
 
 export async function deleteQueueItem(queueId: string) {
@@ -607,13 +648,15 @@ export async function deleteQueueItem(queueId: string) {
 }
 
 // ------------------------------------------------------------------
-// 10. 대기열에 메시지 추가
+// 10. 대기열에 메시지 추가 (출처 메타데이터 기록 + 동일 내용 연타 중복 방지)
 // ------------------------------------------------------------------
 export async function addToQueue(
   rows: any[],
-  options?: { replaceAttendanceFor?: string[] }
+  options?: { replaceAttendanceFor?: string[]; origin?: QueueOriginMeta }
 ) {
-  if (!rows?.length) return { success: true, inserted: 0 };
+  if (!rows?.length) {
+    return { success: true, inserted: 0, skippedDuplicates: 0, queueIds: [] as string[] };
+  }
 
   try {
     const tenantId = rows[0]?.tenant_id;
@@ -629,6 +672,8 @@ export async function addToQueue(
       if (dErr) throw dErr;
     }
 
+    const encodedOrigin = options?.origin ? encodeQueueMeta(options.origin) : undefined;
+
     const sanitizedRows = rows.map((r: any) => {
       const cleanedPName = cleanParentDisplayName(r.parent_name, "학부모", r.student_name);
       const cleanedDesc = typeof r.preview_desc === "string"
@@ -637,20 +682,98 @@ export async function addToQueue(
       const cleanedDetails = typeof r.details === "string"
         ? r.details.replace(/\(\s*\)/g, "").replace(/\s*학부모\s*(\([^)]+\))\s*학부모님/g, "$1 학부모님")
         : r.details;
+      const isAttendance = r.template_id === ATTENDANCE_TEMPLATE_ID;
+      const nextStatusLabel = isAttendance
+        ? r.status_label
+        : (typeof r.status_label === "string" && r.status_label.startsWith("__META__:")
+            ? r.status_label
+            : (encodedOrigin ?? r.status_label));
+
       return {
         ...r,
         parent_name: cleanedPName,
         preview_desc: cleanedDesc,
+        ...(nextStatusLabel !== undefined ? { status_label: nextStatusLabel } : {}),
         ...(cleanedDetails !== undefined ? { details: cleanedDetails } : {}),
       };
     });
-    const { error } = await supabaseAdmin.from("alimtalk_queue").insert(sanitizedRows);
-    if (error) throw error;
 
-    return { success: true, inserted: rows.length };
+    // 1) 단일 요청 내부 중복 제거 (동일 학생의 중복 연락처 등)
+    const seenBatchSigs = new Set<string>();
+    const batchDeduped: any[] = [];
+    let skippedDuplicates = 0;
+
+    for (const r of sanitizedRows) {
+      const sig = buildQueueDedupSignature(r);
+      if (seenBatchSigs.has(sig)) {
+        skippedDuplicates++;
+        continue;
+      }
+      seenBatchSigs.add(sig);
+      batchDeduped.push(r);
+    }
+
+    // 2) 현재 DB 대기열('대기' 상태)에 이미 동일한 비출결 문자가 있으면 중복 적재 방지
+    const existingSigToQueueId = new Map<string, string>();
+    const hasNonAttendance = batchDeduped.some((r) => r.template_id !== ATTENDANCE_TEMPLATE_ID);
+
+    if (tenantId && hasNonAttendance) {
+      const { data: existingRows } = await supabaseAdmin
+        .from("alimtalk_queue")
+        .select("queue_id, student_id, parent_phone, template_id, preview_title, schedule_name, apply_date, old_date, new_date, details")
+        .eq("tenant_id", tenantId)
+        .eq("status", "대기");
+
+      (existingRows || []).forEach((ex: any) => {
+        if (ex.template_id === ATTENDANCE_TEMPLATE_ID) return;
+        const sig = buildQueueDedupSignature(ex);
+        if (!existingSigToQueueId.has(sig) && ex.queue_id) {
+          existingSigToQueueId.set(sig, String(ex.queue_id));
+        }
+      });
+    }
+
+    const toInsert: any[] = [];
+    const matchedExistingIds: string[] = [];
+
+    for (const r of batchDeduped) {
+      if (r.template_id !== ATTENDANCE_TEMPLATE_ID) {
+        const sig = buildQueueDedupSignature(r);
+        const existingId = existingSigToQueueId.get(sig);
+        if (existingId) {
+          skippedDuplicates++;
+          matchedExistingIds.push(existingId);
+          continue;
+        }
+      }
+      toInsert.push(r);
+    }
+
+    let insertedIds: string[] = [];
+    if (toInsert.length > 0) {
+      const { data: insertedData, error } = await supabaseAdmin
+        .from("alimtalk_queue")
+        .insert(toInsert)
+        .select("queue_id");
+      if (error) throw error;
+      insertedIds = (insertedData || []).map((row: any) => String(row.queue_id)).filter(Boolean);
+    }
+
+    return {
+      success: true,
+      inserted: toInsert.length,
+      skippedDuplicates,
+      queueIds: Array.from(new Set([...insertedIds, ...matchedExistingIds])),
+    };
   } catch (error: any) {
     console.error("[addToQueue]", error);
-    return { success: false, inserted: 0, message: error?.message || String(error) };
+    return {
+      success: false,
+      inserted: 0,
+      skippedDuplicates: 0,
+      queueIds: [] as string[],
+      message: error?.message || String(error),
+    };
   }
 }
 
