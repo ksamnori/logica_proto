@@ -2,7 +2,7 @@
 // 데스크톱·브라우저 Web Push (W3C Push API + VAPID) 서버 유틸리티
 import type { SupabaseClient } from "@supabase/supabase-js";
 import * as webpush from "web-push";
-import { readHqKvPayload, writeHqKvPayload } from "./hqKvStoreServer";
+import { mutateHqKvPayload, readHqKvPayload } from "./hqKvStoreServer";
 
 const VAPID_SETTING_KEY = "HQ_WEB_PUSH_VAPID_KEYS";
 const VAPID_STORAGE_PATH = "hq_system_config/web_push_vapid.json";
@@ -61,45 +61,46 @@ export async function getOrCreateWebPushVapidKeys(
     return cachedVapidKeys;
   }
 
-  const stored = await readHqKvPayload<Partial<WebPushVapidKeys>>(
+  const resolved = await mutateHqKvPayload<
+    Partial<WebPushVapidKeys>,
+    WebPushVapidKeys
+  >(
     supabaseAdmin,
     VAPID_SETTING_KEY,
-    VAPID_STORAGE_PATH
+    (stored) => {
+      if (stored?.publicKey && stored?.privateKey) {
+        const existing: WebPushVapidKeys = {
+          publicKey: String(stored.publicKey).trim(),
+          privateKey: String(stored.privateKey).trim(),
+          subject: String(stored.subject || subject).trim(),
+        };
+        return {
+          nextPayload: existing,
+          result: existing,
+          skipWrite: true,
+        };
+      }
+      const generated = webpush.generateVAPIDKeys();
+      const created: WebPushVapidKeys = {
+        publicKey: generated.publicKey,
+        privateKey: generated.privateKey,
+        subject,
+      };
+      return {
+        nextPayload: created,
+        result: created,
+      };
+    },
+    { legacyStoragePath: VAPID_STORAGE_PATH }
   );
 
-  if (stored?.publicKey && stored?.privateKey) {
-    cachedVapidKeys = {
-      publicKey: String(stored.publicKey).trim(),
-      privateKey: String(stored.privateKey).trim(),
-      subject: String(stored.subject || subject).trim(),
-    };
-    return cachedVapidKeys;
-  }
-
-  const generated = webpush.generateVAPIDKeys();
-  const created: WebPushVapidKeys = {
-    publicKey: generated.publicKey,
-    privateKey: generated.privateKey,
-    subject,
-  };
-  await writeHqKvPayload(
-    supabaseAdmin,
-    VAPID_SETTING_KEY,
-    created,
-    VAPID_STORAGE_PATH
-  );
-  cachedVapidKeys = created;
-  return created;
+  cachedVapidKeys = resolved;
+  return resolved;
 }
 
-export async function readWebPushSubscriptions(
-  supabaseAdmin: SupabaseClient
-): Promise<WebPushSubscriptionRecord[]> {
-  const raw = await readHqKvPayload<StoredWebPushSubsPayload>(
-    supabaseAdmin,
-    WEB_PUSH_SUBS_KEY,
-    WEB_PUSH_SUBS_PATH
-  );
+function filterValidWebPushSubs(
+  raw: StoredWebPushSubsPayload | null | undefined
+): WebPushSubscriptionRecord[] {
   if (!raw || !Array.isArray(raw.subscriptions)) return [];
   return raw.subscriptions.filter(
     (s) =>
@@ -111,16 +112,15 @@ export async function readWebPushSubscriptions(
   );
 }
 
-async function writeWebPushSubscriptions(
-  supabaseAdmin: SupabaseClient,
-  subscriptions: WebPushSubscriptionRecord[]
-): Promise<void> {
-  await writeHqKvPayload(
+export async function readWebPushSubscriptions(
+  supabaseAdmin: SupabaseClient
+): Promise<WebPushSubscriptionRecord[]> {
+  const raw = await readHqKvPayload<StoredWebPushSubsPayload>(
     supabaseAdmin,
     WEB_PUSH_SUBS_KEY,
-    { subscriptions },
     WEB_PUSH_SUBS_PATH
   );
+  return filterValidWebPushSubs(raw);
 }
 
 export async function registerWebPushSubscription(
@@ -139,48 +139,72 @@ export async function registerWebPushSubscription(
     return { totalForMember: 0 };
   }
 
-  const existing = await readWebPushSubscriptions(supabaseAdmin);
-  const withoutSame = existing.filter((s) => s.endpoint !== cleanEndpoint);
-  withoutSame.unshift({
-    endpoint: cleanEndpoint,
-    keys: {
-      p256dh: params.keys.p256dh.trim(),
-      auth: params.keys.auth.trim(),
+  return mutateHqKvPayload<StoredWebPushSubsPayload, { totalForMember: number }>(
+    supabaseAdmin,
+    WEB_PUSH_SUBS_KEY,
+    (raw) => {
+      const existing = filterValidWebPushSubs(raw);
+      const withoutSame = existing.filter((s) => s.endpoint !== cleanEndpoint);
+      withoutSame.unshift({
+        endpoint: cleanEndpoint,
+        keys: {
+          p256dh: params.keys.p256dh.trim(),
+          auth: params.keys.auth.trim(),
+        },
+        member_id: params.memberId,
+        member_name: params.memberName,
+        portal: params.portal,
+        device_label: (params.deviceLabel || "Desktop Web").slice(0, 140),
+        updated_at: new Date().toISOString(),
+      });
+
+      // 구성원당 최근 활성 데스크톱 브라우저 최대 6대 유지
+      const perMember = new Map<string, number>();
+      const trimmed: WebPushSubscriptionRecord[] = [];
+      for (const sub of withoutSame) {
+        const cnt = perMember.get(sub.member_id) || 0;
+        if (cnt >= 6) continue;
+        perMember.set(sub.member_id, cnt + 1);
+        trimmed.push(sub);
+      }
+
+      return {
+        nextPayload: { subscriptions: trimmed },
+        result: { totalForMember: perMember.get(params.memberId) || 1 },
+      };
     },
-    member_id: params.memberId,
-    member_name: params.memberName,
-    portal: params.portal,
-    device_label: (params.deviceLabel || "Desktop Web").slice(0, 140),
-    updated_at: new Date().toISOString(),
-  });
-
-  // 구성원당 최근 활성 데스크톱 브라우저 최대 6대 유지
-  const perMember = new Map<string, number>();
-  const trimmed: WebPushSubscriptionRecord[] = [];
-  for (const sub of withoutSame) {
-    const cnt = perMember.get(sub.member_id) || 0;
-    if (cnt >= 6) continue;
-    perMember.set(sub.member_id, cnt + 1);
-    trimmed.push(sub);
-  }
-
-  await writeWebPushSubscriptions(supabaseAdmin, trimmed);
-  return { totalForMember: perMember.get(params.memberId) || 1 };
+    { legacyStoragePath: WEB_PUSH_SUBS_PATH }
+  );
 }
 
 export async function unregisterWebPushSubscription(
   supabaseAdmin: SupabaseClient,
   params: { memberId: string; endpoint?: string }
 ): Promise<void> {
-  const existing = await readWebPushSubscriptions(supabaseAdmin);
   const cleanEndpoint = (params.endpoint || "").trim();
-  const next = existing.filter((s) => {
-    if (cleanEndpoint) return s.endpoint !== cleanEndpoint;
-    return s.member_id !== params.memberId;
-  });
-  if (next.length !== existing.length) {
-    await writeWebPushSubscriptions(supabaseAdmin, next);
-  }
+  await mutateHqKvPayload<StoredWebPushSubsPayload, void>(
+    supabaseAdmin,
+    WEB_PUSH_SUBS_KEY,
+    (raw) => {
+      const existing = filterValidWebPushSubs(raw);
+      const next = existing.filter((s) => {
+        if (cleanEndpoint) return s.endpoint !== cleanEndpoint;
+        return s.member_id !== params.memberId;
+      });
+      if (next.length === existing.length) {
+        return {
+          nextPayload: { subscriptions: existing },
+          result: undefined,
+          skipWrite: true,
+        };
+      }
+      return {
+        nextPayload: { subscriptions: next },
+        result: undefined,
+      };
+    },
+    { legacyStoragePath: WEB_PUSH_SUBS_PATH }
+  );
 }
 
 export interface SendWebPushResult {
@@ -286,8 +310,26 @@ export async function sendWebPushToMembers(
     );
 
     if (deadEndpoints.size > 0) {
-      const cleaned = allSubs.filter((s) => !deadEndpoints.has(s.endpoint));
-      await writeWebPushSubscriptions(supabaseAdmin, cleaned);
+      await mutateHqKvPayload<StoredWebPushSubsPayload, void>(
+        supabaseAdmin,
+        WEB_PUSH_SUBS_KEY,
+        (raw) => {
+          const cur = filterValidWebPushSubs(raw);
+          const cleaned = cur.filter((s) => !deadEndpoints.has(s.endpoint));
+          if (cleaned.length === cur.length) {
+            return {
+              nextPayload: { subscriptions: cur },
+              result: undefined,
+              skipWrite: true,
+            };
+          }
+          return {
+            nextPayload: { subscriptions: cleaned },
+            result: undefined,
+          };
+        },
+        { legacyStoragePath: WEB_PUSH_SUBS_PATH }
+      ).catch(() => {});
     }
 
     return {

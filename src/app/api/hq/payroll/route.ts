@@ -7,6 +7,11 @@ import {
   isMissingHqTableError,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
+import {
+  belongsToHqWorkspace,
+  isMissingTenantIdColumnError,
+  selectHqRowsByTenant,
+} from "@/lib/hq/tenantScopeServer";
 import type { HqPayrollStatus, HqPayrollType } from "@/lib/hq/types";
 
 export const runtime = "nodejs";
@@ -33,26 +38,35 @@ export async function GET(req: NextRequest) {
       req.nextUrl.searchParams.get("include_context") === "1";
 
     const supabaseAdmin = getSupabaseAdmin();
-    let query = supabaseAdmin
-      .from("hq_payroll")
-      .select("*")
-      .order("pay_month", { ascending: false })
-      .order("created_at", { ascending: false });
+    const tid = caller.workspaceTenantId;
 
-    if (month !== "ALL") {
-      query = query.eq("pay_month", month);
-    }
+    const { data, error } = await selectHqRowsByTenant(
+      supabaseAdmin,
+      tid,
+      (withTid) => {
+        let query = supabaseAdmin
+          .from("hq_payroll")
+          .select("*")
+          .order("pay_month", { ascending: false })
+          .order("created_at", { ascending: false });
 
-    // 일반 구성원은 본인의 확정/지급완료된 급여명세서만 조회 가능
-    if (!caller.isHrManager) {
-      query = query
-        .eq("member_id", caller.userId)
-        .in("status", ["CONFIRMED", "PAID"]);
-    } else if (memberIdParam) {
-      query = query.eq("member_id", memberIdParam);
-    }
-
-    const { data, error } = await query;
+        if (withTid) {
+          query = query.eq("tenant_id", tid);
+        }
+        if (month !== "ALL") {
+          query = query.eq("pay_month", month);
+        }
+        if (!caller.isHrManager) {
+          query = query
+            .eq("member_id", caller.userId)
+            .in("status", ["CONFIRMED", "PAID"]);
+        } else if (memberIdParam) {
+          query = query.eq("member_id", memberIdParam);
+        }
+        return query;
+      },
+      ["member_id"]
+    );
     if (error) {
       if (isMissingHqTableError(error)) {
         return NextResponse.json({
@@ -88,29 +102,47 @@ export async function GET(req: NextRequest) {
 
         promises.push(
           (async () => {
-            const { data: attData } = await supabaseAdmin
-              .from("hq_attendance")
-              .select(
-                "attendance_id, instructor_id, member_name, department, work_date, work_mode, status, worked_minutes, overtime_minutes"
-              )
-              .gte("work_date", startDate)
-              .lte("work_date", endDate);
+            const { data: attData } = await selectHqRowsByTenant(
+              supabaseAdmin,
+              tid,
+              (withTid) => {
+                let q = supabaseAdmin
+                  .from("hq_attendance")
+                  .select(
+                    "attendance_id, instructor_id, member_name, department, work_date, work_mode, status, worked_minutes, overtime_minutes"
+                  )
+                  .gte("work_date", startDate)
+                  .lte("work_date", endDate);
+                if (withTid) q = q.eq("tenant_id", tid);
+                return q;
+              },
+              ["instructor_id"]
+            );
             attendanceRows = attData || [];
           })().catch(() => {})
         );
 
         promises.push(
           (async () => {
-            const { data: lvData } = await supabaseAdmin
-              .from("hq_approval_doc")
-              .select(
-                "approval_id, doc_no, doc_type, title, drafter_id, drafter_name, drafter_dept, status, effective_date, end_date, leave_type, leave_days"
-              )
-              .eq("doc_type", "LEAVE")
-              .eq("status", "APPROVED")
-              .lte("effective_date", endDate)
-              .order("effective_date", { ascending: false })
-              .limit(300);
+            const { data: lvData } = await selectHqRowsByTenant(
+              supabaseAdmin,
+              tid,
+              (withTid) => {
+                let q = supabaseAdmin
+                  .from("hq_approval_doc")
+                  .select(
+                    "approval_id, doc_no, doc_type, title, drafter_id, drafter_name, drafter_dept, status, effective_date, end_date, leave_type, leave_days"
+                  )
+                  .eq("doc_type", "LEAVE")
+                  .eq("status", "APPROVED")
+                  .lte("effective_date", endDate)
+                  .order("effective_date", { ascending: false })
+                  .limit(300);
+                if (withTid) q = q.eq("tenant_id", tid);
+                return q;
+              },
+              ["drafter_id"]
+            );
             leaveDocs = (lvData || []).filter((d: any) => {
               const eff = d.effective_date || "";
               const end = d.end_date || eff;
@@ -122,24 +154,44 @@ export async function GET(req: NextRequest) {
 
       promises.push(
         (async () => {
-          const { data: pubData } = await supabaseAdmin
-            .from("hq_publication")
-            .select("pub_id, book_code, title, author_name, list_price, print_run, isbn")
-            .order("updated_at", { ascending: false })
-            .limit(100);
+          const { data: pubData } = await selectHqRowsByTenant(
+            supabaseAdmin,
+            tid,
+            (withTid) => {
+              let q = supabaseAdmin
+                .from("hq_publication")
+                .select(
+                  "pub_id, editor_id, book_code, title, author_name, list_price, print_run, isbn"
+                )
+                .order("updated_at", { ascending: false })
+                .limit(100);
+              if (withTid) q = q.eq("tenant_id", tid);
+              return q;
+            },
+            ["editor_id"]
+          );
           publications = pubData || [];
         })().catch(() => {})
       );
 
       promises.push(
         (async () => {
-          const { data: ctrData } = await supabaseAdmin
-            .from("hq_contract")
-            .select("*")
-            .eq("target_type", "EXTERNAL")
-            .eq("status", "SIGNED")
-            .order("created_at", { ascending: false })
-            .limit(150);
+          const { data: ctrData } = await selectHqRowsByTenant(
+            supabaseAdmin,
+            tid,
+            (withTid) => {
+              let q = supabaseAdmin
+                .from("hq_contract")
+                .select("*")
+                .eq("target_type", "EXTERNAL")
+                .eq("status", "SIGNED")
+                .order("created_at", { ascending: false })
+                .limit(150);
+              if (withTid) q = q.eq("tenant_id", tid);
+              return q;
+            },
+            ["created_by"]
+          );
           externalContracts = ctrData || [];
         })().catch(() => {})
       );
@@ -200,11 +252,21 @@ export async function POST(req: NextRequest) {
         ? "CONFIRMED"
         : "DRAFT";
 
-      const { data: existingRows, error: exErr } = await supabaseAdmin
-        .from("hq_payroll")
-        .select("*")
-        .eq("pay_month", payMonth)
-        .eq("pay_type", "EMPLOYEE");
+      const tid = caller.workspaceTenantId;
+      const { data: existingRows, error: exErr } = await selectHqRowsByTenant(
+        supabaseAdmin,
+        tid,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_payroll")
+            .select("*")
+            .eq("pay_month", payMonth)
+            .eq("pay_type", "EMPLOYEE");
+          if (withTid) q = q.eq("tenant_id", tid);
+          return q;
+        },
+        ["member_id"]
+      );
 
       if (exErr) {
         if (isMissingHqTableError(exErr)) {
@@ -363,6 +425,7 @@ export async function POST(req: NextRequest) {
           updatedCount++;
         } else {
           toInsert.push({
+            tenant_id: caller.workspaceTenantId,
             statement_no: generateStatementNo(payMonth),
             pay_month: payMonth,
             pay_type: "EMPLOYEE",
@@ -396,9 +459,17 @@ export async function POST(req: NextRequest) {
       }
 
       if (toInsert.length > 0) {
-        const { error: insErr } = await supabaseAdmin
+        let { error: insErr } = await supabaseAdmin
           .from("hq_payroll")
           .insert(toInsert);
+        if (insErr && isMissingTenantIdColumnError(insErr)) {
+          const stripped = toInsert.map(({ tenant_id: _t, ...rest }) => {
+            void _t;
+            return rest;
+          });
+          const retry = await supabaseAdmin.from("hq_payroll").insert(stripped);
+          insErr = retry.error;
+        }
         if (insErr) {
           return apiFail(`급여대장 일괄 등록 실패: ${insErr.message}`, 500);
         }
@@ -421,11 +492,21 @@ export async function POST(req: NextRequest) {
         return apiFail("귀속월(YYYY-MM) 형식이 올바르지 않습니다.");
       }
 
-      const { data: existingRows, error: exErr } = await supabaseAdmin
-        .from("hq_payroll")
-        .select("member_id")
-        .eq("pay_month", payMonth)
-        .eq("pay_type", "EMPLOYEE");
+      const tid = caller.workspaceTenantId;
+      const { data: existingRows, error: exErr } = await selectHqRowsByTenant(
+        supabaseAdmin,
+        tid,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_payroll")
+            .select("member_id")
+            .eq("pay_month", payMonth)
+            .eq("pay_type", "EMPLOYEE");
+          if (withTid) q = q.eq("tenant_id", tid);
+          return q;
+        },
+        ["member_id"]
+      );
 
       if (exErr && isMissingHqTableError(exErr)) {
         return apiFail(
@@ -445,11 +526,20 @@ export async function POST(req: NextRequest) {
         prevDate.getMonth() + 1
       ).padStart(2, "0")}`;
 
-      const { data: prevRows } = await supabaseAdmin
-        .from("hq_payroll")
-        .select("*")
-        .eq("pay_month", prevMonth)
-        .eq("pay_type", "EMPLOYEE");
+      const { data: prevRows } = await selectHqRowsByTenant(
+        supabaseAdmin,
+        tid,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_payroll")
+            .select("*")
+            .eq("pay_month", prevMonth)
+            .eq("pay_type", "EMPLOYEE");
+          if (withTid) q = q.eq("tenant_id", tid);
+          return q;
+        },
+        ["member_id"]
+      );
 
       const prevMap = new Map<string, any>();
       (prevRows || []).forEach((r: any) => {
@@ -529,6 +619,7 @@ export async function POST(req: NextRequest) {
           .join(" ");
 
         toInsert.push({
+          tenant_id: caller.workspaceTenantId,
           statement_no: generateStatementNo(payMonth),
           pay_month: payMonth,
           pay_type: "EMPLOYEE",
@@ -572,9 +663,17 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      const { error: insErr } = await supabaseAdmin
+      let { error: insErr } = await supabaseAdmin
         .from("hq_payroll")
         .insert(toInsert);
+      if (insErr && isMissingTenantIdColumnError(insErr)) {
+        const stripped = toInsert.map(({ tenant_id: _t, ...rest }) => {
+          void _t;
+          return rest;
+        });
+        const retry = await supabaseAdmin.from("hq_payroll").insert(stripped);
+        insErr = retry.error;
+      }
 
       if (insErr) return apiFail(`일괄 생성 실패: ${insErr.message}`, 500);
       return NextResponse.json({
@@ -665,7 +764,8 @@ export async function POST(req: NextRequest) {
       resident_or_biz_no: String(body?.resident_or_biz_no || "").trim(),
     };
 
-    const payload = {
+    const payload: Record<string, any> = {
+      tenant_id: caller.workspaceTenantId,
       statement_no: generateStatementNo(payMonth),
       pay_month: payMonth,
       pay_type: payType,
@@ -695,11 +795,23 @@ export async function POST(req: NextRequest) {
       updated_at: nowIso,
     };
 
-    const { data: created, error } = await supabaseAdmin
+    let { data: created, error } = await supabaseAdmin
       .from("hq_payroll")
       .insert(payload)
       .select("*")
       .single();
+
+    if (error && isMissingTenantIdColumnError(error)) {
+      const { tenant_id: _t, ...legacyPayload } = payload;
+      void _t;
+      const retry = await supabaseAdmin
+        .from("hq_payroll")
+        .insert(legacyPayload)
+        .select("*")
+        .single();
+      created = retry.data;
+      error = retry.error;
+    }
 
     if (error) {
       if (isMissingHqTableError(error)) {
@@ -736,11 +848,31 @@ export async function PATCH(req: NextRequest) {
       if (!/^\d{4}-\d{2}$/.test(payMonth)) {
         return apiFail("귀속월(YYYY-MM)이 필요합니다.");
       }
+      const { data: draftRows } = await selectHqRowsByTenant(
+        supabaseAdmin,
+        caller.workspaceTenantId,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_payroll")
+            .select("payroll_id, member_id")
+            .eq("pay_month", payMonth)
+            .eq("status", "DRAFT");
+          if (withTid) q = q.eq("tenant_id", caller.workspaceTenantId);
+          return q;
+        },
+        ["member_id"]
+      );
+      const draftIds = (draftRows || []).map((r: any) => String(r.payroll_id));
+      if (draftIds.length === 0) {
+        return NextResponse.json({
+          success: true,
+          data: { updatedCount: 0 },
+        });
+      }
       const { data: updatedRows, error } = await supabaseAdmin
         .from("hq_payroll")
         .update({ status: "CONFIRMED", updated_at: nowIso })
-        .eq("pay_month", payMonth)
-        .eq("status", "DRAFT")
+        .in("payroll_id", draftIds)
         .select("payroll_id");
 
       if (error) return apiFail(`일괄 배부 실패: ${error.message}`, 500);
@@ -919,6 +1051,22 @@ export async function DELETE(req: NextRequest) {
     if (targetIds.length === 0) return apiFail("삭제할 ID가 필요합니다.");
 
     const supabaseAdmin = getSupabaseAdmin();
+    const { data: targetCheckRows } = await supabaseAdmin
+      .from("hq_payroll")
+      .select("payroll_id, tenant_id, member_id")
+      .in("payroll_id", targetIds);
+    for (const r of targetCheckRows || []) {
+      if (
+        !(await belongsToHqWorkspace(
+          supabaseAdmin,
+          r,
+          caller.workspaceTenantId,
+          ["member_id"]
+        ))
+      ) {
+        return apiFail("타 워크스페이스의 급여 내역은 삭제할 수 없습니다.", 403);
+      }
+    }
     const { error } = await supabaseAdmin
       .from("hq_payroll")
       .delete()

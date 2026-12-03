@@ -6,7 +6,9 @@ export function isHqSubdomainHost(rawHost?: string | null): boolean {
   return (
     host === "hq.logicaclass.com" ||
     host === "hq.localhost" ||
-    host.startsWith("hq.")
+    host.startsWith("hq.") ||
+    host.endsWith(".hq.logicaclass.com") ||
+    host.includes("-hq.")
   );
 }
 
@@ -58,6 +60,7 @@ export const HQ_ROUTE_TAB_TITLES: Record<string, string> = {
   "/hq/analytics": "진단평가 분석",
   "/hq/contest-db": "사고력 · 문장제 문제 DB",
   "/hq/permissions": "포털 권한 관리",
+  "/hq/tenants": "기업 · 지점 테넌트 분양 관리 (Lv.6)",
   "/hq/dev-tools": "개발자 데이터 관리 (Lv.6)",
   "/hq/settings": "본부 환경 설정",
 };

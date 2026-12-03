@@ -27,7 +27,7 @@ import {
   hasSupabaseSession,
 } from "@/app/(dashboard)/contest-db/useContestDb";
 import type { ContestAccessLevel } from "@/app/(dashboard)/contest-db/contestUtils";
-import { hqFetch } from "@/lib/hq/clientApi";
+import { hqFetch, setHqWorkspaceOverride } from "@/lib/hq/clientApi";
 import { DEFAULT_HQ_COMPANY_SETTINGS } from "@/lib/hq/defaultCompanySettings";
 import {
   type MemberPermissionSubject,
@@ -54,6 +54,11 @@ interface HqShellState {
   /** 가입 승인·반려 권한 (최고 관리자) */
   canApproveSignup: boolean;
   companySettings: HqCompanySettings;
+  workspaceTenantId: string;
+  workspaceTenantName: string;
+  isExternalHq: boolean;
+  isWorkspaceSwitched: boolean;
+  switchWorkspace: (tenantId: string | null, tenantName?: string | null) => Promise<void>;
   isDevSuperAdmin: boolean;
   isHrManager: boolean;
   isHqAdmin: boolean;
@@ -142,6 +147,10 @@ export function HqShellProvider({
   const [companySettings, setCompanySettings] = useState<HqCompanySettings>(
     DEFAULT_HQ_COMPANY_SETTINGS
   );
+  const [workspaceTenantId, setWorkspaceTenantId] = useState<string>("");
+  const [workspaceTenantName, setWorkspaceTenantName] = useState<string>("");
+  const [isExternalHq, setIsExternalHq] = useState<boolean>(false);
+  const [isWorkspaceSwitched, setIsWorkspaceSwitched] = useState<boolean>(false);
   const [isDevSuperAdmin, setIsDevSuperAdmin] = useState(false);
   const [isHrManager, setIsHrManager] = useState(false);
   const [isHqAdmin, setIsHqAdmin] = useState(false);
@@ -213,6 +222,10 @@ export function HqShellProvider({
         data: {
           meId: string;
           meProfile?: HqMember | null;
+          workspaceTenantId?: string;
+          workspaceTenantName?: string;
+          isExternalHq?: boolean;
+          isWorkspaceSwitched?: boolean;
           isDevSuperAdmin?: boolean;
           isHrManager: boolean;
           isHqAdmin: boolean;
@@ -224,6 +237,14 @@ export function HqShellProvider({
       }>("/api/hq/members");
 
       setSchemaMissing(Boolean(res.schemaMissing || res.extSchemaMissing));
+      if (res.data.workspaceTenantId) {
+        setWorkspaceTenantId(res.data.workspaceTenantId);
+      }
+      if (res.data.workspaceTenantName) {
+        setWorkspaceTenantName(res.data.workspaceTenantName);
+      }
+      setIsExternalHq(Boolean(res.data.isExternalHq));
+      setIsWorkspaceSwitched(Boolean(res.data.isWorkspaceSwitched));
       setIsDevSuperAdmin(Boolean(res.data.isDevSuperAdmin));
       setIsHrManager(Boolean(res.data.isHrManager));
       setIsHqAdmin(Boolean(res.data.isHqAdmin));
@@ -666,7 +687,8 @@ export function HqShellProvider({
       { table: "hq_company_settings", events: ["INSERT", "UPDATE"] },
       (payload) => {
         const row: any = payload.new || {};
-        if (!row.setting_key || row.setting_key === "HQ_MEETINGS") {
+        const sk = String(row.setting_key || "");
+        if (!sk || sk === "HQ_MEETINGS" || sk.endsWith(":HQ_MEETINGS")) {
           scheduleMeetingsRefresh();
         }
       }
@@ -767,9 +789,69 @@ export function HqShellProvider({
         myPermissions.effectivePermissions["permission.manage"]
     );
 
+  const enabledModules = companySettings.extra_settings?.enabled_modules;
+
   const canAccessMenu = useCallback(
-    (canonicalPath: string) => myPermissions.canAccessRoute(canonicalPath),
-    [myPermissions]
+    (canonicalPath: string) => {
+      if (
+        canonicalPath.startsWith("/hq/publishing") &&
+        enabledModules?.publishing === false
+      ) {
+        return false;
+      }
+      if (
+        canonicalPath.startsWith("/hq/editorial") &&
+        enabledModules?.editorial === false
+      ) {
+        return false;
+      }
+      if (
+        canonicalPath.startsWith("/hq/analytics") &&
+        enabledModules?.analytics === false
+      ) {
+        return false;
+      }
+      if (
+        canonicalPath.startsWith("/hq/contest-db") &&
+        enabledModules?.contest_db === false
+      ) {
+        return false;
+      }
+      if (canonicalPath.startsWith("/hq/tenants")) {
+        return effectiveIsDevSuperAdmin;
+      }
+      return myPermissions.canAccessRoute(canonicalPath);
+    },
+    [enabledModules, effectiveIsDevSuperAdmin, myPermissions]
+  );
+
+  const switchWorkspace = useCallback(
+    async (tenantId: string | null, tenantName?: string | null) => {
+      setHqWorkspaceOverride(tenantId, tenantName);
+      setIsBooting(true);
+      try {
+        await Promise.all([
+          refreshMembers(),
+          refreshCompanySettings(),
+          refreshApprovalBadge(),
+          refreshMeetings(),
+          refreshAttendanceState(),
+          refreshContractBadge(),
+          refreshPermissions(),
+        ]);
+      } finally {
+        setIsBooting(false);
+      }
+    },
+    [
+      refreshApprovalBadge,
+      refreshAttendanceState,
+      refreshCompanySettings,
+      refreshContractBadge,
+      refreshMeetings,
+      refreshMembers,
+      refreshPermissions,
+    ]
   );
 
   const hasHqPerm = useCallback(
@@ -832,6 +914,11 @@ export function HqShellProvider({
         pendingMembers,
         canApproveSignup: canApproveSignup && effectiveIsHqAdmin,
         companySettings,
+        workspaceTenantId,
+        workspaceTenantName,
+        isExternalHq,
+        isWorkspaceSwitched,
+        switchWorkspace,
         isDevSuperAdmin: effectiveIsDevSuperAdmin,
         isHrManager: effectiveIsHrManager,
         isHqAdmin: effectiveIsHqAdmin,

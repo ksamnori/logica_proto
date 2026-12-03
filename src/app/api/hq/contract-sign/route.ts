@@ -13,6 +13,7 @@ import {
   getSupabaseAdmin,
   isMissingHqColumnError,
 } from "@/lib/hq/serverAuth";
+import { scopedHqSettingKey } from "@/lib/hq/tenantScopeServer";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -62,10 +63,14 @@ export async function GET(req: NextRequest) {
     const problem = linkProblem(row);
     if (problem) return apiFail(problem, 410);
 
+    const contractTenantKey = scopedHqSettingKey(
+      "MAIN",
+      row.tenant_id ? String(row.tenant_id) : null
+    );
     const { data: company } = await supabaseAdmin
       .from("hq_company_settings")
       .select("company_name, ceo_names, address, seals_json")
-      .eq("setting_key", "MAIN")
+      .eq("setting_key", contractTenantKey)
       .maybeSingle();
 
     const seals: any[] = Array.isArray(company?.seals_json) ? company!.seals_json : [];

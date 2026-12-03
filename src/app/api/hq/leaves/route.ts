@@ -2,8 +2,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { appendHqAuditLog } from "@/lib/hq/auditLogServer";
 import {
+  mutateLeavesLedgerServer,
   readLeavesLedgerServer,
-  writeLeavesLedgerServer,
 } from "@/lib/hq/leavesLedgerServer";
 import {
   apiFail,
@@ -234,10 +234,10 @@ export async function POST(req: NextRequest) {
         return apiFail("대상자, 적용 연월, 조정 일수를 확인해 주세요.");
       }
 
-      validTargets.forEach((t, idx) => {
+      const newItems: HqLeaveAdjustmentItem[] = validTargets.map((t, idx) => {
         const effDelta =
           typeof t.delta_days === "number" ? t.delta_days : defaultDeltaDays;
-        const item: HqLeaveAdjustmentItem = {
+        return {
           id: `lvadj-${Date.now()}-${idx}-${Math.random()
             .toString(36)
             .slice(2, 6)}`,
@@ -261,10 +261,14 @@ export async function POST(req: NextRequest) {
           actor_name: caller.name,
           created_at: nowIso,
         };
-        ledger.adjustments.unshift(item);
       });
 
-      await writeLeavesLedgerServer(supabaseAdmin, ledger);
+      const updatedLedger = await mutateLeavesLedgerServer(
+        supabaseAdmin,
+        (cur) => {
+          cur.adjustments = [...newItems, ...cur.adjustments];
+        }
+      );
 
       await appendHqAuditLog(supabaseAdmin, req, {
         activity_type: "개인정보 접근",
@@ -280,7 +284,7 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        data: { adjustments: ledger.adjustments },
+        data: { adjustments: updatedLedger.adjustments },
       });
     }
 
@@ -319,17 +323,8 @@ export async function POST(req: NextRequest) {
           .filter(Boolean)
       );
 
-      // 동일 연도 기존 최고관리자 직접 설정분(SUPER_ADMIN_OVERRIDE)은 중복 누적 방지를 위해 교체
-      ledger.adjustments = ledger.adjustments.filter(
-        (a) =>
-          !(
-            a.adjustment_category === "SUPER_ADMIN_OVERRIDE" &&
-            a.year_month.startsWith(`${targetYear}-`) &&
-            targetMemberSet.has(String(a.member_id))
-          )
-      );
-
       let appliedCount = 0;
+      const newOverrides: HqLeaveAdjustmentItem[] = [];
       entries.forEach((entry, idx) => {
         const memId = String(entry?.member_id || "").trim();
         if (!memId) return;
@@ -346,7 +341,7 @@ export async function POST(req: NextRequest) {
         }
 
         const totalHours = Math.round(targetRem * 8 * 100) / 100;
-        const item: HqLeaveAdjustmentItem = {
+        newOverrides.push({
           id: `lvovr-${Date.now()}-${idx}-${Math.random()
             .toString(36)
             .slice(2, 6)}`,
@@ -363,12 +358,24 @@ export async function POST(req: NextRequest) {
           reason,
           actor_name: caller.name,
           created_at: nowIso,
-        };
-        ledger.adjustments.unshift(item);
+        });
         appliedCount += 1;
       });
 
-      await writeLeavesLedgerServer(supabaseAdmin, ledger);
+      const updatedLedger = await mutateLeavesLedgerServer(
+        supabaseAdmin,
+        (cur) => {
+          const filtered = cur.adjustments.filter(
+            (a) =>
+              !(
+                a.adjustment_category === "SUPER_ADMIN_OVERRIDE" &&
+                a.year_month.startsWith(`${targetYear}-`) &&
+                targetMemberSet.has(String(a.member_id))
+              )
+          );
+          cur.adjustments = [...newOverrides, ...filtered];
+        }
+      );
 
       await appendHqAuditLog(supabaseAdmin, req, {
         activity_type: "개인정보 접근",
@@ -384,18 +391,22 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        data: { adjustments: ledger.adjustments, appliedCount },
+        data: { adjustments: updatedLedger.adjustments, appliedCount },
       });
     }
 
     if (action === "DELETE_ADJUSTMENT") {
       if (!canManage) return apiFail("권한이 없습니다.", 403);
       const id = String(body?.id || "").trim();
-      ledger.adjustments = ledger.adjustments.filter((a) => a.id !== id);
-      await writeLeavesLedgerServer(supabaseAdmin, ledger);
+      const updatedLedger = await mutateLeavesLedgerServer(
+        supabaseAdmin,
+        (cur) => {
+          cur.adjustments = cur.adjustments.filter((a) => a.id !== id);
+        }
+      );
       return NextResponse.json({
         success: true,
-        data: { adjustments: ledger.adjustments },
+        data: { adjustments: updatedLedger.adjustments },
       });
     }
 
@@ -431,9 +442,10 @@ export async function POST(req: NextRequest) {
         return apiFail("부여 대상자, 맞춤 휴가 항목, 부여 시간을 확인해 주세요.");
       }
 
+      const newGrants: HqCustomLeaveGrantItem[] = [];
       targets.forEach((t, idx) => {
         if (!t.member_id) return;
-        const g: HqCustomLeaveGrantItem = {
+        newGrants.push({
           id: `clg-${Date.now()}-${idx}-${Math.random().toString(36).slice(2, 5)}`,
           member_id: String(t.member_id),
           member_name: String(t.member_name || ""),
@@ -449,25 +461,33 @@ export async function POST(req: NextRequest) {
           reason,
           actor_name: caller.name,
           created_at: nowIso,
-        };
-        ledger.customGrants.unshift(g);
+        });
       });
 
-      await writeLeavesLedgerServer(supabaseAdmin, ledger);
+      const updatedLedger = await mutateLeavesLedgerServer(
+        supabaseAdmin,
+        (cur) => {
+          cur.customGrants = [...newGrants, ...cur.customGrants];
+        }
+      );
       return NextResponse.json({
         success: true,
-        data: { customGrants: ledger.customGrants },
+        data: { customGrants: updatedLedger.customGrants },
       });
     }
 
     if (action === "DELETE_CUSTOM_GRANT") {
       if (!canManage) return apiFail("권한이 없습니다.", 403);
       const id = String(body?.id || "").trim();
-      ledger.customGrants = ledger.customGrants.filter((g) => g.id !== id);
-      await writeLeavesLedgerServer(supabaseAdmin, ledger);
+      const updatedLedger = await mutateLeavesLedgerServer(
+        supabaseAdmin,
+        (cur) => {
+          cur.customGrants = cur.customGrants.filter((g) => g.id !== id);
+        }
+      );
       return NextResponse.json({
         success: true,
-        data: { customGrants: ledger.customGrants },
+        data: { customGrants: updatedLedger.customGrants },
       });
     }
 
@@ -483,34 +503,37 @@ export async function POST(req: NextRequest) {
         return apiFail("업로드할 월별 연차 사용 내역 행이 없습니다.");
       }
 
-      rows.forEach((r) => {
-        if (!r.member_id) return;
-        const cleanMonths = Array.from({ length: 12 }, (_, idx) =>
-          Math.max(0, Number(r.months?.[idx] || 0))
-        );
-        const existingIdx = ledger.uploadedMonthly.findIndex(
-          (u) => u.member_id === r.member_id && u.year === year
-        );
-        const nextItem = {
-          member_id: String(r.member_id),
-          member_name: String(r.member_name || ""),
-          year,
-          months: cleanMonths,
-          updated_at: nowIso,
-        };
-        if (existingIdx >= 0) {
-          ledger.uploadedMonthly[existingIdx] = nextItem;
-        } else {
-          ledger.uploadedMonthly.push(nextItem);
+      const updatedLedger = await mutateLeavesLedgerServer(
+        supabaseAdmin,
+        (cur) => {
+          rows.forEach((r) => {
+            if (!r.member_id) return;
+            const cleanMonths = Array.from({ length: 12 }, (_, idx) =>
+              Math.max(0, Number(r.months?.[idx] || 0))
+            );
+            const existingIdx = cur.uploadedMonthly.findIndex(
+              (u) => u.member_id === r.member_id && u.year === year
+            );
+            const nextItem = {
+              member_id: String(r.member_id),
+              member_name: String(r.member_name || ""),
+              year,
+              months: cleanMonths,
+              updated_at: nowIso,
+            };
+            if (existingIdx >= 0) {
+              cur.uploadedMonthly[existingIdx] = nextItem;
+            } else {
+              cur.uploadedMonthly.push(nextItem);
+            }
+          });
         }
-      });
-
-      await writeLeavesLedgerServer(supabaseAdmin, ledger);
+      );
       return NextResponse.json({
         success: true,
         data: {
           count: rows.length,
-          uploadedMonthly: ledger.uploadedMonthly,
+          uploadedMonthly: updatedLedger.uploadedMonthly,
         },
       });
     }
@@ -534,59 +557,64 @@ export async function POST(req: NextRequest) {
         return apiFail("요청 대상과 작성 기한을 선택해 주세요.");
       }
 
-      targets.forEach((t, idx) => {
-        const defaultExpire = `${year + 1}-01-01`; // 당해 연말(12.31) 경과 익일 0시 소멸일 표기
-        const existingIdx = ledger.promotionTargets.findIndex(
-          (p) =>
-            p.year === year &&
-            p.member_id === t.member_id &&
-            p.promo_type === promoType
-        );
-        const entry: HqLeavePromotionTargetItem = {
-          id:
-            existingIdx >= 0
-              ? ledger.promotionTargets[existingIdx].id
-              : `prmt-${Date.now()}-${idx}`,
-          year,
-          member_id: String(t.member_id),
-          member_name: String(t.member_name || ""),
-          department: String(t.department || ""),
-          employee_no: t.employee_no || "",
-          promo_type: promoType,
-          expire_date: t.expire_date || defaultExpire,
-          due_date: dueDate,
-          status: "PENDING",
-          requested_by: caller.name,
-          requested_at: nowIso,
-        };
-        if (existingIdx >= 0) {
-          ledger.promotionTargets[existingIdx] = entry;
-        } else {
-          ledger.promotionTargets.unshift(entry);
+      const updatedLedger = await mutateLeavesLedgerServer(
+        supabaseAdmin,
+        (cur) => {
+          targets.forEach((t, idx) => {
+            const defaultExpire = `${year + 1}-01-01`;
+            const existingIdx = cur.promotionTargets.findIndex(
+              (p) =>
+                p.year === year &&
+                p.member_id === t.member_id &&
+                p.promo_type === promoType
+            );
+            const entry: HqLeavePromotionTargetItem = {
+              id:
+                existingIdx >= 0
+                  ? cur.promotionTargets[existingIdx].id
+                  : `prmt-${Date.now()}-${idx}`,
+              year,
+              member_id: String(t.member_id),
+              member_name: String(t.member_name || ""),
+              department: String(t.department || ""),
+              employee_no: t.employee_no || "",
+              promo_type: promoType,
+              expire_date: t.expire_date || defaultExpire,
+              due_date: dueDate,
+              status: "PENDING",
+              requested_by: caller.name,
+              requested_at: nowIso,
+            };
+            if (existingIdx >= 0) {
+              cur.promotionTargets[existingIdx] = entry;
+            } else {
+              cur.promotionTargets.unshift(entry);
+            }
+          });
+
+          const campIdx = cur.promotions.findIndex((c) => c.year === year);
+          if (campIdx >= 0) {
+            cur.promotions[campIdx] = {
+              ...cur.promotions[campIdx],
+              is_active: true,
+              due_date: dueDate,
+            };
+          } else {
+            cur.promotions.push({
+              year,
+              is_active: true,
+              due_date: dueDate,
+              started_by: caller.name,
+              started_at: nowIso,
+            });
+          }
         }
-      });
-
-      // 해당 연도 캠페인도 자동 활성화
-      const campIdx = ledger.promotions.findIndex((c) => c.year === year);
-      if (campIdx >= 0) {
-        ledger.promotions[campIdx].is_active = true;
-        ledger.promotions[campIdx].due_date = dueDate;
-      } else {
-        ledger.promotions.push({
-          year,
-          is_active: true,
-          due_date: dueDate,
-          started_by: caller.name,
-          started_at: nowIso,
-        });
-      }
-
-      await writeLeavesLedgerServer(supabaseAdmin, ledger);
+      );
       return NextResponse.json({
         success: true,
         data: {
-          promotionTargets: ledger.promotionTargets,
-          promotions: ledger.promotions,
+          promotionTargets: updatedLedger.promotionTargets,
+          promotions: updatedLedger.promotions,
         },
       });
     }
@@ -594,13 +622,15 @@ export async function POST(req: NextRequest) {
     if (action === "DELETE_PROMOTION_TARGET") {
       if (!canManage) return apiFail("권한이 없습니다.", 403);
       const id = String(body?.id || "").trim();
-      ledger.promotionTargets = ledger.promotionTargets.filter(
-        (t) => t.id !== id
+      const updatedLedger = await mutateLeavesLedgerServer(
+        supabaseAdmin,
+        (cur) => {
+          cur.promotionTargets = cur.promotionTargets.filter((t) => t.id !== id);
+        }
       );
-      await writeLeavesLedgerServer(supabaseAdmin, ledger);
       return NextResponse.json({
         success: true,
-        data: { promotionTargets: ledger.promotionTargets },
+        data: { promotionTargets: updatedLedger.promotionTargets },
       });
     }
 
@@ -612,29 +642,32 @@ export async function POST(req: NextRequest) {
       const isActive = Boolean(body?.is_active);
       const dueDate = String(body?.due_date || "").trim() || `${year}-12-15`;
 
-      const idx = ledger.promotions.findIndex((p) => p.year === year);
-      if (idx >= 0) {
-        ledger.promotions[idx] = {
-          ...ledger.promotions[idx],
-          is_active: isActive,
-          due_date: dueDate,
-          started_by: caller.name,
-          started_at: nowIso,
-        };
-      } else {
-        ledger.promotions.push({
-          year,
-          is_active: isActive,
-          due_date: dueDate,
-          started_by: caller.name,
-          started_at: nowIso,
-        });
-      }
-
-      await writeLeavesLedgerServer(supabaseAdmin, ledger);
+      const updatedLedger = await mutateLeavesLedgerServer(
+        supabaseAdmin,
+        (cur) => {
+          const idx = cur.promotions.findIndex((p) => p.year === year);
+          if (idx >= 0) {
+            cur.promotions[idx] = {
+              ...cur.promotions[idx],
+              is_active: isActive,
+              due_date: dueDate,
+              started_by: caller.name,
+              started_at: nowIso,
+            };
+          } else {
+            cur.promotions.push({
+              year,
+              is_active: isActive,
+              due_date: dueDate,
+              started_by: caller.name,
+              started_at: nowIso,
+            });
+          }
+        }
+      );
       return NextResponse.json({
         success: true,
-        data: { promotions: ledger.promotions },
+        data: { promotions: updatedLedger.promotions },
       });
     }
 
@@ -651,42 +684,44 @@ export async function POST(req: NextRequest) {
         : [];
       const memo = String(body?.memo || "").trim();
 
-      const existingIdx = ledger.plans.findIndex(
-        (p) => p.year === year && p.member_id === caller.userId
+      const updatedLedger = await mutateLeavesLedgerServer(
+        supabaseAdmin,
+        (cur) => {
+          const existingIdx = cur.plans.findIndex(
+            (p) => p.year === year && p.member_id === caller.userId
+          );
+          const planItem: HqAnnualLeavePlanItem = {
+            id:
+              existingIdx >= 0
+                ? cur.plans[existingIdx].id
+                : `lvplan-${Date.now()}`,
+            year,
+            member_id: caller.userId,
+            member_name: caller.name,
+            department: caller.department,
+            planned_dates: plannedDates,
+            memo,
+            submitted_at: nowIso,
+          };
+
+          if (existingIdx >= 0) {
+            cur.plans[existingIdx] = planItem;
+          } else {
+            cur.plans.unshift(planItem);
+          }
+
+          cur.promotionTargets = cur.promotionTargets.map((t) =>
+            t.year === year && t.member_id === caller.userId
+              ? { ...t, status: "COMPLETED" }
+              : t
+          );
+        }
       );
-      const planItem: HqAnnualLeavePlanItem = {
-        id:
-          existingIdx >= 0
-            ? ledger.plans[existingIdx].id
-            : `lvplan-${Date.now()}`,
-        year,
-        member_id: caller.userId,
-        member_name: caller.name,
-        department: caller.department,
-        planned_dates: plannedDates,
-        memo,
-        submitted_at: nowIso,
-      };
-
-      if (existingIdx >= 0) {
-        ledger.plans[existingIdx] = planItem;
-      } else {
-        ledger.plans.unshift(planItem);
-      }
-
-      // 본인에게 요청된 연차 촉진 항목 상태도 'COMPLETED(완료)'로 자동 전환
-      ledger.promotionTargets = ledger.promotionTargets.map((t) =>
-        t.year === year && t.member_id === caller.userId
-          ? { ...t, status: "COMPLETED" }
-          : t
-      );
-
-      await writeLeavesLedgerServer(supabaseAdmin, ledger);
       return NextResponse.json({
         success: true,
         data: {
-          plans: ledger.plans,
-          promotionTargets: ledger.promotionTargets,
+          plans: updatedLedger.plans,
+          promotionTargets: updatedLedger.promotionTargets,
         },
       });
     }

@@ -12,11 +12,11 @@ import type {
   HqWorkflowSavedView,
 } from "@/lib/hq/types";
 import {
+  mutateWorkflowMetaPayload,
   readWorkflowFormsPayload,
   readWorkflowMetaPayload,
   syncWorkflowFormsToCompanySettings,
   writeWorkflowFormsPayload,
-  writeWorkflowMetaPayload,
 } from "@/lib/hq/workflowStorageServer";
 
 export const runtime = "nodejs";
@@ -80,15 +80,20 @@ export async function POST(req: NextRequest) {
     if (action === "TOGGLE_STAR") {
       const approvalId = String(body?.approval_id || "").trim();
       if (!approvalId) return apiFail("문서 ID가 없습니다.");
-      const meta = await readWorkflowMetaPayload(supabaseAdmin);
-      const prev = new Set(meta.starredByUser[caller.userId] || []);
-      if (prev.has(approvalId)) prev.delete(approvalId);
-      else prev.add(approvalId);
-      meta.starredByUser[caller.userId] = Array.from(prev);
-      await writeWorkflowMetaPayload(supabaseAdmin, meta);
+      const starredDocIds = await mutateWorkflowMetaPayload<string[]>(
+        supabaseAdmin,
+        (meta) => {
+          const prev = new Set(meta.starredByUser[caller.userId] || []);
+          if (prev.has(approvalId)) prev.delete(approvalId);
+          else prev.add(approvalId);
+          const nextArr = Array.from(prev);
+          meta.starredByUser[caller.userId] = nextArr;
+          return { nextMeta: meta, result: nextArr };
+        }
+      );
       return NextResponse.json({
         success: true,
-        data: { starredDocIds: meta.starredByUser[caller.userId] },
+        data: { starredDocIds },
       });
     }
 
@@ -98,35 +103,43 @@ export async function POST(req: NextRequest) {
       if (!view || !String(view.name || "").trim()) {
         return apiFail("저장할 보기 이름을 입력해 주세요.");
       }
-      const meta = await readWorkflowMetaPayload(supabaseAdmin);
-      const curList = meta.savedViewsByUser[caller.userId] || [];
       const newView: HqWorkflowSavedView = {
         ...view,
         id: view.id || `vw-${Date.now()}`,
         name: String(view.name).trim(),
       };
-      const idx = curList.findIndex((v) => v.id === newView.id);
-      if (idx >= 0) curList[idx] = newView;
-      else curList.push(newView);
-      meta.savedViewsByUser[caller.userId] = curList;
-      await writeWorkflowMetaPayload(supabaseAdmin, meta);
+      const savedViews = await mutateWorkflowMetaPayload<HqWorkflowSavedView[]>(
+        supabaseAdmin,
+        (meta) => {
+          const curList = [...(meta.savedViewsByUser[caller.userId] || [])];
+          const idx = curList.findIndex((v) => v.id === newView.id);
+          if (idx >= 0) curList[idx] = newView;
+          else curList.push(newView);
+          meta.savedViewsByUser[caller.userId] = curList;
+          return { nextMeta: meta, result: curList };
+        }
+      );
       return NextResponse.json({
         success: true,
-        data: { savedViews: curList },
+        data: { savedViews },
       });
     }
 
     if (action === "DELETE_VIEW") {
       const viewId = String(body?.view_id || "").trim();
-      const meta = await readWorkflowMetaPayload(supabaseAdmin);
-      const nextList = (meta.savedViewsByUser[caller.userId] || []).filter(
-        (v) => v.id !== viewId
+      const savedViews = await mutateWorkflowMetaPayload<HqWorkflowSavedView[]>(
+        supabaseAdmin,
+        (meta) => {
+          const nextList = (meta.savedViewsByUser[caller.userId] || []).filter(
+            (v) => v.id !== viewId
+          );
+          meta.savedViewsByUser[caller.userId] = nextList;
+          return { nextMeta: meta, result: nextList };
+        }
       );
-      meta.savedViewsByUser[caller.userId] = nextList;
-      await writeWorkflowMetaPayload(supabaseAdmin, meta);
       return NextResponse.json({
         success: true,
-        data: { savedViews: nextList },
+        data: { savedViews },
       });
     }
 
@@ -137,34 +150,35 @@ export async function POST(req: NextRequest) {
       if (!approvalId || !content) {
         return apiFail("의견 내용을 입력해 주세요.");
       }
-      const meta = await readWorkflowMetaPayload(supabaseAdmin);
-      const existing = meta.docMetaById[approvalId] || {
-        approval_id: approvalId,
-        form_id: null,
-        form_title: "",
-        form_icon: "📋",
-        cc_member_ids: [],
-        cc_member_names: [],
-        field_values: {},
-        attachments: [],
-        comments: [],
+      const newComment = {
+        id: `cmt-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        author_id: caller.userId,
+        author_name: caller.name,
+        author_dept: caller.department || "본부",
+        content,
+        created_at: nowIso,
       };
-      existing.comments = [
-        ...(existing.comments || []),
-        {
-          id: `cmt-${Date.now()}`,
-          author_id: caller.userId,
-          author_name: caller.name,
-          author_dept: caller.department || "본부",
-          content,
-          created_at: nowIso,
-        },
-      ];
-      meta.docMetaById[approvalId] = existing;
-      await writeWorkflowMetaPayload(supabaseAdmin, meta);
+      const docMeta = await mutateWorkflowMetaPayload(supabaseAdmin, (meta) => {
+        const existing = meta.docMetaById[approvalId]
+          ? { ...meta.docMetaById[approvalId] }
+          : {
+              approval_id: approvalId,
+              form_id: null,
+              form_title: "",
+              form_icon: "📋",
+              cc_member_ids: [],
+              cc_member_names: [],
+              field_values: {},
+              attachments: [],
+              comments: [],
+            };
+        existing.comments = [...(existing.comments || []), newComment];
+        meta.docMetaById[approvalId] = existing;
+        return { nextMeta: meta, result: existing };
+      });
       return NextResponse.json({
         success: true,
-        data: { docMeta: existing },
+        data: { docMeta },
       });
     }
 

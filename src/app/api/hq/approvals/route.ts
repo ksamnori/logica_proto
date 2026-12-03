@@ -12,8 +12,7 @@ import {
   resolveMemberDisplayPosition,
 } from "@/lib/hq/orgTreeHelper";
 import {
-  readRecognizedWorkSchedulesServer,
-  writeRecognizedWorkSchedulesServer,
+  patchRecognizedWorkSchedulesAtomic,
 } from "@/lib/hq/leavesLedgerServer";
 import {
   buildDeletedScheduleMarker,
@@ -25,6 +24,13 @@ import {
   isMissingHqTableError,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
+import {
+  belongsToHqWorkspace,
+  getActiveHqWorkspaceTenantId,
+  isMissingTenantIdColumnError,
+  PRIMARY_HQ_TENANT_ID,
+  selectHqRowsByTenant,
+} from "@/lib/hq/tenantScopeServer";
 import type {
   HqApprovalDoc,
   HqApprovalDocType,
@@ -32,8 +38,8 @@ import type {
   HqWorkflowDocMeta,
 } from "@/lib/hq/types";
 import {
+  mutateWorkflowMetaPayload,
   readWorkflowMetaPayload,
-  writeWorkflowMetaPayload,
 } from "@/lib/hq/workflowStorageServer";
 
 export const runtime = "nodejs";
@@ -123,9 +129,20 @@ async function applyPostApprovalSideEffects(
       }
 
       if (attendanceRows.length > 0) {
-        await supabaseAdmin
+        const effTid =
+          doc.tenant_id || getActiveHqWorkspaceTenantId() || PRIMARY_HQ_TENANT_ID;
+        const rowsWithTid = attendanceRows.map((r) => ({
+          ...r,
+          tenant_id: effTid,
+        }));
+        const attUp = await supabaseAdmin
           .from("hq_attendance")
-          .upsert(attendanceRows, { onConflict: "instructor_id,work_date" });
+          .upsert(rowsWithTid, { onConflict: "instructor_id,work_date" });
+        if (attUp.error && isMissingTenantIdColumnError(attUp.error)) {
+          await supabaseAdmin
+            .from("hq_attendance")
+            .upsert(attendanceRows, { onConflict: "instructor_id,work_date" });
+        }
       }
     } catch {
       // hq_attendance 미생성 상태에서도 기존 휴가 결재 승인이 중단되지 않도록 보호
@@ -135,30 +152,40 @@ async function applyPostApprovalSideEffects(
   // 2) 지출결의서(EXPENSE) 최종 승인 → 비용관리 장부(hq_expense) 자동 등록
   if (doc.doc_type === "EXPENSE" && Number(doc.amount) > 0) {
     const isCorpCard = String(doc.payment_method || "").includes("법인카드");
-    await supabaseAdmin.from("hq_expense").upsert(
-      {
-        expense_no: generateDocNo("EXP"),
-        source_type: "APPROVAL",
-        approval_id: doc.approval_id,
-        requester_id: doc.drafter_id,
-        requester_name: doc.drafter_name,
-        department: doc.drafter_dept || "미지정",
-        expense_date: doc.effective_date || nowIso.slice(0, 10),
-        category: doc.expense_category || "기타",
-        payment_method: doc.payment_method || "법인카드",
-        merchant_name: doc.merchant_name || doc.title,
-        amount: Number(doc.amount),
-        tax_amount: Math.round(Number(doc.amount) / 11),
-        card_last4: doc.card_last4 || null,
-        description: `[워크플로우 ${doc.doc_no}] ${doc.title}${doc.content ? ` — ${doc.content}` : ""}`,
-        receipt_url: doc.receipt_url || null,
-        settlement_status: isCorpCard ? "정산완료" : "정산대기",
-        settled_by: isCorpCard ? `${approverName} (승인)` : null,
-        settled_at: isCorpCard ? nowIso : null,
-        updated_at: nowIso,
-      },
-      { onConflict: "approval_id" }
-    );
+    const effTid =
+      doc.tenant_id || getActiveHqWorkspaceTenantId() || PRIMARY_HQ_TENANT_ID;
+    const expRow: Record<string, any> = {
+      tenant_id: effTid,
+      expense_no: generateDocNo("EXP"),
+      source_type: "APPROVAL",
+      approval_id: doc.approval_id,
+      requester_id: doc.drafter_id,
+      requester_name: doc.drafter_name,
+      department: doc.drafter_dept || "미지정",
+      expense_date: doc.effective_date || nowIso.slice(0, 10),
+      category: doc.expense_category || "기타",
+      payment_method: doc.payment_method || "법인카드",
+      merchant_name: doc.merchant_name || doc.title,
+      amount: Number(doc.amount),
+      tax_amount: Math.round(Number(doc.amount) / 11),
+      card_last4: doc.card_last4 || null,
+      description: `[워크플로우 ${doc.doc_no}] ${doc.title}${doc.content ? ` — ${doc.content}` : ""}`,
+      receipt_url: doc.receipt_url || null,
+      settlement_status: isCorpCard ? "정산완료" : "정산대기",
+      settled_by: isCorpCard ? `${approverName} (승인)` : null,
+      settled_at: isCorpCard ? nowIso : null,
+      updated_at: nowIso,
+    };
+    const expUp = await supabaseAdmin
+      .from("hq_expense")
+      .upsert(expRow, { onConflict: "approval_id" });
+    if (expUp.error && isMissingTenantIdColumnError(expUp.error)) {
+      const { tenant_id: _t, ...legacyExp } = expRow;
+      void _t;
+      await supabaseAdmin
+        .from("hq_expense")
+        .upsert(legacyExp, { onConflict: "approval_id" });
+    }
   }
 
   // 2-B) 인정 근무 등록·수정 승인 문서(work_edit_payload) 최종 승인 → hq_attendance에 즉시 반영
@@ -196,14 +223,14 @@ async function applyPostApprovalSideEffects(
         }
         try {
           // 빈 일정 마커로 남겨 기본(예정) 일정이 다시 생기지 않도록 함
-          const prevMap = await readRecognizedWorkSchedulesServer(supabaseAdmin);
-          await writeRecognizedWorkSchedulesServer(supabaseAdmin, {
-            ...prevMap,
-            [schedKey]: buildDeletedScheduleMarker(
-              wp.target_member_id,
-              wp.work_date,
-              nowIso
-            ),
+          await patchRecognizedWorkSchedulesAtomic(supabaseAdmin, {
+            setEntries: {
+              [schedKey]: buildDeletedScheduleMarker(
+                wp.target_member_id,
+                wp.work_date,
+                nowIso
+              ),
+            },
           });
         } catch {
           // ignore
@@ -262,7 +289,6 @@ async function applyPostApprovalSideEffects(
         }
 
         try {
-          const prevMap = await readRecognizedWorkSchedulesServer(supabaseAdmin);
           const nextSegments =
             Array.isArray(wp.after.segments) && wp.after.segments.length > 0
               ? wp.after.segments
@@ -282,15 +308,16 @@ async function applyPostApprovalSideEffects(
             start_minutes: b.start_minutes,
             end_minutes: b.end_minutes,
           }));
-          await writeRecognizedWorkSchedulesServer(supabaseAdmin, {
-            ...prevMap,
-            [schedKey]: {
-              key: schedKey,
-              instructor_id: wp.target_member_id,
-              work_date: wp.work_date,
-              segments: nextSegments,
-              breaks: nextBreaks,
-              updated_at: nowIso,
+          await patchRecognizedWorkSchedulesAtomic(supabaseAdmin, {
+            setEntries: {
+              [schedKey]: {
+                key: schedKey,
+                instructor_id: wp.target_member_id,
+                work_date: wp.work_date,
+                segments: nextSegments,
+                breaks: nextBreaks,
+                updated_at: nowIso,
+              },
             },
           });
         } catch {
@@ -344,17 +371,27 @@ export async function GET(req: NextRequest) {
     }
 
     const supabaseAdmin = getSupabaseAdmin();
+    const tid = caller.workspaceTenantId;
     const [docRes, stepRes, profRes, metaPayload] = await Promise.all([
-      targetApprovalId
-        ? supabaseAdmin
-            .from("hq_approval_doc")
-            .select("*")
-            .eq("approval_id", targetApprovalId)
-        : supabaseAdmin
-            .from("hq_approval_doc")
-            .select("*")
-            .order("submitted_at", { ascending: false })
-            .limit(500),
+      selectHqRowsByTenant(
+        supabaseAdmin,
+        tid,
+        (withTid) => {
+          let q = targetApprovalId
+            ? supabaseAdmin
+                .from("hq_approval_doc")
+                .select("*")
+                .eq("approval_id", targetApprovalId)
+            : supabaseAdmin
+                .from("hq_approval_doc")
+                .select("*")
+                .order("submitted_at", { ascending: false })
+                .limit(500);
+          if (withTid) q = q.eq("tenant_id", tid);
+          return q;
+        },
+        ["drafter_id"]
+      ),
       targetApprovalId
         ? supabaseAdmin
             .from("hq_approval_step")
@@ -687,12 +724,9 @@ export async function POST(req: NextRequest) {
 
       const hqCandidates = (instRows || []).filter((r: any) => {
         const tid = r.tenant_id ? String(r.tenant_id) : "";
-        return (
-          caller.hqTenantIds.has(tid) ||
-          String(r.role || "").toUpperCase() === "HQ"
-        );
+        return caller.hqTenantIds.has(tid);
       });
-      const pool = hqCandidates.length > 0 ? hqCandidates : instRows || [];
+      const pool = hqCandidates;
       pool.forEach((r: any) => {
         if (r?.name && r?.instructor_id) {
           instByName.set(String(r.name).trim(), String(r.instructor_id));
@@ -721,7 +755,8 @@ export async function POST(req: NextRequest) {
       return byName || fallbackApproverUuid;
     };
 
-    const docPayload = {
+    const docPayload: Record<string, any> = {
+      tenant_id: caller.workspaceTenantId,
       doc_no: docNo,
       doc_type: docType,
       title,
@@ -753,11 +788,23 @@ export async function POST(req: NextRequest) {
       updated_at: nowIso,
     };
 
-    const { data: createdDoc, error: docErr } = await supabaseAdmin
+    let { data: createdDoc, error: docErr } = await supabaseAdmin
       .from("hq_approval_doc")
       .insert(docPayload)
       .select("*")
       .single();
+
+    if (docErr && isMissingTenantIdColumnError(docErr)) {
+      const { tenant_id: _t, ...legacyDoc } = docPayload;
+      void _t;
+      const retry = await supabaseAdmin
+        .from("hq_approval_doc")
+        .insert(legacyDoc)
+        .select("*")
+        .single();
+      createdDoc = retry.data;
+      docErr = retry.error;
+    }
 
     if (docErr || !createdDoc) {
       return apiFail(`워크플로우 문서 작성 실패: ${docErr?.message || ""}`, 500);
@@ -810,7 +857,6 @@ export async function POST(req: NextRequest) {
     const rawMeta = body?.workflow_meta;
     if (rawMeta && typeof rawMeta === "object") {
       try {
-        const metaStore = await readWorkflowMetaPayload(supabaseAdmin);
         const approvalIdStr = String(createdDoc.approval_id);
         const docMeta: HqWorkflowDocMeta = {
           approval_id: approvalIdStr,
@@ -844,8 +890,9 @@ export async function POST(req: NextRequest) {
             : [],
           comments: [],
         };
-        metaStore.docMetaById[approvalIdStr] = docMeta;
-        await writeWorkflowMetaPayload(supabaseAdmin, metaStore);
+        await mutateWorkflowMetaPayload(supabaseAdmin, (metaStore) => {
+          metaStore.docMetaById[approvalIdStr] = docMeta;
+        });
       } catch {
         // 메타 저장 실패 시에도 본문 상신 유지
       }
@@ -937,6 +984,22 @@ export async function PATCH(req: NextRequest) {
       ) {
         return apiFail("회사 문서함 삭제 권한이 없습니다.", 403);
       }
+      const { data: docToDel } = await supabaseAdmin
+        .from("hq_approval_doc")
+        .select("approval_id, tenant_id, drafter_id")
+        .eq("approval_id", approvalId)
+        .maybeSingle();
+      if (!docToDel) return apiFail("문서를 찾을 수 없습니다.", 404);
+      if (
+        !(await belongsToHqWorkspace(
+          supabaseAdmin,
+          docToDel,
+          caller.workspaceTenantId,
+          ["drafter_id"]
+        ))
+      ) {
+        return apiFail("타 워크스페이스의 결재 문서는 삭제할 수 없습니다.", 403);
+      }
       await Promise.all([
         supabaseAdmin
           .from("hq_expense")
@@ -976,6 +1039,16 @@ export async function PATCH(req: NextRequest) {
       return apiFail("워크플로우 문서를 찾을 수 없습니다.", 404);
     }
     const doc = docRes.data;
+    if (
+      !(await belongsToHqWorkspace(
+        supabaseAdmin,
+        doc,
+        caller.workspaceTenantId,
+        ["drafter_id"]
+      ))
+    ) {
+      return apiFail("타 워크스페이스의 결재 문서는 처리할 수 없습니다.", 403);
+    }
     const steps = stepRes.data || [];
 
     // 작성자 문서 취소(회수) — 1단계 승인 전(PENDING) 상태에서만 가능

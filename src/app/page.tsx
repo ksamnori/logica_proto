@@ -122,7 +122,8 @@ export default function LoginPage() {
           .eq('tenant_id', instructorData.tenant_id)
           .maybeSingle();
 
-        if (tenantData?.tenant_type?.toUpperCase() === 'HQ' || tenantData?.name?.includes('본사')) {
+        const tTypeUpper = tenantData?.tenant_type?.toUpperCase();
+        if (tTypeUpper === 'HQ' || tTypeUpper === 'EXTERNAL_HQ' || tenantData?.name?.includes('본사')) {
           isHQ = true;
         }
       }
@@ -261,7 +262,8 @@ export default function LoginPage() {
           .eq('tenant_id', instructorData.tenant_id)
           .maybeSingle();
 
-        if (tenantData?.tenant_type?.toUpperCase() === 'HQ' || tenantData?.name?.includes('본사')) {
+        const tTypeUpper = tenantData?.tenant_type?.toUpperCase();
+        if (tTypeUpper === 'HQ' || tTypeUpper === 'EXTERNAL_HQ' || tenantData?.name?.includes('본사')) {
           isHQ = true;
         }
       }

@@ -2,6 +2,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
+import { runMeetingAudioPipelineClient } from "@/lib/asyncJobClient";
 import { supabase } from "@/lib/supabase";
 
 interface AiRecordModalProps {
@@ -116,53 +117,32 @@ export default function AiRecordModal({ targetMeeting, onClose, onSuccess }: AiR
     setIsRecording(false);
   };
 
-  // 🌟 토큰 담아서 음성 변환 및 AI 요약 호출
+  // 🌟 스토리지 직행 업로드 + 비동기 워커(Clova STT -> AI 요약) 통합 파이프라인
   const processAudio = async (audioBlob: Blob) => {
     setIsAnalyzing(true);
     setUiError("");
     try {
       const { data: { session } } = await supabase.auth.getSession();
 
-      const formData = new FormData();
-      formData.append("media", audioBlob, "meeting_record.webm");
-
-      const sttRes = await fetch('/api/clova-speech', { 
-        method: 'POST', 
-        headers: {
-          'Authorization': `Bearer ${session?.access_token}`
+      const outcome = await runMeetingAudioPipelineClient({
+        supabaseClient: supabase,
+        audioBlob,
+        attendees: String(targetMeeting?.attendees || ""),
+        scope: "academy",
+        accessToken: session?.access_token || null,
+        onSegmentsReady: (segs) => {
+          setSttTranscript(segs);
         },
-        body: formData 
       });
-      const sttData = await sttRes.json();
-      if (!sttData.success) throw new Error(sttData.error || "STT 변환 실패");
-      
-      const transcriptArray = sttData.segments || [];
-      setSttTranscript(transcriptArray); 
 
-      const textForAi = transcriptArray.map((t:any) => `${t.speaker}: ${t.text}`).join('\n');
-      
-      if (!textForAi.trim()) {
+      if (outcome.emptyAudio) {
         setUiError("음성이 전혀 인식되지 않았습니다. 마이크 볼륨을 확인하시고 다시 녹음해 주세요!");
-        setIsAnalyzing(false); return;
+        return;
       }
-      
-      const aiRes = await fetch('/api/ai-minutes', {
-        method: 'POST',
-        headers: { 
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session?.access_token}`
-        },
-        body: JSON.stringify({ 
-          transcript: textForAi,
-          attendees: targetMeeting?.attendees || ""
-        })
-      });
-      
-      const aiData = await aiRes.json();
-      if (!aiData.success) throw new Error(aiData.error || "AI 분석 실패");
-      
-      setAiResult(aiData.data);
 
+      if (outcome.aiResult) {
+        setAiResult(outcome.aiResult);
+      }
     } catch (error: any) {
       setUiError(`처리 중 에러 발생: ${error.message}`);
     } finally {

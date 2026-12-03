@@ -3,6 +3,7 @@
 
 import React, { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { useRouter } from "next/navigation";
+import { pollAsyncJobUntilDone } from "@/lib/asyncJobClient";
 import { supabase } from "@/lib/supabase";
 import { fetchAllRows } from "@/app/(dashboard)/taxonomy-editor/taxonomyUtils";
 import {
@@ -1405,13 +1406,18 @@ export default function PdfParserPage() {
           ? setTimeout(() => controller.abort(), timeoutMs)
           : null;
       try {
+        const useAsyncQueue =
+          payload?.action === "extract_and_solve" ||
+          payload?.action === "solve_page";
         const res = await fetch("/api/gemini-parse", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token || ""}`,
           },
-          body: JSON.stringify(payload),
+          body: JSON.stringify(
+            useAsyncQueue ? { ...payload, asyncJob: true } : payload
+          ),
           ...(timeoutMs > 0 ? { signal: controller.signal } : {}),
         });
         if (timer) clearTimeout(timer);
@@ -1438,6 +1444,23 @@ export default function PdfParserPage() {
           }
           throw new Error(errMsg);
         }
+
+        if (data?.asyncJobId) {
+          const doneSnap = await pollAsyncJobUntilDone<{
+            data: any;
+            usage?: any;
+          }>({
+            jobId: data.asyncJobId,
+            accessToken: token || null,
+            pollIntervalMs: 1100,
+            timeoutMs: Math.max(timeoutMs, 240_000),
+          });
+          if (doneSnap.resultData?.usage) {
+            recordApiUsage(doneSnap.resultData.usage);
+          }
+          return doneSnap.resultData?.data;
+        }
+
         if (data?.usage) {
           recordApiUsage(data.usage);
         }

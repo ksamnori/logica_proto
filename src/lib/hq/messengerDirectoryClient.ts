@@ -1,4 +1,5 @@
 // src/lib/hq/messengerDirectoryClient.ts
+import { getHqWorkspaceOverride } from "@/lib/hq/clientApi";
 import { FALLBACK_TENANT_NAMES } from "@/lib/hq/constants";
 import {
   isHqTenantName,
@@ -17,6 +18,7 @@ export interface DirectoryInstructorRow {
   profile_image_url?: string | null;
   department?: string;
   tenant_id?: string | null;
+  company_group_id?: string | null;
   role?: string;
   status?: string;
   work_status?: string;
@@ -25,18 +27,20 @@ export interface DirectoryInstructorRow {
   is_ghost?: boolean;
   is_dev_super_admin?: boolean;
   is_it_strategy?: boolean;
-  academy_tenant?: { name: string };
+  academy_tenant?: { name: string; tenant_type?: string };
 }
 
 export interface MessengerDirectoryResult {
   instructors: DirectoryInstructorRow[];
   callerIsItStrategy: boolean;
+  companyGroupId?: string;
+  hqCompanyName?: string | null;
 }
 
 /**
  * 본부 메신저(PC 드로어 · PC 전체화면 · 모바일)에서 공통으로 사용하는 조직도 조회 클라이언트.
- * 서버 /api/chat/org-directory를 우선 호출하여 유령·휴직·퇴직 및 학원측 IT전략팀 비노출 규칙을 일괄 적용하고,
- * 예외 상황 시 클라이언트 폴백에도 동일한 필터를 적용합니다.
+ * - 서버 /api/chat/org-directory를 우선 호출하여 법인 그룹(company_group_id) 격리 및
+ *   유령·휴직·퇴직 필터를 일괄 적용합니다.
  */
 export async function fetchHqMessengerDirectory(params: {
   myInstId: string;
@@ -49,11 +53,18 @@ export async function fetchHqMessengerDirectory(params: {
       data: { session },
     } = await supabase.auth.getSession();
 
+    const headers: Record<string, string> = {};
+    if (session?.access_token) {
+      headers.Authorization = `Bearer ${session.access_token}`;
+    }
+    const { tenantId: overrideTid } = getHqWorkspaceOverride();
+    if (overrideTid) {
+      headers["x-hq-workspace-tenant"] = overrideTid;
+    }
+
     const res = await fetch("/api/chat/org-directory", {
       cache: "no-store",
-      headers: session?.access_token
-        ? { Authorization: `Bearer ${session.access_token}` }
-        : undefined,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
     });
 
     if (res.ok) {
@@ -62,6 +73,8 @@ export async function fetchHqMessengerDirectory(params: {
         data?: {
           instructors?: DirectoryInstructorRow[];
           callerIsItStrategy?: boolean;
+          companyGroupId?: string;
+          hqCompanyName?: string | null;
         };
       };
       if (json?.success && json.data) {
@@ -75,6 +88,8 @@ export async function fetchHqMessengerDirectory(params: {
         return {
           instructors: json.data.instructors || [],
           callerIsItStrategy: callerIsIt,
+          companyGroupId: json.data.companyGroupId,
+          hqCompanyName: json.data.hqCompanyName,
         };
       }
     }
@@ -85,16 +100,28 @@ export async function fetchHqMessengerDirectory(params: {
   const safeTenantMap: Record<string, string> = {
     ...FALLBACK_TENANT_NAMES,
   };
+  const tenantGroupMap: Record<string, string> = {};
   try {
     const { data: tenantData } = await supabase
       .from("academy_tenant")
-      .select("tenant_id, name");
+      .select("tenant_id, name, tenant_type, company_group_id");
     if (tenantData) {
-      (tenantData as Array<{ tenant_id: string; name: string }>).forEach(
-        (t) => {
-          safeTenantMap[String(t.tenant_id)] = t.name;
-        }
-      );
+      (
+        tenantData as Array<{
+          tenant_id: string;
+          name: string;
+          tenant_type?: string;
+          company_group_id?: string;
+        }>
+      ).forEach((t) => {
+        const tid = String(t.tenant_id);
+        safeTenantMap[tid] = t.name;
+        tenantGroupMap[tid] =
+          t.company_group_id ||
+          (t.tenant_type === "HQ" || t.tenant_type === "DIRECT"
+            ? "d59395b0-8c9c-4dd3-9e25-ff569da98abc"
+            : tid);
+      });
     }
   } catch {
     // ignore
@@ -110,6 +137,10 @@ export async function fetchHqMessengerDirectory(params: {
   const meRow = rawRows.find(
     (r) => String(r.instructor_id) === String(myInstId)
   );
+  const myTid = meRow?.tenant_id ? String(meRow.tenant_id) : "";
+  const myGroupId =
+    (myTid && tenantGroupMap[myTid]) || "d59395b0-8c9c-4dd3-9e25-ff569da98abc";
+
   const callerIsItStrategy = isItStrategyMember({
     instDept: meRow?.department,
     hqDept: myMember?.department,
@@ -118,11 +149,13 @@ export async function fetchHqMessengerDirectory(params: {
 
   const filtered: DirectoryInstructorRow[] = [];
   rawRows.forEach((inst) => {
-    const tName = safeTenantMap[String(inst.tenant_id)] || "소속 미지정";
-    const isHqTenant = Boolean(inst.is_hq_tenant) || isHqTenantName(tName);
-    const isTargetItStrategy = isItStrategyMember({
-      instDept: inst.department,
-    });
+    const tid = inst.tenant_id ? String(inst.tenant_id) : "";
+    const instGroupId = (tid && tenantGroupMap[tid]) || tid;
+    if (instGroupId && instGroupId !== myGroupId) return;
+
+    const tName = (tid && safeTenantMap[tid]) || "소속 미지정";
+    const isHqT = isHqTenantName(tName);
+    const targetIsIt = isItStrategyMember({ instDept: inst.department });
 
     if (
       isInactiveForMessengerOrg({
@@ -137,8 +170,8 @@ export async function fetchHqMessengerDirectory(params: {
 
     if (
       shouldHideAcademyItStrategyInOrg({
-        isHqTenant,
-        isTargetItStrategy,
+        isHqTenant: isHqT,
+        isTargetItStrategy: targetIsIt,
         viewerIsItStrategy: callerIsItStrategy,
       })
     ) {
@@ -147,14 +180,15 @@ export async function fetchHqMessengerDirectory(params: {
 
     filtered.push({
       ...inst,
-      is_hq_tenant: isHqTenant,
-      is_it_strategy: isTargetItStrategy,
       academy_tenant: { name: tName },
+      is_hq_tenant: isHqT,
+      is_it_strategy: targetIsIt,
     });
   });
 
   return {
     instructors: filtered,
     callerIsItStrategy,
+    companyGroupId: myGroupId,
   };
 }

@@ -5,6 +5,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import { hqFetch } from "@/lib/hq/clientApi";
 import type { HqMeetingItem } from "@/lib/hq/types";
+import { runMeetingAudioPipelineClient } from "@/lib/asyncJobClient";
 import { supabase } from "@/lib/supabase";
 
 interface Props {
@@ -111,59 +112,34 @@ export default function HqMobileAiRecorderSheet({
         data: { session },
       } = await supabase.auth.getSession();
 
-      const formData = new FormData();
-      formData.append("media", audioBlob, "hq_meeting_record.webm");
-      formData.append("scope", "hq");
+      const attendeeStr = targetMeeting
+        ? targetMeeting.attendees.map((a) => a.name).join(", ")
+        : me?.name || "";
 
-      const sttRes = await fetch("/api/clova-speech?scope=hq", {
-        method: "POST",
-        headers: session?.access_token
-          ? { Authorization: `Bearer ${session.access_token}` }
-          : undefined,
-        body: formData,
+      const outcome = await runMeetingAudioPipelineClient<
+        SttTurn,
+        AiMinutesResult
+      >({
+        supabaseClient: supabase,
+        audioBlob,
+        attendees: attendeeStr,
+        scope: "hq",
+        accessToken: session?.access_token || null,
+        onSegmentsReady: (segs) => {
+          setSttTranscript(segs);
+        },
       });
-      const sttData = await sttRes.json();
-      if (!sttData.success) {
-        throw new Error(sttData.error || "음성 인식(STT) 변환 실패");
-      }
 
-      const segments: SttTurn[] = sttData.segments || [];
-      setSttTranscript(segments);
-
-      const textForAi = segments
-        .map((t) => `${t.speaker}: ${t.text}`)
-        .join("\n");
-
-      if (!textForAi.trim()) {
+      if (outcome.emptyAudio) {
         setUiError(
           "음성이 인식되지 않았습니다. 마이크 위치를 확인하고 다시 녹음해 주세요."
         );
         return;
       }
 
-      const attendeeStr = targetMeeting
-        ? targetMeeting.attendees.map((a) => a.name).join(", ")
-        : me?.name || "";
-
-      const aiRes = await fetch("/api/ai-minutes", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...(session?.access_token
-            ? { Authorization: `Bearer ${session.access_token}` }
-            : {}),
-        },
-        body: JSON.stringify({
-          transcript: textForAi,
-          attendees: attendeeStr,
-          scope: "hq",
-        }),
-      });
-      const aiData = await aiRes.json();
-      if (!aiData.success) {
-        throw new Error(aiData.error || "AI 요약 분석 실패");
+      if (outcome.aiResult) {
+        setAiResult(outcome.aiResult);
       }
-      setAiResult(aiData.data as AiMinutesResult);
     } catch (err: unknown) {
       setUiError(getErrMsg(err, "녹음 분석 중 오류가 발생했습니다."));
     } finally {

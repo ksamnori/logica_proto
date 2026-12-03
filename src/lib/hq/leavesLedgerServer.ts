@@ -1,6 +1,11 @@
 // src/lib/hq/leavesLedgerServer.ts
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { readHqKvPayload, writeHqKvPayload } from "./hqKvStoreServer";
+import {
+  mutateHqKvPayload,
+  patchHqKvMapAtomic,
+  readHqKvPayload,
+  writeHqKvPayload,
+} from "./hqKvStoreServer";
 import type {
   HqAnnualLeavePlanItem,
   HqAttendanceLockItem,
@@ -44,14 +49,9 @@ export const EMPTY_LEAVES_LEDGER: StoredLeavesLedger = {
   uploadedMonthly: [],
 };
 
-export async function readLeavesLedgerServer(
-  supabaseAdmin: SupabaseClient
-): Promise<StoredLeavesLedger> {
-  const parsed = await readHqKvPayload<Partial<StoredLeavesLedger>>(
-    supabaseAdmin,
-    LEAVES_LEDGER_SETTING_KEY,
-    LEAVES_LEDGER_PATH
-  );
+function normalizeLeavesLedger(
+  parsed: Partial<StoredLeavesLedger> | null | undefined
+): StoredLeavesLedger {
   if (!parsed) {
     return {
       adjustments: [],
@@ -63,17 +63,32 @@ export async function readLeavesLedgerServer(
     };
   }
   return {
-    adjustments: Array.isArray(parsed.adjustments) ? parsed.adjustments : [],
-    promotions: Array.isArray(parsed.promotions) ? parsed.promotions : [],
-    promotionTargets: Array.isArray(parsed.promotionTargets)
-      ? parsed.promotionTargets
+    adjustments: Array.isArray(parsed.adjustments)
+      ? [...parsed.adjustments]
       : [],
-    plans: Array.isArray(parsed.plans) ? parsed.plans : [],
-    customGrants: Array.isArray(parsed.customGrants) ? parsed.customGrants : [],
+    promotions: Array.isArray(parsed.promotions) ? [...parsed.promotions] : [],
+    promotionTargets: Array.isArray(parsed.promotionTargets)
+      ? [...parsed.promotionTargets]
+      : [],
+    plans: Array.isArray(parsed.plans) ? [...parsed.plans] : [],
+    customGrants: Array.isArray(parsed.customGrants)
+      ? [...parsed.customGrants]
+      : [],
     uploadedMonthly: Array.isArray(parsed.uploadedMonthly)
-      ? parsed.uploadedMonthly
+      ? [...parsed.uploadedMonthly]
       : [],
   };
+}
+
+export async function readLeavesLedgerServer(
+  supabaseAdmin: SupabaseClient
+): Promise<StoredLeavesLedger> {
+  const parsed = await readHqKvPayload<Partial<StoredLeavesLedger>>(
+    supabaseAdmin,
+    LEAVES_LEDGER_SETTING_KEY,
+    LEAVES_LEDGER_PATH
+  );
+  return normalizeLeavesLedger(parsed);
 }
 
 export async function writeLeavesLedgerServer(
@@ -85,6 +100,39 @@ export async function writeLeavesLedgerServer(
     LEAVES_LEDGER_SETTING_KEY,
     ledger,
     LEAVES_LEDGER_PATH
+  );
+}
+
+/**
+ * 휴가 원장(LEAVES_LEDGER) CAS 기반 원자적 변경 헬퍼.
+ * 동시 연차 조정·연차계획 제출·보상휴가 부여 시 타 구성원의 변경분이 유실되지 않도록 보장합니다.
+ */
+export async function mutateLeavesLedgerServer<R = StoredLeavesLedger>(
+  supabaseAdmin: SupabaseClient,
+  mutator: (ledger: StoredLeavesLedger) => {
+    nextLedger?: StoredLeavesLedger;
+    result?: R;
+    skipWrite?: boolean;
+  } | void
+): Promise<R> {
+  return mutateHqKvPayload<Partial<StoredLeavesLedger>, R>(
+    supabaseAdmin,
+    LEAVES_LEDGER_SETTING_KEY,
+    (raw) => {
+      const working = normalizeLeavesLedger(raw);
+      const out = mutator(working);
+      const nextLedger = out && out.nextLedger ? out.nextLedger : working;
+      const result =
+        out && out.result !== undefined
+          ? out.result
+          : (nextLedger as unknown as R);
+      return {
+        nextPayload: nextLedger,
+        result,
+        skipWrite: out ? out.skipWrite : false,
+      };
+    },
+    { legacyStoragePath: LEAVES_LEDGER_PATH }
   );
 }
 
@@ -100,14 +148,9 @@ export const EMPTY_WORK_MGMT_STATE: StoredWorkManagementState = {
   attendanceLocks: [],
 };
 
-export async function readWorkMgmtStateServer(
-  supabaseAdmin: SupabaseClient
-): Promise<StoredWorkManagementState> {
-  const parsed = await readHqKvPayload<Partial<StoredWorkManagementState>>(
-    supabaseAdmin,
-    WORK_MGMT_SETTING_KEY,
-    WORK_MGMT_STORAGE_PATH
-  );
+function normalizeWorkMgmtState(
+  parsed: Partial<StoredWorkManagementState> | null | undefined
+): StoredWorkManagementState {
   if (!parsed) {
     return {
       compGrants: [],
@@ -116,14 +159,25 @@ export async function readWorkMgmtStateServer(
     };
   }
   return {
-    compGrants: Array.isArray(parsed.compGrants) ? parsed.compGrants : [],
+    compGrants: Array.isArray(parsed.compGrants) ? [...parsed.compGrants] : [],
     holidaySubstitutes: Array.isArray(parsed.holidaySubstitutes)
-      ? parsed.holidaySubstitutes
+      ? [...parsed.holidaySubstitutes]
       : [],
     attendanceLocks: Array.isArray(parsed.attendanceLocks)
-      ? parsed.attendanceLocks
+      ? [...parsed.attendanceLocks]
       : [],
   };
+}
+
+export async function readWorkMgmtStateServer(
+  supabaseAdmin: SupabaseClient
+): Promise<StoredWorkManagementState> {
+  const parsed = await readHqKvPayload<Partial<StoredWorkManagementState>>(
+    supabaseAdmin,
+    WORK_MGMT_SETTING_KEY,
+    WORK_MGMT_STORAGE_PATH
+  );
+  return normalizeWorkMgmtState(parsed);
 }
 
 export async function writeWorkMgmtStateServer(
@@ -135,6 +189,35 @@ export async function writeWorkMgmtStateServer(
     WORK_MGMT_SETTING_KEY,
     state,
     WORK_MGMT_STORAGE_PATH
+  );
+}
+
+export async function mutateWorkMgmtStateServer<R = StoredWorkManagementState>(
+  supabaseAdmin: SupabaseClient,
+  mutator: (state: StoredWorkManagementState) => {
+    nextState?: StoredWorkManagementState;
+    result?: R;
+    skipWrite?: boolean;
+  } | void
+): Promise<R> {
+  return mutateHqKvPayload<Partial<StoredWorkManagementState>, R>(
+    supabaseAdmin,
+    WORK_MGMT_SETTING_KEY,
+    (raw) => {
+      const working = normalizeWorkMgmtState(raw);
+      const out = mutator(working);
+      const nextState = out && out.nextState ? out.nextState : working;
+      const result =
+        out && out.result !== undefined
+          ? out.result
+          : (nextState as unknown as R);
+      return {
+        nextPayload: nextState,
+        result,
+        skipWrite: out ? out.skipWrite : false,
+      };
+    },
+    { legacyStoragePath: WORK_MGMT_STORAGE_PATH }
   );
 }
 
@@ -165,6 +248,60 @@ export async function writeRealtimeWorkLogsServer(
     REALTIME_LOGS_SETTING_KEY,
     { logsByKey },
     REALTIME_LOGS_STORAGE_PATH
+  );
+}
+
+/**
+ * 특정 구성원·날짜(key)의 실시간 출퇴근 로그만 단일 쿼리로 원자적 병합·삭제합니다.
+ * 오전 9시 동시 출근 타각 시 타 구성원의 출퇴근 기록 덮어쓰기를 원천 방지합니다.
+ */
+export async function patchRealtimeWorkLogsAtomic(
+  supabaseAdmin: SupabaseClient,
+  params: {
+    setEntries?: Record<string, HqRealtimeWorkLog>;
+    deleteKeys?: string[];
+  }
+): Promise<void> {
+  await patchHqKvMapAtomic(supabaseAdmin, {
+    settingKey: REALTIME_LOGS_SETTING_KEY,
+    subKey: "logsByKey",
+    setEntries: params.setEntries,
+    deleteKeys: params.deleteKeys,
+    legacyStoragePath: REALTIME_LOGS_STORAGE_PATH,
+  });
+}
+
+export async function mutateRealtimeWorkLogsServer<
+  R = Record<string, HqRealtimeWorkLog>,
+>(
+  supabaseAdmin: SupabaseClient,
+  mutator: (logsByKey: Record<string, HqRealtimeWorkLog>) => {
+    nextLogsByKey?: Record<string, HqRealtimeWorkLog>;
+    result?: R;
+    skipWrite?: boolean;
+  } | void
+): Promise<R> {
+  return mutateHqKvPayload<Partial<StoredRealtimeWorkLogs>, R>(
+    supabaseAdmin,
+    REALTIME_LOGS_SETTING_KEY,
+    (raw) => {
+      const working =
+        raw?.logsByKey && typeof raw.logsByKey === "object"
+          ? { ...raw.logsByKey }
+          : {};
+      const out = mutator(working);
+      const nextLogs = out && out.nextLogsByKey ? out.nextLogsByKey : working;
+      const result =
+        out && out.result !== undefined
+          ? out.result
+          : (nextLogs as unknown as R);
+      return {
+        nextPayload: { logsByKey: nextLogs },
+        result,
+        skipWrite: out ? out.skipWrite : false,
+      };
+    },
+    { legacyStoragePath: REALTIME_LOGS_STORAGE_PATH }
   );
 }
 
@@ -200,4 +337,20 @@ export async function writeRecognizedWorkSchedulesServer(
     { schedulesByKey },
     RECOGNIZED_SCHEDULES_STORAGE_PATH
   );
+}
+
+export async function patchRecognizedWorkSchedulesAtomic(
+  supabaseAdmin: SupabaseClient,
+  params: {
+    setEntries?: Record<string, HqRecognizedDaySchedule>;
+    deleteKeys?: string[];
+  }
+): Promise<void> {
+  await patchHqKvMapAtomic(supabaseAdmin, {
+    settingKey: RECOGNIZED_SCHEDULES_SETTING_KEY,
+    subKey: "schedulesByKey",
+    setEntries: params.setEntries,
+    deleteKeys: params.deleteKeys,
+    legacyStoragePath: RECOGNIZED_SCHEDULES_STORAGE_PATH,
+  });
 }

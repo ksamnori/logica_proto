@@ -14,6 +14,7 @@ import {
   isMissingHqTableError,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
+import { selectHqRowsByTenant } from "@/lib/hq/tenantScopeServer";
 import type { HqMeetingItem, HqWorkMode } from "@/lib/hq/types";
 
 export const runtime = "nodejs";
@@ -287,6 +288,7 @@ export async function GET(req: NextRequest) {
     const hqTenantIds = Array.from(caller.hqTenantIds);
     if (hqTenantIds.length === 0) hqTenantIds.push(FALLBACK_HQ_TENANT_ID);
 
+    const tid = caller.workspaceTenantId;
     const [
       instRes,
       profRes,
@@ -297,33 +299,69 @@ export async function GET(req: NextRequest) {
     ] = await Promise.all([
       supabaseAdmin
         .from("instructor")
-        .select("instructor_id, name, department, position, chat_position, tenant_id, role, status")
+        .select(
+          "instructor_id, name, department, position, chat_position, tenant_id, role, status"
+        )
+        .in("tenant_id", hqTenantIds)
         .neq("status", "퇴사")
         .neq("status", "퇴직"),
       supabaseAdmin
         .from("hq_member_profile")
-        .select("instructor_id, department, job_title, work_status, birth_date, profile_extra"),
-      supabaseAdmin
-        .from("hq_approval_doc")
         .select(
-          "approval_id, drafter_id, drafter_name, drafter_dept, doc_type, title, status, effective_date, end_date, leave_type, leave_days"
-        )
-        .in("status", ["APPROVED", "PENDING", "IN_PROGRESS"])
-        .lte("effective_date", windowEnd)
-        .order("effective_date", { ascending: true })
-        .limit(400),
-      supabaseAdmin
-        .from("hq_attendance")
-        .select("attendance_id, instructor_id, work_date, work_mode, status, location_note")
-        .gte("work_date", windowStart)
-        .lte("work_date", windowEnd)
-        .in("work_mode", ["REMOTE", "FIELD", "STAGGERED"]),
-      supabaseAdmin
-        .from("hq_publication")
-        .select("pub_id, title, subject_line, author_name, editor_name, stage, press_deadline")
-        .neq("stage", "PUBLISHED")
-        .gte("press_deadline", windowStart)
-        .lte("press_deadline", windowEnd),
+          "instructor_id, department, job_title, work_status, birth_date, profile_extra"
+        ),
+      selectHqRowsByTenant(
+        supabaseAdmin,
+        tid,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_approval_doc")
+            .select(
+              "approval_id, drafter_id, drafter_name, drafter_dept, doc_type, title, status, effective_date, end_date, leave_type, leave_days"
+            )
+            .in("status", ["APPROVED", "PENDING", "IN_PROGRESS"])
+            .lte("effective_date", windowEnd)
+            .order("effective_date", { ascending: true })
+            .limit(400);
+          if (withTid) q = q.eq("tenant_id", tid);
+          return q;
+        },
+        ["drafter_id"]
+      ),
+      selectHqRowsByTenant(
+        supabaseAdmin,
+        tid,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_attendance")
+            .select(
+              "attendance_id, instructor_id, work_date, work_mode, status, location_note"
+            )
+            .gte("work_date", windowStart)
+            .lte("work_date", windowEnd)
+            .in("work_mode", ["REMOTE", "FIELD", "STAGGERED"]);
+          if (withTid) q = q.eq("tenant_id", tid);
+          return q;
+        },
+        ["instructor_id"]
+      ),
+      selectHqRowsByTenant(
+        supabaseAdmin,
+        tid,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_publication")
+            .select(
+              "pub_id, editor_id, title, subject_line, author_name, editor_name, stage, press_deadline"
+            )
+            .neq("stage", "PUBLISHED")
+            .gte("press_deadline", windowStart)
+            .lte("press_deadline", windowEnd);
+          if (withTid) q = q.eq("tenant_id", tid);
+          return q;
+        },
+        ["editor_id"]
+      ),
       readHqKvPayload<{ meetings?: HqMeetingItem[] }>(
         supabaseAdmin,
         MEETINGS_SETTING_KEY,

@@ -1,7 +1,12 @@
 // src/lib/hq/pushNotificationServer.ts
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { google } from "googleapis";
-import { readHqKvPayload, writeHqKvPayload } from "./hqKvStoreServer";
+import {
+  mutateHqKvPayload,
+  patchHqKvMapAtomic,
+  readHqKvPayload,
+  writeHqKvPayload,
+} from "./hqKvStoreServer";
 import { sendWebPushToMembers } from "./webPushServer";
 
 export const PUSH_DEVICES_SETTING_KEY = "HQ_PUSH_DEVICES";
@@ -105,6 +110,16 @@ async function getFcmAccessToken(creds: FirebaseServiceCredentials): Promise<str
   return accessToken;
 }
 
+function filterValidPushDevices(
+  raw: { devices?: HqPushDeviceRecord[] } | null | undefined
+): HqPushDeviceRecord[] {
+  if (!raw || !Array.isArray(raw.devices)) return [];
+  return raw.devices.filter(
+    (d: HqPushDeviceRecord) =>
+      Boolean(d) && typeof d.token === "string" && d.token.trim().length > 10
+  );
+}
+
 export async function readPushDevicesPayload(
   supabaseAdmin: SupabaseClient
 ): Promise<StoredPushDevicesPayload> {
@@ -113,15 +128,7 @@ export async function readPushDevicesPayload(
     PUSH_DEVICES_SETTING_KEY,
     PUSH_DEVICES_STORAGE_PATH
   );
-  if (!raw || !Array.isArray(raw.devices)) {
-    return { devices: [] };
-  }
-  return {
-    devices: raw.devices.filter(
-      (d: HqPushDeviceRecord) =>
-        Boolean(d) && typeof d.token === "string" && d.token.trim().length > 10
-    ),
-  };
+  return { devices: filterValidPushDevices(raw) };
 }
 
 export async function writePushDevicesPayload(
@@ -149,48 +156,75 @@ export async function registerMemberPushDevice(
   const cleanToken = params.token.trim();
   if (!cleanToken) return { totalForMember: 0 };
 
-  const store = await readPushDevicesPayload(supabaseAdmin);
-  const nowIso = new Date().toISOString();
+  return mutateHqKvPayload<
+    { devices?: HqPushDeviceRecord[] },
+    { totalForMember: number }
+  >(
+    supabaseAdmin,
+    PUSH_DEVICES_SETTING_KEY,
+    (raw) => {
+      const devices = filterValidPushDevices(raw);
+      const nowIso = new Date().toISOString();
 
-  // 동일 토큰이 이전 계정으로 등록돼 있었다면 현재 로그인 계정으로 교체
-  const withoutCurrent = store.devices.filter((d) => d.token !== cleanToken);
-  withoutCurrent.unshift({
-    token: cleanToken,
-    member_id: params.memberId,
-    member_name: params.memberName,
-    platform: "android",
-    device_label: (params.deviceLabel || "Android APK").slice(0, 140),
-    app_version: params.appVersion || "1.0.0",
-    updated_at: nowIso,
-  });
+      // 동일 토큰이 이전 계정으로 등록돼 있었다면 현재 로그인 계정으로 교체
+      const withoutCurrent = devices.filter((d) => d.token !== cleanToken);
+      withoutCurrent.unshift({
+        token: cleanToken,
+        member_id: params.memberId,
+        member_name: params.memberName,
+        platform: "android",
+        device_label: (params.deviceLabel || "Android APK").slice(0, 140),
+        app_version: params.appVersion || "1.0.0",
+        updated_at: nowIso,
+      });
 
-  // 구성원당 최근 활성 기기 최대 5대 유지
-  const perMemberCount = new Map<string, number>();
-  const trimmed: HqPushDeviceRecord[] = [];
-  for (const dev of withoutCurrent) {
-    const cnt = perMemberCount.get(dev.member_id) || 0;
-    if (cnt >= 5) continue;
-    perMemberCount.set(dev.member_id, cnt + 1);
-    trimmed.push(dev);
-  }
+      // 구성원당 최근 활성 기기 최대 5대 유지
+      const perMemberCount = new Map<string, number>();
+      const trimmed: HqPushDeviceRecord[] = [];
+      for (const dev of withoutCurrent) {
+        const cnt = perMemberCount.get(dev.member_id) || 0;
+        if (cnt >= 5) continue;
+        perMemberCount.set(dev.member_id, cnt + 1);
+        trimmed.push(dev);
+      }
 
-  await writePushDevicesPayload(supabaseAdmin, { devices: trimmed });
-  return { totalForMember: perMemberCount.get(params.memberId) || 1 };
+      return {
+        nextPayload: { devices: trimmed },
+        result: { totalForMember: perMemberCount.get(params.memberId) || 1 },
+      };
+    },
+    { legacyStoragePath: PUSH_DEVICES_STORAGE_PATH }
+  );
 }
 
 export async function unregisterMemberPushDevice(
   supabaseAdmin: SupabaseClient,
   params: { memberId: string; token?: string }
 ): Promise<void> {
-  const store = await readPushDevicesPayload(supabaseAdmin);
   const cleanToken = (params.token || "").trim();
-  const next = store.devices.filter((d) => {
-    if (cleanToken) return d.token !== cleanToken;
-    return d.member_id !== params.memberId;
-  });
-  if (next.length !== store.devices.length) {
-    await writePushDevicesPayload(supabaseAdmin, { devices: next });
-  }
+  await mutateHqKvPayload<{ devices?: HqPushDeviceRecord[] }, void>(
+    supabaseAdmin,
+    PUSH_DEVICES_SETTING_KEY,
+    (raw) => {
+      const devices = filterValidPushDevices(raw);
+      const next = devices.filter((d) => {
+        if (cleanToken) return d.token !== cleanToken;
+        return d.member_id !== params.memberId;
+      });
+      if (next.length === devices.length) {
+        return {
+          nextPayload: { devices },
+          result: undefined,
+          skipWrite: true,
+        };
+      }
+      return {
+        nextPayload: { devices: next },
+        result: undefined,
+      };
+    },
+    { legacyStoragePath: PUSH_DEVICES_STORAGE_PATH }
+  );
 }
 
 export interface SendHqPushOptions {
@@ -409,10 +443,26 @@ export async function sendHqPushToMembers(
     ]);
 
     if (deadTokens.size > 0) {
-      const remaining = store.devices.filter((d) => !deadTokens.has(d.token));
-      await writePushDevicesPayload(supabaseAdmin, { devices: remaining }).catch(
-        () => {}
-      );
+      await mutateHqKvPayload<{ devices?: HqPushDeviceRecord[] }, void>(
+        supabaseAdmin,
+        PUSH_DEVICES_SETTING_KEY,
+        (raw) => {
+          const cur = filterValidPushDevices(raw);
+          const remaining = cur.filter((d) => !deadTokens.has(d.token));
+          if (remaining.length === cur.length) {
+            return {
+              nextPayload: { devices: cur },
+              result: undefined,
+              skipWrite: true,
+            };
+          }
+          return {
+            nextPayload: { devices: remaining },
+            result: undefined,
+          };
+        },
+        { legacyStoragePath: PUSH_DEVICES_STORAGE_PATH }
+      ).catch(() => {});
     }
 
     return {
@@ -440,6 +490,7 @@ export const CHAT_ACTIVE_VIEWERS_KEY = "HQ_CHAT_ACTIVE_VIEWERS";
 export const CHAT_ACTIVE_VIEWERS_PATH =
   "hq_system_config/chat_active_viewers.json";
 const ACTIVE_VIEWER_TTL_MS = 55_000;
+let activeViewerTableUnsupportedUntil = 0;
 
 export interface HqActiveChatViewerEntry {
   room_id: string;
@@ -472,42 +523,37 @@ export async function updateMemberActiveChatRoom(
     memoryActiveViewers.delete(memberId);
   }
 
-  const raw = await readHqKvPayload<Partial<StoredActiveChatViewersPayload>>(
-    supabaseAdmin,
-    CHAT_ACTIVE_VIEWERS_KEY,
-    CHAT_ACTIVE_VIEWERS_PATH
-  );
-  const existing =
-    raw && raw.viewersByMember && typeof raw.viewersByMember === "object"
-      ? raw.viewersByMember
-      : {};
-
-  const nextMap: Record<string, HqActiveChatViewerEntry> = {};
-  for (const [mId, entry] of Object.entries(existing)) {
-    if (
-      mId !== memberId &&
-      entry &&
-      typeof entry.room_id === "string" &&
-      typeof entry.updated_at_ms === "number" &&
-      now - entry.updated_at_ms <= ACTIVE_VIEWER_TTL_MS
-    ) {
-      nextMap[mId] = entry;
+  // 1순위: UNLOGGED 정규화 테이블 RPC (행 단위 격리, WAL 부하 0)
+  if (now >= activeViewerTableUnsupportedUntil) {
+    const { error: rpcErr } = await supabaseAdmin.rpc(
+      "hq_upsert_active_chat_viewer",
+      {
+        p_member_id: memberId,
+        p_room_id: cleanRoomId || null,
+        p_ttl_seconds: Math.ceil(ACTIVE_VIEWER_TTL_MS / 1000),
+      }
+    );
+    if (!rpcErr) {
+      return;
     }
+    activeViewerTableUnsupportedUntil = now + 60_000;
   }
 
-  if (cleanRoomId) {
-    nextMap[memberId] = {
-      room_id: cleanRoomId,
-      updated_at_ms: now,
-    };
-  }
-
-  await writeHqKvPayload(
-    supabaseAdmin,
-    CHAT_ACTIVE_VIEWERS_KEY,
-    { viewersByMember: nextMap },
-    CHAT_ACTIVE_VIEWERS_PATH
-  );
+  // 폴백: SQL 패치 미적용 시에도 원자적 부분 맵 갱신으로 덮어쓰기 방지
+  await patchHqKvMapAtomic(supabaseAdmin, {
+    settingKey: CHAT_ACTIVE_VIEWERS_KEY,
+    subKey: "viewersByMember",
+    setEntries: cleanRoomId
+      ? {
+          [memberId]: {
+            room_id: cleanRoomId,
+            updated_at_ms: now,
+          },
+        }
+      : {},
+    deleteKeys: cleanRoomId ? [] : [memberId],
+    legacyStoragePath: CHAT_ACTIVE_VIEWERS_PATH,
+  }).catch(() => {});
 }
 
 export async function getActiveViewerMemberIdsForRoom(
@@ -527,6 +573,24 @@ export async function getActiveViewerMemberIdsForRoom(
       activeIds.add(mId);
     }
   });
+
+  if (now >= activeViewerTableUnsupportedUntil) {
+    const minIso = new Date(now - ACTIVE_VIEWER_TTL_MS).toISOString();
+    const { data, error } = await supabaseAdmin
+      .from("hq_active_chat_viewer")
+      .select("member_id")
+      .eq("room_id", targetRoom)
+      .gte("updated_at", minIso);
+
+    if (!error) {
+      for (const row of data || []) {
+        const mId = String((row as any).member_id || "").trim();
+        if (mId) activeIds.add(mId);
+      }
+      return activeIds;
+    }
+    activeViewerTableUnsupportedUntil = now + 60_000;
+  }
 
   try {
     const raw = await readHqKvPayload<Partial<StoredActiveChatViewersPayload>>(
@@ -607,28 +671,35 @@ export async function updateMemberPushPreference(
   }
 ): Promise<HqMemberPushPreference> {
   const key = String(params.memberId || "").trim();
-  const map = await readAllMemberPushPreferences(supabaseAdmin);
-  const prev = map[key];
-  const nextPref: HqMemberPushPreference = {
-    messenger_push_enabled:
-      typeof params.messengerPushEnabled === "boolean"
-        ? params.messengerPushEnabled
-        : prev?.messenger_push_enabled !== false,
-    other_push_enabled:
-      typeof params.otherPushEnabled === "boolean"
-        ? params.otherPushEnabled
-        : prev?.other_push_enabled !== false,
-    updated_at: new Date().toISOString(),
-  };
-  const nextMap: Record<string, HqMemberPushPreference> = {
-    ...map,
-    [key]: nextPref,
-  };
-  await writeHqKvPayload(
+  return mutateHqKvPayload<
+    Partial<StoredPushPreferencesPayload>,
+    HqMemberPushPreference
+  >(
     supabaseAdmin,
     PUSH_PREFS_SETTING_KEY,
-    { prefsByMember: nextMap },
-    PUSH_PREFS_STORAGE_PATH
+    (raw) => {
+      const map =
+        raw?.prefsByMember && typeof raw.prefsByMember === "object"
+          ? { ...raw.prefsByMember }
+          : {};
+      const prev = map[key];
+      const nextPref: HqMemberPushPreference = {
+        messenger_push_enabled:
+          typeof params.messengerPushEnabled === "boolean"
+            ? params.messengerPushEnabled
+            : prev?.messenger_push_enabled !== false,
+        other_push_enabled:
+          typeof params.otherPushEnabled === "boolean"
+            ? params.otherPushEnabled
+            : prev?.other_push_enabled !== false,
+        updated_at: new Date().toISOString(),
+      };
+      map[key] = nextPref;
+      return {
+        nextPayload: { prefsByMember: map },
+        result: nextPref,
+      };
+    },
+    { legacyStoragePath: PUSH_PREFS_STORAGE_PATH }
   );
-  return nextPref;
 }

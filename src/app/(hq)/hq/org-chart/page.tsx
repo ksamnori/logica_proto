@@ -1,7 +1,8 @@
-// src/app/hq/org-chart/page.tsx
+// src/app/(hq)/hq/org-chart/page.tsx
 "use client";
 
 import React, {
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -9,13 +10,24 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { useSearchParams } from "next/navigation";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import HqMemberProfileModal from "@/components/hq/members/HqMemberProfileModal";
+import HqOrgChartHistoryModal from "@/components/hq/org-chart/HqOrgChartHistoryModal";
 import HqOrgChartSettingsModal from "@/components/hq/org-chart/HqOrgChartSettingsModal";
 import { hqFetch } from "@/lib/hq/clientApi";
+import { HQ_RANKS } from "@/lib/hq/constants";
 import { DEFAULT_ORG_CHART_NODES } from "@/lib/hq/defaultCompanySettings";
-import { findOrgNodeLeader, getRegisteredOrgNames } from "@/lib/hq/orgTreeHelper";
-import type { HqMember, HqOrgChartNode } from "@/lib/hq/types";
+import {
+  findOrgNodeLeader,
+  getRegisteredOrgNames,
+  resolveMemberDisplayPosition,
+} from "@/lib/hq/orgTreeHelper";
+import type {
+  HqMember,
+  HqOrgChartHistoryItem,
+  HqOrgChartNode,
+} from "@/lib/hq/types";
 
 function shortAvatarText(name: string): string {
   const clean = name.trim();
@@ -33,11 +45,69 @@ function avatarColor(name: string): string {
   return palette[sum % palette.length];
 }
 
-type TrendMetricKey = "SALARY_SUM" | "RETENTION" | "AVG_OT" | "AVG_LEAVE";
+const CHART_DOT_COLORS = [
+  "#22c55e",
+  "#38bdf8",
+  "#fb923c",
+  "#a78bfa",
+  "#f87171",
+  "#eab308",
+  "#14b8a6",
+];
 
-export default function HqOrgChartPage() {
+function MiniDonutRing({
+  pct,
+  color,
+}: {
+  pct: number;
+  color: string;
+}) {
+  const r = 6;
+  const c = 2 * Math.PI * r;
+  const clamped = Math.max(0, Math.min(100, pct));
+  const dash = (clamped / 100) * c;
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" className="shrink-0 -rotate-90">
+      <circle
+        cx="8"
+        cy="8"
+        r={r}
+        fill="none"
+        stroke="#e2e8f0"
+        strokeWidth="2.2"
+      />
+      <circle
+        cx="8"
+        cy="8"
+        r={r}
+        fill="none"
+        stroke={color}
+        strokeWidth="2.2"
+        strokeDasharray={`${dash} ${c}`}
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+type TrendMetricKey = "SALARY_SUM" | "RETENTION" | "AVG_OT" | "AVG_LEAVE";
+type AnalysisDimension = "JOB" | "JOB_GROUP" | "TITLE" | "POSITION" | "GRADE";
+
+const ANALYSIS_DIMENSION_LABELS: Record<AnalysisDimension, string> = {
+  JOB: "직무",
+  JOB_GROUP: "직군",
+  TITLE: "직책",
+  POSITION: "직위",
+  GRADE: "직급",
+};
+
+function HqOrgChartWorkspace() {
+  const searchParams = useSearchParams();
+  const initialModeParam = searchParams.get("mode");
+
   const {
     instId,
+    me,
     members,
     companySettings,
     isBooting,
@@ -52,7 +122,9 @@ export default function HqOrgChartPage() {
   const canViewSalaryTrend = isHrManager || isHqAdmin || canAccessAnalytics;
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
-  const [manageMode, setManageMode] = useState<boolean>(false);
+  const [manageMode, setManageMode] = useState<boolean>(
+    initialModeParam === "manage"
+  );
   const [asOfDate, setAsOfDate] = useState<string>(todayIso);
   const [datePickerOpen, setDatePickerOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
@@ -83,8 +155,10 @@ export default function HqOrgChartPage() {
   const [countMode, setCountMode] = useState<"INCLUDE_SUB" | "DIRECT_ONLY">(
     "INCLUDE_SUB"
   );
-  const [selectedTrends, setSelectedTrends] = useState<TrendMetricKey[]>([]);
-  const userTouchedTrendsRef = useRef<boolean>(false);
+  // 조직도 관리 탭에서는 Flex와 동일하게 '구성원 유지율'이 기본 활성
+  const [selectedTrends, setSelectedTrends] = useState<TrendMetricKey[]>([
+    "RETENTION",
+  ]);
   const [monthlyOtByMember, setMonthlyOtByMember] = useState<
     Record<string, number>
   >({});
@@ -93,8 +167,39 @@ export default function HqOrgChartPage() {
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [profileTargetId, setProfileTargetId] = useState<string | null>(null);
 
+  // 조직도 이력 모달 & 조직도 편집 모달
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [orgModalOpen, setOrgModalOpen] = useState(false);
+  const [editorSeedNodes, setEditorSeedNodes] = useState<
+    HqOrgChartNode[] | null
+  >(null);
   const [savingOrg, setSavingOrg] = useState(false);
+
+  // 우측 [조직도 관리] 드로어 전용 상태 (팀 소개 인라인 편집 · 조직장 지정 · 팀 구성원 분석)
+  const [editingDescNodeId, setEditingDescNodeId] = useState<string | null>(
+    null
+  );
+  const [descDraft, setDescDraft] = useState("");
+  const [leaderPickerOpen, setLeaderPickerOpen] = useState(false);
+  const [leaderSearch, setLeaderSearch] = useState("");
+  const [savingLeader, setSavingLeader] = useState(false);
+  const [analysisIncludeSub, setAnalysisIncludeSub] = useState<boolean>(true);
+  const [analysisDimension, setAnalysisDimension] =
+    useState<AnalysisDimension>("JOB");
+  const [dimensionMenuOpen, setDimensionMenuOpen] = useState(false);
+
+  useEffect(() => {
+    if (!canManageOrg && manageMode) {
+      setManageMode(false);
+    }
+  }, [canManageOrg, manageMode]);
+
+  useEffect(() => {
+    setLeaderPickerOpen(false);
+    setLeaderSearch("");
+    setEditingDescNodeId(null);
+    setDimensionMenuOpen(false);
+  }, [selectedNodeId, manageMode]);
 
   const orgNodes: HqOrgChartNode[] = useMemo(() => {
     const saved = companySettings?.extra_settings?.org_chart_nodes;
@@ -111,15 +216,18 @@ export default function HqOrgChartPage() {
     [orgNodes]
   );
 
+  const nodeById = useMemo(() => {
+    const m = new Map<string, HqOrgChartNode>();
+    visibleNodes.forEach((n) => m.set(n.id, n));
+    return m;
+  }, [visibleNodes]);
+
   const isRetiredNodeVisible = useMemo(
     () =>
-      visibleNodes.some(
-        (n) => n.name === "퇴직" || n.id === "org-retired"
-      ),
+      visibleNodes.some((n) => n.name === "퇴직" || n.id === "org-retired"),
     [visibleNodes]
   );
 
-  // 부모-자식 트리 맵 구성 (다단계 하위 조직 완벽 지원)
   const childrenByParent = useMemo(() => {
     const validIds = new Set(visibleNodes.map((n) => n.id));
     const map = new Map<string | null, HqOrgChartNode[]>();
@@ -144,9 +252,11 @@ export default function HqOrgChartPage() {
         ];
   }, [childrenByParent]);
 
-  // 기준일 기준 재직 구성원 필터링
+  // 기준일 기준 재직 구성원 필터링 (개발자 유령 계정 제외)
   const snapshotMembers = useMemo(() => {
     return members.filter((m) => {
+      if (m.is_ghost) return false;
+      if (m.work_status === "가입대기") return false;
       if (m.hire_date && m.hire_date > asOfDate) return false;
       if (m.work_status === "퇴직") {
         if (!m.resign_date || m.resign_date <= asOfDate) return false;
@@ -156,12 +266,66 @@ export default function HqOrgChartPage() {
     });
   }, [members, asOfDate, includeOnLeave]);
 
-  // 각 조직별 직속 구성원 (주조직 + 겸직 배정 포함)
+  const ceoNamesFromSettings = useMemo(
+    () => companySettings?.ceo_names || [],
+    [companySettings?.ceo_names]
+  );
+
+  const findNodeLeader = useCallback(
+    (node: HqOrgChartNode): HqMember | null => {
+      const isRoot = !node.parent_id;
+      return (
+        findOrgNodeLeader(node.name, snapshotMembers, {
+          isRootNode: isRoot,
+          ceoNames: ceoNamesFromSettings,
+          explicitLeaderId: node.leader_id || null,
+        }) || null
+      );
+    },
+    [snapshotMembers, ceoNamesFromSettings]
+  );
+
+  // 직속 조직장이 없는 하위 조직일 때 상위 1차 조직장 자동 탐색 (Flex [1차] 표시)
+  const resolveEffectiveLeaderInfo = useCallback(
+    (
+      node: HqOrgChartNode
+    ): { leader: HqMember | null; isInheritedSuperior: boolean } => {
+      const direct = findNodeLeader(node);
+      if (direct) {
+        return { leader: direct, isInheritedSuperior: false };
+      }
+      const visited = new Set<string>([node.id]);
+      let curParentId = node.parent_id;
+      while (curParentId && !visited.has(curParentId)) {
+        visited.add(curParentId);
+        const pNode = nodeById.get(curParentId);
+        if (!pNode) break;
+        const pLeader = findNodeLeader(pNode);
+        if (pLeader) {
+          return { leader: pLeader, isInheritedSuperior: true };
+        }
+        curParentId = pNode.parent_id;
+      }
+      return { leader: null, isInheritedSuperior: false };
+    },
+    [findNodeLeader, nodeById]
+  );
+
+  // 각 조직별 직속 소속 멤버 (주조직 + 겸직 배정 + 해당 노드의 지정된 대표/조직장 포함)
   const directMembersByDept = useMemo(() => {
     const map = new Map<string, HqMember[]>();
     visibleNodes.forEach((n) => map.set(n.name, []));
 
     snapshotMembers.forEach((m) => {
+      // 개발자용 Lv.6 수퍼어드민 계정은 명시 배정되지 않은 한 일반 부서 카운트에서 제외
+      if (
+        m.rank_code === "SUPER_ADMIN" &&
+        !ceoNamesFromSettings.includes((m.name || "").trim()) &&
+        !visibleNodes.some((n) => n.leader_id === m.instructor_id)
+      ) {
+        return;
+      }
+
       const primaryDept =
         m.rank_code === "CEO" && !m.department
           ? "대표"
@@ -184,54 +348,71 @@ export default function HqOrgChartPage() {
       });
     });
 
-    if (isRetiredNodeVisible) {
-      const retiredBucket: HqMember[] = [];
-      members.forEach((m) => {
-        if (m.work_status === "퇴직") {
-          retiredBucket.push(m);
+    // 대표 또는 각 조직의 조직장으로 탐색·지정된 사람은 해당 조직의 직속 멤버(소속 멤버)에도 반드시 포함!
+    visibleNodes.forEach((node) => {
+      const nodeLeader = findNodeLeader(node);
+      if (nodeLeader) {
+        const bucket = map.get(node.name) || [];
+        if (!bucket.some((x) => x.instructor_id === nodeLeader.instructor_id)) {
+          map.set(node.name, [nodeLeader, ...bucket]);
+        } else {
+          // 조직장이 목록 맨 위에 오도록 정렬
+          map.set(node.name, [
+            nodeLeader,
+            ...bucket.filter(
+              (x) => x.instructor_id !== nodeLeader.instructor_id
+            ),
+          ]);
         }
-      });
+      }
+    });
+
+    if (isRetiredNodeVisible) {
+      const retiredBucket = members.filter((m) => m.work_status === "퇴직");
       map.set("퇴직", retiredBucket);
     }
 
     return map;
-  }, [visibleNodes, snapshotMembers, isRetiredNodeVisible, members]);
+  }, [
+    visibleNodes,
+    snapshotMembers,
+    ceoNamesFromSettings,
+    findNodeLeader,
+    isRetiredNodeVisible,
+    members,
+  ]);
 
-  // 특정 노드와 모든 하위 조직에 속한 중복 없는 구성원 목록
-  const collectSubtreeMembers = (node: HqOrgChartNode): HqMember[] => {
-    const uniq = new Map<string, HqMember>();
-    const walk = (cur: HqOrgChartNode) => {
-      (directMembersByDept.get(cur.name) || []).forEach((m) => {
-        uniq.set(m.instructor_id, m);
-      });
-      (childrenByParent.get(cur.id) || []).forEach(walk);
-    };
-    walk(node);
-    return Array.from(uniq.values());
-  };
+  const collectSubtreeMembers = useCallback(
+    (node: HqOrgChartNode): HqMember[] => {
+      const uniq = new Map<string, HqMember>();
+      const walk = (cur: HqOrgChartNode) => {
+        (directMembersByDept.get(cur.name) || []).forEach((m) => {
+          uniq.set(m.instructor_id, m);
+        });
+        (childrenByParent.get(cur.id) || []).forEach(walk);
+      };
+      walk(node);
+      return Array.from(uniq.values());
+    },
+    [directMembersByDept, childrenByParent]
+  );
 
-  const findNodeLeader = (node: HqOrgChartNode): HqMember | null => {
-    const isRoot = !node.parent_id;
-    return (
-      findOrgNodeLeader(node.name, snapshotMembers, { isRootNode: isRoot }) ||
-      null
-    );
-  };
-
-  // 특정 노드와 모든 하위 조직 이름 집합
-  const collectSubtreeOrgNames = (node: HqOrgChartNode): Set<string> => {
-    const names = new Set<string>();
-    const walk = (cur: HqOrgChartNode) => {
-      names.add(cur.name);
-      (childrenByParent.get(cur.id) || []).forEach(walk);
-    };
-    walk(node);
-    return names;
-  };
+  const collectSubtreeOrgNames = useCallback(
+    (node: HqOrgChartNode): Set<string> => {
+      const names = new Set<string>();
+      const walk = (cur: HqOrgChartNode) => {
+        names.add(cur.name);
+        (childrenByParent.get(cur.id) || []).forEach(walk);
+      };
+      walk(node);
+      return names;
+    },
+    [childrenByParent]
+  );
 
   // 평균 초과 근무 지표 선택 시 기준월 근태 데이터 로드
   const asOfMonth = asOfDate.slice(0, 7);
-  const needsOtFetch = selectedTrends.includes("AVG_OT");
+  const needsOtFetch = manageMode && selectedTrends.includes("AVG_OT");
   useEffect(() => {
     if (!needsOtFetch) return;
     let cancelled = false;
@@ -253,9 +434,7 @@ export default function HqOrgChartPage() {
           const wd = String(r.work_date || "");
           if (!id || (wd && wd > asOfDate)) return;
           const ot = Math.max(0, Number(r.overtime_minutes || 0));
-          if (ot > 0) {
-            map[id] = (map[id] || 0) + ot;
-          }
+          if (ot > 0) map[id] = (map[id] || 0) + ot;
         });
         setMonthlyOtByMember(map);
       })
@@ -282,7 +461,7 @@ export default function HqOrgChartPage() {
 
     const activeCnt = targetMembers.length;
     const allEverInScope = members.filter((m) => {
-      if (m.is_ghost) return false;
+      if (m.is_ghost || m.rank_code === "SUPER_ADMIN") return false;
       if (m.hire_date && m.hire_date > asOfDate) return false;
       const primaryDept =
         m.rank_code === "CEO" && !m.department
@@ -346,7 +525,6 @@ export default function HqOrgChartPage() {
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
-  // 하위 조직이 존재하는 모든 노드 ID 목록
   const collapsibleNodeIds = useMemo(() => {
     return visibleNodes
       .filter((n) =>
@@ -357,7 +535,6 @@ export default function HqOrgChartPage() {
       .map((n) => n.id);
   }, [visibleNodes, childrenByParent, subtreeMatchesQuery, normalizedQuery]);
 
-  // 현재 화면상 펼쳐져 있는 하위 조직이 하나라도 있는지 여부
   const hasExpandedBranches = useMemo(() => {
     const collapsedSet = new Set(collapsedNodeIds);
     const checkExpanded = (node: HqOrgChartNode): boolean => {
@@ -366,8 +543,7 @@ export default function HqOrgChartPage() {
         subtreeMatchesQuery(ch, normalizedQuery)
       );
       if (visChildren.length === 0) return false;
-      if (!collapsedSet.has(node.id)) return true;
-      return false;
+      return !collapsedSet.has(node.id);
     };
     return rootNodes.some(checkExpanded);
   }, [
@@ -399,7 +575,7 @@ export default function HqOrgChartPage() {
         userTouchedZoomRef.current = true;
       }
 
-      const drawerWidth = selectedNodeId ? 330 : 0;
+      const drawerWidth = selectedNodeId ? (manageMode ? 360 : 330) : 0;
       const availW = Math.max(240, viewport.clientWidth - drawerWidth - 160);
       const availH = Math.max(180, viewport.clientHeight - 150);
 
@@ -418,7 +594,7 @@ export default function HqOrgChartPage() {
         centerCanvasScroll();
       });
     },
-    [selectedNodeId, centerCanvasScroll]
+    [selectedNodeId, manageMode, centerCanvasScroll]
   );
 
   const handleToggleCollapseAll = useCallback(() => {
@@ -430,7 +606,6 @@ export default function HqOrgChartPage() {
     }
   }, [hasExpandedBranches, collapsibleNodeIds]);
 
-  // 트리 원본(100%) 크기 동기 측정 및 리사이즈 감지
   useLayoutEffect(() => {
     const el = treeRef.current;
     if (!el) return;
@@ -442,7 +617,6 @@ export default function HqOrgChartPage() {
       );
     };
     measure();
-
     if (typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(() => measure());
     ro.observe(el);
@@ -458,14 +632,12 @@ export default function HqOrgChartPage() {
     snapshotMembers,
   ]);
 
-  // 줌/접기 변경 직후 캔버스 스크롤 중앙 정렬
   useLayoutEffect(() => {
     if (!pendingCenterScrollRef.current) return;
     pendingCenterScrollRef.current = false;
     centerCanvasScroll();
   }, [zoomPct, treeSize, collapsedNodeIds, centerCanvasScroll]);
 
-  // 초기 데이터 로드 완료 시 전체 조직도가 한눈에 들어오도록 자동 맞춤
   useEffect(() => {
     if (isBooting || didInitialBootFitRef.current) return;
     if (treeSize.width <= 0 || treeSize.height <= 0) return;
@@ -475,7 +647,6 @@ export default function HqOrgChartPage() {
     }
   }, [isBooting, treeSize.width, treeSize.height, fitToScreen]);
 
-  // 빈 캔버스 드래그 이동 (패닝)
   useEffect(() => {
     if (!isPanning) return;
     const onMove = (e: MouseEvent) => {
@@ -519,7 +690,6 @@ export default function HqOrgChartPage() {
   };
 
   const toggleTrendMetric = (key: TrendMetricKey) => {
-    userTouchedTrendsRef.current = true;
     setSelectedTrends((prev) =>
       prev.includes(key) ? prev.filter((x) => x !== key) : [...prev, key]
     );
@@ -527,17 +697,14 @@ export default function HqOrgChartPage() {
 
   const handleSwitchManageMode = (nextManage: boolean) => {
     setManageMode(nextManage);
-    if (!userTouchedTrendsRef.current) {
-      if (nextManage) {
-        setSelectedTrends(
-          canViewSalaryTrend ? ["SALARY_SUM", "RETENTION"] : ["RETENTION"]
-        );
-      } else {
-        setSelectedTrends([]);
-      }
+    setOpenTool(null);
+    // 조직도 관리 진입 시 최상위 노드가 기본 선택되도록 하여 Flex처럼 우측 분석 패널을 바로 제공
+    if (nextManage && !selectedNodeId && rootNodes[0]) {
+      setSelectedNodeId(rootNodes[0].id);
     }
   };
 
+  // 조직도 설정 저장 (이력 스냅샷 자동 누적)
   const handleSaveOrgSettings = async (payload: {
     nodes: HqOrgChartNode[];
     effectiveDate: string;
@@ -546,6 +713,21 @@ export default function HqOrgChartPage() {
   }) => {
     setSavingOrg(true);
     try {
+      const prevHist = Array.isArray(
+        companySettings?.extra_settings?.org_chart_history
+      )
+        ? companySettings.extra_settings.org_chart_history
+        : [];
+
+      const newHistItem: HqOrgChartHistoryItem = {
+        id: `org-hist-${Date.now()}`,
+        effective_date: payload.effectiveDate || todayIso,
+        memo: payload.memo || "조직 구조 변경",
+        changed_at: new Date().toISOString(),
+        actor_name: me?.name || "관리자",
+        nodes: payload.nodes,
+      };
+
       await hqFetch("/api/hq/settings", {
         method: "PATCH",
         body: {
@@ -554,22 +736,176 @@ export default function HqOrgChartPage() {
             org_chart_nodes: payload.nodes,
             org_chart_effective_date: payload.effectiveDate,
             org_chart_memo: payload.memo,
+            org_chart_history: [newHistItem, ...prevHist].slice(0, 30),
           },
           org_rename_map: payload.renameMap,
         },
       });
       await Promise.all([refreshCompanySettings(), refreshMembers()]);
       setOrgModalOpen(false);
+      setHistoryModalOpen(false);
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error ? err.message : "조직도 설정 저장 실패";
-      alert(msg);
+      alert(err instanceof Error ? err.message : "조직도 설정 저장 실패");
     } finally {
       setSavingOrg(false);
     }
   };
 
+  // 팀 한줄 소개 인라인 저장
+  const handleSaveNodeDescription = async (
+    targetNode: HqOrgChartNode,
+    nextDesc: string
+  ) => {
+    const trimmed = nextDesc.trim();
+    setEditingDescNodeId(null);
+    if ((targetNode.description || "") === trimmed) return;
+
+    const nextNodes = orgNodes.map((n) =>
+      n.id === targetNode.id ? { ...n, description: trimmed } : n
+    );
+    try {
+      await hqFetch("/api/hq/settings", {
+        method: "PATCH",
+        body: {
+          extra_settings: {
+            ...companySettings.extra_settings,
+            org_chart_nodes: nextNodes,
+          },
+        },
+      });
+      await refreshCompanySettings();
+    } catch {
+      alert("팀 소개 저장에 실패했습니다.");
+    }
+  };
+
+  // 조직장(또는 대표 칸의 대표자) 원클릭 지정 / 변경 / 해제
+  const handleAssignNodeLeader = async (
+    targetNode: HqOrgChartNode,
+    pickedMember: HqMember | null
+  ) => {
+    setSavingLeader(true);
+    try {
+      const isCeoRoot =
+        !targetNode.parent_id ||
+        targetNode.name.trim() === "대표" ||
+        targetNode.name.trim().startsWith("대표");
+
+      const prevLeader = findNodeLeader(targetNode);
+
+      // 1) org_chart_nodes의 leader_id 갱신 (+ 대표 노드면 ceo_names도 함께 동기화)
+      const nextNodes = orgNodes.map((n) =>
+        n.id === targetNode.id
+          ? { ...n, leader_id: pickedMember ? pickedMember.instructor_id : null }
+          : n
+      );
+
+      await hqFetch("/api/hq/settings", {
+        method: "PATCH",
+        body: {
+          ...(isCeoRoot && pickedMember
+            ? { ceo_names: [pickedMember.name] }
+            : {}),
+          extra_settings: {
+            ...companySettings.extra_settings,
+            org_chart_nodes: nextNodes,
+          },
+        },
+      });
+
+      // 2) 이전 조직장의 해당 조직 is_leader 플래그 해제
+      if (
+        prevLeader &&
+        (!pickedMember ||
+          prevLeader.instructor_id !== pickedMember.instructor_id)
+      ) {
+        const prevAsgs = (
+          prevLeader.profile_extra?.org_assignments || []
+        ).map((a) =>
+          (a.org_name || "").trim() === targetNode.name.trim()
+            ? { ...a, is_leader: false }
+            : a
+        );
+        await hqFetch("/api/hq/members", {
+          method: "PATCH",
+          body: {
+            instructor_id: prevLeader.instructor_id,
+            ...(prevLeader.department === targetNode.name
+              ? { is_dept_head: false }
+              : {}),
+            profile_extra: {
+              ...prevLeader.profile_extra,
+              org_assignments: prevAsgs,
+            },
+          },
+        }).catch(() => {});
+      }
+
+      // 3) 새로 선택된 조직장의 프로필(org_assignments.is_leader + 대표일 경우 CEO 직급) 반영
+      if (pickedMember) {
+        const curAsgs = Array.isArray(
+          pickedMember.profile_extra?.org_assignments
+        )
+          ? [...pickedMember.profile_extra.org_assignments]
+          : [];
+        const existingIdx = curAsgs.findIndex(
+          (a) => (a.org_name || "").trim() === targetNode.name.trim()
+        );
+        const defaultLeaderTitle = isCeoRoot ? "대표" : "팀장";
+
+        if (existingIdx >= 0) {
+          curAsgs[existingIdx] = {
+            ...curAsgs[existingIdx],
+            is_leader: true,
+            title: curAsgs[existingIdx].title || defaultLeaderTitle,
+          };
+        } else {
+          curAsgs.push({
+            id: `org-asg-${Date.now()}`,
+            org_name: targetNode.name,
+            is_primary:
+              !pickedMember.department ||
+              pickedMember.department === "미지정" ||
+              pickedMember.department === targetNode.name,
+            is_leader: true,
+            title: defaultLeaderTitle,
+          });
+        }
+
+        const shouldPromoteCeoRank =
+          isCeoRoot && pickedMember.rank_code !== "SUPER_ADMIN";
+
+        await hqFetch("/api/hq/members", {
+          method: "PATCH",
+          body: {
+            instructor_id: pickedMember.instructor_id,
+            ...(pickedMember.department === targetNode.name || isCeoRoot
+              ? { is_dept_head: true }
+              : {}),
+            ...(shouldPromoteCeoRank ? { rank_code: "CEO" } : {}),
+            profile_extra: {
+              ...pickedMember.profile_extra,
+              org_assignments: curAsgs,
+            },
+          },
+        });
+      }
+
+      await Promise.all([refreshCompanySettings(), refreshMembers()]);
+      setLeaderPickerOpen(false);
+      setLeaderSearch("");
+    } catch (err: unknown) {
+      alert(
+        err instanceof Error ? err.message : "조직장 지정 저장에 실패했습니다."
+      );
+    } finally {
+      setSavingLeader(false);
+    }
+  };
+
+  // 트렌드 알약은 [조직도 관리] 모드에서만 표시 (일반 [조직도] 탭과 명확히 차별화)
   const renderTrendPills = (metrics: ReturnType<typeof calcNodeMetrics>) => {
+    if (!manageMode) return null;
     const visibleTrendKeys = selectedTrends.filter(
       (k) => k !== "SALARY_SUM" || canViewSalaryTrend
     );
@@ -620,7 +956,6 @@ export default function HqOrgChartPage() {
     );
   };
 
-  // 재귀 트리 노드 카드 렌더링 (1단계 부서뿐 아니라 2·3단계 하위 조직까지 사다리 연결선 포함 완벽 표시)
   const renderOrgBranch = (
     node: HqOrgChartNode,
     depth: number
@@ -722,9 +1057,7 @@ export default function HqOrgChartPage() {
               >
                 {visibleChildren.length} {isCollapsed ? "▾" : "−"}
               </button>
-              {!isCollapsed && (
-                <div className="w-[1.5px] h-5 bg-[#64748b]" />
-              )}
+              {!isCollapsed && <div className="w-[1.5px] h-5 bg-[#64748b]" />}
             </div>
           )}
 
@@ -748,9 +1081,7 @@ export default function HqOrgChartPage() {
               >
                 {visibleChildren.length} {isCollapsed ? "▸" : "−"}
               </button>
-              {!isCollapsed && (
-                <div className="w-5 h-[1.5px] bg-[#64748b]" />
-              )}
+              {!isCollapsed && <div className="w-5 h-[1.5px] bg-[#64748b]" />}
             </div>
           )}
         </div>
@@ -832,18 +1163,203 @@ export default function HqOrgChartPage() {
     [visibleNodes, selectedNodeId]
   );
 
-  const drawerMembers = useMemo(() => {
+  // Flex 기준: 우측 드로어 상단 '소속 멤버'는 언제나 해당 조직의 직속 소속 멤버만 표시!
+  const selectedDirectMembers = useMemo(() => {
     if (!selectedNode) return [];
-    return countMode === "INCLUDE_SUB"
+    return directMembersByDept.get(selectedNode.name) || [];
+  }, [selectedNode, directMembersByDept]);
+
+  const selectedChildNodes = useMemo(() => {
+    if (!selectedNode) return [];
+    return childrenByParent.get(selectedNode.id) || [];
+  }, [selectedNode, childrenByParent]);
+
+  const selectedLeaderInfo = useMemo(() => {
+    if (!selectedNode) {
+      return { leader: null as HqMember | null, isInheritedSuperior: false };
+    }
+    return resolveEffectiveLeaderInfo(selectedNode);
+  }, [selectedNode, resolveEffectiveLeaderInfo]);
+
+  // [조직도 관리] 팀 구성원 분석 대상 멤버 (하위 포함 vs 소속 멤버)
+  const analysisTargetMembers = useMemo(() => {
+    if (!selectedNode) return [];
+    return analysisIncludeSub
       ? collectSubtreeMembers(selectedNode)
-      : directMembersByDept.get(selectedNode.name) || [];
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedNode, countMode, directMembersByDept, childrenByParent]);
+      : selectedDirectMembers;
+  }, [
+    selectedNode,
+    analysisIncludeSub,
+    collectSubtreeMembers,
+    selectedDirectMembers,
+  ]);
+
+  // 차원별(직무·직군·직책·직위·직급) 분포 집계
+  const analysisBreakdown = useMemo(() => {
+    const total = analysisTargetMembers.length;
+    if (total === 0) return [];
+
+    const jobGroups = companySettings?.extra_settings?.hr_job_groups || [];
+    const counts = new Map<string, number>();
+
+    analysisTargetMembers.forEach((m) => {
+      let label = "";
+      if (analysisDimension === "JOB") {
+        label = String(m.job_description || "").trim();
+        if (!label && (!selectedNode?.parent_id || m.rank_code === "CEO")) {
+          label = m.rank_code === "CEO" ? "경영" : "";
+        }
+        if (!label) label = "직무 없음";
+      } else if (analysisDimension === "JOB_GROUP") {
+        const job = String(m.job_description || "").trim();
+        const matchedGroup = job
+          ? jobGroups.find((g) => (g.jobs || []).includes(job))
+          : undefined;
+        label =
+          matchedGroup?.name ||
+          (m.department && m.department !== "미지정"
+            ? m.department
+            : "직군 미지정");
+      } else if (analysisDimension === "TITLE") {
+        const asgTitle = (m.profile_extra?.org_assignments || []).find(
+          (a) => a.title
+        )?.title;
+        label = String(asgTitle || (m.is_dept_head ? "팀장" : "")).trim() || "직책 없음";
+      } else if (analysisDimension === "POSITION") {
+        label = resolveMemberDisplayPosition(m) || "사원";
+      } else {
+        label = HQ_RANKS[m.rank_code]?.label || "사원";
+      }
+      counts.set(label, (counts.get(label) || 0) + 1);
+    });
+
+    return Array.from(counts.entries())
+      .sort((a, b) => b[1] - a[1])
+      .map(([label, cnt], idx) => ({
+        label,
+        count: cnt,
+        pct: Math.round((cnt / total) * 100),
+        color:
+          label.includes("없음") || label.includes("미지정")
+            ? "#4ade80"
+            : CHART_DOT_COLORS[idx % CHART_DOT_COLORS.length],
+      }));
+  }, [
+    analysisTargetMembers,
+    analysisDimension,
+    companySettings?.extra_settings?.hr_job_groups,
+    selectedNode,
+  ]);
+
+  // 월별 구성원 현황 (최근 6개월: 추가 / 감소 / 총 인원)
+  const monthlyHeadcountRows = useMemo(() => {
+    if (!selectedNode) return [];
+    const scopeNames = analysisIncludeSub
+      ? collectSubtreeOrgNames(selectedNode)
+      : new Set<string>([selectedNode.name]);
+    const directIds = new Set(
+      selectedDirectMembers.map((m) => m.instructor_id)
+    );
+
+    const eligiblePool = members.filter((m) => {
+      if (m.is_ghost || m.work_status === "가입대기") return false;
+      if (
+        m.rank_code === "SUPER_ADMIN" &&
+        !ceoNamesFromSettings.includes((m.name || "").trim())
+      ) {
+        return false;
+      }
+      if (!analysisIncludeSub) {
+        return directIds.has(m.instructor_id);
+      }
+      if (directIds.has(m.instructor_id)) return true;
+      const pDept =
+        m.rank_code === "CEO" && !m.department
+          ? "대표"
+          : (m.department || "").trim();
+      if (pDept && scopeNames.has(pDept)) return true;
+      return (m.profile_extra?.org_assignments || []).some(
+        (a) => a.org_name && scopeNames.has(a.org_name.trim())
+      );
+    });
+
+    const baseDate = new Date(`${asOfDate}T00:00:00`);
+    const rows: Array<{
+      monthLabel: string;
+      added: number;
+      removed: number;
+      total: number;
+    }> = [];
+
+    for (let offset = 0; offset < 6; offset += 1) {
+      const d = new Date(baseDate.getFullYear(), baseDate.getMonth() - offset, 1);
+      const y = d.getFullYear();
+      const m = d.getMonth() + 1;
+      const ymPrefix = `${y}-${String(m).padStart(2, "0")}`;
+      const lastDay = new Date(y, m, 0).getDate();
+      const monthEndIso = `${ymPrefix}-${String(lastDay).padStart(2, "0")}`;
+
+      let added = 0;
+      let removed = 0;
+      let total = 0;
+
+      eligiblePool.forEach((mem) => {
+        const hire = (mem.hire_date || "").slice(0, 10);
+        const resign = (mem.resign_date || "").slice(0, 10);
+        if (hire.startsWith(ymPrefix)) added += 1;
+        if (mem.work_status === "퇴직" && resign.startsWith(ymPrefix)) {
+          removed += 1;
+        }
+        const hiredByEnd = !hire || hire <= monthEndIso;
+        const notResignedByEnd =
+          mem.work_status !== "퇴직" || (resign && resign > monthEndIso);
+        if (hiredByEnd && notResignedByEnd) {
+          total += 1;
+        }
+      });
+
+      rows.push({
+        monthLabel: `${m}월`,
+        added,
+        removed,
+        total,
+      });
+    }
+
+    return rows;
+  }, [
+    selectedNode,
+    analysisIncludeSub,
+    collectSubtreeOrgNames,
+    selectedDirectMembers,
+    members,
+    ceoNamesFromSettings,
+    asOfDate,
+  ]);
+
+  const assignableLeaderPool = useMemo(() => {
+    const q = leaderSearch.trim().toLowerCase();
+    return snapshotMembers
+      .filter((m) => m.work_status === "재직")
+      .filter(
+        (m) =>
+          !q ||
+          m.name.toLowerCase().includes(q) ||
+          (m.department || "").toLowerCase().includes(q) ||
+          (m.job_title || "").toLowerCase().includes(q)
+      );
+  }, [snapshotMembers, leaderSearch]);
 
   const activeProfileMember = useMemo(
     () => members.find((m) => m.instructor_id === profileTargetId) || null,
     [members, profileTargetId]
   );
+
+  const rightFloatingOffset = selectedNode
+    ? manageMode
+      ? "right-[380px]"
+      : "right-[350px]"
+    : "right-6";
 
   return (
     <>
@@ -852,19 +1368,20 @@ export default function HqOrgChartPage() {
           if (openTool) setOpenTool(null);
           if (datePickerOpen) setDatePickerOpen(false);
           if (filterOpen) setFilterOpen(false);
+          if (dimensionMenuOpen) setDimensionMenuOpen(false);
         }}
         className="flex-1 flex flex-col min-h-0 bg-white overflow-hidden relative"
       >
-        {/* 상단 타이틀 바 */}
-        <div className="px-8 py-5 border-b border-slate-100 flex items-center justify-between shrink-0 bg-white z-10">
-          <div className="flex items-center gap-4">
+        {/* 상단 타이틀 & [조직도 | 조직도 관리] 전환 탭 */}
+        <div className="px-8 py-4 border-b border-slate-100 flex items-center justify-between shrink-0 bg-white z-10">
+          <div className="flex items-center gap-5">
             <button
               type="button"
               onClick={() => handleSwitchManageMode(false)}
-              className={`text-[22px] font-extrabold tracking-tight transition-colors ${
+              className={`text-[21px] font-extrabold tracking-tight pb-1 border-b-2 transition-colors ${
                 !manageMode
-                  ? "text-slate-900"
-                  : "text-slate-300 hover:text-slate-500"
+                  ? "text-slate-900 border-slate-900"
+                  : "text-slate-300 border-transparent hover:text-slate-500"
               }`}
             >
               조직도
@@ -874,13 +1391,18 @@ export default function HqOrgChartPage() {
               <button
                 type="button"
                 onClick={() => handleSwitchManageMode(true)}
-                className={`text-[22px] font-extrabold tracking-tight transition-colors ${
+                className={`text-[21px] font-extrabold tracking-tight pb-1 border-b-2 transition-colors flex items-center gap-2 ${
                   manageMode
-                    ? "text-slate-900"
-                    : "text-slate-300 hover:text-slate-500"
+                    ? "text-slate-900 border-[#00c458]"
+                    : "text-slate-300 border-transparent hover:text-slate-500"
                 }`}
               >
-                조직도 관리
+                <span>조직도 관리</span>
+                {manageMode && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-[#00a84b] text-[10px] font-extrabold">
+                    HR 분석 · 개편 모드
+                  </span>
+                )}
               </button>
             )}
           </div>
@@ -906,14 +1428,15 @@ export default function HqOrgChartPage() {
             >
               🔍
             </button>
-            {canManageOrg && (
+
+            {manageMode && canManageOrg && (
               <button
                 type="button"
-                onClick={() => setOrgModalOpen(true)}
+                onClick={() => setHistoryModalOpen(true)}
                 className="px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-extrabold text-slate-700 flex items-center gap-1.5"
               >
-                <span>⚙️</span>
-                <span>조직도 설정</span>
+                <span>🗂️</span>
+                <span>조직도 이력 · 개편</span>
               </button>
             )}
           </div>
@@ -1007,7 +1530,6 @@ export default function HqOrgChartPage() {
               isPanning ? "cursor-grabbing select-none" : "cursor-grab"
             }`}
           >
-            {/* 다단계 트리 본문 (스케일 실제 레이아웃 반영 + 화면 중앙 정렬) */}
             <div className="w-max min-w-full min-h-full flex items-center justify-center px-14 py-14">
               <div
                 style={{
@@ -1040,178 +1562,87 @@ export default function HqOrgChartPage() {
             </div>
           </div>
 
-          {/* 우측 플로팅 도구 버튼 (트렌드 · 조직뷰 · 조직설정) */}
+          {/* 우측 플로팅 도구 독: [조직도]는 '조직뷰'만, [조직도 관리]는 '트렌드 · 조직뷰 · 조직설정' 모두 제공 */}
           <div
             data-floating-ui="true"
             onClick={(e) => e.stopPropagation()}
-            className={`absolute top-5 z-20 flex flex-col gap-2 transition-[right] duration-150 ${
-              selectedNode ? "right-[350px]" : "right-6"
-            }`}
+            className={`absolute top-5 z-20 flex flex-col gap-2 transition-[right] duration-150 ${rightFloatingOffset}`}
           >
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() =>
-                  setOpenTool(openTool === "TREND" ? null : "TREND")
-                }
-                className={`w-13 py-2.5 rounded-2xl border shadow-xs flex flex-col items-center gap-1 text-[10px] font-extrabold transition-colors ${
-                  openTool === "TREND" || selectedTrends.length > 0
-                    ? "bg-white border-blue-200 text-blue-600"
-                    : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
-                }`}
-              >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 16 16"
-                  fill="currentColor"
+            {manageMode && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setOpenTool(openTool === "TREND" ? null : "TREND")
+                  }
+                  className={`w-13 py-2.5 rounded-2xl border shadow-xs flex flex-col items-center gap-1 text-[10px] font-extrabold transition-colors ${
+                    openTool === "TREND" || selectedTrends.length > 0
+                      ? "bg-white border-blue-200 text-blue-600"
+                      : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"
+                  }`}
                 >
-                  <rect x="2" y="9" width="2.4" height="5" rx="0.8" />
-                  <rect x="6.8" y="5.5" width="2.4" height="8.5" rx="0.8" />
-                  <rect x="11.6" y="2.5" width="2.4" height="11.5" rx="0.8" />
-                </svg>
-                <span>트렌드</span>
-              </button>
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 16 16"
+                    fill="currentColor"
+                  >
+                    <rect x="2" y="9" width="2.4" height="5" rx="0.8" />
+                    <rect x="6.8" y="5.5" width="2.4" height="8.5" rx="0.8" />
+                    <rect x="11.6" y="2.5" width="2.4" height="11.5" rx="0.8" />
+                  </svg>
+                  <span>트렌드</span>
+                </button>
 
-              {openTool === "TREND" && (
-                <div className="absolute right-full mr-2.5 top-0 w-[205px] bg-white rounded-2xl shadow-2xl border border-slate-200/90 p-3.5 text-xs space-y-1.5">
-                  <div className="px-1.5 pb-1 flex items-center gap-1 text-[11px] font-bold text-slate-400">
-                    <span>트렌드 지표</span>
-                    <span
-                      title="기준일 및 구성원 숫자 표기(하위 조직 포함/직속만) 기준에 따라 각 조직 박스에 실시간 표시됩니다."
-                      className="inline-flex items-center justify-center w-3.5 h-3.5 rounded-full border border-slate-300 text-[9px] font-bold text-slate-400 cursor-help"
-                    >
-                      i
-                    </span>
-                  </div>
-                  {(
-                    [
-                      ...(canViewSalaryTrend
-                        ? [
-                            {
-                              key: "SALARY_SUM" as const,
-                              label: "계약월급 총합",
-                              icon: (
-                                <svg
-                                  width="15"
-                                  height="15"
-                                  viewBox="0 0 16 16"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  strokeWidth="1.4"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                >
-                                  <rect
-                                    x="1.8"
-                                    y="4"
-                                    width="12.4"
-                                    height="8"
-                                    rx="1.5"
-                                  />
-                                  <circle cx="8" cy="8" r="1.8" />
-                                </svg>
-                              ),
-                            },
-                          ]
-                        : []),
-                      {
-                        key: "RETENTION" as const,
-                        label: "구성원 유지율",
-                        icon: (
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 16 16"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.4"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M6.5 2.8a1.5 1.5 0 0 1 3 0v.7h2a1.2 1.2 0 0 1 1.2 1.2v2a1.5 1.5 0 0 0 0 2.6v2.2a1.2 1.2 0 0 1-1.2 1.2H3.8a1.2 1.2 0 0 1-1.2-1.2V4.7a1.2 1.2 0 0 1 1.2-1.2h2.7v-.7Z" />
-                          </svg>
-                        ),
-                      },
-                      {
-                        key: "AVG_OT" as const,
-                        label: "평균 초과 근무",
-                        icon: (
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 16 16"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.4"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M8.3 2.2c.4 2.1 3.5 3.6 3.5 6.8a3.8 3.8 0 0 1-7.6 0c0-1.9 1.1-3.3 2.2-4.2.2 1 .8 1.5 1.4 1.5.5 0 .7-.8.5-4.1Z" />
-                          </svg>
-                        ),
-                      },
-                      {
-                        key: "AVG_LEAVE" as const,
-                        label: "평균 휴가 사용",
-                        icon: (
-                          <svg
-                            width="15"
-                            height="15"
-                            viewBox="0 0 16 16"
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="1.4"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M2.5 8.5a5.5 5.5 0 0 1 11 0Z" />
-                            <path d="M8 8.5v4.3a1.2 1.2 0 0 1-2.4 0M3 13.8h10" />
-                          </svg>
-                        ),
-                      },
-                    ] as const
-                  ).map((tr) => {
-                    const active = selectedTrends.includes(tr.key);
-                    return (
-                      <button
-                        key={tr.key}
-                        type="button"
-                        onClick={() => toggleTrendMetric(tr.key)}
-                        className="w-full py-2 px-2 rounded-xl hover:bg-slate-50 flex items-center justify-between text-left transition-colors"
-                      >
-                        <span className="flex items-center gap-2.5 font-bold text-slate-700">
-                          <span className="text-slate-500 shrink-0">
-                            {tr.icon}
+                {openTool === "TREND" && (
+                  <div className="absolute right-full mr-2.5 top-0 w-[205px] bg-white rounded-2xl shadow-2xl border border-slate-200/90 p-3.5 text-xs space-y-1.5">
+                    <div className="px-1.5 pb-1 flex items-center gap-1 text-[11px] font-bold text-slate-400">
+                      <span>트렌드 지표</span>
+                    </div>
+                    {(
+                      [
+                        ...(canViewSalaryTrend
+                          ? [
+                              {
+                                key: "SALARY_SUM" as const,
+                                label: "계약월급 총합",
+                              },
+                            ]
+                          : []),
+                        { key: "RETENTION" as const, label: "구성원 유지율" },
+                        { key: "AVG_OT" as const, label: "평균 초과 근무" },
+                        { key: "AVG_LEAVE" as const, label: "평균 휴가 사용" },
+                      ] as const
+                    ).map((tr) => {
+                      const active = selectedTrends.includes(tr.key);
+                      return (
+                        <button
+                          key={tr.key}
+                          type="button"
+                          onClick={() => toggleTrendMetric(tr.key)}
+                          className="w-full py-2 px-2 rounded-xl hover:bg-slate-50 flex items-center justify-between text-left transition-colors"
+                        >
+                          <span className="font-bold text-slate-700">
+                            {tr.label}
                           </span>
-                          <span>{tr.label}</span>
-                        </span>
-                        {active && (
-                          <svg
-                            width="14"
-                            height="14"
-                            viewBox="0 0 16 16"
-                            fill="none"
-                            stroke="#00c458"
-                            strokeWidth="2.2"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                          >
-                            <path d="M3.2 8.4l3.1 3.1 6.5-6.5" />
-                          </svg>
-                        )}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
+                          {active && (
+                            <span className="text-[#00c458] font-extrabold">
+                              ✓
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="relative">
               <button
                 type="button"
                 onClick={() => setOpenTool(openTool === "VIEW" ? null : "VIEW")}
-                className={`w-13 py-2.5 rounded-2xl bg-white border shadow-sm flex flex-col items-center gap-1 text-[10px] font-extrabold transition-colors ${
+                className={`w-13 py-2.5 rounded-2xl bg-white border shadow-xs flex flex-col items-center gap-1 text-[10px] font-extrabold transition-colors ${
                   openTool === "VIEW"
                     ? "border-blue-400 text-blue-600"
                     : "border-slate-200 text-slate-600 hover:bg-slate-50"
@@ -1284,11 +1715,11 @@ export default function HqOrgChartPage() {
               )}
             </div>
 
-            {canManageOrg && (
+            {manageMode && canManageOrg && (
               <button
                 type="button"
-                onClick={() => setOrgModalOpen(true)}
-                className="w-13 py-2.5 rounded-2xl bg-white border border-slate-200 hover:bg-slate-50 shadow-sm flex flex-col items-center gap-1 text-[10px] font-extrabold text-slate-600"
+                onClick={() => setHistoryModalOpen(true)}
+                className="w-13 py-2.5 rounded-2xl bg-white border border-slate-200 hover:bg-slate-50 shadow-xs flex flex-col items-center gap-1 text-[10px] font-extrabold text-slate-600"
               >
                 <span className="text-sm">⚙️</span>
                 <span>조직설정</span>
@@ -1296,98 +1727,31 @@ export default function HqOrgChartPage() {
             )}
           </div>
 
-          {/* 우하단 플렉스 스타일 컨트롤 바 (조직 접기/펼치기 · 화면에 맞추기 · 줌 배율) */}
+          {/* 우하단 컨트롤 바 (조직 접기/펼치기 · 화면에 맞추기 · 줌 배율) */}
           <div
             data-floating-ui="true"
             onClick={(e) => e.stopPropagation()}
-            className={`absolute bottom-6 z-20 flex items-center gap-1.5 transition-[right] duration-150 ${
-              selectedNode ? "right-[350px]" : "right-6"
-            }`}
+            className={`absolute bottom-6 z-20 flex items-center gap-1.5 transition-[right] duration-150 ${rightFloatingOffset}`}
           >
-            {/* 조직 접기 / 조직 펼치기 */}
-            <div className="relative group">
-              <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1.5 rounded-lg bg-[#333840] text-white text-[11px] font-bold whitespace-nowrap shadow-lg">
-                {hasExpandedBranches || collapsibleNodeIds.length === 0
-                  ? "조직 접기"
-                  : "조직 펼치기"}
-              </div>
-              <button
-                type="button"
-                disabled={collapsibleNodeIds.length === 0}
-                onClick={handleToggleCollapseAll}
-                aria-label={
-                  hasExpandedBranches || collapsibleNodeIds.length === 0
-                    ? "조직 접기"
-                    : "조직 펼치기"
-                }
-                className="w-9 h-9 rounded-xl bg-white border border-slate-200/90 shadow-xs hover:bg-slate-50 active:bg-slate-100 disabled:opacity-40 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors"
-              >
-                {hasExpandedBranches || collapsibleNodeIds.length === 0 ? (
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M2.5 2.5L6.2 6.2M6.2 6.2V3.2M6.2 6.2H3.2" />
-                    <path d="M13.5 2.5L9.8 6.2M9.8 6.2V3.2M9.8 6.2H12.8" />
-                    <path d="M2.5 13.5L6.2 9.8M6.2 9.8V12.8M6.2 9.8H3.2" />
-                    <path d="M13.5 13.5L9.8 9.8M9.8 9.8V12.8M9.8 9.8H12.8" />
-                  </svg>
-                ) : (
-                  <svg
-                    width="16"
-                    height="16"
-                    viewBox="0 0 16 16"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.6"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M6.2 6.2L2.5 2.5M2.5 2.5V5.5M2.5 2.5H5.5" />
-                    <path d="M9.8 6.2L13.5 2.5M13.5 2.5V5.5M13.5 2.5H10.5" />
-                    <path d="M6.2 9.8L2.5 13.5M2.5 13.5V10.5M2.5 13.5H5.5" />
-                    <path d="M9.8 9.8L13.5 13.5M13.5 13.5V10.5M13.5 13.5H10.5" />
-                  </svg>
-                )}
-              </button>
-            </div>
+            <button
+              type="button"
+              disabled={collapsibleNodeIds.length === 0}
+              onClick={handleToggleCollapseAll}
+              title={hasExpandedBranches ? "조직 접기" : "조직 펼치기"}
+              className="w-9 h-9 rounded-xl bg-white border border-slate-200/90 shadow-xs hover:bg-slate-50 disabled:opacity-40 text-slate-600 flex items-center justify-center text-xs font-bold"
+            >
+              {hasExpandedBranches ? "⤡" : "⤢"}
+            </button>
 
-            {/* 화면에 맞추기 */}
-            <div className="relative group">
-              <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1.5 rounded-lg bg-[#333840] text-white text-[11px] font-bold whitespace-nowrap shadow-lg">
-                화면에 맞추기
-              </div>
-              <button
-                type="button"
-                onClick={() => fitToScreen(true)}
-                aria-label="화면에 맞추기"
-                className="w-9 h-9 rounded-xl bg-white border border-slate-200/90 shadow-xs hover:bg-slate-50 active:bg-slate-100 text-slate-600 hover:text-slate-900 flex items-center justify-center transition-colors"
-              >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M2.5 5.5V3.5C2.5 2.95 2.95 2.5 3.5 2.5H5.5" />
-                  <path d="M10.5 2.5H12.5C13.05 2.5 13.5 2.95 13.5 3.5V5.5" />
-                  <path d="M2.5 10.5V12.5C2.5 13.05 2.95 13.5 3.5 13.5H5.5" />
-                  <path d="M10.5 13.5H12.5C13.05 13.5 13.5 13.05 13.5 12.5V10.5" />
-                </svg>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => fitToScreen(true)}
+              title="화면에 맞추기"
+              className="w-9 h-9 rounded-xl bg-white border border-slate-200/90 shadow-xs hover:bg-slate-50 text-slate-600 flex items-center justify-center text-xs font-bold"
+            >
+              ⛶
+            </button>
 
-            {/* 줌 배율 조절 (- / 배율% / +) */}
             <div className="h-9 rounded-xl bg-white border border-slate-200/90 shadow-xs flex items-center divide-x divide-slate-100 text-xs font-bold text-slate-700">
               <button
                 type="button"
@@ -1396,28 +1760,22 @@ export default function HqOrgChartPage() {
                   userTouchedZoomRef.current = true;
                   setZoomPct((z) => Math.max(20, z - 10));
                 }}
-                aria-label="축소"
-                className="w-8 h-full rounded-l-xl flex items-center justify-center text-slate-500 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-35 transition-colors"
+                className="w-8 h-full rounded-l-xl flex items-center justify-center text-slate-500 hover:bg-slate-50 disabled:opacity-35"
               >
                 −
               </button>
-              <div className="relative group h-full flex items-center">
-                <div className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute bottom-full left-1/2 -translate-x-1/2 mb-2 px-2.5 py-1.5 rounded-lg bg-[#333840] text-white text-[11px] font-bold whitespace-nowrap shadow-lg">
-                  100% 원본 크기
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    userTouchedZoomRef.current = true;
-                    pendingCenterScrollRef.current = true;
-                    setZoomPct(100);
-                    requestAnimationFrame(() => centerCanvasScroll());
-                  }}
-                  className="min-w-[56px] h-full px-2.5 flex items-center justify-center text-[12px] font-semibold text-slate-700 hover:bg-slate-50 tabular-nums transition-colors"
-                >
-                  {zoomPct} %
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  userTouchedZoomRef.current = true;
+                  pendingCenterScrollRef.current = true;
+                  setZoomPct(100);
+                  requestAnimationFrame(() => centerCanvasScroll());
+                }}
+                className="min-w-[56px] h-full px-2.5 flex items-center justify-center text-[12px] font-semibold text-slate-700 hover:bg-slate-50 tabular-nums"
+              >
+                {zoomPct} %
+              </button>
               <button
                 type="button"
                 disabled={zoomPct >= 150}
@@ -1425,8 +1783,7 @@ export default function HqOrgChartPage() {
                   userTouchedZoomRef.current = true;
                   setZoomPct((z) => Math.min(150, z + 10));
                 }}
-                aria-label="확대"
-                className="w-8 h-full rounded-r-xl flex items-center justify-center text-slate-500 hover:bg-slate-50 hover:text-slate-900 disabled:opacity-35 transition-colors"
+                className="w-8 h-full rounded-r-xl flex items-center justify-center text-slate-500 hover:bg-slate-50 disabled:opacity-35"
               >
                 +
               </button>
@@ -1434,17 +1791,23 @@ export default function HqOrgChartPage() {
           </div>
         </div>
 
-        {/* 조직 카드 클릭 시 우측 소속 구성원 드로어 */}
-        {selectedNode && (
+        {/* ====================================================================
+            우측 상세 드로어:
+            - [조직도] 모드: 깔끔한 전사 구성원/조직장/하위조직 열람 드로어
+            - [조직도 관리] 모드: Flex 스타일 조직 소개 인라인 편집 + 조직장 지정 + 팀 구성원 분석 + 월별 구성원 현황
+           ==================================================================== */}
+        {selectedNode && !manageMode && (
           <div className="absolute inset-y-0 right-0 w-[330px] bg-white border-l border-slate-200 shadow-2xl z-30 flex flex-col">
-            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+            <div className="px-5 py-4 border-b border-slate-100 flex items-start justify-between gap-2">
               <div>
-                <h3 className="text-sm font-extrabold text-slate-900">
-                  🏢 {selectedNode.name}
+                <h3 className="text-base font-extrabold text-slate-900">
+                  {selectedNode.name}
                 </h3>
-                <p className="text-[11px] text-slate-400 mt-0.5">
-                  소속 구성원 {drawerMembers.length}명
-                </p>
+                {selectedNode.description && (
+                  <p className="text-xs text-slate-500 mt-1">
+                    {selectedNode.description}
+                  </p>
+                )}
               </div>
               <button
                 type="button"
@@ -1455,64 +1818,589 @@ export default function HqOrgChartPage() {
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto custom-scroll p-4 space-y-2">
-              {drawerMembers.length === 0 ? (
-                <div className="py-12 text-center text-xs text-slate-400">
-                  현재 배정된 구성원이 없습니다.
-                </div>
-              ) : (
-                drawerMembers.map((m) => (
+            <div className="flex-1 overflow-y-auto custom-scroll p-5 space-y-5">
+              {/* 조직장 정보 */}
+              {selectedLeaderInfo.leader && (
+                <div className="space-y-2">
+                  <div className="text-xs font-extrabold text-slate-700">
+                    조직장 정보
+                  </div>
                   <div
-                    key={m.instructor_id}
-                    onClick={() => setProfileTargetId(m.instructor_id)}
-                    className="p-3 rounded-xl border border-slate-200/80 hover:border-blue-400 flex items-center justify-between gap-2.5 cursor-pointer transition-colors"
+                    onClick={() =>
+                      setProfileTargetId(
+                        selectedLeaderInfo.leader!.instructor_id
+                      )
+                    }
+                    className="p-3 rounded-xl border border-slate-200/80 hover:border-blue-400 flex items-center justify-between cursor-pointer transition-colors"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        style={{ backgroundColor: avatarColor(m.name) }}
-                        className="w-8 h-8 rounded-xl text-white text-[10px] font-extrabold flex items-center justify-center shrink-0"
-                      >
-                        {shortAvatarText(m.name)}
+                      {selectedLeaderInfo.isInheritedSuperior ? (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 text-[10px] font-extrabold shrink-0">
+                          1차
+                        </span>
+                      ) : (
+                        <span
+                          style={{
+                            backgroundColor: avatarColor(
+                              selectedLeaderInfo.leader.name
+                            ),
+                          }}
+                          className="w-7 h-7 rounded-full text-white text-[10px] font-extrabold flex items-center justify-center shrink-0"
+                        >
+                          {shortAvatarText(selectedLeaderInfo.leader.name)}
+                        </span>
+                      )}
+                      <span className="text-xs font-extrabold text-slate-900 truncate">
+                        {selectedLeaderInfo.leader.name}
                       </span>
-                      <div className="min-w-0">
-                        <div className="text-xs font-extrabold text-slate-900 flex items-center gap-1">
-                          <span>{m.name}</span>
-                          {m.rank_code === "CEO" && (
-                            <span className="text-amber-500 text-[11px]">
-                              ✪
+                    </div>
+                    <span className="text-[11px] font-semibold text-slate-400 shrink-0">
+                      {resolveMemberDisplayPosition(selectedLeaderInfo.leader)}
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {/* 직속 소속 멤버 */}
+              <div className="space-y-2">
+                <div className="text-xs font-extrabold text-slate-700">
+                  소속 멤버{" "}
+                  <span className="text-blue-600">
+                    {selectedDirectMembers.length}
+                  </span>
+                </div>
+
+                {selectedDirectMembers.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-slate-400 bg-slate-50 rounded-xl">
+                    직속 배정된 구성원이 없습니다.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {selectedDirectMembers.map((m) => {
+                      const isNodeDirectLeader =
+                        !selectedLeaderInfo.isInheritedSuperior &&
+                        selectedLeaderInfo.leader?.instructor_id ===
+                          m.instructor_id;
+                      const roleOrJob = [
+                        isNodeDirectLeader ? "조직장" : "",
+                        m.job_description || resolveMemberDisplayPosition(m),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
+
+                      return (
+                        <div
+                          key={m.instructor_id}
+                          onClick={() => setProfileTargetId(m.instructor_id)}
+                          className="p-2.5 rounded-xl hover:bg-slate-50 flex items-center justify-between gap-2.5 cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              style={{ backgroundColor: avatarColor(m.name) }}
+                              className="w-8 h-8 rounded-full text-white text-[10px] font-extrabold flex items-center justify-center shrink-0"
+                            >
+                              {shortAvatarText(m.name)}
                             </span>
-                          )}
-                          {m.is_dept_head && m.rank_code !== "CEO" && (
-                            <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-600 text-[9px] font-bold">
-                              조직장
-                            </span>
-                          )}
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-xs font-extrabold text-slate-900">
+                                  {m.name}
+                                </span>
+                                {roleOrJob && (
+                                  <span className="text-[11px] text-slate-400 truncate">
+                                    {roleOrJob}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="text-slate-300 text-xs">›</span>
                         </div>
-                        <div className="text-[11px] text-slate-400 truncate">
-                          {m.department} · {m.job_title}
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 하위 조직 바로가기 */}
+              {selectedChildNodes.length > 0 && (
+                <div className="space-y-2 pt-3 border-t border-slate-100">
+                  <div className="text-xs font-extrabold text-slate-700">
+                    하위 조직{" "}
+                    <span className="text-slate-400">
+                      {selectedChildNodes.length}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {selectedChildNodes.map((ch) => {
+                      const cnt = collectSubtreeMembers(ch).length;
+                      return (
+                        <button
+                          key={ch.id}
+                          type="button"
+                          onClick={() => setSelectedNodeId(ch.id)}
+                          className="px-3 py-2 rounded-xl border border-slate-200 hover:border-blue-400 bg-slate-50/60 flex items-center justify-between text-xs font-bold text-slate-700"
+                        >
+                          <span className="truncate">{ch.name}</span>
+                          <span className="text-[11px] text-slate-400 shrink-0">
+                            {cnt}명 ›
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* [조직도 관리] 전용 Flex 스타일 우측 분석·편집 드로어 */}
+        {selectedNode && manageMode && (
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="absolute inset-y-0 right-0 w-[360px] bg-white border-l border-slate-200 shadow-2xl z-30 flex flex-col overflow-hidden"
+          >
+            {/* 우상단 설정 · 닫기 아이콘 바 */}
+            <div className="px-5 pt-4 pb-1 flex items-center justify-end gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setHistoryModalOpen(true)}
+                className="w-7 h-7 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-500 flex items-center justify-center text-xs"
+                title="조직도 이력 · 구조 설정"
+              >
+                ⚙️
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedNodeId(null)}
+                className="w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-400 flex items-center justify-center text-xs font-bold"
+                title="패널 닫기"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto custom-scroll px-6 pb-8 space-y-6">
+              {/* 1. 조직명 + 인라인 팀 소개 편집 */}
+              <div>
+                <h2 className="text-[20px] font-extrabold text-slate-900 tracking-tight">
+                  {selectedNode.name}
+                </h2>
+                {editingDescNodeId === selectedNode.id ? (
+                  <input
+                    autoFocus
+                    value={descDraft}
+                    onChange={(e) => setDescDraft(e.target.value)}
+                    onBlur={() =>
+                      void handleSaveNodeDescription(selectedNode, descDraft)
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        void handleSaveNodeDescription(selectedNode, descDraft);
+                      } else if (e.key === "Escape") {
+                        setEditingDescNodeId(null);
+                      }
+                    }}
+                    placeholder="우리 팀을 소개해보세요."
+                    className="mt-1.5 w-full px-2.5 py-1.5 rounded-lg border border-[#00c458] text-xs text-slate-700 outline-none"
+                  />
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingDescNodeId(selectedNode.id);
+                      setDescDraft(selectedNode.description || "");
+                    }}
+                    className="mt-1 text-xs text-slate-400 hover:text-slate-600 text-left block w-full"
+                  >
+                    {selectedNode.description || "우리 팀을 소개해보세요."}
+                  </button>
+                )}
+              </div>
+
+              {/* 2. 소속 멤버 (해당 조직 직속 멤버만 표시 — Flex 동일) */}
+              <div className="space-y-2.5">
+                <div className="text-xs font-extrabold text-slate-800">
+                  소속 멤버{" "}
+                  <span className="text-blue-600">
+                    {selectedDirectMembers.length}
+                  </span>
+                </div>
+
+                {selectedDirectMembers.length === 0 ? (
+                  <div className="py-4 text-xs text-slate-400">
+                    직속 배정된 멤버가 없습니다.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {selectedDirectMembers.map((m) => {
+                      const isDirectLeader =
+                        !selectedLeaderInfo.isInheritedSuperior &&
+                        selectedLeaderInfo.leader?.instructor_id ===
+                          m.instructor_id;
+                      const metaLabel = [
+                        isDirectLeader ? "조직장" : "",
+                        m.job_description ||
+                          (!selectedNode.parent_id && m.rank_code === "CEO"
+                            ? "경영"
+                            : ""),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
+
+                      return (
+                        <div
+                          key={m.instructor_id}
+                          onClick={() => setProfileTargetId(m.instructor_id)}
+                          className="py-1 flex items-center gap-2.5 cursor-pointer group"
+                        >
+                          <span
+                            style={{ backgroundColor: avatarColor(m.name) }}
+                            className="w-7 h-7 rounded-full text-white text-[10px] font-extrabold flex items-center justify-center shrink-0"
+                          >
+                            {shortAvatarText(m.name)}
+                          </span>
+                          <div className="min-w-0 flex items-center gap-1.5 text-xs">
+                            <span className="font-bold text-slate-900 group-hover:text-blue-600 transition-colors">
+                              {m.name}
+                            </span>
+                            {metaLabel && (
+                              <span className="text-[11px] text-slate-400 truncate">
+                                {metaLabel}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* 3. 조직장 정보 + 원클릭 조직장/대표 지정 버튼 */}
+              <div className="pt-4 border-t border-slate-100 space-y-2.5 relative">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-slate-800">
+                    조직장 정보
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setLeaderPickerOpen((p) => !p)}
+                    className="w-7 h-7 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 flex items-center justify-center text-xs"
+                    title={
+                      !selectedNode.parent_id
+                        ? "대표자 지정 · 변경"
+                        : `${selectedNode.name} 조직장 지정 · 변경`
+                    }
+                  >
+                    👤
+                  </button>
+                </div>
+
+                {selectedLeaderInfo.leader ? (
+                  <div
+                    onClick={() =>
+                      setProfileTargetId(
+                        selectedLeaderInfo.leader!.instructor_id
+                      )
+                    }
+                    className="py-1 flex items-center justify-between cursor-pointer group"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 text-[10px] font-extrabold shrink-0">
+                        1차
+                      </span>
+                      <span className="text-xs font-bold text-slate-800 group-hover:text-blue-600 truncate">
+                        {selectedLeaderInfo.leader.name}
+                      </span>
+                    </div>
+                    <span className="text-[11px] text-slate-400 font-medium shrink-0">
+                      {!selectedNode.parent_id ||
+                      selectedLeaderInfo.isInheritedSuperior
+                        ? "대표"
+                        : resolveMemberDisplayPosition(
+                            selectedLeaderInfo.leader
+                          )}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="text-xs text-slate-400 flex items-center justify-between">
+                    <span>지정된 조직장이 없습니다.</span>
+                    <button
+                      type="button"
+                      onClick={() => setLeaderPickerOpen(true)}
+                      className="text-blue-600 font-bold hover:underline"
+                    >
+                      + 지정하기
+                    </button>
+                  </div>
+                )}
+
+                {leaderPickerOpen && (
+                  <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2 text-xs shadow-sm">
+                    <div className="flex items-center justify-between">
+                      <span className="font-extrabold text-slate-800">
+                        {!selectedNode.parent_id
+                          ? "👑 대표 칸 대표자 지정"
+                          : `[${selectedNode.name}] 조직장 지정`}
+                      </span>
+                      {!selectedLeaderInfo.isInheritedSuperior &&
+                        selectedLeaderInfo.leader && (
+                          <button
+                            type="button"
+                            disabled={savingLeader}
+                            onClick={() =>
+                              void handleAssignNodeLeader(selectedNode, null)
+                            }
+                            className="text-[11px] font-bold text-rose-500 hover:underline"
+                          >
+                            지정 해제
+                          </button>
+                        )}
+                    </div>
+                    <input
+                      value={leaderSearch}
+                      onChange={(e) => setLeaderSearch(e.target.value)}
+                      placeholder="구성원 이름 검색..."
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white text-xs outline-none focus:border-[#00c458]"
+                    />
+                    <div className="max-h-44 overflow-y-auto custom-scroll divide-y divide-slate-100 bg-white rounded-xl border border-slate-200">
+                      {assignableLeaderPool.map((cand) => {
+                        const isCurrentDirect =
+                          !selectedLeaderInfo.isInheritedSuperior &&
+                          selectedLeaderInfo.leader?.instructor_id ===
+                            cand.instructor_id;
+                        return (
+                          <button
+                            key={cand.instructor_id}
+                            type="button"
+                            disabled={savingLeader}
+                            onClick={() =>
+                              void handleAssignNodeLeader(selectedNode, cand)
+                            }
+                            className="w-full px-3 py-2 flex items-center justify-between hover:bg-emerald-50/50 text-left disabled:opacity-50"
+                          >
+                            <div>
+                              <span className="font-bold text-slate-900">
+                                {cand.name}
+                              </span>
+                              <span className="text-[11px] text-slate-400 ml-1.5">
+                                {cand.department} ·{" "}
+                                {resolveMemberDisplayPosition(cand)}
+                              </span>
+                            </div>
+                            {isCurrentDirect && (
+                              <span className="text-[#00c458] font-extrabold">
+                                ✓
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 4. 팀 구성원 분석 (하위 포함 / 소속 멤버 + 직무·직군·직책·직위·직급 도넛 지표) */}
+              <div className="pt-4 border-t border-slate-100 space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-extrabold text-slate-800">
+                    팀 구성원 분석
+                  </span>
+                  <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => setAnalysisIncludeSub(true)}
+                      className={`px-2 py-1 rounded-md transition-colors ${
+                        analysisIncludeSub
+                          ? "bg-white text-slate-900 shadow-2xs"
+                          : "text-slate-500"
+                      }`}
+                    >
+                      하위 포함
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAnalysisIncludeSub(false)}
+                      className={`px-2 py-1 rounded-md transition-colors ${
+                        !analysisIncludeSub
+                          ? "bg-white text-slate-900 shadow-2xs"
+                          : "text-slate-500"
+                      }`}
+                    >
+                      소속 멤버
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between relative">
+                  <div className="text-base font-extrabold text-slate-900">
+                    {analysisTargetMembers.length}명
+                  </div>
+
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setDimensionMenuOpen((p) => !p)}
+                      className="px-2.5 py-1 rounded-lg hover:bg-slate-100 text-xs font-bold text-slate-600 flex items-center gap-1"
+                    >
+                      <span>
+                        {ANALYSIS_DIMENSION_LABELS[analysisDimension]}
+                      </span>
+                      <span className="text-[10px] text-slate-400">⇅</span>
+                    </button>
+
+                    {dimensionMenuOpen && (
+                      <div className="absolute right-0 top-full mt-1 w-32 bg-white rounded-xl shadow-xl border border-slate-200 py-1.5 z-40 text-xs">
+                        {(
+                          Object.keys(
+                            ANALYSIS_DIMENSION_LABELS
+                          ) as AnalysisDimension[]
+                        ).map((dimKey) => (
+                          <button
+                            key={dimKey}
+                            type="button"
+                            onClick={() => {
+                              setAnalysisDimension(dimKey);
+                              setDimensionMenuOpen(false);
+                            }}
+                            className="w-full px-3 py-1.5 hover:bg-slate-50 flex items-center justify-between font-semibold text-slate-700"
+                          >
+                            <span>{ANALYSIS_DIMENSION_LABELS[dimKey]}</span>
+                            {analysisDimension === dimKey && (
+                              <span className="text-[#00c458] font-extrabold">
+                                ✓
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {analysisBreakdown.length === 0 ? (
+                  <div className="py-3 text-xs text-slate-400">
+                    분석 대상 구성원이 없습니다.
+                  </div>
+                ) : (
+                  <div className="space-y-2 pt-1">
+                    {analysisBreakdown.map((row) => (
+                      <div
+                        key={row.label}
+                        className="flex items-center justify-between text-xs"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            style={{ backgroundColor: row.color }}
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                          />
+                          <span className="text-slate-700 font-medium truncate">
+                            {row.label}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2.5 shrink-0 tabular-nums">
+                          <MiniDonutRing pct={row.pct} color={row.color} />
+                          <span className="w-8 text-right text-slate-500 font-semibold">
+                            {row.pct}%
+                          </span>
+                          <span className="w-7 text-right text-slate-800 font-bold">
+                            {row.count}명
+                          </span>
                         </div>
                       </div>
-                    </div>
-                    <span className="text-slate-300 text-xs">›</span>
+                    ))}
                   </div>
-                ))
-              )}
+                )}
+              </div>
+
+              {/* 5. 월별 구성원 현황 (최근 6개월 추가 · 감소 · 총 인원) */}
+              <div className="pt-4 border-t border-slate-100 space-y-2.5">
+                <div className="text-[11px] font-bold text-slate-400">
+                  월별 구성원 현황
+                </div>
+
+                <table className="w-full text-[11px] tabular-nums">
+                  <thead>
+                    <tr className="bg-slate-50 text-slate-400 font-semibold">
+                      <th className="py-1.5 px-2 text-left rounded-l-lg">
+                        기간
+                      </th>
+                      <th className="py-1.5 px-2 text-center">추가</th>
+                      <th className="py-1.5 px-2 text-center">감소</th>
+                      <th className="py-1.5 px-2 text-right rounded-r-lg">
+                        총 인원
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-50">
+                    {monthlyHeadcountRows.map((r) => (
+                      <tr key={r.monthLabel} className="text-slate-600">
+                        <td className="py-2 px-2 font-medium">
+                          {r.monthLabel}
+                        </td>
+                        <td className="py-2 px-2 text-center font-bold text-blue-600">
+                          {r.added > 0 ? `+${r.added}` : "-"}
+                        </td>
+                        <td className="py-2 px-2 text-center font-bold text-rose-500">
+                          {r.removed > 0 ? `-${r.removed}` : "-"}
+                        </td>
+                        <td className="py-2 px-2 text-right font-semibold text-slate-800">
+                          {r.total}명
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           </div>
         )}
       </div>
 
-      {/* 플렉스 스타일 조직도 설정 모달 (하위 조직 추가/삭제 · 이름 변경 · 상위 이동 · 숨김 통합) */}
+      {/* 1단계: Flex 스타일 3단 [조직도 이력] 모달 */}
+      <HqOrgChartHistoryModal
+        isOpen={historyModalOpen}
+        companyName={companySettings?.company_name || "우리 회사"}
+        foundedDate={companySettings?.founded_date}
+        currentNodes={orgNodes}
+        currentEffectiveDate={
+          companySettings?.extra_settings?.org_chart_effective_date
+        }
+        currentMemo={companySettings?.extra_settings?.org_chart_memo}
+        historyItems={companySettings?.extra_settings?.org_chart_history || []}
+        onClose={() => setHistoryModalOpen(false)}
+        onOpenEditor={(seed) => {
+          setHistoryModalOpen(false);
+          setEditorSeedNodes(seed || orgNodes);
+          setOrgModalOpen(true);
+        }}
+        onRestoreSnapshot={async (snap) => {
+          await handleSaveOrgSettings({
+            nodes: snap.nodes,
+            effectiveDate: todayIso,
+            memo: `이전 조직도 복원 (${snap.effective_date})`,
+            renameMap: {},
+          });
+        }}
+      />
+
+      {/* 2단계: 드래그앤드롭 조직도 편집 모달 */}
       <HqOrgChartSettingsModal
         isOpen={orgModalOpen}
-        initialNodes={orgNodes}
+        initialNodes={editorSeedNodes || orgNodes}
         initialEffectiveDate={
           companySettings?.extra_settings?.org_chart_effective_date
         }
         initialMemo={companySettings?.extra_settings?.org_chart_memo}
         members={members}
         saving={savingOrg}
-        onClose={() => setOrgModalOpen(false)}
+        onClose={() => {
+          setOrgModalOpen(false);
+          setEditorSeedNodes(null);
+        }}
         onSave={handleSaveOrgSettings}
       />
 
@@ -1527,5 +2415,19 @@ export default function HqOrgChartPage() {
         onSaved={refreshMembers}
       />
     </>
+  );
+}
+
+export default function HqOrgChartPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="p-10 text-center text-xs font-bold text-slate-400">
+          조직도를 불러오는 중입니다...
+        </div>
+      }
+    >
+      <HqOrgChartWorkspace />
+    </Suspense>
   );
 }

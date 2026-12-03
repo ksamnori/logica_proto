@@ -10,8 +10,18 @@ import {
   DEFAULT_WORKFLOW_FORMS,
   mergeFormsWithPolicies,
 } from "./defaultWorkflowForms";
-import { readHqKvPayload, writeHqKvPayload } from "./hqKvStoreServer";
+import {
+  mutateHqKvPayload,
+  readHqKvPayload,
+  writeHqKvPayload,
+} from "./hqKvStoreServer";
 import { isMissingHqTableError } from "./serverAuth";
+import {
+  getActiveHqWorkspaceTenantId,
+  PRIMARY_HQ_TENANT_ID,
+  scopedHqSettingKey,
+  scopedHqStoragePath,
+} from "./tenantScopeServer";
 import type {
   HqApprovalPolicyItem,
   HqCompanySettings,
@@ -131,12 +141,19 @@ export async function syncWorkflowFormsToCompanySettings(
     updated_at: nowIso,
   };
 
+  const effectiveTid = getActiveHqWorkspaceTenantId() || PRIMARY_HQ_TENANT_ID;
+  const mainSettingKey = scopedHqSettingKey("MAIN", effectiveTid);
+  const fallbackStoragePath = scopedHqStoragePath(
+    SETTINGS_STORAGE_FALLBACK_PATH,
+    effectiveTid
+  );
+
   if (!usingFallback) {
     const { error: upsertErr } = await supabaseAdmin
       .from("hq_company_settings")
       .upsert(
         {
-          setting_key: "MAIN",
+          setting_key: mainSettingKey,
           company_name: nextSettings.company_name,
           company_code: nextSettings.company_code,
           ceo_names: nextSettings.ceo_names,
@@ -162,16 +179,18 @@ export async function syncWorkflowFormsToCompanySettings(
     }
   }
 
-  const jsonBytes = new TextEncoder().encode(
-    JSON.stringify(nextSettings, null, 2)
-  );
-  await supabaseAdmin.storage
-    .from(SETTINGS_STORAGE_BUCKET)
-    .upload(SETTINGS_STORAGE_FALLBACK_PATH, jsonBytes, {
-      contentType: "application/json",
-      upsert: true,
-    })
-    .catch(() => {});
+  if (fallbackStoragePath) {
+    const jsonBytes = new TextEncoder().encode(
+      JSON.stringify(nextSettings, null, 2)
+    );
+    await supabaseAdmin.storage
+      .from(SETTINGS_STORAGE_BUCKET)
+      .upload(fallbackStoragePath, jsonBytes, {
+        contentType: "application/json",
+        upsert: true,
+      })
+      .catch(() => {});
+  }
 
   return nextSettings;
 }
@@ -220,5 +239,47 @@ export async function writeWorkflowMetaPayload(
     "WORKFLOW_META",
     payload,
     WORKFLOW_META_STORAGE_PATH
+  );
+}
+
+export async function mutateWorkflowMetaPayload<R = StoredWorkflowMetaPayload>(
+  supabaseAdmin: SupabaseClient,
+  mutator: (meta: StoredWorkflowMetaPayload) => {
+    nextMeta?: StoredWorkflowMetaPayload;
+    result?: R;
+    skipWrite?: boolean;
+  } | void
+): Promise<R> {
+  return mutateHqKvPayload<Partial<StoredWorkflowMetaPayload>, R>(
+    supabaseAdmin,
+    "WORKFLOW_META",
+    (raw) => {
+      const working: StoredWorkflowMetaPayload = {
+        docMetaById:
+          raw?.docMetaById && typeof raw.docMetaById === "object"
+            ? { ...raw.docMetaById }
+            : {},
+        starredByUser:
+          raw?.starredByUser && typeof raw.starredByUser === "object"
+            ? { ...raw.starredByUser }
+            : {},
+        savedViewsByUser:
+          raw?.savedViewsByUser && typeof raw.savedViewsByUser === "object"
+            ? { ...raw.savedViewsByUser }
+            : {},
+      };
+      const out = mutator(working);
+      const nextMeta = out && out.nextMeta ? out.nextMeta : working;
+      const result =
+        out && out.result !== undefined
+          ? out.result
+          : (nextMeta as unknown as R);
+      return {
+        nextPayload: nextMeta,
+        result,
+        skipWrite: out ? out.skipWrite : false,
+      };
+    },
+    { legacyStoragePath: WORKFLOW_META_STORAGE_PATH }
   );
 }

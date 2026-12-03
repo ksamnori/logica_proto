@@ -1,9 +1,4 @@
 // src/app/api/hq/members/signup-requests/route.ts
-// =============================================================================
-// 본부 셀프 가입 신청(가입대기) 승인 · 반려 — 최고 관리자 전용
-//  - APPROVE: 재직 전환(입사일=승인일) + 인사 이력 '정보 생성' 기록 + 승인 안내 문자 발송
-//  - REJECT : 가입 신청 계정 삭제 (선택적으로 반려 안내 문자 발송)
-// =============================================================================
 import { NextRequest, NextResponse } from "next/server";
 import { appendHqAuditLog } from "@/lib/hq/auditLogServer";
 import {
@@ -11,12 +6,24 @@ import {
   SETTINGS_STORAGE_BUCKET,
   SETTINGS_STORAGE_FALLBACK_PATH,
 } from "@/lib/hq/companySettingsServer";
-import { DEFAULT_ORG_CHART_NODES } from "@/lib/hq/defaultCompanySettings";
+import {
+  buildExternalOrgChartNodes,
+  DEFAULT_ORG_CHART_NODES,
+} from "@/lib/hq/defaultCompanySettings";
 import {
   cleanPhoneDigits,
   sendHqSms,
 } from "@/lib/hq/hqSignupVerification";
-import { apiFail, getSupabaseAdmin, requireHqCaller } from "@/lib/hq/serverAuth";
+import {
+  apiFail,
+  getSupabaseAdmin,
+  isMissingHqColumnError,
+  requireHqCaller,
+} from "@/lib/hq/serverAuth";
+import {
+  scopedHqSettingKey,
+  scopedHqStoragePath,
+} from "@/lib/hq/tenantScopeServer";
 import type { HqProfileExtra } from "@/lib/hq/types";
 
 export const runtime = "nodejs";
@@ -25,19 +32,29 @@ function kstTodayYmd(): string {
   return new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
 }
 
-/** 가입 시 직접 입력한 조직명이 조직도에 없으면 승인 시점에 조직도(대표 하위)에 등록 */
 async function ensureOrgNodeExists(
   supabaseAdmin: ReturnType<typeof getSupabaseAdmin>,
-  department: string
-) {
-  if (!department || department === "미지정") return;
-  const { settings, usingFallback } = await readCompanySettingsServer(supabaseAdmin);
+  department: string,
+  tenantId: string,
+  isExternalHq: boolean
+): Promise<string> {
+  const { settings, usingFallback } = await readCompanySettingsServer(
+    supabaseAdmin,
+    { tenantId, isExternalHq }
+  );
+  const companyName = settings.company_name || "기업 워크스페이스";
+  if (!department || department === "미지정") return companyName;
+
+  const fallbackNodes = isExternalHq
+    ? buildExternalOrgChartNodes(companyName)
+    : DEFAULT_ORG_CHART_NODES;
+
   const curNodes =
     settings.extra_settings?.org_chart_nodes &&
     settings.extra_settings.org_chart_nodes.length > 0
       ? settings.extra_settings.org_chart_nodes
-      : DEFAULT_ORG_CHART_NODES;
-  if (curNodes.some((n) => n.name === department)) return;
+      : fallbackNodes;
+  if (curNodes.some((n) => n.name === department)) return companyName;
 
   const ceoNode =
     curNodes.find((n) => n.name === "대표") ||
@@ -56,25 +73,36 @@ async function ensureOrgNodeExists(
       },
     ],
   };
+
+  const mainKey = scopedHqSettingKey("MAIN", tenantId);
+  const fallbackPath = scopedHqStoragePath(
+    SETTINGS_STORAGE_FALLBACK_PATH,
+    tenantId
+  );
+
   if (!usingFallback) {
     await supabaseAdmin
       .from("hq_company_settings")
       .update({ extra_settings: nextExtra, updated_at: new Date().toISOString() })
-      .eq("setting_key", "MAIN");
+      .eq("setting_key", mainKey);
   }
-  const bytes = new TextEncoder().encode(
-    JSON.stringify({ ...settings, extra_settings: nextExtra }, null, 2)
-  );
-  await supabaseAdmin.storage
-    .from(SETTINGS_STORAGE_BUCKET)
-    .upload(SETTINGS_STORAGE_FALLBACK_PATH, bytes, {
-      contentType: "application/json",
-      upsert: true,
-    })
-    .then(
-      () => {},
-      () => {}
+  if (fallbackPath) {
+    const bytes = new TextEncoder().encode(
+      JSON.stringify({ ...settings, extra_settings: nextExtra }, null, 2)
     );
+    await supabaseAdmin.storage
+      .from(SETTINGS_STORAGE_BUCKET)
+      .upload(fallbackPath, bytes, {
+        contentType: "application/json",
+        upsert: true,
+      })
+      .then(
+        () => {},
+        () => {}
+      );
+  }
+
+  return companyName;
 }
 
 export async function POST(req: NextRequest) {
@@ -94,7 +122,9 @@ export async function POST(req: NextRequest) {
     const [{ data: inst }, { data: prof }] = await Promise.all([
       supabaseAdmin
         .from("instructor")
-        .select("instructor_id, name, phone, login_id, department, chat_position, status")
+        .select(
+          "instructor_id, name, phone, login_id, department, chat_position, tenant_id, status"
+        )
         .eq("instructor_id", targetId)
         .maybeSingle(),
       supabaseAdmin
@@ -105,6 +135,11 @@ export async function POST(req: NextRequest) {
     ]);
 
     if (!inst) return apiFail("가입 신청 정보를 찾을 수 없습니다.", 404);
+    const instTid = inst.tenant_id ? String(inst.tenant_id) : "";
+    if (!caller.hqTenantIds.has(instTid)) {
+      return apiFail("타 워크스페이스 소속의 가입 신청은 처리할 수 없습니다.", 403);
+    }
+
     if (inst.status !== "가입대기" && prof?.work_status !== "가입대기") {
       return apiFail("이미 처리된 가입 신청입니다.", 400);
     }
@@ -157,18 +192,27 @@ export async function POST(req: NextRequest) {
         .eq("instructor_id", targetId);
       if (instErr) return apiFail(`가입 승인 실패: ${instErr.message}`, 500);
 
-      const { error: profErr } = await supabaseAdmin
+      const profPayload: Record<string, any> = {
+        instructor_id: targetId,
+        tenant_id: caller.workspaceTenantId,
+        work_status: "재직",
+        hire_date: today,
+        profile_extra: nextExtra,
+        updated_at: nowIso,
+      };
+      let { error: profErr } = await supabaseAdmin
         .from("hq_member_profile")
-        .upsert(
-          {
-            instructor_id: targetId,
-            work_status: "재직",
-            hire_date: today,
-            profile_extra: nextExtra,
-            updated_at: nowIso,
-          },
-          { onConflict: "instructor_id" }
-        );
+        .upsert(profPayload, { onConflict: "instructor_id" });
+
+      if (profErr && isMissingHqColumnError(profErr)) {
+        const { tenant_id: _t, ...legacyProf } = profPayload;
+        void _t;
+        const retry = await supabaseAdmin
+          .from("hq_member_profile")
+          .upsert(legacyProf, { onConflict: "instructor_id" });
+        profErr = retry.error;
+      }
+
       if (profErr) {
         await supabaseAdmin
           .from("instructor")
@@ -177,7 +221,12 @@ export async function POST(req: NextRequest) {
         return apiFail(`가입 승인 실패: ${profErr.message}`, 500);
       }
 
-      await ensureOrgNodeExists(supabaseAdmin, department).catch(() => {});
+      const companyBrand = await ensureOrgNodeExists(
+        supabaseAdmin,
+        department,
+        caller.workspaceTenantId,
+        caller.isExternalHq
+      ).catch(() => caller.workspaceTenantName || "기업 워크스페이스");
 
       let smsSent = false;
       let smsError = "";
@@ -187,7 +236,7 @@ export async function POST(req: NextRequest) {
         try {
           await sendHqSms(
             cleanPhone,
-            `[천종현수학연구소 HQ]\n${memberName}님, 본부 임직원 가입이 승인되었습니다.\n가입하신 휴대폰 번호(로그인 ID)와 비밀번호로 로그인해 주세요.\n${loginUrl}`
+            `[${companyBrand}]\n${memberName}님, 임직원 가입이 승인되었습니다.\n가입하신 휴대폰 번호(로그인 ID)와 비밀번호로 로그인해 주세요.\n${loginUrl}`
           );
           smsSent = true;
         } catch (err) {
@@ -220,8 +269,12 @@ export async function POST(req: NextRequest) {
     if (action === "REJECT") {
       const notify = Boolean(body?.notify_sms);
       const reason = String(body?.reason || "").trim();
+      const companyBrand = caller.workspaceTenantName || "기업 워크스페이스";
 
-      await supabaseAdmin.from("hq_member_profile").delete().eq("instructor_id", targetId);
+      await supabaseAdmin
+        .from("hq_member_profile")
+        .delete()
+        .eq("instructor_id", targetId);
       const { error: delInstErr } = await supabaseAdmin
         .from("instructor")
         .delete()
@@ -234,7 +287,7 @@ export async function POST(req: NextRequest) {
         try {
           await sendHqSms(
             cleanPhone,
-            `[천종현수학연구소 HQ]\n${memberName}님의 본부 임직원 가입 신청이 반려되었습니다.${
+            `[${companyBrand}]\n${memberName}님의 임직원 가입 신청이 반려되었습니다.${
               reason ? `\n사유: ${reason}` : ""
             }\n문의: 경영지원팀`
           );
@@ -252,7 +305,9 @@ export async function POST(req: NextRequest) {
         department: caller.department,
         event_type: "삭제",
         info_type: "인사정보",
-        description: `본부 가입 반려: ${memberName} (${department})${reason ? ` — ${reason}` : ""}`,
+        description: `본부 가입 반려: ${memberName} (${department})${
+          reason ? ` — ${reason}` : ""
+        }`,
         delegated: caller.isDelegatedHrAdmin,
       }).catch(() => {});
 

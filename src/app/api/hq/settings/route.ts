@@ -9,9 +9,19 @@ import {
 import {
   apiFail,
   getSupabaseAdmin,
+  invalidateHqCallerCache,
+  isMissingHqColumnError,
   isMissingHqTableError,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
+import {
+  canFilterByHqTenantColumn,
+  isMissingTenantIdColumnError,
+  loadWorkspaceMemberIds,
+  markHqTenantColumnMissing,
+  scopedHqSettingKey,
+  scopedHqStoragePath,
+} from "@/lib/hq/tenantScopeServer";
 import type { HqCompanySettings } from "@/lib/hq/types";
 
 export const runtime = "nodejs";
@@ -23,15 +33,24 @@ export async function GET(req: NextRequest) {
 
     const supabaseAdmin = getSupabaseAdmin();
     const [{ settings, usingFallback }, tenantRes] = await Promise.all([
-      readCompanySettingsServer(supabaseAdmin),
+      readCompanySettingsServer(supabaseAdmin, {
+        tenantId: caller.workspaceTenantId,
+        isExternalHq: caller.isExternalHq,
+      }),
       supabaseAdmin
         .from("academy_tenant")
-        .select("tenant_id, name, tenant_type")
+        .select("tenant_id, name, tenant_type, company_group_id")
         .order("name", { ascending: true }),
     ]);
 
+    // 동일 법인 그룹에 속한 직영 지점만 계열사·사업장 후보로 반환 (외부 분양 회사 격리)
     const tenantBranches = (tenantRes.data || [])
-      .filter((t: any) => !caller.hqTenantIds.has(String(t.tenant_id)))
+      .filter((t: any) => {
+        const tid = String(t.tenant_id);
+        return (
+          caller.groupTenantIds.has(tid) && !caller.hqTenantIds.has(tid)
+        );
+      })
       .map((t: any) => ({
         tenant_id: String(t.tenant_id),
         name: String(t.name || ""),
@@ -43,6 +62,11 @@ export async function GET(req: NextRequest) {
       usingFallback,
       data: {
         canEdit: caller.isHrManager || caller.isHqAdmin,
+        workspaceTenantId: caller.workspaceTenantId,
+        workspaceTenantType: caller.workspaceTenantType,
+        isExternalHq: caller.isExternalHq,
+        isWorkspaceSwitched: caller.isWorkspaceSwitched,
+        companyGroupId: caller.companyGroupId,
         settings,
         tenantBranches,
       },
@@ -60,7 +84,7 @@ export async function PATCH(req: NextRequest) {
 
     if (!caller.isHrManager && !caller.isHqAdmin) {
       return apiFail(
-        "회사 기본 설정 변경은 인사관리자 또는 본부 최고관리자만 가능합니다.",
+        "회사 기본 설정 변경은 인사관리자 또는 최고관리자만 가능합니다.",
         403
       );
     }
@@ -68,7 +92,10 @@ export async function PATCH(req: NextRequest) {
     const body = await req.json();
     const supabaseAdmin = getSupabaseAdmin();
     const { settings: current, usingFallback } =
-      await readCompanySettingsServer(supabaseAdmin);
+      await readCompanySettingsServer(supabaseAdmin, {
+        tenantId: caller.workspaceTenantId,
+        isExternalHq: caller.isExternalHq,
+      });
 
     const nowIso = new Date().toISOString();
     const actorLabel = `${caller.name} (${caller.jobTitle})`;
@@ -132,18 +159,30 @@ export async function PATCH(req: NextRequest) {
                 ...current.extra_settings.info_approval_policy,
                 ...(body.extra_settings.info_approval_policy || {}),
               },
+              enabled_modules: body.extra_settings.enabled_modules
+                ? {
+                    ...(current.extra_settings.enabled_modules || {}),
+                    ...body.extra_settings.enabled_modules,
+                  }
+                : current.extra_settings.enabled_modules,
             }
           : current.extra_settings,
       updated_by: actorLabel,
       updated_at: nowIso,
     };
 
+    const mainSettingKey = scopedHqSettingKey("MAIN", caller.workspaceTenantId);
+    const fallbackStoragePath = scopedHqStoragePath(
+      SETTINGS_STORAGE_FALLBACK_PATH,
+      caller.workspaceTenantId
+    );
+
     if (!usingFallback) {
       const { error: upsertErr } = await supabaseAdmin
         .from("hq_company_settings")
         .upsert(
           {
-            setting_key: "MAIN",
+            setting_key: mainSettingKey,
             company_name: next.company_name,
             company_code: next.company_code,
             ceo_names: next.ceo_names,
@@ -170,47 +209,113 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
-    const jsonBytes = new TextEncoder().encode(JSON.stringify(next, null, 2));
-    await supabaseAdmin.storage
-      .from(SETTINGS_STORAGE_BUCKET)
-      .upload(SETTINGS_STORAGE_FALLBACK_PATH, jsonBytes, {
-        contentType: "application/json",
-        upsert: true,
-      })
-      .catch(() => {});
+    // academy_tenant 테이블의 기업명·로고·대표자·연락처·활성모듈도 동기화
+    const baseTenantPatch: Record<string, any> = {
+      name: next.company_name,
+      ceo_name: next.ceo_names[0] || null,
+      phone: next.phone || null,
+      address: next.address || null,
+      business_number: next.business_reg_no || null,
+      logo_url: next.logo_image_url || null,
+    };
+    const extTenantPatch: Record<string, any> = {
+      ...baseTenantPatch,
+      company_code: next.company_code || null,
+      workspace_subtitle: next.extra_settings?.workspace_subtitle || null,
+      enabled_modules: next.extra_settings?.enabled_modules || {},
+    };
+    const tenantSync = await supabaseAdmin
+      .from("academy_tenant")
+      .update(extTenantPatch)
+      .eq("tenant_id", caller.workspaceTenantId);
+    if (tenantSync.error) {
+      if (isMissingHqColumnError(tenantSync.error)) {
+        await supabaseAdmin
+          .from("academy_tenant")
+          .update(baseTenantPatch)
+          .eq("tenant_id", caller.workspaceTenantId)
+          .then(
+            () => {},
+            () => {}
+          );
+      } else if (
+        String((tenantSync.error as any)?.code || "") === "23505" ||
+        String(tenantSync.error.message || "").includes(
+          "idx_academy_tenant_company_code_uniq"
+        )
+      ) {
+        return apiFail(
+          `이미 다른 기업 워크스페이스에서 사용 중인 회사 고유 코드(${next.company_code})입니다. 다른 회사코드를 입력해 주세요.`,
+          400
+        );
+      }
+    }
 
-    // 조직도 설정에서 조직 이름이 변경되었거나 삭제 후 이동된 경우 소속 구성원 부서명 자동 동기화
+    if (fallbackStoragePath) {
+      const jsonBytes = new TextEncoder().encode(JSON.stringify(next, null, 2));
+      await supabaseAdmin.storage
+        .from(SETTINGS_STORAGE_BUCKET)
+        .upload(fallbackStoragePath, jsonBytes, {
+          contentType: "application/json",
+          upsert: true,
+        })
+        .catch(() => {});
+    }
+
+    // 조직도 설정에서 조직 이름이 변경된 경우 현재 워크스페이스 소속 구성원만 부서명 동기화
     if (body?.org_rename_map && typeof body.org_rename_map === "object") {
       const entries = Object.entries(
         body.org_rename_map as Record<string, string>
-      ).filter(([oldName, newName]) => oldName && newName && oldName !== newName);
+      ).filter(
+        ([oldName, newName]) => oldName && newName && oldName !== newName
+      );
 
       for (const [oldName, newName] of entries) {
         await supabaseAdmin
           .from("instructor")
           .update({ department: newName })
+          .eq("tenant_id", caller.workspaceTenantId)
           .eq("department", oldName);
-        await supabaseAdmin
-          .from("hq_member_profile")
-          .update({ department: newName, updated_at: nowIso })
-          .eq("department", oldName);
+
+        if (canFilterByHqTenantColumn()) {
+          const profUpd = await supabaseAdmin
+            .from("hq_member_profile")
+            .update({ department: newName, updated_at: nowIso })
+            .eq("tenant_id", caller.workspaceTenantId)
+            .eq("department", oldName);
+          if (profUpd.error && isMissingTenantIdColumnError(profUpd.error)) {
+            markHqTenantColumnMissing();
+          }
+        }
+        if (!canFilterByHqTenantColumn()) {
+          const memberIds = await loadWorkspaceMemberIds(
+            supabaseAdmin,
+            caller.workspaceTenantId
+          );
+          if (memberIds.size > 0) {
+            await supabaseAdmin
+              .from("hq_member_profile")
+              .update({ department: newName, updated_at: nowIso })
+              .in("instructor_id", Array.from(memberIds))
+              .eq("department", oldName);
+          }
+        }
       }
     }
 
-    const changedAreas = Object.keys(body?.extra_settings || {});
-    const detailDesc =
-      changedAreas.length > 0
-        ? `회사 설정 수정 (${changedAreas.join(", ")})`
-        : "회사 기본 정보 수정";
-    appendHqAuditLog(supabaseAdmin, req, {
+    invalidateHqCallerCache();
+
+    await appendHqAuditLog(supabaseAdmin, req, {
       activity_type: "권한 변경",
       user_id: caller.userId,
       user_name: caller.name,
       user_email: caller.email,
       department: caller.department,
       event_type: "수정",
-      info_type: "인사정보",
-      description: detailDesc,
+      info_type: "회사설정",
+      description:
+        String(body?.audit_description || "").trim() ||
+        `회사 환경 설정(${next.company_name}) 변경 저장`,
       delegated: caller.isDelegatedHrAdmin,
     }).catch(() => {});
 

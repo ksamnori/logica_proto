@@ -14,6 +14,7 @@ import { resolveMemberDisplayPosition } from "@/lib/hq/orgTreeHelper";
 import {
   apiFail,
   getSupabaseAdmin,
+  invalidateHqCallerCache,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
 import type { HqRankCode } from "@/lib/hq/types";
@@ -95,19 +96,25 @@ export async function GET(req: NextRequest) {
       };
     });
 
-    const staff = (staffRes.data || []).map((s: any) => {
-      const id = String(s.instructor_id);
-      const prof = profById.get(id);
-      const inferred = inferRankFromPosition(s.chat_position, s.position);
-      const rankCode: HqRankCode =
-        (prof?.rank_code as HqRankCode) || inferred.rankCode;
-      const dept = (prof?.department || s.department || "부서 미지정").trim();
+    const staff = (staffRes.data || [])
+      .filter((s: any) => {
+        const tid = s.tenant_id ? String(s.tenant_id) : "";
+        return tid ? caller.groupTenantIds.has(tid) : false;
+      })
+      .map((s: any) => {
+        const id = String(s.instructor_id);
+        const prof = profById.get(id);
+        const inferred = inferRankFromPosition(s.chat_position, s.position);
+        const rankCode: HqRankCode =
+          (prof?.rank_code as HqRankCode) || inferred.rankCode;
+        const dept = (prof?.department || s.department || "부서 미지정").trim();
 
-      const isNativeHq = hqTenantIds.has(String(s.tenant_id));
-      const hasHqAccess =
-        isNativeHq ||
-        Boolean(prof) ||
-        String(s.role || "").toUpperCase() === "SUPER_ADMIN";
+        const isNativeHq = caller.hqTenantIds.has(String(s.tenant_id));
+        const hasHqAccess =
+          isNativeHq ||
+          Boolean(prof) ||
+          (!caller.isExternalHq &&
+            String(s.role || "").toUpperCase() === "SUPER_ADMIN");
       const rawExtra =
         prof?.profile_extra && typeof prof.profile_extra === "object"
           ? prof.profile_extra
@@ -318,6 +325,8 @@ export async function POST(req: NextRequest) {
           .delete()
           .eq("instructor_id", instructorId);
       }
+
+      invalidateHqCallerCache(instructorId);
 
       return NextResponse.json({
         success: true,

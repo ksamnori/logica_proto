@@ -737,6 +737,17 @@ export interface HqOrgChartNode {
   parent_id: string | null;
   is_hidden?: boolean;
   order: number;
+  description?: string;
+  leader_id?: string | null;
+}
+
+export interface HqOrgChartHistoryItem {
+  id: string;
+  effective_date: string;
+  memo: string;
+  changed_at: string;
+  actor_name: string;
+  nodes: HqOrgChartNode[];
 }
 
 export interface HqJobGroupItem {
@@ -1835,6 +1846,7 @@ export interface HqCompanyExtraSettings {
   org_chart_nodes?: HqOrgChartNode[];
   org_chart_effective_date?: string;
   org_chart_memo?: string;
+  org_chart_history?: HqOrgChartHistoryItem[];
   emp_no_locked?: boolean;
   emp_no_policies?: HqEmpNoPolicy[];
   info_approval_policy?: HqInfoApprovalPolicy;
@@ -1860,6 +1872,15 @@ export interface HqCompanyExtraSettings {
   permission_settings?: HqPermissionSettings;
   integration_settings?: HqIntegrationSettings;
   hr_lifecycle_state?: HqHrLifecycleState;
+  workspace_subtitle?: string;
+  enabled_modules?: HqEnabledModules;
+}
+
+export interface HqEnabledModules {
+  publishing?: boolean;
+  editorial?: boolean;
+  analytics?: boolean;
+  contest_db?: boolean;
 }
 
 export type HqWorkflowFieldType =

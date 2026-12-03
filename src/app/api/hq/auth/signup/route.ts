@@ -8,6 +8,7 @@ import {
 import {
   apiFail,
   getSupabaseAdmin,
+  isMissingHqColumnError,
   isMissingHqTableError,
 } from "@/lib/hq/serverAuth";
 import {
@@ -16,7 +17,10 @@ import {
   SETTINGS_STORAGE_BUCKET,
   SETTINGS_STORAGE_FALLBACK_PATH,
 } from "@/lib/hq/companySettingsServer";
-import { DEFAULT_ORG_CHART_NODES } from "@/lib/hq/defaultCompanySettings";
+import {
+  buildExternalOrgChartNodes,
+  DEFAULT_ORG_CHART_NODES,
+} from "@/lib/hq/defaultCompanySettings";
 import { buildFlatOrgTreeOptions } from "@/lib/hq/orgTreeHelper";
 import {
   cleanPhoneDigits,
@@ -25,46 +29,116 @@ import {
   sendSignupVerificationCode,
   verifySignupPhoneToken,
 } from "@/lib/hq/hqSignupVerification";
+import {
+  isUuidLike,
+  normalizeTenantRow,
+  PRIMARY_HQ_TENANT_ID,
+  type RawTenantRow,
+  scopedHqSettingKey,
+  scopedHqStoragePath,
+} from "@/lib/hq/tenantScopeServer";
 import type { HqRankCode, HqWorkStatus } from "@/lib/hq/types";
 import { buildHqVirtualEmail } from "@/lib/virtualEmail";
 
 export const runtime = "nodejs";
 
-async function checkHasTopAdmin(supabaseAdmin: ReturnType<typeof getSupabaseAdmin>) {
-  let hqTenantId = FALLBACK_HQ_TENANT_ID;
-  const { data: tenantRow } = await supabaseAdmin
+async function resolveSignupHqTenant(
+  supabaseAdmin: ReturnType<typeof getSupabaseAdmin>,
+  req: NextRequest,
+  companyCodeHint?: string
+): Promise<{
+  hqTenantId: string;
+  companyName: string;
+  companyCode: string | null;
+  isExternalHq: boolean;
+  hasTopAdmin: boolean;
+}> {
+  const { data: tenantRows } = await supabaseAdmin
     .from("academy_tenant")
-    .select("tenant_id")
-    .eq("tenant_type", "HQ")
-    .limit(1)
-    .maybeSingle();
-  if (tenantRow?.tenant_id) hqTenantId = String(tenantRow.tenant_id);
+    .select("*");
+  const hqTenants = ((tenantRows || []) as RawTenantRow[])
+    .map(normalizeTenantRow)
+    .filter((t) => t.isAnyHqWorkspace);
 
-  const [execProfRes, superInstRes] = await Promise.all([
-    supabaseAdmin
+  const hint = String(
+    companyCodeHint || req.nextUrl.searchParams.get("company") || ""
+  ).trim();
+  const host = (
+    req.headers.get("x-forwarded-host") ||
+    req.headers.get("host") ||
+    ""
+  )
+    .split(":")[0]
+    .trim()
+    .toLowerCase();
+
+  let matched = hint
+    ? hqTenants.find(
+        (t) =>
+          (isUuidLike(hint) &&
+            t.tenantId.toLowerCase() === hint.toLowerCase()) ||
+          (t.companyCode && t.companyCode.toLowerCase() === hint.toLowerCase())
+      )
+    : undefined;
+
+  if (!matched && host) {
+    matched = hqTenants.find(
+      (t) => t.customDomain && t.customDomain === host
+    );
+  }
+
+  if (!matched) {
+    matched =
+      hqTenants.find(
+        (t) => t.tenantId.toLowerCase() === PRIMARY_HQ_TENANT_ID.toLowerCase()
+      ) || hqTenants[0];
+  }
+
+  const hqTenantId = matched?.tenantId || FALLBACK_HQ_TENANT_ID;
+  const isExternalHq = Boolean(matched?.isExternalHq);
+
+  const { data: instRows } = await supabaseAdmin
+    .from("instructor")
+    .select("instructor_id, role, status")
+    .eq("tenant_id", hqTenantId);
+
+  const activeMemberIds = (instRows || [])
+    .filter((r: any) => !["퇴직", "퇴사", "가입대기"].includes(String(r.status || "")))
+    .map((r: any) => String(r.instructor_id));
+
+  let hasExecProfile = false;
+  if (activeMemberIds.length > 0) {
+    const { count } = await supabaseAdmin
       .from("hq_member_profile")
       .select("instructor_id", { count: "exact", head: true })
-      .in("rank_code", ["CEO", "DIRECTOR"]),
-    supabaseAdmin
-      .from("instructor")
-      .select("instructor_id", { count: "exact", head: true })
-      .eq("tenant_id", hqTenantId)
-      .eq("role", "SUPER_ADMIN")
-      .eq("status", "재직"),
-  ]);
+      .in("instructor_id", activeMemberIds)
+      .in("rank_code", ["CEO", "DIRECTOR"]);
+    hasExecProfile = (count ?? 0) > 0;
+  }
 
-  const hasTopAdmin =
-    (execProfRes.count ?? 0) > 0 || (superInstRes.count ?? 0) > 0;
-  return { hqTenantId, hasTopAdmin };
+  const hasSuperInst = (instRows || []).some(
+    (r: any) =>
+      String(r.role || "").toUpperCase() === "SUPER_ADMIN" &&
+      String(r.status || "") === "재직"
+  );
+
+  return {
+    hqTenantId,
+    companyName: matched?.name || "(주)천종현수학연구소",
+    companyCode: matched?.companyCode || null,
+    isExternalHq,
+    hasTopAdmin: hasExecProfile || hasSuperInst,
+  };
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
     const supabaseAdmin = getSupabaseAdmin();
-    const [{ hasTopAdmin }, { settings }] = await Promise.all([
-      checkHasTopAdmin(supabaseAdmin),
-      readCompanySettingsServer(supabaseAdmin),
-    ]);
+    const target = await resolveSignupHqTenant(supabaseAdmin, req);
+    const { settings } = await readCompanySettingsServer(supabaseAdmin, {
+      tenantId: target.hqTenantId,
+      isExternalHq: target.isExternalHq,
+    });
 
     const flatOrgs = buildFlatOrgTreeOptions(
       settings.extra_settings?.org_chart_nodes,
@@ -72,8 +146,7 @@ export async function GET() {
       { includeHiddenSystemNodes: false, excludeRetired: true }
     );
 
-    // 최고관리자가 이미 있는 일반 임직원 가입 시에는 '대표'를 제외한 실무 하위 조직을 우선 노출
-    const selectableOrgs = hasTopAdmin
+    const selectableOrgs = target.hasTopAdmin
       ? flatOrgs.filter((o) => o.name !== "대표")
       : flatOrgs;
 
@@ -93,7 +166,10 @@ export async function GET() {
     return NextResponse.json({
       success: true,
       data: {
-        hasTopAdmin,
+        companyName: settings.company_name || target.companyName,
+        companyCode: settings.company_code || target.companyCode,
+        isExternalHq: target.isExternalHq,
+        hasTopAdmin: target.hasTopAdmin,
         orgOptions:
           selectableOrgs.length > 0
             ? selectableOrgs.map((o) => ({
@@ -116,11 +192,9 @@ export async function GET() {
       data: {
         hasTopAdmin: true,
         orgOptions: [
-          { name: "집필팀", label: "└ 집필팀", depth: 1 },
-          { name: "디자인", label: "└ 디자인", depth: 1 },
-          { name: "영업팀", label: "└ 영업팀", depth: 1 },
-          { name: "관리팀", label: "└ 관리팀", depth: 1 },
-          { name: "마케팅", label: "└ 마케팅", depth: 1 },
+          { name: "경영지원팀", label: "└ 경영지원팀", depth: 1 },
+          { name: "영업 · 마케팅팀", label: "└ 영업 · 마케팅팀", depth: 1 },
+          { name: "기획 · 운영팀", label: "└ 기획 · 운영팀", depth: 1 },
         ],
         hrPositions: ["대표", "팀장", "실장", "사원"],
         hrTitles: ["팀장", "실장", "총괄", "사원"],
@@ -134,7 +208,6 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const action = String(body?.action || "SIGNUP").toUpperCase();
 
-    // 1) 휴대폰 본인인증 — SMS 인증번호 발송
     if (action === "SEND_CODE") {
       const supabaseAdmin = getSupabaseAdmin();
       const cleanPhone = cleanPhoneDigits(body?.phone);
@@ -142,12 +215,12 @@ export async function POST(req: NextRequest) {
         const r = await sendSignupVerificationCode(supabaseAdmin, cleanPhone);
         return NextResponse.json({ success: true, data: r });
       } catch (err) {
-        if (err instanceof HqSignupVerifyError) return apiFail(err.message, err.status);
+        if (err instanceof HqSignupVerifyError)
+          return apiFail(err.message, err.status);
         throw err;
       }
     }
 
-    // 2) 휴대폰 본인인증 — 인증번호 확인 → 인증 토큰 발급
     if (action === "VERIFY_CODE") {
       const supabaseAdmin = getSupabaseAdmin();
       const cleanPhone = cleanPhoneDigits(body?.phone);
@@ -159,7 +232,8 @@ export async function POST(req: NextRequest) {
         );
         return NextResponse.json({ success: true, data: r });
       } catch (err) {
-        if (err instanceof HqSignupVerifyError) return apiFail(err.message, err.status);
+        if (err instanceof HqSignupVerifyError)
+          return apiFail(err.message, err.status);
         throw err;
       }
     }
@@ -184,7 +258,6 @@ export async function POST(req: NextRequest) {
       return apiFail("비밀번호와 비밀번호 확인이 일치하지 않습니다.");
     }
 
-    // 본인인증(SMS)으로 소유가 확인된 번호만 가입 허용
     let phoneVerifiedAt: string;
     try {
       phoneVerifiedAt = verifySignupPhoneToken(
@@ -192,15 +265,19 @@ export async function POST(req: NextRequest) {
         cleanPhone
       );
     } catch (err) {
-      if (err instanceof HqSignupVerifyError) return apiFail(err.message, err.status);
+      if (err instanceof HqSignupVerifyError)
+        return apiFail(err.message, err.status);
       throw err;
     }
 
     const supabaseAdmin = getSupabaseAdmin();
-    const { hqTenantId, hasTopAdmin } = await checkHasTopAdmin(supabaseAdmin);
+    const { hqTenantId, companyName, isExternalHq, hasTopAdmin } =
+      await resolveSignupHqTenant(
+        supabaseAdmin,
+        req,
+        body?.company_code ? String(body.company_code) : undefined
+      );
 
-    // 최고 관리자가 이미 있으면 '가입대기'로 등록 → 최고 관리자 승인 후 로그인 가능
-    // (최초 1인 최고 관리자 부트스트랩 가입은 승인자가 없으므로 즉시 활성)
     const requiresApproval = hasTopAdmin;
     const initialStatus: HqWorkStatus = requiresApproval ? "가입대기" : "재직";
 
@@ -209,7 +286,6 @@ export async function POST(req: NextRequest) {
         ? (body.rank_code as HqRankCode)
         : "STAFF";
 
-    // 최고관리자가 이미 존재하면 셀프 가입 시 사원(Lv.1)·선임(Lv.2)으로만 가입 가능 (팀장·임원·관리자는 최고관리자가 배정)
     const rankCode: HqRankCode =
       requestedRank === "SUPER_ADMIN" ||
       (hasTopAdmin &&
@@ -250,15 +326,26 @@ export async function POST(req: NextRequest) {
     const empType =
       rankCode === "CEO" || rankCode === "DIRECTOR" ? "임원" : "정규직";
     const { settings: companySettings, usingFallback } =
-      await readCompanySettingsServer(supabaseAdmin);
+      await readCompanySettingsServer(supabaseAdmin, {
+        tenantId: hqTenantId,
+        isExternalHq,
+      });
 
-    // 가입 시 직접 입력한 신규 조직명이 조직도에 없다면 조직도(대표 하위)에 자동 등록
-    // (승인이 필요한 가입 신청은 최고 관리자 승인 시점에 등록)
+    const fallbackNodes = isExternalHq
+      ? buildExternalOrgChartNodes(companyName)
+      : DEFAULT_ORG_CHART_NODES;
+
     const curOrgNodes =
       companySettings.extra_settings?.org_chart_nodes &&
       companySettings.extra_settings.org_chart_nodes.length > 0
         ? companySettings.extra_settings.org_chart_nodes
-        : DEFAULT_ORG_CHART_NODES;
+        : fallbackNodes;
+
+    const mainKey = scopedHqSettingKey("MAIN", hqTenantId);
+    const fallbackStoragePath = scopedHqStoragePath(
+      SETTINGS_STORAGE_FALLBACK_PATH,
+      hqTenantId
+    );
 
     if (
       !requiresApproval &&
@@ -287,25 +374,34 @@ export async function POST(req: NextRequest) {
       if (!usingFallback) {
         await supabaseAdmin
           .from("hq_company_settings")
-          .update({ extra_settings: nextExtra, updated_at: new Date().toISOString() })
-          .eq("setting_key", "MAIN");
+          .update({
+            extra_settings: nextExtra,
+            updated_at: new Date().toISOString(),
+          })
+          .eq("setting_key", mainKey);
       }
-      const nextFull = { ...companySettings, extra_settings: nextExtra };
-      const bytes = new TextEncoder().encode(JSON.stringify(nextFull, null, 2));
-      await supabaseAdmin.storage
-        .from(SETTINGS_STORAGE_BUCKET)
-        .upload(SETTINGS_STORAGE_FALLBACK_PATH, bytes, {
-          contentType: "application/json",
-          upsert: true,
-        })
-        .catch(() => {});
+      if (fallbackStoragePath) {
+        const nextFull = { ...companySettings, extra_settings: nextExtra };
+        const bytes = new TextEncoder().encode(
+          JSON.stringify(nextFull, null, 2)
+        );
+        await supabaseAdmin.storage
+          .from(SETTINGS_STORAGE_BUCKET)
+          .upload(fallbackStoragePath, bytes, {
+            contentType: "application/json",
+            upsert: true,
+          })
+          .catch(() => {});
+      }
     }
+
     const generatedEmpNo = await generateEmployeeNoByPolicy(
       supabaseAdmin,
       companySettings,
       empType,
       today,
-      newUid
+      newUid,
+      hqTenantId
     );
 
     const { error: instErr } = await supabaseAdmin.from("instructor").insert({
@@ -317,7 +413,9 @@ export async function POST(req: NextRequest) {
       position: "본사 임직원",
       chat_position: jobTitle,
       role:
-        !hasTopAdmin && (rankCode === "CEO" || rankCode === "DIRECTOR")
+        !isExternalHq &&
+        !hasTopAdmin &&
+        (rankCode === "CEO" || rankCode === "DIRECTOR")
           ? "SUPER_ADMIN"
           : "ADMIN",
       tenant_id: hqTenantId,
@@ -330,64 +428,82 @@ export async function POST(req: NextRequest) {
       return apiFail(`임직원 정보 등록 실패: ${instErr.message}`, 500);
     }
 
-    const { error: profErr } = await supabaseAdmin
-      .from("hq_member_profile")
-      .upsert(
-        {
-          instructor_id: newUid,
-          employee_no: generatedEmpNo,
-          department,
-          rank_code: rankCode,
-          job_title: jobTitle,
-          is_dept_head:
-            !hasTopAdmin &&
-            (rankCode === "TEAM_LEAD" ||
-              rankCode === "DIRECTOR" ||
-              rankCode === "CEO"),
-          employment_type:
-            rankCode === "CEO" || rankCode === "DIRECTOR" ? "임원" : "정규직",
-          work_status: initialStatus,
-          hire_date: today,
-          annual_leave_total: 15.0,
-          annual_leave_used: 0.0,
-          account_holder: name,
-          profile_extra: {
-            hr_effective_date: today,
-            hr_position: jobTitle,
-            signup_request: {
-              requested_at: new Date().toISOString(),
-              phone_verified_at: phoneVerifiedAt,
-              requested_department: department,
-              requested_job_title: jobTitle,
-              ...(requiresApproval
-                ? {}
-                : { approved_at: new Date().toISOString(), approved_by: "최초 최고관리자 자동 승인" }),
-            },
-            org_assignments: [
-              {
-                id: `org-asg-${Date.now()}`,
-                org_name: department,
-                is_primary: true,
-                is_leader:
-                  !hasTopAdmin &&
-                  (rankCode === "TEAM_LEAD" ||
-                    rankCode === "DIRECTOR" ||
-                    rankCode === "CEO"),
-                title: jobTitle,
-              },
-            ],
-          },
+    const profilePayload: Record<string, any> = {
+      instructor_id: newUid,
+      tenant_id: hqTenantId,
+      employee_no: generatedEmpNo,
+      department,
+      rank_code: rankCode,
+      job_title: jobTitle,
+      is_dept_head:
+        !hasTopAdmin &&
+        (rankCode === "TEAM_LEAD" ||
+          rankCode === "DIRECTOR" ||
+          rankCode === "CEO"),
+      employment_type:
+        rankCode === "CEO" || rankCode === "DIRECTOR" ? "임원" : "정규직",
+      work_status: initialStatus,
+      hire_date: today,
+      annual_leave_total: 15.0,
+      annual_leave_used: 0.0,
+      account_holder: name,
+      profile_extra: {
+        hr_effective_date: today,
+        hr_position: jobTitle,
+        signup_request: {
+          requested_at: new Date().toISOString(),
+          phone_verified_at: phoneVerifiedAt,
+          requested_department: department,
+          requested_job_title: jobTitle,
+          ...(requiresApproval
+            ? {}
+            : {
+                approved_at: new Date().toISOString(),
+                approved_by: "최초 최고관리자 자동 승인",
+              }),
         },
-        { onConflict: "instructor_id" }
-      );
+        org_assignments: [
+          {
+            id: `org-asg-${Date.now()}`,
+            org_name: department,
+            is_primary: true,
+            is_leader:
+              !hasTopAdmin &&
+              (rankCode === "TEAM_LEAD" ||
+                rankCode === "DIRECTOR" ||
+                rankCode === "CEO"),
+            title: jobTitle,
+          },
+        ],
+      },
+    };
 
-    if (profErr && !isMissingHqTableError(profErr)) {
-      console.warn("hq_member_profile 가입 시 초기 저장 경고:", profErr.message);
+    let profRes = await supabaseAdmin
+      .from("hq_member_profile")
+      .upsert(profilePayload, { onConflict: "instructor_id" });
+
+    if (profRes.error && isMissingHqColumnError(profRes.error)) {
+      const { tenant_id: _omit, ...legacyProf } = profilePayload;
+      void _omit;
+      profRes = await supabaseAdmin
+        .from("hq_member_profile")
+        .upsert(legacyProf, { onConflict: "instructor_id" });
+    }
+
+    if (profRes.error && !isMissingHqTableError(profRes.error)) {
+      console.warn(
+        "hq_member_profile 가입 시 초기 저장 경고:",
+        profRes.error.message
+      );
     }
 
     return NextResponse.json({
       success: true,
-      data: { instructor_id: newUid, pending: requiresApproval },
+      data: {
+        instructor_id: newUid,
+        pending: requiresApproval,
+        company_name: companySettings.company_name || companyName,
+      },
     });
   } catch (e: any) {
     console.error("HQ signup POST error:", e);

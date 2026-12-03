@@ -273,6 +273,7 @@ export default function HqSettingsModal({
   const [addressDraft, setAddressDraft] = useState("");
   const [bizNoDraft, setBizNoDraft] = useState("");
   const [corpNoDraft, setCorpNoDraft] = useState("");
+  const [subtitleDraft, setSubtitleDraft] = useState("");
   const [uploadingCover, setUploadingCover] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const dateInputRef = useRef<HTMLInputElement>(null);
@@ -323,7 +324,7 @@ export default function HqSettingsModal({
   const [affiliateForm, setAffiliateForm] = useState({
     name: "",
     relation_type: "계열사" as HqAffiliateItem["relation_type"],
-    ceo_name: "천종현",
+    ceo_name: "",
     founded_date: "2024-03-01",
     business_reg_no: "",
     company_code: "",
@@ -344,9 +345,10 @@ export default function HqSettingsModal({
     setAddressDraft(s.address);
     setBizNoDraft(s.business_reg_no || "");
     setCorpNoDraft(s.corp_reg_no || "");
+    setSubtitleDraft(s.extra_settings?.workspace_subtitle || "");
     setGenText(
       `${s.company_name.replace(/\(주\)|주식회사|\s+/g, "")}인` ||
-        "천종현수학연구소인"
+        "대표직인"
     );
   }, []);
 
@@ -428,7 +430,9 @@ export default function HqSettingsModal({
     foundedDraft !== settings.founded_date ||
     addressDraft.trim() !== settings.address ||
     bizNoDraft.trim() !== (settings.business_reg_no || "") ||
-    corpNoDraft.trim() !== (settings.corp_reg_no || "");
+    corpNoDraft.trim() !== (settings.corp_reg_no || "") ||
+    subtitleDraft.trim() !==
+      (settings.extra_settings?.workspace_subtitle || "");
 
   const handleSaveCompanyInfo = () => {
     savePartialSettings(
@@ -439,6 +443,13 @@ export default function HqSettingsModal({
         address: addressDraft.trim(),
         business_reg_no: bizNoDraft.trim(),
         corp_reg_no: corpNoDraft.trim(),
+        extra_settings: {
+          ...settings.extra_settings,
+          workspace_subtitle:
+            subtitleDraft.trim() ||
+            settings.extra_settings?.workspace_subtitle ||
+            "올인원 그룹웨어 · HR 워크스페이스",
+        },
       },
       "회사 기본 정보가 저장되었습니다."
     );
@@ -1538,6 +1549,103 @@ export default function HqSettingsModal({
                         placeholder="000000-0000000"
                         className="w-full px-4 py-3 rounded-xl bg-[#f5f6f8] focus:bg-white border border-transparent focus:border-slate-300 text-[13px] font-medium text-slate-800 focus:outline-none"
                       />
+                    </div>
+                  </div>
+
+                  {/* 사이드바 워크스페이스 부제 & 업종 특화 모듈 노출 설정 */}
+                  <div className="pt-2 space-y-4 border-t border-slate-100">
+                    <div>
+                      <label className="flex items-center gap-1.5 text-xs font-semibold text-slate-500 mb-1.5">
+                        <span>🏷️</span>
+                        <span>워크스페이스 부제 (좌측 상단 로고 하단 문구)</span>
+                      </label>
+                      <input
+                        disabled={!canEdit}
+                        value={subtitleDraft}
+                        onChange={(e) => setSubtitleDraft(e.target.value)}
+                        placeholder="예: 올인원 그룹웨어 · HR 워크스페이스"
+                        className="w-full px-4 py-3 rounded-xl bg-[#f5f6f8] focus:bg-white border border-transparent focus:border-slate-300 text-[13px] font-medium text-slate-800 focus:outline-none"
+                      />
+                    </div>
+
+                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
+                      <div>
+                        <div className="text-xs font-extrabold text-slate-800">
+                          🧩 업종 특화 모듈 활성 설정 (사이드바 메뉴 노출 제어)
+                        </div>
+                        <p className="text-[11px] text-slate-500 mt-0.5">
+                          인사 · 근태 · 휴가 · 전자결재 · 경비 · 급여 · 공지 · 미팅 · 메신저는 기본 제공되며, 출판·교육 특화 메뉴는 회사 성격에 맞춰 켜거나 끌 수 있습니다.
+                        </p>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        {(
+                          [
+                            {
+                              key: "publishing",
+                              icon: "📚",
+                              label: "출판 공정 · ISBN 보드",
+                            },
+                            {
+                              key: "editorial",
+                              icon: "🧭",
+                              label: "집필 · 문항 분류 스튜디오",
+                            },
+                            {
+                              key: "analytics",
+                              icon: "📊",
+                              label: "진단평가 분석",
+                            },
+                            {
+                              key: "contest_db",
+                              icon: "📐",
+                              label: "사고력 · 문장제 문제 DB",
+                            },
+                          ] as const
+                        ).map((mod) => {
+                          const curMods =
+                            settings.extra_settings?.enabled_modules || {};
+                          const enabled = curMods[mod.key] !== false;
+                          return (
+                            <label
+                              key={mod.key}
+                              className={`flex items-center justify-between px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors ${
+                                enabled
+                                  ? "bg-white border-blue-200 text-slate-800"
+                                  : "bg-slate-100/70 border-slate-200 text-slate-400"
+                              } ${canEdit ? "cursor-pointer" : "opacity-60"}`}
+                            >
+                              <span className="flex items-center gap-2">
+                                <span>{mod.icon}</span>
+                                <span>{mod.label}</span>
+                              </span>
+                              <input
+                                type="checkbox"
+                                disabled={!canEdit || saving}
+                                checked={enabled}
+                                onChange={(e) => {
+                                  const nextVal = e.target.checked;
+                                  void savePartialSettings(
+                                    {
+                                      extra_settings: {
+                                        ...settings.extra_settings,
+                                        enabled_modules: {
+                                          ...(settings.extra_settings
+                                            ?.enabled_modules || {}),
+                                          [mod.key]: nextVal,
+                                        },
+                                      },
+                                    },
+                                    `${mod.label} 모듈이 ${
+                                      nextVal ? "활성화" : "비활성화"
+                                    }되었습니다.`
+                                  );
+                                }}
+                                className="w-4 h-4 accent-brand"
+                              />
+                            </label>
+                          );
+                        })}
+                      </div>
                     </div>
                   </div>
 

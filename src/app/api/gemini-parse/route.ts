@@ -12,10 +12,14 @@
 // =========================================================
 
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import {
+  authenticateStaffRequest,
+  enqueueAndScheduleAsyncJob,
+  extractRawAccessToken,
+} from "@/lib/asyncJobQueueServer";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -419,174 +423,91 @@ async function callGeminiRest(opts: CallGeminiOptions): Promise<{ text: string; 
   throw new Error(lastError || "Gemini API 응답 실패");
 }
 
-export async function POST(req: NextRequest) {
-  try {
-    // 🔒 1. 보안 자물쇠: 토큰 검증
-    let token = req.headers.get("authorization")?.replace("Bearer ", "");
-    if (!token) token = req.cookies.get("sb-access-token")?.value;
-    if (!token) {
-      const allCookies = req.cookies.getAll();
-      const authCookie = allCookies.find(
-        (c) => c.name.startsWith("sb-") && c.name.endsWith("-auth-token")
-      );
-      if (authCookie) {
-        try {
-          token = JSON.parse(authCookie.value)[0];
-        } catch {}
-      }
+async function runGeminiParseCore(
+  body: any,
+  apiKey: string
+): Promise<
+  | { ok: true; data: any; usage?: GeminiUsageMeta }
+  | { ok: false; status: number; error: string }
+> {
+  const action = body?.action || "extract";
+
+  // =========================================================
+  // ACTION 1: Phase 1 경량 비전 추출 전용 엔진 (V115.1 — gemini-3.5-flash-lite + MINIMAL)
+  // =========================================================
+  if (action === "extract") {
+    const { imageBase64 } = body;
+    if (!imageBase64) {
+      return { ok: false, status: 400, error: "imageBase64가 필요합니다." };
     }
 
-    if (!token) {
-      return NextResponse.json(
-        { success: false, error: "Unauthorized: 접근 권한이 없습니다." },
-        { status: 401 }
-      );
+    const imagePart = makeImageInlinePart(imageBase64);
+    const { text, usage } = await callGeminiRest({
+      apiKey,
+      model: EXTRACT_MODEL,
+      parts: [{ text: STATIC_EXTRACT_PROMPT }, imagePart],
+      maxOutputTokens: 16384,
+      responseSchema: EXTRACT_RESPONSE_SCHEMA,
+      preferredThinking: "MINIMAL",
+    });
+
+    const parsed = safeParseJson(text);
+    return {
+      ok: true,
+      data: {
+        problems: Array.isArray(parsed) ? parsed : parsed?.problems || [],
+      },
+      usage,
+    };
+  }
+
+  // =========================================================
+  // ACTION 1-B: Phase 1 [1-Pass 통합 추출 + 4단계 풀이] 엔진 (V121.1)
+  // =========================================================
+  if (action === "extract_and_solve") {
+    const { imageBase64 } = body;
+    if (!imageBase64) {
+      return { ok: false, status: 400, error: "imageBase64가 필요합니다." };
     }
 
-    // 🌟 병렬 요청 시 Supabase Auth(GoTrue) 커넥션 풀 고갈 및 refresh_token 타임아웃(500) 방지를 위한 토큰 메모리 캐시 + JWT 폴백 검증
-    const nowMs = Date.now();
-    const globalAny = globalThis as any;
-    if (!globalAny.__logicaVerifiedTokens) {
-      globalAny.__logicaVerifiedTokens = new Map<string, number>();
-    }
-    const tokenCache: Map<string, number> = globalAny.__logicaVerifiedTokens;
+    const imagePart = makeImageInlinePart(imageBase64);
+    const { text, usage } = await callGeminiRest({
+      apiKey,
+      model: SOLVE_MODEL,
+      parts: [{ text: STATIC_SINGLE_PASS_PROMPT }, imagePart],
+      maxOutputTokens: 32768,
+      responseSchema: SINGLE_PASS_RESPONSE_SCHEMA,
+      preferredThinking: "LOW",
+    });
 
-    let isTokenValid = false;
-    const cachedExp = tokenCache.get(token);
-    if (cachedExp && cachedExp > nowMs) {
-      isTokenValid = true;
-    } else {
-      try {
-        const parts = token.split(".");
-        if (parts.length === 3) {
-          const payloadJson = Buffer.from(parts[1], "base64url").toString("utf-8");
-          const payload = JSON.parse(payloadJson);
-          if (payload && payload.sub && (!payload.exp || payload.exp * 1000 > nowMs)) {
-            isTokenValid = true;
-            tokenCache.set(
-              token,
-              Math.min(nowMs + 10 * 60 * 1000, (payload.exp || nowMs / 1000 + 600) * 1000)
-            );
-          }
-        }
-      } catch {}
+    const parsed = safeParseJson(text);
+    return {
+      ok: true,
+      data: {
+        problems: Array.isArray(parsed) ? parsed : parsed?.problems || [],
+      },
+      usage,
+    };
+  }
 
-      if (!isTokenValid) {
-        const supabase = createClient(
-          process.env.NEXT_PUBLIC_SUPABASE_URL!,
-          process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-          { auth: { persistSession: false, autoRefreshToken: false } }
-        );
-        const {
-          data: { user },
-          error: authError,
-        } = await supabase.auth.getUser(token);
-
-        if (!authError && user) {
-          isTokenValid = true;
-          tokenCache.set(token, nowMs + 10 * 60 * 1000);
-        }
-      }
+  // =========================================================
+  // ACTION 2-A: Phase 1 단건 핀포인트 보완 풀이 엔진
+  // =========================================================
+  if (action === "solve") {
+    const { imageBase64, question, question_number, sub_num, sub_sub_num } =
+      body;
+    if (!imageBase64 || !question) {
+      return {
+        ok: false,
+        status: 400,
+        error: "imageBase64와 question이 필요합니다.",
+      };
     }
 
-    if (!isTokenValid) {
-      return NextResponse.json(
-        { success: false, error: "Unauthorized: 유효하지 않은 세션입니다." },
-        { status: 401 }
-      );
-    }
-
-    // 🔑 환경변수에서 GEMINI_API_KEY 로드 (클라이언트 노출 원천 차단)
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json(
-        { success: false, error: "서버에 GEMINI_API_KEY가 설정되지 않았습니다." },
-        { status: 500 }
-      );
-    }
-
-    const body = await req.json();
-    const action = body.action || "extract";
-
-    // =========================================================
-    // ACTION 1: Phase 1 경량 비전 추출 전용 엔진 (V115.1 — gemini-3.5-flash-lite + MINIMAL)
-    // =========================================================
-    if (action === "extract") {
-      const { imageBase64 } = body;
-      if (!imageBase64) {
-        return NextResponse.json(
-          { success: false, error: "imageBase64가 필요합니다." },
-          { status: 400 }
-        );
-      }
-
-      const imagePart = makeImageInlinePart(imageBase64);
-      const { text, usage } = await callGeminiRest({
-        apiKey,
-        model: EXTRACT_MODEL,
-        parts: [{ text: STATIC_EXTRACT_PROMPT }, imagePart],
-        maxOutputTokens: 16384,
-        responseSchema: EXTRACT_RESPONSE_SCHEMA,
-        preferredThinking: "MINIMAL",
-      });
-
-      const parsed = safeParseJson(text);
-      return NextResponse.json({
-        success: true,
-        data: {
-          problems: Array.isArray(parsed) ? parsed : parsed?.problems || [],
-        },
-        usage,
-      });
-    }
-
-    // =========================================================
-    // ACTION 1-B: Phase 1 [1-Pass 통합 추출 + 4단계 풀이] 엔진 (V121.1 — 이미지 1회 호출로 추출+해설 동시 해결)
-    // =========================================================
-    if (action === "extract_and_solve") {
-      const { imageBase64 } = body;
-      if (!imageBase64) {
-        return NextResponse.json(
-          { success: false, error: "imageBase64가 필요합니다." },
-          { status: 400 }
-        );
-      }
-
-      const imagePart = makeImageInlinePart(imageBase64);
-      const { text, usage } = await callGeminiRest({
-        apiKey,
-        model: SOLVE_MODEL,
-        parts: [{ text: STATIC_SINGLE_PASS_PROMPT }, imagePart],
-        maxOutputTokens: 32768,
-        responseSchema: SINGLE_PASS_RESPONSE_SCHEMA,
-        preferredThinking: "LOW",
-      });
-
-      const parsed = safeParseJson(text);
-      return NextResponse.json({
-        success: true,
-        data: {
-          problems: Array.isArray(parsed) ? parsed : parsed?.problems || [],
-        },
-        usage,
-      });
-    }
-
-    // =========================================================
-    // ACTION 2-A: Phase 1 단건 핀포인트 보완 풀이 엔진 (V121.1 solve_item_ai_async)
-    // =========================================================
-    if (action === "solve") {
-      const { imageBase64, question, question_number, sub_num, sub_sub_num } = body;
-      if (!imageBase64 || !question) {
-        return NextResponse.json(
-          { success: false, error: "imageBase64와 question이 필요합니다." },
-          { status: 400 }
-        );
-      }
-
-      const sDisp = sub_num && Number(sub_num) > 0 ? `(${sub_num})` : "";
-      const ssDisp = sub_sub_num && Number(sub_sub_num) > 0 ? `-${sub_sub_num}` : "";
-      const prompt = `당신은 초중등 수학 교재의 해설지 전문 작성 AI입니다.
+    const sDisp = sub_num && Number(sub_num) > 0 ? `(${sub_num})` : "";
+    const ssDisp =
+      sub_sub_num && Number(sub_sub_num) > 0 ? `-${sub_sub_num}` : "";
+    const prompt = `당신은 초중등 수학 교재의 해설지 전문 작성 AI입니다.
 첨부된 교재 페이지 이미지(${question_number || ""}번${sDisp}${ssDisp} 주변)를 참고하여 문제를 풀고 4단계 해설을 작성하십시오.
 - 각 step 필드는 최대 2~3문장 이내로 간결하게 작성하고 수식은 달러($) LaTeX을 유지하십시오.
 
@@ -595,45 +516,42 @@ ${BOX_AND_UNIT_RULES}
 [문제 텍스트]
 ${question}`;
 
-      const imagePart = makeImageInlinePart(imageBase64);
-      const { text, usage } = await callGeminiRest({
-        apiKey,
-        model: SOLVE_MODEL,
-        parts: [{ text: prompt }, imagePart],
-        maxOutputTokens: 8192,
-        responseSchema: SOLVE_SINGLE_SCHEMA,
-        preferredThinking: "LOW",
-      });
+    const imagePart = makeImageInlinePart(imageBase64);
+    const { text, usage } = await callGeminiRest({
+      apiKey,
+      model: SOLVE_MODEL,
+      parts: [{ text: prompt }, imagePart],
+      maxOutputTokens: 8192,
+      responseSchema: SOLVE_SINGLE_SCHEMA,
+      preferredThinking: "LOW",
+    });
 
-      const parsed = safeParseJson(text);
-      return NextResponse.json({
-        success: true,
-        data: parsed,
-        usage,
-      });
+    const parsed = safeParseJson(text);
+    return { ok: true, data: parsed, usage };
+  }
+
+  // =========================================================
+  // ACTION 2-B: Phase 1 페이지 단위 일괄 4단계 풀이 엔진
+  // =========================================================
+  if (action === "solve_page") {
+    const { imageBase64, items } = body;
+    if (!imageBase64 || !Array.isArray(items) || items.length === 0) {
+      return {
+        ok: false,
+        status: 400,
+        error: "imageBase64와 items 배열이 필요합니다.",
+      };
     }
 
-    // =========================================================
-    // ACTION 2-B: Phase 1 페이지 단위 일괄 4단계 풀이 엔진 (V121.1 2-Pass / 미완성 해설 보완용)
-    // =========================================================
-    if (action === "solve_page") {
-      const { imageBase64, items } = body;
-      if (!imageBase64 || !Array.isArray(items) || items.length === 0) {
-        return NextResponse.json(
-          { success: false, error: "imageBase64와 items 배열이 필요합니다." },
-          { status: 400 }
-        );
-      }
+    const slimQuestions = items.map((it: any) => ({
+      question_id: it.question_id,
+      question_number: it.question_number,
+      sub_num: it.sub_num || 0,
+      sub_sub_num: it.sub_sub_num || 0,
+      question: it.question,
+    }));
 
-      const slimQuestions = items.map((it: any) => ({
-        question_id: it.question_id,
-        question_number: it.question_number,
-        sub_num: it.sub_num || 0,
-        sub_sub_num: it.sub_sub_num || 0,
-        question: it.question,
-      }));
-
-      const prompt = `당신은 초중등 수학 교재의 해설지 전문 작성 AI입니다.
+    const prompt = `당신은 초중등 수학 교재의 해설지 전문 작성 AI입니다.
 함께 첨부된 교재 원본 페이지 이미지를 참고하여, 아래 JSON 배열로 주어진 ${slimQuestions.length}개 문항의 4단계 해설과 정답을 작성하십시오.
 
 [지시 사항]
@@ -646,243 +564,244 @@ ${BOX_AND_UNIT_RULES}
 [풀어야 할 페이지 내 문항 목록 JSON]
 ${JSON.stringify(slimQuestions)}`;
 
-      const imagePart = makeImageInlinePart(imageBase64);
-      const { text, usage } = await callGeminiRest({
-        apiKey,
-        model: SOLVE_MODEL,
-        parts: [{ text: prompt }, imagePart],
-        maxOutputTokens: 32768,
-        responseSchema: SOLVE_PAGE_SCHEMA,
-        preferredThinking: "LOW",
-      });
+    const imagePart = makeImageInlinePart(imageBase64);
+    const { text, usage } = await callGeminiRest({
+      apiKey,
+      model: SOLVE_MODEL,
+      parts: [{ text: prompt }, imagePart],
+      maxOutputTokens: 32768,
+      responseSchema: SOLVE_PAGE_SCHEMA,
+      preferredThinking: "LOW",
+    });
 
-      let parsed = safeParseJson(text);
-      if (!Array.isArray(parsed)) {
-        parsed = parsed?.items || parsed?.solutions || [parsed];
-      }
-
-      return NextResponse.json({
-        success: true,
-        data: parsed,
-        usage,
-      });
+    let parsed = safeParseJson(text);
+    if (!Array.isArray(parsed)) {
+      parsed = parsed?.items || parsed?.solutions || [parsed];
     }
 
-    // =========================================================
-    // ACTION 3-A: Phase 2 명시적 컨텍스트 캐시 생성 (V5.0.0 — 분류표 >= 2,048 토큰 시 활성화)
-    // =========================================================
-    if (action === "create_classify_cache") {
-      const {
-        staticInstruction: clientStaticInstruction,
-        currGuide,
-        subGuide,
-        thkGuide,
-        applySubTaxonomy,
-        applyThinking,
-      } = body;
+    return { ok: true, data: parsed, usage };
+  }
 
-      const instructionText =
-        typeof clientStaticInstruction === "string" && clientStaticInstruction.trim()
-          ? clientStaticInstruction
-          : buildStaticClassifyInstruction(
-              currGuide || "",
-              subGuide || "",
-              thkGuide || "",
-              Boolean(applySubTaxonomy),
-              Boolean(applyThinking)
-            );
+  // =========================================================
+  // ACTION 3-A: Phase 2 명시적 컨텍스트 캐시 생성
+  // =========================================================
+  if (action === "create_classify_cache") {
+    const {
+      staticInstruction: clientStaticInstruction,
+      currGuide,
+      subGuide,
+      thkGuide,
+      applySubTaxonomy,
+      applyThinking,
+    } = body;
 
-      const cleanModel = CLASSIFY_MODEL.replace(/^models\//, "");
-      const cachePayload = {
-        model: `models/${cleanModel}`,
-        displayName: "math_taxonomy_guide_cache",
-        systemInstruction: {
-          parts: [{ text: "당신은 대한민국 수학 교육과정 정밀 분류 엔진입니다." }],
-        },
-        contents: [
-          {
-            role: "user",
-            parts: [{ text: instructionText }],
-          },
+    const instructionText =
+      typeof clientStaticInstruction === "string" &&
+      clientStaticInstruction.trim()
+        ? clientStaticInstruction
+        : buildStaticClassifyInstruction(
+            currGuide || "",
+            subGuide || "",
+            thkGuide || "",
+            Boolean(applySubTaxonomy),
+            Boolean(applyThinking)
+          );
+
+    const cleanModel = CLASSIFY_MODEL.replace(/^models\//, "");
+    const cachePayload = {
+      model: `models/${cleanModel}`,
+      displayName: "math_taxonomy_guide_cache",
+      systemInstruction: {
+        parts: [
+          { text: "당신은 대한민국 수학 교육과정 정밀 분류 엔진입니다." },
         ],
-        ttl: "3600s",
+      },
+      contents: [
+        {
+          role: "user",
+          parts: [{ text: instructionText }],
+        },
+      ],
+      ttl: "3600s",
+    };
+
+    try {
+      const res = await fetch(`${GEMINI_API_BASE}/cachedContents`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey,
+        },
+        body: JSON.stringify(cachePayload),
+      });
+      const rawJson = await res.json().catch(() => ({}));
+      if (res.ok && rawJson?.name) {
+        return {
+          ok: true,
+          data: {
+            cacheName: String(rawJson.name),
+            cachedTokenCount: Number(
+              rawJson?.usageMetadata?.totalTokenCount || 0
+            ),
+            model: cleanModel,
+          },
+        };
+      }
+      const reason = String(rawJson?.error?.message || `HTTP ${res.status}`);
+      return {
+        ok: true,
+        data: {
+          cacheName: null,
+          fallbackReason: reason.slice(0, 140),
+        },
       };
+    } catch (cacheErr: any) {
+      return {
+        ok: true,
+        data: {
+          cacheName: null,
+          fallbackReason: String(cacheErr?.message || "캐시 생성 생략").slice(
+            0,
+            140
+          ),
+        },
+      };
+    }
+  }
 
+  // =========================================================
+  // ACTION 3-B: Phase 2 명시적 컨텍스트 캐시 즉시 삭제
+  // =========================================================
+  if (action === "delete_classify_cache") {
+    const { cacheName } = body;
+    if (
+      typeof cacheName === "string" &&
+      cacheName.startsWith("cachedContents/") &&
+      /^[a-zA-Z0-9/_-]+$/.test(cacheName)
+    ) {
       try {
-        const res = await fetch(`${GEMINI_API_BASE}/cachedContents`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "x-goog-api-key": apiKey,
-          },
-          body: JSON.stringify(cachePayload),
+        await fetch(`${GEMINI_API_BASE}/${cacheName}`, {
+          method: "DELETE",
+          headers: { "x-goog-api-key": apiKey },
         });
-        const rawJson = await res.json().catch(() => ({}));
-        if (res.ok && rawJson?.name) {
-          return NextResponse.json({
-            success: true,
-            data: {
-              cacheName: String(rawJson.name),
-              cachedTokenCount: Number(rawJson?.usageMetadata?.totalTokenCount || 0),
-              model: cleanModel,
-            },
-          });
-        }
-        const reason = String(rawJson?.error?.message || `HTTP ${res.status}`);
-        return NextResponse.json({
-          success: true,
-          data: {
-            cacheName: null,
-            fallbackReason: reason.slice(0, 140),
-          },
-        });
-      } catch (cacheErr: any) {
-        return NextResponse.json({
-          success: true,
-          data: {
-            cacheName: null,
-            fallbackReason: String(cacheErr?.message || "캐시 생성 생략").slice(0, 140),
-          },
-        });
-      }
+      } catch {}
+    }
+    return { ok: true, data: { deleted: true } };
+  }
+
+  // =========================================================
+  // ACTION 3-C: Phase 2 정밀 트리플 분류 엔진
+  // =========================================================
+  if (action === "classify") {
+    const {
+      batchData,
+      cacheName,
+      staticInstruction: clientStaticInstruction,
+      currGuide,
+      subGuide,
+      thkGuide,
+      applySubTaxonomy,
+      applyThinking,
+    } = body;
+
+    if (!Array.isArray(batchData) || batchData.length === 0) {
+      return {
+        ok: false,
+        status: 400,
+        error: "분류할 문항 배치 데이터가 비어 있습니다.",
+      };
     }
 
-    // =========================================================
-    // ACTION 3-B: Phase 2 명시적 컨텍스트 캐시 즉시 삭제 (V5.0.0 — TTL 보관료 0원 차단)
-    // =========================================================
-    if (action === "delete_classify_cache") {
-      const { cacheName } = body;
-      if (
-        typeof cacheName === "string" &&
-        cacheName.startsWith("cachedContents/") &&
-        /^[a-zA-Z0-9/_-]+$/.test(cacheName)
-      ) {
-        try {
-          await fetch(`${GEMINI_API_BASE}/${cacheName}`, {
-            method: "DELETE",
-            headers: { "x-goog-api-key": apiKey },
-          });
-        } catch {}
-      }
-      return NextResponse.json({ success: true, data: { deleted: true } });
-    }
+    const simplifiedBatch = batchData.map((item: any) => ({
+      question_id: item.question_id,
+      question: item.question,
+      answer: item.answer ?? null,
+    }));
+    const batchPayload = `분석할 문제 JSON 배열:\n${JSON.stringify(simplifiedBatch)}`;
 
-    // =========================================================
-    // ACTION 3-C: Phase 2 정밀 트리플 분류 엔진 (V5.0.0 — gemini-3.5-flash-lite + MINIMAL + 명시적/고정프리픽스 캐시)
-    // =========================================================
-    if (action === "classify") {
-      const {
-        batchData,
-        cacheName,
-        staticInstruction: clientStaticInstruction,
-        currGuide,
-        subGuide,
-        thkGuide,
-        applySubTaxonomy,
-        applyThinking,
-      } = body;
+    const responseSchema = buildClassifyResponseSchema(
+      Boolean(applySubTaxonomy),
+      Boolean(applyThinking)
+    );
 
-      if (!Array.isArray(batchData) || batchData.length === 0) {
-        return NextResponse.json(
-          { success: false, error: "분류할 문항 배치 데이터가 비어 있습니다." },
-          { status: 400 }
-        );
-      }
+    const fallbackInstruction =
+      typeof clientStaticInstruction === "string" &&
+      clientStaticInstruction.trim()
+        ? clientStaticInstruction
+        : buildStaticClassifyInstruction(
+            currGuide || "",
+            subGuide || "",
+            thkGuide || "",
+            Boolean(applySubTaxonomy),
+            Boolean(applyThinking)
+          );
 
-      const simplifiedBatch = batchData.map((item: any) => ({
-        question_id: item.question_id,
-        question: item.question,
-        answer: item.answer ?? null,
-      }));
-      const batchPayload = `분석할 문제 JSON 배열:\n${JSON.stringify(simplifiedBatch)}`;
+    let resultObj: { text: string; usage: GeminiUsageMeta };
+    const validCacheName =
+      typeof cacheName === "string" &&
+      cacheName.startsWith("cachedContents/") &&
+      /^[a-zA-Z0-9/_-]+$/.test(cacheName)
+        ? cacheName
+        : null;
 
-      const responseSchema = buildClassifyResponseSchema(
-        Boolean(applySubTaxonomy),
-        Boolean(applyThinking)
-      );
-
-      const fallbackInstruction =
-        typeof clientStaticInstruction === "string" && clientStaticInstruction.trim()
-          ? clientStaticInstruction
-          : buildStaticClassifyInstruction(
-              currGuide || "",
-              subGuide || "",
-              thkGuide || "",
-              Boolean(applySubTaxonomy),
-              Boolean(applyThinking)
-            );
-
-      let resultObj: { text: string; usage: GeminiUsageMeta };
-      const validCacheName =
-        typeof cacheName === "string" &&
-        cacheName.startsWith("cachedContents/") &&
-        /^[a-zA-Z0-9/_-]+$/.test(cacheName)
-          ? cacheName
-          : null;
-
-      if (validCacheName) {
-        try {
-          // 명시적 캐시 활성 시 거대한 분류표 재전송 없이 캐시 참조 + 배치 데이터만 전송
-          resultObj = await callGeminiRest({
-            apiKey,
-            model: CLASSIFY_MODEL,
-            parts: [{ text: batchPayload }],
-            maxOutputTokens: 16384,
-            responseSchema,
-            preferredThinking: "MINIMAL",
-            cachedContent: validCacheName,
-          });
-        } catch (cachedErr: any) {
-          // 캐시 만료/오류 시 고정 프리픽스 모드로 자동 복구하여 배치 실패 원천 차단
-          if (fallbackInstruction.trim()) {
-            resultObj = await callGeminiRest({
-              apiKey,
-              model: CLASSIFY_MODEL,
-              parts: [{ text: fallbackInstruction }, { text: batchPayload }],
-              maxOutputTokens: 16384,
-              responseSchema,
-              preferredThinking: "MINIMAL",
-            });
-          } else {
-            throw cachedErr;
-          }
-        }
-      } else {
+    if (validCacheName) {
+      try {
         resultObj = await callGeminiRest({
           apiKey,
           model: CLASSIFY_MODEL,
-          parts: [{ text: fallbackInstruction }, { text: batchPayload }],
+          parts: [{ text: batchPayload }],
           maxOutputTokens: 16384,
           responseSchema,
           preferredThinking: "MINIMAL",
+          cachedContent: validCacheName,
         });
+      } catch (cachedErr: any) {
+        if (fallbackInstruction.trim()) {
+          resultObj = await callGeminiRest({
+            apiKey,
+            model: CLASSIFY_MODEL,
+            parts: [{ text: fallbackInstruction }, { text: batchPayload }],
+            maxOutputTokens: 16384,
+            responseSchema,
+            preferredThinking: "MINIMAL",
+          });
+        } else {
+          throw cachedErr;
+        }
       }
-
-      let parsedResults = safeParseJson(resultObj.text || "[]");
-      if (!Array.isArray(parsedResults)) {
-        parsedResults = parsedResults ? [parsedResults] : [];
-      }
-
-      return NextResponse.json({
-        success: true,
-        data: parsedResults,
-        usage: resultObj.usage,
+    } else {
+      resultObj = await callGeminiRest({
+        apiKey,
+        model: CLASSIFY_MODEL,
+        parts: [{ text: fallbackInstruction }, { text: batchPayload }],
+        maxOutputTokens: 16384,
+        responseSchema,
+        preferredThinking: "MINIMAL",
       });
     }
 
-    // =========================================================
-    // ACTION 4: V302 AI 텍스트/수식 자동 교정 (fix_latex — 경량 모델 + 네모박스·단위 가드레일)
-    // =========================================================
-    if (action === "fix_latex") {
-      const { fields } = body;
-      if (!fields || typeof fields !== "object") {
-        return NextResponse.json(
-          { success: false, error: "교정할 fields 객체가 필요합니다." },
-          { status: 400 }
-        );
-      }
+    let parsedResults = safeParseJson(resultObj.text || "[]");
+    if (!Array.isArray(parsedResults)) {
+      parsedResults = parsedResults ? [parsedResults] : [];
+    }
 
-      const prompt = `다음 JSON 객체는 수학 문제 및 해설의 각 필드 텍스트입니다.
+    return { ok: true, data: parsedResults, usage: resultObj.usage };
+  }
+
+  // =========================================================
+  // ACTION 4: V302 AI 텍스트/수식 자동 교정
+  // =========================================================
+  if (action === "fix_latex") {
+    const { fields } = body;
+    if (!fields || typeof fields !== "object") {
+      return {
+        ok: false,
+        status: 400,
+        error: "교정할 fields 객체가 필요합니다.",
+      };
+    }
+
+    const prompt = `다음 JSON 객체는 수학 문제 및 해설의 각 필드 텍스트입니다.
 어색하게 깨진 수식이나 기호를 사람이 읽기 좋은 완벽한 LaTeX 형태(단일 $ 또는 이중 $$ 사용)로 교정하여 동일한 JSON 키 구조로 반환해주세요.
 한국어 설명이나 문장 구조 등 다른 내용은 절대 삭제하거나 바꾸지 마세요.
 
@@ -891,26 +810,149 @@ ${BOX_AND_UNIT_RULES}
 원본 JSON:
 ${JSON.stringify(fields, null, 2)}`;
 
-      const { text, usage } = await callGeminiRest({
-        apiKey,
-        model: FIX_LATEX_MODEL,
-        parts: [{ text: prompt }],
-        maxOutputTokens: 8192,
-        preferredThinking: "MINIMAL",
-      });
+    const { text, usage } = await callGeminiRest({
+      apiKey,
+      model: FIX_LATEX_MODEL,
+      parts: [{ text: prompt }],
+      maxOutputTokens: 8192,
+      preferredThinking: "MINIMAL",
+    });
 
-      const parsed = safeParseJson(text);
-      return NextResponse.json({
-        success: true,
-        data: parsed,
-        usage,
-      });
+    const parsed = safeParseJson(text);
+    return { ok: true, data: parsed, usage };
+  }
+
+  return {
+    ok: false,
+    status: 400,
+    error: `지원하지 않는 action입니다: ${action}`,
+  };
+}
+
+export async function POST(req: NextRequest) {
+  try {
+    // 🔒 서명된 httpOnly 세션 쿠키 패스트패스 + 검증된 토큰 메모리 캐시 (무서명 JWT 위조 원천 차단)
+    const nowMs = Date.now();
+    const globalAny = globalThis as any;
+    if (!globalAny.__logicaVerifiedStaffUsers) {
+      globalAny.__logicaVerifiedStaffUsers = new Map<
+        string,
+        { userId: string; expMs: number }
+      >();
+    }
+    const verifiedCache: Map<string, { userId: string; expMs: number }> =
+      globalAny.__logicaVerifiedStaffUsers;
+
+    const rawToken = extractRawAccessToken(req);
+    let verifiedUserId: string | null = null;
+
+    if (rawToken) {
+      const hit = verifiedCache.get(rawToken);
+      if (hit && hit.expMs > nowMs) {
+        verifiedUserId = hit.userId;
+      }
     }
 
-    return NextResponse.json(
-      { success: false, error: `지원하지 않는 action입니다: ${action}` },
-      { status: 400 }
-    );
+    if (!verifiedUserId) {
+      const caller = await authenticateStaffRequest(req);
+      if (!caller) {
+        return NextResponse.json(
+          { success: false, error: "Unauthorized: 유효하지 않은 세션입니다." },
+          { status: 401 }
+        );
+      }
+      verifiedUserId = caller.userId;
+      if (rawToken) {
+        verifiedCache.set(rawToken, {
+          userId: caller.userId,
+          expMs: nowMs + 5 * 60 * 1000,
+        });
+      }
+    }
+
+    // 🔑 환경변수에서 GEMINI_API_KEY 로드 (클라이언트 노출 원천 차단)
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return NextResponse.json(
+        { success: false, error: "서버에 GEMINI_API_KEY가 설정되지 않았습니다." },
+        { status: 500 }
+      );
+    }
+
+    const body = await req.json();
+    const action = String(body?.action || "extract");
+    const wantAsyncJob =
+      body?.asyncJob === true &&
+      ["extract", "extract_and_solve", "solve", "solve_page", "classify"].includes(
+        action
+      );
+
+    // ⚡ 고부하 페이지(1-Pass 추출+풀이, 페이지 일괄 풀이 등) 비동기 작업 큐 실행 (60초 게이트웨이 타임아웃 원천 차단)
+    if (wantAsyncJob) {
+      if (
+        (action === "extract" ||
+          action === "extract_and_solve" ||
+          action === "solve" ||
+          action === "solve_page") &&
+        !body?.imageBase64
+      ) {
+        return NextResponse.json(
+          { success: false, error: "imageBase64가 필요합니다." },
+          { status: 400 }
+        );
+      }
+
+      const outcome = await enqueueAndScheduleAsyncJob({
+        jobType: "GEMINI_PARSE",
+        createdBy: verifiedUserId,
+        initialStageLabel: `AI 비전 문항 파싱 실행 중 (${action})...`,
+        ttlHours: 2,
+        inputMeta: { action },
+        worker: async (helpers) => {
+          await helpers.updateProgress(
+            35,
+            `Gemini 비전·수식 추론 엔진 실행 중 (${action})...`
+          );
+          const res = await runGeminiParseCore(body, apiKey);
+          if (!res.ok) {
+            throw new Error(res.error);
+          }
+          return {
+            resultData: {
+              data: res.data,
+              usage: res.usage,
+            },
+            finalStageLabel: "AI 문항 파싱 완료!",
+          };
+        },
+      });
+
+      if (outcome.available) {
+        return NextResponse.json(
+          {
+            success: true,
+            asyncJobId: outcome.job.job_id,
+            status: outcome.job.status,
+          },
+          { status: 202 }
+        );
+      }
+      // DB 큐 미설치 시 자동으로 아래 동기식 실행으로 무중단 폴백
+    }
+
+    const res = await runGeminiParseCore(body, apiKey);
+    if (!res.ok) {
+      return NextResponse.json(
+        { success: false, error: res.error },
+        { status: res.status }
+      );
+    }
+
+    return NextResponse.json({
+      success: true,
+      data: res.data,
+      usage: res.usage,
+    });
   } catch (error: any) {
     console.error("Gemini Parse API Error:", error);
     return NextResponse.json(

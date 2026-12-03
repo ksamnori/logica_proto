@@ -2,7 +2,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { FALLBACK_HQ_TENANT_ID } from "@/lib/hq/constants";
-import { readHqKvPayload, writeHqKvPayload } from "@/lib/hq/hqKvStoreServer";
+import {
+  mutateHqKvPayload,
+  readHqKvPayload,
+  writeHqKvPayload,
+} from "@/lib/hq/hqKvStoreServer";
 import { isHqTenantName } from "@/lib/hq/messengerOrgFilter";
 import {
   getActiveViewerMemberIdsForRoom,
@@ -108,7 +112,7 @@ async function requireMeetingCaller(
       .select("instructor_id, name, tenant_id, status")
       .eq("instructor_id", user.id)
       .maybeSingle(),
-    supabaseAdmin.from("academy_tenant").select("tenant_id, name, tenant_type"),
+    supabaseAdmin.from("academy_tenant").select("*"),
   ]);
 
   const inst = instRes.data;
@@ -116,24 +120,41 @@ async function requireMeetingCaller(
   const st = String(inst.status || "");
   if (st === "퇴사" || st === "퇴직" || st === "가입대기") return hqRes;
 
-  const hqTenantIds = new Set<string>([FALLBACK_HQ_TENANT_ID]);
-  let branchName = "타 지점";
-  (tenantRes.data || []).forEach(
-    (t: { tenant_id: string; name?: string; tenant_type?: string }) => {
-      if (
-        String(t.tenant_type || "").toUpperCase() === "HQ" ||
-        isHqTenantName(t.name)
-      ) {
-        hqTenantIds.add(String(t.tenant_id));
-      }
-      if (inst.tenant_id && String(t.tenant_id) === String(inst.tenant_id)) {
-        branchName = String(t.name || "타 지점");
-      }
-    }
-  );
-  if (inst.tenant_id && hqTenantIds.has(String(inst.tenant_id))) {
+  const {
+    bindHqRequestTenantContext,
+    normalizeTenantRow,
+    PRIMARY_COMPANY_GROUP_ID,
+    PRIMARY_HQ_TENANT_ID,
+  } = await import("@/lib/hq/tenantScopeServer");
+
+  const tenantMap = new Map<string, ReturnType<typeof normalizeTenantRow>>();
+  (tenantRes.data || []).forEach((t: any) => {
+    const info = normalizeTenantRow(t);
+    tenantMap.set(info.tenantId, info);
+  });
+
+  const myTid = inst.tenant_id ? String(inst.tenant_id) : "";
+  const myTenantInfo = myTid ? tenantMap.get(myTid) : undefined;
+  if (myTenantInfo?.isAnyHqWorkspace) {
     return hqRes;
   }
+
+  const branchName = myTenantInfo?.name || "타 지점";
+  const myGroupId = myTenantInfo?.companyGroupId || PRIMARY_COMPANY_GROUP_ID;
+  const groupHq = Array.from(tenantMap.values()).find(
+    (t) =>
+      t.companyGroupId.toLowerCase() === myGroupId.toLowerCase() &&
+      t.isAnyHqWorkspace
+  );
+  const targetWorkspaceTid =
+    groupHq?.tenantId ||
+    (myGroupId === PRIMARY_COMPANY_GROUP_ID ? PRIMARY_HQ_TENANT_ID : myGroupId);
+
+  bindHqRequestTenantContext({
+    workspaceTenantId: targetWorkspaceTid,
+    companyGroupId: myGroupId,
+    isExternalHq: Boolean(groupHq?.isExternalHq),
+  });
 
   return {
     userId: user.id,
@@ -615,54 +636,99 @@ export async function POST(req: NextRequest) {
         return apiFail("올바르지 않은 참석 상태입니다.");
       }
 
-      const idx = payload.meetings.findIndex((m) => m.id === id);
-      if (idx === -1) return apiFail("미팅을 찾을 수 없습니다.", 404);
+      const rsvpOutcome = await mutateHqKvPayload<
+        { meetings?: HqMeetingItem[] },
+        | { ok: true; meetings: HqMeetingItem[]; target: HqMeetingItem }
+        | { ok: false; error: string; status: number }
+      >(
+        supabaseAdmin,
+        MEETINGS_SETTING_KEY,
+        (raw) => {
+          const list: HqMeetingItem[] = Array.isArray(raw?.meetings)
+            ? [...raw!.meetings]
+            : [];
+          const idx = list.findIndex((m) => m.id === id);
+          if (idx === -1) {
+            return {
+              nextPayload: { meetings: list },
+              result: { ok: false, error: "미팅을 찾을 수 없습니다.", status: 404 },
+              skipWrite: true,
+            };
+          }
 
-      const target = payload.meetings[idx];
-      if (target.has_schedule && target.start_at) {
-        const startMs = normalizeIsoMillis(target.start_at);
-        if (startMs !== null && Date.now() >= startMs) {
-          return apiFail(
-            "미팅 시작 시각이 지나 참석 여부를 수정할 수 없습니다.",
-            400
+          const target = list[idx];
+          if (target.has_schedule && target.start_at) {
+            const startMs = normalizeIsoMillis(target.start_at);
+            if (startMs !== null && Date.now() >= startMs) {
+              return {
+                nextPayload: { meetings: list },
+                result: {
+                  ok: false,
+                  error: "미팅 시작 시각이 지나 참석 여부를 수정할 수 없습니다.",
+                  status: 400,
+                },
+                skipWrite: true,
+              };
+            }
+          }
+
+          const curVer = target.schedule_version || 1;
+          const nextAttendees = [...target.attendees];
+          const attIdx = nextAttendees.findIndex(
+            (a) => a.member_id === caller.userId || a.name === caller.name
           );
-        }
-      }
+          if (!caller.isHq && attIdx === -1) {
+            return {
+              nextPayload: { meetings: list },
+              result: {
+                ok: false,
+                error: "참석자로 지정된 미팅에만 응답할 수 있습니다.",
+                status: 403,
+              },
+              skipWrite: true,
+            };
+          }
 
-      const curVer = target.schedule_version || 1;
-      const nextAttendees = [...target.attendees];
-      const attIdx = nextAttendees.findIndex(
-        (a) => a.member_id === caller.userId || a.name === caller.name
+          if (attIdx >= 0) {
+            nextAttendees[attIdx] = {
+              ...nextAttendees[attIdx],
+              rsvp,
+              responded: true,
+              responded_at: nowIso,
+              acknowledged_schedule_version: curVer,
+            };
+          } else {
+            nextAttendees.push({
+              member_id: caller.userId,
+              name: caller.name,
+              department: caller.department,
+              rsvp,
+              responded: true,
+              responded_at: nowIso,
+              acknowledged_schedule_version: curVer,
+            });
+          }
+
+          const updatedMeeting: HqMeetingItem = {
+            ...target,
+            attendees: nextAttendees,
+            updated_at: nowIso,
+          };
+          list[idx] = updatedMeeting;
+
+          return {
+            nextPayload: { meetings: list },
+            result: { ok: true, meetings: list, target: updatedMeeting },
+          };
+        },
+        { legacyStoragePath: MEETINGS_STORAGE_PATH }
       );
-      if (!caller.isHq && attIdx === -1) {
-        return apiFail("참석자로 지정된 미팅에만 응답할 수 있습니다.", 403);
-      }
-      if (attIdx >= 0) {
-        nextAttendees[attIdx] = {
-          ...nextAttendees[attIdx],
-          rsvp,
-          responded: true,
-          responded_at: nowIso,
-          acknowledged_schedule_version: curVer,
-        };
-      } else {
-        nextAttendees.push({
-          member_id: caller.userId,
-          name: caller.name,
-          department: caller.department,
-          rsvp,
-          responded: true,
-          responded_at: nowIso,
-          acknowledged_schedule_version: curVer,
-        });
+
+      if (!rsvpOutcome.ok) {
+        return apiFail(rsvpOutcome.error, rsvpOutcome.status);
       }
 
-      payload.meetings[idx] = {
-        ...target,
-        attendees: nextAttendees,
-        updated_at: nowIso,
-      };
-      await writeMeetingsPayload(supabaseAdmin, payload);
+      const { meetings: latestMeetings, target } = rsvpOutcome;
 
       if (target.organizer_id && target.organizer_id !== caller.userId) {
         const rsvpLabel =
@@ -682,8 +748,8 @@ export async function POST(req: NextRequest) {
       }
 
       const returnedMeetings = caller.isHq
-        ? payload.meetings
-        : payload.meetings.filter((m) =>
+        ? latestMeetings
+        : latestMeetings.filter((m) =>
             m.attendees.some(
               (a) =>
                 (a.member_id && String(a.member_id) === caller.userId) ||

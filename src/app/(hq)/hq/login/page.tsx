@@ -5,8 +5,11 @@ import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { syncServerSessionCookies } from "@/lib/clientSessionSync";
-import { isVirtualEmail, signInWithVirtualId } from "@/lib/virtualEmail";
-import { FALLBACK_HQ_TENANT_ID } from "@/lib/hq/constants";
+import { isVirtualEmail } from "@/lib/virtualEmail";
+import {
+  resolveStoragePublicUrl,
+  setHqWorkspaceOverride,
+} from "@/lib/hq/clientApi";
 import { useHqHref } from "@/lib/hq/hqRoutes";
 import { isHqSubdomainHost } from "@/lib/hq/hqRouteUtils";
 
@@ -39,6 +42,37 @@ export default function HqLoginPage() {
   const [recoveryPw, setRecoveryPw] = useState("");
   const [recoveryConfirmPw, setRecoveryConfirmPw] = useState("");
   const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [loginBranding, setLoginBranding] = useState<{
+    is_custom_company: boolean;
+    company_name: string;
+    company_code: string;
+    logo_image_url: string | null;
+    workspace_subtitle: string;
+  }>({
+    is_custom_company: false,
+    company_name: "Enterprise Workspace",
+    company_code: "",
+    logo_image_url: null,
+    workspace_subtitle: "인사 · 근태 · 전자결재 · 협업 올인원 그룹웨어",
+  });
+
+  useEffect(() => {
+    const companyParam =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("company") || ""
+        : "";
+    const qs = companyParam
+      ? `?company=${encodeURIComponent(companyParam)}`
+      : "";
+    fetch(`/api/hq/auth/login-policy${qs}`)
+      .then((r) => r.json())
+      .then((res) => {
+        if (res?.data?.branding) {
+          setLoginBranding(res.data.branding);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     const { data: sub } = supabase.auth.onAuthStateChange((event) => {
@@ -97,157 +131,60 @@ export default function HqLoginPage() {
 
     setIsLoading(true);
     try {
-      // 회사 보안·로그인 설정 조회 (실패 시 안전 기본값 유지)
-      const policyRes = await fetch("/api/hq/auth/login-policy")
-        .then((r) => r.json())
-        .catch(() => null);
-      const policy = policyRes?.data || {
-        allow_email_login: true,
-        allow_phone_login: true,
-        pc_auto_logout_seconds: 604800,
-        mobile_auto_logout_seconds: 31536000,
-        allow_on_leave_login: false,
-      };
-
-      const isPhoneInput = /^[0-9-]+$/.test(rawId);
-      if (isPhoneInput && policy.allow_phone_login === false) {
-        throw new Error(
-          "현재 회사 로그인 설정에서 휴대폰 번호 기반 로그인이 비활성화되어 있습니다. 이메일 아이디로 로그인해 주세요."
-        );
-      }
-      if (!isPhoneInput && rawId.includes("@") && policy.allow_email_login === false) {
-        throw new Error(
-          "현재 회사 로그인 설정에서 이메일 로그인이 비활성화되어 있습니다. 휴대폰 번호로 로그인해 주세요."
-        );
-      }
-
-      // 계정 잠금 사전 확인
-      const lockCheck = await fetch("/api/hq/auth/login-policy", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "CHECK", identifier: rawId }),
-      })
-        .then((r) => r.json())
-        .catch(() => null);
-
-      if (lockCheck?.locked) {
-        throw new Error(
-          `로그인 시도 횟수를 초과하여 계정이 잠겼습니다. 약 ${lockCheck.remainMinutes || 15}분 후 다시 시도하거나 인사·최고관리자에게 잠금 해제를 요청해 주세요.`
-        );
-      }
-
-      let loginKey = "";
-      if (rawId.includes("@")) {
-        loginKey = rawId;
-      } else if (isPhoneInput) {
-        loginKey = rawId.replace(/[^0-9]/g, "");
-      } else {
-        loginKey = rawId;
-      }
-
-      // 본부(@1000math.com) → 학원(@logicaclass.com) → 기존(@logica.com) 순으로 자동 시도
-      const { data: authData, error: authError } = await signInWithVirtualId(
-        supabase,
-        loginKey,
-        formData.password,
-        "HQ"
-      );
-
-      if (authError || !authData.user) {
-        const failRes = await fetch("/api/hq/auth/login-policy", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "FAIL", identifier: rawId }),
-        })
-          .then((r) => r.json())
-          .catch(() => null);
-
-        if (failRes?.locked) {
-          throw new Error(
-            `로그인 실패 횟수(${failRes.maxAttempts}회)를 초과하여 계정이 15분간 잠겼습니다.`
-          );
-        }
-        const attemptHint =
-          failRes?.failCount && failRes?.maxAttempts
-            ? ` (실패 ${failRes.failCount}/${failRes.maxAttempts}회)`
-            : "";
-        throw new Error(
-          `계정 정보(연락처·이메일) 또는 비밀번호가 일치하지 않습니다.${attemptHint}`
-        );
-      }
-
-      const [instRes, adminRpcRes] = await Promise.all([
-        supabase
-          .from("instructor")
-          .select(
-            "instructor_id, name, role, position, chat_position, department, tenant_id, status, academy_tenant(name, tenant_type)"
-          )
-          .eq("instructor_id", authData.user.id)
-          .maybeSingle(),
-        supabase.rpc("is_hq_admin"),
-      ]);
-
-      const instData = instRes.data;
-      if (instRes.error || !instData) {
-        await supabase.auth.signOut().catch(() => {});
-        throw new Error("본부 구성원 정보를 찾을 수 없습니다.");
-      }
-
-      if (instData.status === "퇴사" || instData.status === "퇴직") {
-        await supabase.auth.signOut().catch(() => {});
-        throw new Error("퇴직 처리된 계정은 접속할 수 없습니다.");
-      }
-
-      if (instData.status === "가입대기") {
-        await supabase.auth.signOut().catch(() => {});
-        throw new Error(
-          "가입 승인 대기 중입니다. 최고 관리자가 승인하면 가입하신 휴대폰 번호로 안내 문자가 발송됩니다."
-        );
-      }
-
-      if (instData.status === "휴직" && !policy.allow_on_leave_login) {
-        await supabase.auth.signOut().catch(() => {});
-        throw new Error(
-          "현재 회사 로그인 설정에 따라 휴직 기간 중에는 워크스페이스 접속이 제한되어 있습니다."
-        );
-      }
-
-      const rawTenant = instData.academy_tenant as
-        | { name?: string; tenant_type?: string }
-        | { name?: string; tenant_type?: string }[]
-        | null;
-      const tenantObj = Array.isArray(rawTenant) ? rawTenant[0] : rawTenant;
-      const isHqTenant =
-        String(instData.tenant_id || "") === FALLBACK_HQ_TENANT_ID ||
-        String(tenantObj?.tenant_type || "").toUpperCase() === "HQ" ||
-        String(tenantObj?.name || "").includes("본사");
-      const posStr = String(instData.position || "");
-      const isSuperRole =
-        String(instData.role || "").toUpperCase() === "SUPER_ADMIN" ||
-        posStr.includes("최고관리자") ||
-        posStr.includes("대장");
-      const isHqAdmin = adminRpcRes.data === true;
-
-      if (!isHqTenant && !isSuperRole && !isHqAdmin) {
-        await supabase.auth.signOut().catch(() => {});
-        throw new Error(
-          "본부(HQ) 소속 임직원 전용 시스템입니다. 학원 가맹점 포털(/)을 이용해 주세요."
-        );
-      }
-
       const isMobileUa =
         typeof navigator !== "undefined" &&
         /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+      const companyParam =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("company") ||
+            loginBranding.company_code ||
+            ""
+          : loginBranding.company_code || "";
+
+      const loginRes = await fetch("/api/hq/auth/password-login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          login_id: rawId,
+          password: formData.password,
+          company_code: companyParam || undefined,
+          device: isMobileUa ? "모바일 웹" : "PC 웹",
+        }),
+      });
+
+      const loginJson = await loginRes
+        .json()
+        .catch(() => ({ success: false, error: "서버 응답 파싱 실패" }));
+
+      if (!loginRes.ok || !loginJson?.success || !loginJson?.data?.session) {
+        throw new Error(
+          loginJson?.error ||
+            "계정 정보(연락처·이메일) 또는 비밀번호가 일치하지 않습니다."
+        );
+      }
+
+      const { session, instructor: instData, policy } = loginJson.data;
+
+      const { error: setSessErr } = await supabase.auth.setSession({
+        access_token: session.access_token,
+        refresh_token: session.refresh_token,
+      });
+      if (setSessErr) {
+        throw new Error(`세션 동기화 실패: ${setSessErr.message}`);
+      }
+
+      setHqWorkspaceOverride(null);
+
       const maxAgeSec = isMobileUa
-        ? Number(policy.mobile_auto_logout_seconds || 31536000)
-        : Number(policy.pc_auto_logout_seconds || 604800);
+        ? Number(policy?.mobile_auto_logout_seconds || 31536000)
+        : Number(policy?.pc_auto_logout_seconds || 604800);
 
       if (instData.tenant_id) {
         localStorage.setItem("logica_tenant_id", String(instData.tenant_id));
       }
-      if (authData.session?.access_token) {
+      if (session.access_token) {
         await syncServerSessionCookies(
-          authData.session.access_token,
+          session.access_token,
           instData.tenant_id,
           maxAgeSec
         );
@@ -267,20 +204,6 @@ export default function HqLoginPage() {
         "logica_instructor_position",
         instData.chat_position || instData.position || "본사 임직원"
       );
-
-      // 감사 로그 적재 및 실패 카운트 초기화
-      fetch("/api/hq/auth/login-policy", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "SUCCESS",
-          identifier: rawId,
-          user_id: authData.user.id,
-          user_name: instData.name,
-          user_email: authData.user.email || loginKey,
-          department: instData.department || "",
-        }),
-      }).catch(() => {});
 
       const preferDesktop =
         typeof window !== "undefined" &&
@@ -527,15 +450,28 @@ export default function HqLoginPage() {
         <div className="absolute top-0 left-0 w-full h-2 bg-gradient-to-r from-brand via-blue-600 to-indigo-600" />
 
         <div className="text-center mb-8">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-brand text-xs font-extrabold mb-3">
-            <span>🏢</span>
-            <span>HQ Enterprise HR · 전자결재</span>
-          </div>
+          {loginBranding.logo_image_url ? (
+            <div className="w-14 h-14 mx-auto mb-3 rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden flex items-center justify-center">
+              <img
+                src={resolveStoragePublicUrl(loginBranding.logo_image_url) || ""}
+                alt={loginBranding.company_name}
+                className="w-full h-full object-cover"
+              />
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-brand text-xs font-extrabold mb-3">
+              <span>🏢</span>
+              <span>HQ Enterprise HR · 전자결재</span>
+            </div>
+          )}
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-            천종현수학연구소 <span className="text-brand">HQ</span>
+            {loginBranding.company_name}{" "}
+            {!loginBranding.is_custom_company && (
+              <span className="text-brand">HQ</span>
+            )}
           </h1>
           <p className="text-xs font-semibold text-slate-500 mt-2">
-            본부 · 출판연구소 임직원 전용 올인원 워크스페이스
+            {loginBranding.workspace_subtitle}
           </p>
         </div>
 

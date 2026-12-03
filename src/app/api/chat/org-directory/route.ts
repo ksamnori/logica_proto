@@ -2,16 +2,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readCompanySettingsServer } from "@/lib/hq/companySettingsServer";
 import {
-  FALLBACK_HQ_TENANT_ID,
   FALLBACK_TENANT_NAMES,
   getRankLevel,
   getRankMeta,
   HQ_RANKS,
   inferRankFromPosition,
 } from "@/lib/hq/constants";
-import { DEFAULT_ORG_CHART_NODES } from "@/lib/hq/defaultCompanySettings";
 import {
-  isHqTenantName,
+  buildExternalOrgChartNodes,
+  DEFAULT_ORG_CHART_NODES,
+} from "@/lib/hq/defaultCompanySettings";
+import {
   isInactiveForMessengerOrg,
   isItStrategyMember,
   type OrgAssignmentLike,
@@ -21,19 +22,21 @@ import { resolveMemberDisplayPosition } from "@/lib/hq/orgTreeHelper";
 import {
   apiFail,
   extractBearerOrCookieToken,
+  extractWorkspaceOverrideId,
   getSupabaseAdmin,
   isMissingHqTableError,
 } from "@/lib/hq/serverAuth";
+import {
+  type NormalizedTenantInfo,
+  normalizeTenantRow,
+  PRIMARY_COMPANY_GROUP_ID,
+  PRIMARY_HQ_TENANT_ID,
+  type RawTenantRow,
+} from "@/lib/hq/tenantScopeServer";
 import type { HqMember, HqRankCode, HqWorkStatus } from "@/lib/hq/types";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-
-interface TenantRow {
-  tenant_id: string;
-  name?: string | null;
-  tenant_type?: string | null;
-}
 
 interface InstructorRow {
   instructor_id: string;
@@ -50,6 +53,7 @@ interface InstructorRow {
 
 interface ProfileRow {
   instructor_id: string;
+  tenant_id?: string | null;
   department?: string | null;
   rank_code?: string | null;
   job_title?: string | null;
@@ -80,10 +84,15 @@ function checkIsDevSuperAdmin(params: {
   inst: InstructorRow;
   prof?: ProfileRow | null;
   isHqTenant: boolean;
+  isExternalHq: boolean;
   devEmails: string[];
   extraEmail?: string | null;
 }): boolean {
-  const { inst, prof, isHqTenant, devEmails, extraEmail } = params;
+  const { inst, prof, isHqTenant, isExternalHq, devEmails, extraEmail } =
+    params;
+
+  // 외부 분양 기업 소속 계정은 플랫폼 수퍼어드민(Lv.6)이 될 수 없음
+  if (isExternalHq) return false;
 
   if (prof?.rank_code === "SUPER_ADMIN") return true;
 
@@ -127,26 +136,17 @@ export async function GET(req: NextRequest) {
       return apiFail("유효하지 않은 세션입니다.", 401);
     }
 
-    const [tenantRes, instRes, profRes, companySettingsRes] = await Promise.all(
-      [
-        supabaseAdmin
-          .from("academy_tenant")
-          .select("tenant_id, name, tenant_type"),
-        supabaseAdmin
-          .from("instructor")
-          .select(
-            "instructor_id, name, email, position, chat_position, profile_image_url, department, tenant_id, role, status"
-          )
-          .eq("status", "재직")
-          .order("name"),
-        supabaseAdmin
-          .from("hq_member_profile")
-          .select(
-            "instructor_id, department, rank_code, job_title, is_dept_head, work_status, profile_extra"
-          ),
-        readCompanySettingsServer(supabaseAdmin).catch(() => null),
-      ]
-    );
+    const [tenantRes, instRes, profRes] = await Promise.all([
+      supabaseAdmin.from("academy_tenant").select("*"),
+      supabaseAdmin
+        .from("instructor")
+        .select(
+          "instructor_id, name, email, position, chat_position, profile_image_url, department, tenant_id, role, status"
+        )
+        .eq("status", "재직")
+        .order("name"),
+      supabaseAdmin.from("hq_member_profile").select("*"),
+    ]);
 
     if (instRes.error) {
       return apiFail(instRes.error.message, 500);
@@ -171,29 +171,16 @@ export async function GET(req: NextRequest) {
       callerInst = fallbackMe as InstructorRow;
     }
 
-    const tenantNames: Record<string, string> = { ...FALLBACK_TENANT_NAMES };
-    const hqTenantIds = new Set<string>([FALLBACK_HQ_TENANT_ID]);
-    const tenants: { tenant_id: string; name: string; is_hq: boolean }[] = [];
-
-    ((tenantRes.data || []) as TenantRow[]).forEach((t) => {
-      const tid = String(t.tenant_id);
-      const tName = String(t.name || "").trim() || "소속 미지정";
-      tenantNames[tid] = tName;
-      const isHq =
-        tid === FALLBACK_HQ_TENANT_ID ||
-        String(t.tenant_type || "").toUpperCase() === "HQ" ||
-        isHqTenantName(tName);
-      if (isHq) hqTenantIds.add(tid);
-      tenants.push({ tenant_id: tid, name: tName, is_hq: isHq });
+    const tenantInfoMap = new Map<string, NormalizedTenantInfo>();
+    ((tenantRes.data || []) as RawTenantRow[]).forEach((t) => {
+      const info = normalizeTenantRow(t);
+      tenantInfoMap.set(info.tenantId, info);
     });
 
-    if (tenants.length === 0) {
+    if (tenantInfoMap.size === 0) {
       Object.entries(FALLBACK_TENANT_NAMES).forEach(([tid, tName]) => {
-        tenants.push({
-          tenant_id: tid,
-          name: tName,
-          is_hq: tid === FALLBACK_HQ_TENANT_ID || isHqTenantName(tName),
-        });
+        const info = normalizeTenantRow({ tenant_id: tid, name: tName });
+        tenantInfoMap.set(info.tenantId, info);
       });
     }
 
@@ -206,7 +193,64 @@ export async function GET(req: NextRequest) {
       console.warn("hq_member_profile lookup warning:", profRes.error.message);
     }
 
+    const devEmails = (process.env.HQ_DEV_SUPER_ADMIN_EMAILS || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+
+    const callerTid = callerInst.tenant_id ? String(callerInst.tenant_id) : "";
+    const callerTenantInfo = callerTid ? tenantInfoMap.get(callerTid) : undefined;
     const callerProf = profMap.get(String(user.id));
+
+    const callerIsPlatformSuper = checkIsDevSuperAdmin({
+      inst: callerInst,
+      prof: callerProf,
+      isHqTenant: Boolean(callerTenantInfo?.isAnyHqWorkspace),
+      isExternalHq: Boolean(callerTenantInfo?.isExternalHq),
+      devEmails,
+      extraEmail: user.email,
+    });
+
+    // 접속자의 법인 그룹(company_group_id) 결정
+    // - 로지카 본사 + 직영 본원 + 직영 분원 -> 동일 company_group_id (한 조직도·채팅방 초대 허용)
+    // - 가맹점(FRANCHISE) 및 외부 분양 기업(EXTERNAL_HQ) -> 각자 독립 company_group_id (타사 노출 원천 차단)
+    let activeGroupId =
+      callerTenantInfo?.companyGroupId || PRIMARY_COMPANY_GROUP_ID;
+
+    const requestedOverrideTid = extractWorkspaceOverrideId(req);
+    if (
+      callerIsPlatformSuper &&
+      requestedOverrideTid &&
+      tenantInfoMap.has(requestedOverrideTid)
+    ) {
+      activeGroupId =
+        tenantInfoMap.get(requestedOverrideTid)!.companyGroupId;
+    }
+
+    const groupTenants = Array.from(tenantInfoMap.values()).filter(
+      (t) => t.companyGroupId.toLowerCase() === activeGroupId.toLowerCase()
+    );
+    const allowedTenantIds = new Set(groupTenants.map((t) => t.tenantId));
+    const groupHqTenant =
+      groupTenants.find((t) => t.isAnyHqWorkspace) || null;
+    const groupHqTenantId = groupHqTenant?.tenantId || PRIMARY_HQ_TENANT_ID;
+
+    const tenants = groupTenants.map((t) => ({
+      tenant_id: t.tenantId,
+      name: t.name,
+      tenant_type: t.tenantType,
+      company_group_id: t.companyGroupId,
+      is_hq: t.isAnyHqWorkspace,
+      is_direct_branch: t.isDirectBranch,
+    }));
+
+    const companySettingsRes = groupHqTenant
+      ? await readCompanySettingsServer(supabaseAdmin, {
+          tenantId: groupHqTenant.tenantId,
+          isExternalHq: groupHqTenant.isExternalHq,
+        }).catch(() => null)
+      : null;
+
     const callerExtra = extractRawExtra(callerProf);
     const callerIsItStrategy = isItStrategyMember({
       instDept: callerInst?.department,
@@ -214,20 +258,24 @@ export async function GET(req: NextRequest) {
       orgAssignments: extractOrgAssignments(callerExtra),
     });
 
-    const devEmails = (process.env.HQ_DEV_SUPER_ADMIN_EMAILS || "")
-      .split(",")
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-
     const instructors: Array<Record<string, unknown>> = [];
     const hqMembers: Array<Record<string, unknown>> = [];
 
     for (const inst of instRows) {
       const id = String(inst.instructor_id);
       const tid = inst.tenant_id ? String(inst.tenant_id) : "";
-      const tName = (tid && tenantNames[tid]) || "소속 미지정";
-      const isHqTenant =
-        Boolean(tid && hqTenantIds.has(tid)) || isHqTenantName(tName);
+
+      // 타 법인 그룹(가맹점 / 외부 분양 회사) 소속 구성원은 조직도에서 100% 제외
+      if (!tid || !allowedTenantIds.has(tid)) {
+        continue;
+      }
+
+      const tInfo = tenantInfoMap.get(tid)!;
+      const tName =
+        tInfo.isAnyHqWorkspace && companySettingsRes?.settings?.company_name
+          ? companySettingsRes.settings.company_name
+          : tInfo.name;
+      const isHqTenant = tInfo.isAnyHqWorkspace;
       const prof = profMap.get(id);
       const rawExtra = extractRawExtra(prof);
       const orgAssignments = extractOrgAssignments(rawExtra);
@@ -238,13 +286,10 @@ export async function GET(req: NextRequest) {
         orgAssignments: isHqTenant ? orgAssignments : null,
       });
 
-      // 학원 계정이 /hq 접속 시 자동 생성된 shadow profile의 is_ghost(비본부 표시용)는
-      // 학원 IT전략팀 본인끼리의 노출을 막지 않도록 본부 계정과 구분 처리
       const isExplicitGhost = isHqTenant
         ? Boolean(prof && rawExtra.is_ghost === true)
         : !isTargetItStrategy && Boolean(prof && rawExtra.is_ghost === true);
 
-      // 퇴직·휴직·유령 계정은 메신저 조직도에서 제외
       if (
         isInactiveForMessengerOrg({
           instStatus: inst.status,
@@ -255,7 +300,6 @@ export async function GET(req: NextRequest) {
         continue;
       }
 
-      // 접속자가 IT전략팀 본인이 아니면 학원 측 IT전략팀은 조직도에 절대 노출하지 않음
       if (
         shouldHideAcademyItStrategyInOrg({
           isHqTenant,
@@ -270,6 +314,7 @@ export async function GET(req: NextRequest) {
         inst,
         prof,
         isHqTenant,
+        isExternalHq: tInfo.isExternalHq,
         devEmails,
         extraEmail: id === user.id ? user.email : null,
       });
@@ -286,7 +331,8 @@ export async function GET(req: NextRequest) {
         profile_image_url: inst.profile_image_url || null,
         department: inst.department || "",
         tenant_id: tid || null,
-        academy_tenant: { name: tName },
+        company_group_id: tInfo.companyGroupId,
+        academy_tenant: { name: tName, tenant_type: tInfo.tenantType },
         is_hq_tenant: isHqTenant,
         is_explicit_ghost: isExplicitGhost,
         is_dev_super_admin: isDevSuperAdmin,
@@ -301,10 +347,12 @@ export async function GET(req: NextRequest) {
           inst.chat_position ?? undefined,
           inst.position ?? undefined
         );
-        const rankCode: HqRankCode =
+        const rawRank: HqRankCode =
           prof?.rank_code && prof.rank_code in HQ_RANKS
             ? (prof.rank_code as HqRankCode)
             : inf.rankCode;
+        const rankCode: HqRankCode =
+          tInfo.isExternalHq && rawRank === "SUPER_ADMIN" ? "CEO" : rawRank;
         const rankMeta = getRankMeta(rankCode);
         const department =
           (prof?.department || inst.department || "미지정").trim() || "미지정";
@@ -351,14 +399,25 @@ export async function GET(req: NextRequest) {
 
     const savedOrgNodes =
       companySettingsRes?.settings?.extra_settings?.org_chart_nodes;
+    const defaultNodes = groupHqTenant?.isExternalHq
+      ? buildExternalOrgChartNodes(
+          companySettingsRes?.settings?.company_name || groupHqTenant.name
+        )
+      : DEFAULT_ORG_CHART_NODES;
     const orgNodes =
       Array.isArray(savedOrgNodes) && savedOrgNodes.length > 0
         ? savedOrgNodes
-        : DEFAULT_ORG_CHART_NODES;
+        : defaultNodes;
 
     return NextResponse.json({
       success: true,
       data: {
+        companyGroupId: activeGroupId,
+        hqTenantId: groupHqTenantId,
+        hqCompanyName:
+          companySettingsRes?.settings?.company_name ||
+          groupHqTenant?.name ||
+          null,
         tenants,
         instructors,
         hqMembers,

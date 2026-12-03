@@ -24,9 +24,80 @@ import {
 import type {
   HqCompanySettings,
   HqEmpNoPolicy,
+  HqEnabledModules,
   HqHolidayItem,
   HqOrgChartNode,
 } from "./types";
+
+export const DEFAULT_PRIMARY_ENABLED_MODULES: Required<HqEnabledModules> = {
+  publishing: true,
+  editorial: true,
+  analytics: true,
+  contest_db: true,
+};
+
+export const DEFAULT_EXTERNAL_ENABLED_MODULES: Required<HqEnabledModules> = {
+  publishing: false,
+  editorial: false,
+  analytics: false,
+  contest_db: false,
+};
+
+export function buildExternalOrgChartNodes(
+  companyName: string
+): HqOrgChartNode[] {
+  return [
+    {
+      id: "org-root-company",
+      name: companyName || "기업 본사",
+      parent_id: null,
+      is_hidden: true,
+      order: 1,
+    },
+    {
+      id: "org-retired",
+      name: "퇴직",
+      parent_id: null,
+      is_hidden: true,
+      order: 2,
+    },
+    {
+      id: "org-ceo",
+      name: "대표",
+      parent_id: null,
+      is_hidden: false,
+      order: 3,
+    },
+    {
+      id: "org-mgmt",
+      name: "경영지원팀",
+      parent_id: "org-ceo",
+      is_hidden: false,
+      order: 4,
+    },
+    {
+      id: "org-sales",
+      name: "영업 · 마케팅팀",
+      parent_id: "org-ceo",
+      is_hidden: false,
+      order: 5,
+    },
+    {
+      id: "org-plan",
+      name: "기획 · 운영팀",
+      parent_id: "org-ceo",
+      is_hidden: false,
+      order: 6,
+    },
+    {
+      id: "org-tech",
+      name: "개발 · 디자인팀",
+      parent_id: "org-ceo",
+      is_hidden: false,
+      order: 7,
+    },
+  ];
+}
 
 export const DEFAULT_ORG_CHART_NODES: HqOrgChartNode[] = [
   {
@@ -542,8 +613,104 @@ export const DEFAULT_HQ_COMPANY_SETTINGS: HqCompanySettings = {
     security_settings: DEFAULT_SECURITY_SETTINGS,
     permission_settings: DEFAULT_PERMISSION_SETTINGS,
     integration_settings: DEFAULT_INTEGRATION_SETTINGS,
+    workspace_subtitle: "출판 · 연구 본부 올인원 HR",
+    enabled_modules: DEFAULT_PRIMARY_ENABLED_MODULES,
   },
 };
+
+export interface ExternalCompanySeedMeta {
+  companyName?: string;
+  companyCode?: string;
+  ceoName?: string;
+  phone?: string;
+  address?: string;
+  businessRegNo?: string;
+  logoImageUrl?: string | null;
+  workspaceSubtitle?: string;
+  enabledModules?: HqEnabledModules;
+}
+
+/**
+ * 외부 기업(EXTERNAL_HQ) 분양 시 천종현수학연구소 고유 데이터(주소·전화·임직원명·출판부서)가
+ * 절대 섞이지 않도록 깨끗한 범용 엔터프라이즈 기본 설정을 생성합니다.
+ */
+export function buildExternalDefaultCompanySettings(
+  seed?: ExternalCompanySeedMeta
+): HqCompanySettings {
+  const companyName = String(seed?.companyName || "").trim() || "기업 본사 워크스페이스";
+  const companyCode =
+    String(seed?.companyCode || "").trim() ||
+    `CORP-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+  const ceoName = String(seed?.ceoName || "").trim();
+  const cleanWorkRules = DEFAULT_WORK_RULES.map((r) => ({
+    ...r,
+    assigned_members: [],
+  }));
+  const cleanPermGroups = (DEFAULT_PERMISSION_SETTINGS.groups || []).map(
+    (g) => ({
+      ...g,
+      member_names: [],
+    })
+  );
+
+  return {
+    company_name: companyName,
+    company_code: companyCode,
+    ceo_names: ceoName ? [ceoName] : [],
+    phone: String(seed?.phone || "").trim(),
+    founded_date: new Date().toISOString().slice(0, 10),
+    address: String(seed?.address || "").trim(),
+    business_reg_no: String(seed?.businessRegNo || "").trim(),
+    corp_reg_no: "",
+    cover_image_url: null,
+    logo_image_url: seed?.logoImageUrl || null,
+    seals: [],
+    holidays_by_year: {
+      "2025": DEFAULT_HOLIDAYS_2025,
+      "2026": DEFAULT_HOLIDAYS_2026,
+      "2027": DEFAULT_HOLIDAYS_2027,
+    },
+    holiday_groups: [],
+    affiliates: [],
+    extra_settings: {
+      ...DEFAULT_HQ_COMPANY_SETTINGS.extra_settings,
+      hr_positions: ["대표", "이사", "팀장", "실장", "선임", "사원"],
+      hr_titles: ["대표", "본부장", "팀장", "실장", "담당"],
+      hr_jobs: [
+        "경영",
+        "인사·총무",
+        "재무·회계",
+        "영업",
+        "마케팅",
+        "기획",
+        "운영",
+        "개발",
+        "디자인",
+      ],
+      org_chart_nodes: buildExternalOrgChartNodes(companyName),
+      work_rules: cleanWorkRules,
+      workplaces: [],
+      workplace_ips: [],
+      permission_settings: {
+        ...DEFAULT_PERMISSION_SETTINGS,
+        super_admin_names: ceoName ? [ceoName] : [],
+        groups: cleanPermGroups,
+      },
+      security_settings: {
+        ...DEFAULT_SECURITY_SETTINGS,
+        allowed_ips: [],
+        temp_auth_codes: [],
+      },
+      workspace_subtitle:
+        String(seed?.workspaceSubtitle || "").trim() ||
+        "올인원 그룹웨어 · HR 워크스페이스",
+      enabled_modules: {
+        ...DEFAULT_EXTERNAL_ENABLED_MODULES,
+        ...(seed?.enabledModules || {}),
+      },
+    },
+  };
+}
 
 export function formatEmpNoPreview(
   policy: HqEmpNoPolicy,

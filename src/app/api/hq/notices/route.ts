@@ -2,12 +2,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { appendHqAuditLog } from "@/lib/hq/auditLogServer";
-import { readHqKvPayload, writeHqKvPayload } from "@/lib/hq/hqKvStoreServer";
+import {
+  mutateHqKvPayload,
+  readHqKvPayload,
+  writeHqKvPayload,
+} from "@/lib/hq/hqKvStoreServer";
 import {
   apiFail,
   getSupabaseAdmin,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
+import { getActiveHqTenantContext } from "@/lib/hq/tenantScopeServer";
 import type { HqNoticeItem } from "@/lib/hq/types";
 
 export const runtime = "nodejs";
@@ -57,7 +62,21 @@ const DEFAULT_NOTICES_DATA: StoredNoticesPayload = {
   ],
 };
 
+const EXTERNAL_DEFAULT_CATEGORIES = [
+  "공지사항",
+  "인사 · 복리후생",
+  "업무 안내",
+  "전사 안내",
+];
+
 function cloneDefaultNoticesData(): StoredNoticesPayload {
+  const isExt = Boolean(getActiveHqTenantContext()?.isExternalHq);
+  if (isExt) {
+    return {
+      categories: [...EXTERNAL_DEFAULT_CATEGORIES],
+      notices: [],
+    };
+  }
   return {
     categories: [...DEFAULT_NOTICES_DATA.categories],
     notices: DEFAULT_NOTICES_DATA.notices.map((n) => ({
@@ -172,52 +191,92 @@ export async function POST(req: NextRequest) {
     const payload = await readNoticesPayload(supabaseAdmin);
     const nowIso = new Date().toISOString();
 
-    // 1) 이모지 리액션 토글 (전 구성원 가능)
+    // 1) 이모지 리액션 토글 (전 구성원 가능 — CAS 동시성 보호)
     if (action === "TOGGLE_REACTION") {
       const noticeId = String(body?.notice_id || "");
       const emoji = String(body?.emoji || "👍");
-      payload.notices = payload.notices.map((n) => {
-        if (n.id !== noticeId) return n;
-        const curList = Array.isArray(n.reactions?.[emoji])
-          ? n.reactions[emoji]
-          : [];
-        const exists = curList.includes(caller.name);
-        const nextList = exists
-          ? curList.filter((nm) => nm !== caller.name)
-          : [...curList, caller.name];
-        const nextReactions = { ...(n.reactions || {}) };
-        if (nextList.length === 0) delete nextReactions[emoji];
-        else nextReactions[emoji] = nextList;
-        return { ...n, reactions: nextReactions };
-      });
-      await writeNoticesPayload(supabaseAdmin, payload);
-      return NextResponse.json({ success: true, data: payload });
+      const nextPayload = await mutateHqKvPayload<
+        Partial<StoredNoticesPayload>,
+        StoredNoticesPayload
+      >(
+        supabaseAdmin,
+        NOTICES_SETTING_KEY,
+        (raw) => {
+          const base = raw
+            ? {
+                categories:
+                  Array.isArray(raw.categories) && raw.categories.length > 0
+                    ? [...raw.categories]
+                    : [...DEFAULT_NOTICES_DATA.categories],
+                notices: Array.isArray(raw.notices)
+                  ? [...raw.notices]
+                  : cloneDefaultNoticesData().notices,
+              }
+            : cloneDefaultNoticesData();
+          base.notices = base.notices.map((n) => {
+            if (n.id !== noticeId) return n;
+            const curList = Array.isArray(n.reactions?.[emoji])
+              ? n.reactions[emoji]
+              : [];
+            const exists = curList.includes(caller.name);
+            const nextList = exists
+              ? curList.filter((nm) => nm !== caller.name)
+              : [...curList, caller.name];
+            const nextReactions = { ...(n.reactions || {}) };
+            if (nextList.length === 0) delete nextReactions[emoji];
+            else nextReactions[emoji] = nextList;
+            return { ...n, reactions: nextReactions };
+          });
+          return { nextPayload: base, result: base };
+        },
+        { legacyStoragePath: NOTICES_STORAGE_PATH }
+      );
+      return NextResponse.json({ success: true, data: nextPayload });
     }
 
-    // 2) 댓글 등록 (전 구성원 가능)
+    // 2) 댓글 등록 (전 구성원 가능 — CAS 동시성 보호)
     if (action === "ADD_COMMENT") {
       const noticeId = String(body?.notice_id || "");
       const content = String(body?.content || "").trim();
       if (!content) return apiFail("댓글 내용을 입력해주세요.");
 
-      payload.notices = payload.notices.map((n) => {
-        if (n.id !== noticeId) return n;
-        return {
-          ...n,
-          comments: [
-            ...(n.comments || []),
-            {
-              id: `cmt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-              author_id: caller.userId,
-              author_name: caller.name,
-              content,
-              created_at: nowIso,
-            },
-          ],
-        };
-      });
-      await writeNoticesPayload(supabaseAdmin, payload);
-      return NextResponse.json({ success: true, data: payload });
+      const newComment = {
+        id: `cmt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        author_id: caller.userId,
+        author_name: caller.name,
+        content,
+        created_at: nowIso,
+      };
+      const nextPayload = await mutateHqKvPayload<
+        Partial<StoredNoticesPayload>,
+        StoredNoticesPayload
+      >(
+        supabaseAdmin,
+        NOTICES_SETTING_KEY,
+        (raw) => {
+          const base = raw
+            ? {
+                categories:
+                  Array.isArray(raw.categories) && raw.categories.length > 0
+                    ? [...raw.categories]
+                    : [...DEFAULT_NOTICES_DATA.categories],
+                notices: Array.isArray(raw.notices)
+                  ? [...raw.notices]
+                  : cloneDefaultNoticesData().notices,
+              }
+            : cloneDefaultNoticesData();
+          base.notices = base.notices.map((n) => {
+            if (n.id !== noticeId) return n;
+            return {
+              ...n,
+              comments: [...(n.comments || []), newComment],
+            };
+          });
+          return { nextPayload: base, result: base };
+        },
+        { legacyStoragePath: NOTICES_STORAGE_PATH }
+      );
+      return NextResponse.json({ success: true, data: nextPayload });
     }
 
     // 3) 댓글 삭제 (본인 또는 관리자)

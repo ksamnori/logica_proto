@@ -157,6 +157,10 @@ export default function AcademyInfoPage() {
         }
       }
 
+      fetchedTenants = fetchedTenants.filter(
+        (t: any) => String(t.tenant_type || "").toUpperCase() !== "EXTERNAL_HQ"
+      );
+
       if (fetchedTenants.length === 0) {
         setIsLoading(false);
         return;
@@ -218,25 +222,37 @@ export default function AcademyInfoPage() {
   };
 
   const handleCreateNewTenant = async () => {
-    const newName = prompt("신규 지점(학원) 이름을 입력하세요:");
+    const newName = prompt("신규 지점(학원) 이름을 입력하세요 (예: 분당 직영관, 목동 가맹점):");
     if (!newName || !newName.trim()) return;
+
+    const isDirectConfirm = confirm(
+      `[${newName.trim()}] 지점을 '직영 분원(DIRECT)'으로 등록할까요?\n\n• [확인] = 직영 분원 (본사·본원과 사내 메신저 조직도 및 채팅방 공유)\n• [취소] = 외부 가맹점 (독립 메신저로 본사·직영과 분리)`
+    );
+    const selectedType = isDirectConfirm ? "DIRECT" : "FRANCHISE";
 
     try {
       const { error } = await supabase
         .from("academy_tenant")
         .insert([{
           name: newName.trim(),
-          tenant_type: "FRANCHISE",
+          tenant_type: selectedType,
           status: "ACTIVE"
         }]);
 
       if (error) throw error;
       
-      alert(`[${newName}] 지점이 성공적으로 등록되었습니다.`);
+      alert(
+        `[${newName.trim()}] 지점이 ${
+          selectedType === "DIRECT" ? "직영 분원" : "가맹점"
+        }으로 성공적으로 등록되었습니다.`
+      );
       
       const { data: allTenants } = await supabase.from("academy_tenant").select("*");
       if (allTenants) {
-        setTenants(sortTenants(allTenants));
+        const academyOnly = allTenants.filter(
+          (t: any) => String(t.tenant_type || "").toUpperCase() !== "EXTERNAL_HQ"
+        );
+        setTenants(sortTenants(academyOnly));
       }
     } catch (error: any) {
       alert(`신규 지점 등록에 실패했습니다: ${error.message}`);

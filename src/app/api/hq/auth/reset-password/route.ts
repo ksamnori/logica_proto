@@ -82,8 +82,10 @@ async function loadHqEligibleInstructors(
 
   const hqTenantIds = new Set<string>([FALLBACK_HQ_TENANT_ID]);
   ((tenantRes.data || []) as TenantLite[]).forEach((t) => {
+    const tType = String(t.tenant_type || "").toUpperCase();
     if (
-      String(t.tenant_type || "").toUpperCase() === "HQ" ||
+      tType === "HQ" ||
+      tType === "EXTERNAL_HQ" ||
       String(t.name || "").includes("본사")
     ) {
       hqTenantIds.add(String(t.tenant_id));

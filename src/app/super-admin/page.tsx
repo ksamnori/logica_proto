@@ -180,10 +180,13 @@ export default function AdminDashboardPage() {
     if (isSuper) {
       const { data } = await supabase.from('academy_tenant').select('*');
       if (data && data.length > 0) {
-        const activeOrHq = (data as TenantRecord[]).filter(
+        const nonExternal = (data as TenantRecord[]).filter(
+          (t) => String(t.tenant_type || '').toUpperCase() !== 'EXTERNAL_HQ'
+        );
+        const activeOrHq = nonExternal.filter(
           (t) => t.status === 'ACTIVE' || t.tenant_type === 'HQ' || String(t.name).includes('본사')
         );
-        const list = activeOrHq.length > 0 ? activeOrHq : (data as TenantRecord[]);
+        const list = activeOrHq.length > 0 ? activeOrHq : nonExternal;
         setTenants(list);
         const daechi = list.find((t: TenantRecord) => t.name.includes('대치'));
         const firstBranch = list.find((t: TenantRecord) => t.tenant_type !== 'HQ' && !t.name.includes('본사'));
@@ -376,12 +379,17 @@ export default function AdminDashboardPage() {
     if (iPw.length < 6) return alert("비밀번호는 최소 6자리 이상이어야 합니다.");
 
     const targetTenant = tenants.find((t) => t.tenant_id === targetTenantId);
-    const isTargetHq = String(targetTenant?.tenant_type || "").toUpperCase() === "HQ";
+    const targetTypeUpper = String(targetTenant?.tenant_type || "").toUpperCase();
+    const isTargetHq =
+      targetTypeUpper === "HQ" || targetTypeUpper === "EXTERNAL_HQ";
+    const normalizedLocalId = /^[0-9-]+$/.test(trimmedId)
+      ? trimmedId.replace(/[^0-9]/g, "")
+      : trimmedId;
     const resolvedEmail = trimmedId.includes("@")
       ? trimmedId
       : isTargetHq
-        ? buildHqVirtualEmail(trimmedId)
-        : buildAcademyVirtualEmail(trimmedId);
+        ? buildHqVirtualEmail(normalizedLocalId)
+        : buildAcademyVirtualEmail(normalizedLocalId);
 
     setIsInstructorSubmitting(true);
 

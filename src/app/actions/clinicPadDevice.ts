@@ -39,7 +39,7 @@ export async function listActiveTenants(): Promise<{ tenant_id: string; name: st
 
     if (error || !data) return [];
     return data
-        .filter((t: any) => t.tenant_type?.toUpperCase() !== 'HQ' && !String(t.name || '').includes('본사'))
+        .filter((t: any) => !['HQ', 'EXTERNAL_HQ'].includes(String(t.tenant_type || '').toUpperCase()) && !String(t.name || '').includes('본사'))
         .map((t: any) => ({ tenant_id: t.tenant_id, name: t.name }));
 }
 

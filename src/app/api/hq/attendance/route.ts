@@ -15,11 +15,11 @@ import {
   resolveMemberDisplayPosition,
 } from "@/lib/hq/orgTreeHelper";
 import {
+  patchRealtimeWorkLogsAtomic,
+  patchRecognizedWorkSchedulesAtomic,
   readRealtimeWorkLogsServer,
   readRecognizedWorkSchedulesServer,
   readWorkMgmtStateServer,
-  writeRealtimeWorkLogsServer,
-  writeRecognizedWorkSchedulesServer,
 } from "@/lib/hq/leavesLedgerServer";
 import {
   buildDeletedScheduleMarker,
@@ -34,6 +34,11 @@ import {
   isMissingHqTableError,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
+import {
+  belongsToHqWorkspace,
+  isMissingTenantIdColumnError,
+  selectHqRowsByTenant,
+} from "@/lib/hq/tenantScopeServer";
 import type {
   HqAttendanceStatus,
   HqCompanySettings,
@@ -49,8 +54,8 @@ import type {
   HqWorkRuleItem,
 } from "@/lib/hq/types";
 import {
+  mutateWorkflowMetaPayload,
   readWorkflowMetaPayload,
-  writeWorkflowMetaPayload,
 } from "@/lib/hq/workflowStorageServer";
 
 export const runtime = "nodejs";
@@ -319,6 +324,8 @@ async function buildWorkPermissionGuard(
   const subjectById = new Map<string, MemberPermissionSubject>();
   (instRows || []).forEach((inst: any) => {
     const idStr = String(inst.instructor_id);
+    const tid = inst.tenant_id ? String(inst.tenant_id) : "";
+    if (!caller.hqTenantIds.has(tid) && idStr !== caller.userId) return;
     const prof = profById.get(idStr);
     const inf = inferRankFromPosition(inst.chat_position, inst.position);
     const rankCode = ((prof?.rank_code as HqRankCode) ||
@@ -465,21 +472,35 @@ export async function GET(req: NextRequest) {
     const maxDate = [rangeEnd, weekEndStr, todayStr].sort()[2];
 
     const supabaseAdmin = getSupabaseAdmin();
+    const tid = caller.workspaceTenantId;
+    const hqIdList = Array.from(caller.hqTenantIds);
     const [attRes, settingsRes, wmState, instRes, profRes, rtLogsByKeyEarly, recSchedByKeyEarly] = await Promise.all([
-      supabaseAdmin
-        .from("hq_attendance")
-        .select("*")
-        .gte("work_date", minDate)
-        .lte("work_date", maxDate)
-        .order("work_date", { ascending: false })
-        .order("check_in_at", { ascending: true }),
-      readCompanySettingsServer(supabaseAdmin).catch(() => null),
+      selectHqRowsByTenant(
+        supabaseAdmin,
+        tid,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_attendance")
+            .select("*")
+            .gte("work_date", minDate)
+            .lte("work_date", maxDate)
+            .order("work_date", { ascending: false })
+            .order("check_in_at", { ascending: true });
+          if (withTid) q = q.eq("tenant_id", tid);
+          return q;
+        },
+        ["instructor_id"]
+      ),
+      readCompanySettingsServer(supabaseAdmin, {
+        tenantId: tid,
+        isExternalHq: caller.isExternalHq,
+      }).catch(() => null),
       readWorkMgmtStateServer(supabaseAdmin).catch(() => ({
         attendanceLocks: [],
         compensatoryGrants: [],
         holidaySubstitutions: [],
       })),
-      supabaseAdmin.from("instructor").select("*"),
+      supabaseAdmin.from("instructor").select("*").in("tenant_id", hqIdList),
       supabaseAdmin.from("hq_member_profile").select("*"),
       readRealtimeWorkLogsServer(supabaseAdmin).catch(
         () => ({}) as Record<string, HqRealtimeWorkLog>
@@ -516,15 +537,24 @@ export async function GET(req: NextRequest) {
     // 승인 또는 결재진행 중인 휴가 문서를 함께 조회하여 타임라인 및 자동 근무 기록 판정에 반영
     let allLeaveInWindow: any[] = [];
     try {
-      const { data: leaveRows } = await supabaseAdmin
-        .from("hq_approval_doc")
-        .select(
-          "approval_id, drafter_id, drafter_name, drafter_dept, doc_type, title, status, effective_date, end_date, leave_type, leave_days"
-        )
-        .eq("doc_type", "LEAVE")
-        .in("status", ["APPROVED", "PENDING", "IN_PROGRESS"])
-        .lte("effective_date", maxDate)
-        .order("effective_date", { ascending: true });
+      const { data: leaveRows } = await selectHqRowsByTenant(
+        supabaseAdmin,
+        tid,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_approval_doc")
+            .select(
+              "approval_id, drafter_id, drafter_name, drafter_dept, doc_type, title, status, effective_date, end_date, leave_type, leave_days"
+            )
+            .eq("doc_type", "LEAVE")
+            .in("status", ["APPROVED", "PENDING", "IN_PROGRESS"])
+            .lte("effective_date", maxDate)
+            .order("effective_date", { ascending: true });
+          if (withTid) q = q.eq("tenant_id", tid);
+          return q;
+        },
+        ["drafter_id"]
+      );
 
       allLeaveInWindow = (leaveRows || []).filter((doc: any) => {
         const eff = doc.effective_date || "";
@@ -923,11 +953,21 @@ export async function GET(req: NextRequest) {
         }
 
         if (autoUpserts.length > 0) {
-          const { data: savedAuto } = await supabaseAdmin
+          const withTidRows = autoUpserts.map((r) => ({
+            ...r,
+            tenant_id: caller.workspaceTenantId,
+          }));
+          let autoRes = await supabaseAdmin
             .from("hq_attendance")
-            .upsert(autoUpserts, { onConflict: "instructor_id,work_date" })
+            .upsert(withTidRows, { onConflict: "instructor_id,work_date" })
             .select("*");
-          (savedAuto || []).forEach((sr: any) => {
+          if (autoRes.error && isMissingTenantIdColumnError(autoRes.error)) {
+            autoRes = await supabaseAdmin
+              .from("hq_attendance")
+              .upsert(autoUpserts, { onConflict: "instructor_id,work_date" })
+              .select("*");
+          }
+          (autoRes.data || []).forEach((sr: any) => {
             allRowsMap.set(`${sr.instructor_id}__${sr.work_date}`, sr);
           });
         }
@@ -1171,7 +1211,8 @@ export async function POST(req: NextRequest) {
         return apiFail("이미 오늘 출근 처리되어 근무 중입니다.");
       }
 
-      const payload = {
+      const payload: Record<string, any> = {
+        tenant_id: caller.workspaceTenantId,
         instructor_id: caller.userId,
         member_name: caller.name,
         department: caller.department,
@@ -1185,11 +1226,23 @@ export async function POST(req: NextRequest) {
         updated_at: nowIso,
       };
 
-      const { data: saved, error: saveErr } = await supabaseAdmin
+      let { data: saved, error: saveErr } = await supabaseAdmin
         .from("hq_attendance")
         .upsert(payload, { onConflict: "instructor_id,work_date" })
         .select("*")
         .single();
+
+      if (saveErr && isMissingTenantIdColumnError(saveErr)) {
+        const { tenant_id: _t, ...legacyPayload } = payload;
+        void _t;
+        const retry = await supabaseAdmin
+          .from("hq_attendance")
+          .upsert(legacyPayload, { onConflict: "instructor_id,work_date" })
+          .select("*")
+          .single();
+        saved = retry.data;
+        saveErr = retry.error;
+      }
 
       if (saveErr) return apiFail(`출근 기록 실패: ${saveErr.message}`, 500);
 
@@ -1203,7 +1256,7 @@ export async function POST(req: NextRequest) {
             : workMode === "OUTSIDE"
               ? "외근"
               : "근무";
-        rtLogs[rtKey] = {
+        const nextEntry: HqRealtimeWorkLog = {
           key: rtKey,
           instructor_id: caller.userId,
           member_name: caller.name,
@@ -1220,7 +1273,9 @@ export async function POST(req: NextRequest) {
           is_active: true,
           updated_at: nowIso,
         };
-        await writeRealtimeWorkLogsServer(supabaseAdmin, rtLogs);
+        await patchRealtimeWorkLogsAtomic(supabaseAdmin, {
+          setEntries: { [rtKey]: nextEntry },
+        });
       } catch {
         // 실시간 로그 보조 저장 오류 무시
       }
@@ -1286,7 +1341,7 @@ export async function POST(req: NextRequest) {
         const fallbackStartMin =
           kstIn.getUTCHours() * 60 + kstIn.getUTCMinutes();
         const prev = rtLogs[rtKey];
-        rtLogs[rtKey] = {
+        const nextEntry: HqRealtimeWorkLog = {
           key: rtKey,
           instructor_id: caller.userId,
           member_name: caller.name,
@@ -1314,7 +1369,9 @@ export async function POST(req: NextRequest) {
           is_active: false,
           updated_at: nowIso,
         };
-        await writeRealtimeWorkLogsServer(supabaseAdmin, rtLogs);
+        await patchRealtimeWorkLogsAtomic(supabaseAdmin, {
+          setEntries: { [rtKey]: nextEntry },
+        });
       } catch {
         // ignore
       }
@@ -1370,12 +1427,14 @@ export async function POST(req: NextRequest) {
             policy_name: polName,
             work_mode: workMode,
           });
-          rtLogs[rtKey] = {
+          const updatedLog: HqRealtimeWorkLog = {
             ...rtLogs[rtKey],
             transitions,
             updated_at: nowIso,
           };
-          await writeRealtimeWorkLogsServer(supabaseAdmin, rtLogs);
+          await patchRealtimeWorkLogsAtomic(supabaseAdmin, {
+            setEntries: { [rtKey]: updatedLog },
+          });
         }
       } catch {
         // ignore
@@ -1430,8 +1489,9 @@ export async function POST(req: NextRequest) {
       }
 
       if (action === "DELETE_REALTIME_LOG") {
-        delete rtLogs[rtKey];
-        await writeRealtimeWorkLogsServer(supabaseAdmin, rtLogs);
+        await patchRealtimeWorkLogsAtomic(supabaseAdmin, {
+          deleteKeys: [rtKey],
+        });
         return NextResponse.json({ success: true });
       }
 
@@ -1488,8 +1548,9 @@ export async function POST(req: NextRequest) {
         updated_at: nowIso,
       };
 
-      rtLogs[rtKey] = nextLog;
-      await writeRealtimeWorkLogsServer(supabaseAdmin, rtLogs);
+      await patchRealtimeWorkLogsAtomic(supabaseAdmin, {
+        setEntries: { [rtKey]: nextLog },
+      });
 
       return NextResponse.json({ success: true, data: nextLog });
     }
@@ -1756,35 +1817,36 @@ export async function POST(req: NextRequest) {
               await supabaseAdmin.from("hq_approval_step").insert(stepRows);
 
               try {
-                const wfStore = await readWorkflowMetaPayload(supabaseAdmin);
                 const ccIds: string[] = Array.isArray(item?.cc_member_ids)
                   ? item.cc_member_ids
                   : [];
                 const ccNames: string[] = Array.isArray(item?.cc_member_names)
                   ? item.cc_member_names
                   : [];
-                wfStore.docMetaById[String(createdDoc.approval_id)] = {
-                  approval_id: String(createdDoc.approval_id),
-                  form_id: "wk-work-approval",
-                  form_title: reasonSummary,
-                  form_icon: "⏱️",
-                  cc_member_ids: ccIds,
-                  cc_member_names: ccNames,
-                  field_values: {
-                    근무일: workDate,
-                    발생사유: wp.triggered_reasons.join(", "),
-                    요청사유: wp.reason_note || "-",
-                  },
-                  field_labels: {
-                    근무일: "근무일",
-                    발생사유: "승인 조건",
-                    요청사유: "사유",
-                  },
-                  work_edit_payload: wp,
-                  attachments: [],
-                  comments: [],
-                };
-                await writeWorkflowMetaPayload(supabaseAdmin, wfStore);
+                const docIdStr = String(createdDoc.approval_id);
+                await mutateWorkflowMetaPayload(supabaseAdmin, (wfStore) => {
+                  wfStore.docMetaById[docIdStr] = {
+                    approval_id: docIdStr,
+                    form_id: "wk-work-approval",
+                    form_title: reasonSummary,
+                    form_icon: "⏱️",
+                    cc_member_ids: ccIds,
+                    cc_member_names: ccNames,
+                    field_values: {
+                      근무일: workDate,
+                      발생사유: wp.triggered_reasons.join(", "),
+                      요청사유: wp.reason_note || "-",
+                    },
+                    field_labels: {
+                      근무일: "근무일",
+                      발생사유: "승인 조건",
+                      요청사유: "사유",
+                    },
+                    work_edit_payload: wp,
+                    attachments: [],
+                    comments: [],
+                  };
+                });
               } catch {
                 // ignore meta write error
               }
@@ -2013,9 +2075,19 @@ export async function POST(req: NextRequest) {
       }
 
       if (upserts.length > 0) {
-        const { error: upErr } = await supabaseAdmin
+        const withTid = upserts.map((r) => ({
+          ...r,
+          tenant_id: caller.workspaceTenantId,
+        }));
+        let { error: upErr } = await supabaseAdmin
           .from("hq_attendance")
-          .upsert(upserts, { onConflict: "instructor_id,work_date" });
+          .upsert(withTid, { onConflict: "instructor_id,work_date" });
+        if (upErr && isMissingTenantIdColumnError(upErr)) {
+          const retry = await supabaseAdmin
+            .from("hq_attendance")
+            .upsert(upserts, { onConflict: "instructor_id,work_date" });
+          upErr = retry.error;
+        }
         if (upErr) {
           return apiFail(`근무 일정 등록 실패: ${upErr.message}`, 500);
         }
@@ -2023,16 +2095,19 @@ export async function POST(req: NextRequest) {
 
       if (Object.keys(recognizedScheduleUpdates).length > 0) {
         try {
-          const prevMap = await readRecognizedWorkSchedulesServer(supabaseAdmin);
-          const nextMap = { ...prevMap };
+          const setEntries: Record<string, HqRecognizedDaySchedule> = {};
+          const delScheduleKeys: string[] = [];
           for (const [k, val] of Object.entries(recognizedScheduleUpdates)) {
             if (val === null) {
-              delete nextMap[k];
+              delScheduleKeys.push(k);
             } else {
-              nextMap[k] = val;
+              setEntries[k] = val;
             }
           }
-          await writeRecognizedWorkSchedulesServer(supabaseAdmin, nextMap);
+          await patchRecognizedWorkSchedulesAtomic(supabaseAdmin, {
+            setEntries,
+            deleteKeys: delScheduleKeys,
+          });
         } catch (schedErr) {
           console.warn("Recognized schedule write warning:", schedErr);
         }
@@ -2125,9 +2200,19 @@ export async function POST(req: NextRequest) {
         return apiFail("선택한 기간 내 해당 요일이 없습니다.");
       }
 
-      const { error: batchErr } = await supabaseAdmin
+      const withTid = upserts.map((r) => ({
+        ...r,
+        tenant_id: caller.workspaceTenantId,
+      }));
+      let { error: batchErr } = await supabaseAdmin
         .from("hq_attendance")
-        .upsert(upserts, { onConflict: "instructor_id,work_date" });
+        .upsert(withTid, { onConflict: "instructor_id,work_date" });
+      if (batchErr && isMissingTenantIdColumnError(batchErr)) {
+        const retry = await supabaseAdmin
+          .from("hq_attendance")
+          .upsert(upserts, { onConflict: "instructor_id,work_date" });
+        batchErr = retry.error;
+      }
 
       if (batchErr) {
         return apiFail(`반복 일정 등록 실패: ${batchErr.message}`, 500);
@@ -2202,9 +2287,19 @@ export async function POST(req: NextRequest) {
         };
       });
 
-      const { error: upErr } = await supabaseAdmin
+      const withTid = upserts.map((r) => ({
+        ...r,
+        tenant_id: caller.workspaceTenantId,
+      }));
+      let { error: upErr } = await supabaseAdmin
         .from("hq_attendance")
-        .upsert(upserts, { onConflict: "instructor_id,work_date" });
+        .upsert(withTid, { onConflict: "instructor_id,work_date" });
+      if (upErr && isMissingTenantIdColumnError(upErr)) {
+        const retry = await supabaseAdmin
+          .from("hq_attendance")
+          .upsert(upserts, { onConflict: "instructor_id,work_date" });
+        upErr = retry.error;
+      }
 
       if (upErr) {
         return apiFail(`근무 기록 업로드 실패: ${upErr.message}`, 500);
@@ -2243,6 +2338,16 @@ export async function POST(req: NextRequest) {
       if (!existing) {
         return apiFail("이미 삭제되었거나 존재하지 않는 기록입니다.", 404);
       }
+      if (
+        !(await belongsToHqWorkspace(
+          supabaseAdmin,
+          existing,
+          caller.workspaceTenantId,
+          ["instructor_id"]
+        ))
+      ) {
+        return apiFail("타 워크스페이스의 근태 기록은 삭제할 수 없습니다.", 403);
+      }
       const permGuard = await buildWorkPermissionGuard(supabaseAdmin, caller);
       if (
         !caller.isDevSuperAdmin &&
@@ -2264,13 +2369,10 @@ export async function POST(req: NextRequest) {
       if (delErr) return apiFail(`삭제 실패: ${delErr.message}`, 500);
 
       try {
-        const prevMap = await readRecognizedWorkSchedulesServer(supabaseAdmin);
         const schedKey = `${existing.instructor_id}__${existing.work_date}`;
-        if (prevMap[schedKey]) {
-          const nextMap = { ...prevMap };
-          delete nextMap[schedKey];
-          await writeRecognizedWorkSchedulesServer(supabaseAdmin, nextMap);
-        }
+        await patchRecognizedWorkSchedulesAtomic(supabaseAdmin, {
+          deleteKeys: [schedKey],
+        });
       } catch {
         // ignore
       }

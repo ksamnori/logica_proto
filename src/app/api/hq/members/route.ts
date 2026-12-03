@@ -11,6 +11,8 @@ import {
 import {
   apiFail,
   getSupabaseAdmin,
+  invalidateHqCallerCache,
+  isMissingHqColumnError,
   isMissingHqTableError,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
@@ -188,7 +190,9 @@ export async function GET(req: NextRequest) {
     const hqInstructors = (instRows || []).filter((row: any) => {
       const tId = row.tenant_id ? String(row.tenant_id) : "";
       if (caller.hqTenantIds.has(tId)) return true;
-      if (String(row.instructor_id) === caller.userId) return true;
+      if (!caller.isWorkspaceSwitched && String(row.instructor_id) === caller.userId) {
+        return true;
+      }
       return false;
     });
 
@@ -215,6 +219,10 @@ export async function GET(req: NextRequest) {
           .filter((inst: any) => !profileMap.has(String(inst.instructor_id)))
           .map((inst: any, idx: number) => {
             const inf = inferRankFromPosition(inst.chat_position, inst.position);
+            const rawRank: HqRankCode =
+              caller.isExternalHq && inf.rankCode === "SUPER_ADMIN"
+                ? "CEO"
+                : inf.rankCode;
             const seq = String(profileMap.size + idx + 1).padStart(3, "0");
             const year = inst.created_at
               ? new Date(inst.created_at).getFullYear()
@@ -230,15 +238,17 @@ export async function GET(req: NextRequest) {
             const isInstHqTenant = Boolean(
               inst.tenant_id && caller.hqTenantIds.has(String(inst.tenant_id))
             );
+            const prefix = caller.isExternalHq ? "EMP" : "HQ";
             return {
               instructor_id: inst.instructor_id,
-              employee_no: `HQ-${year}-${seq}-${String(inst.instructor_id).slice(0, 4).toUpperCase()}`,
+              tenant_id: caller.workspaceTenantId,
+              employee_no: `${prefix}-${year}-${seq}-${String(inst.instructor_id).slice(0, 4).toUpperCase()}`,
               department: (inst.department || "미지정").trim() || "미지정",
-              rank_code: inf.rankCode,
+              rank_code: rawRank,
               job_title: inf.jobTitle,
               is_dept_head: inf.isDeptHead,
               employment_type:
-                inf.rankCode === "CEO" || inf.rankCode === "DIRECTOR"
+                rawRank === "CEO" || rawRank === "DIRECTOR"
                   ? "임원"
                   : "정규직",
               work_status: workStatus,
@@ -250,11 +260,21 @@ export async function GET(req: NextRequest) {
           });
 
         if (missingRows.length > 0) {
-          const { data: inserted } = await supabaseAdmin
+          let insRes = await supabaseAdmin
             .from("hq_member_profile")
             .upsert(missingRows, { onConflict: "instructor_id" })
             .select("*");
-          (inserted || []).forEach((p: any) => {
+          if (insRes.error && isMissingHqColumnError(insRes.error)) {
+            const stripped = missingRows.map(({ tenant_id: _t, ...rest }) => {
+              void _t;
+              return rest;
+            });
+            insRes = await supabaseAdmin
+              .from("hq_member_profile")
+              .upsert(stripped, { onConflict: "instructor_id" })
+              .select("*");
+          }
+          (insRes.data || []).forEach((p: any) => {
             profileMap.set(String(p.instructor_id), p);
           });
         }
@@ -265,16 +285,21 @@ export async function GET(req: NextRequest) {
     const kstNow = new Date(Date.now() + 9 * 60 * 60 * 1000);
     const curYear = kstNow.getUTCFullYear();
     const curMonth = kstNow.getUTCMonth() + 1;
+    const hqMemberIdList = hqInstructors.map((i: any) => String(i.instructor_id));
 
     const [companySettings, leavesLedger, leaveDocsRes] = await Promise.all([
-      readCompanySettingsServer(supabaseAdmin).catch(() => null),
+      readCompanySettingsServer(supabaseAdmin, {
+        tenantId: caller.workspaceTenantId,
+        isExternalHq: caller.isExternalHq,
+      }).catch(() => null),
       readLeavesLedgerServer(supabaseAdmin),
-      !schemaMissing
+      !schemaMissing && hqMemberIdList.length > 0
         ? supabaseAdmin
             .from("hq_approval_doc")
             .select(
               "approval_id, drafter_id, status, effective_date, end_date, leave_type, leave_days"
             )
+            .in("drafter_id", hqMemberIdList)
             .eq("doc_type", "LEAVE")
             .gte("effective_date", `${curYear}-01-01`)
             .lte("effective_date", `${curYear}-12-31`)
@@ -424,8 +449,49 @@ export async function GET(req: NextRequest) {
       return a.name.localeCompare(b.name, "ko");
     });
 
+    const switchedVirtualMe: HqMember | null = caller.isWorkspaceSwitched
+      ? {
+          instructor_id: caller.userId,
+          name: caller.name,
+          email: caller.email,
+          phone: "",
+          profile_image_url: null,
+          tenant_id: caller.workspaceTenantId,
+          tenant_name: caller.workspaceTenantName,
+          is_hq_tenant: true,
+          is_ghost: true,
+          employee_no: "SYS-SUPER",
+          department: "플랫폼 기술지원",
+          rank_code: "SUPER_ADMIN",
+          rank_level: 6,
+          rank_label: "수퍼어드민",
+          job_title: "플랫폼 수퍼어드민",
+          is_dept_head: false,
+          employment_type: "임원",
+          work_status: "재직",
+          hire_date: null,
+          resign_date: null,
+          birth_date: null,
+          annual_leave_total: 0,
+          annual_leave_used: 0,
+          annual_leave_remain: 0,
+          bank_name: "",
+          bank_account: "",
+          account_holder: "",
+          extension_no: "",
+          emergency_contact: "",
+          address: "",
+          job_description: "",
+          hr_memo: "",
+          profile_extra: { is_ghost: true },
+          can_view_private: true,
+          has_profile_row: true,
+        }
+      : null;
+
     const meProfile =
-      allMembers.find((m) => m.instructor_id === caller.userId) || null;
+      allMembers.find((m) => m.instructor_id === caller.userId) ||
+      switchedVirtualMe;
     // 셀프 가입 후 승인 전(가입대기) 계정은 모든 구성원 목록에서 제외하고,
     // 최고관리자·인사관리자에게만 '가입 대기' 목록으로 별도 전달
     const pendingMembers =
@@ -450,6 +516,11 @@ export async function GET(req: NextRequest) {
       data: {
         meId: caller.userId,
         meProfile,
+        workspaceTenantId: caller.workspaceTenantId,
+        workspaceTenantName: caller.workspaceTenantName,
+        isExternalHq: caller.isExternalHq,
+        isWorkspaceSwitched: caller.isWorkspaceSwitched,
+        companyGroupId: caller.companyGroupId,
         isDevSuperAdmin: caller.isDevSuperAdmin,
         isHrManager: caller.isHrManager,
         isHqAdmin: caller.isHqAdmin,
@@ -513,8 +584,7 @@ export async function POST(req: NextRequest) {
     const displayEmail = String(body?.email || "").trim() || authEmail;
 
     const supabaseAdmin = getSupabaseAdmin();
-    const hqTenantId =
-      Array.from(caller.hqTenantIds)[0] || FALLBACK_HQ_TENANT_ID;
+    const hqTenantId = caller.workspaceTenantId || FALLBACK_HQ_TENANT_ID;
 
     // 기존 @logica.com 계정과 신규 @logicaclass.com 계정이 같은 번호로 중복 생성되지 않도록 사전 확인
     if (await isPhoneAlreadyRegistered(supabaseAdmin, cleanPhone)) {
@@ -540,7 +610,10 @@ export async function POST(req: NextRequest) {
     const hireDate = body?.hire_date || new Date().toISOString().slice(0, 10);
     const employmentType = String(body?.employment_type || "정규직");
     const { settings: companySettings } =
-      await readCompanySettingsServer(supabaseAdmin);
+      await readCompanySettingsServer(supabaseAdmin, {
+        tenantId: hqTenantId,
+        isExternalHq: caller.isExternalHq,
+      });
     const empNo =
       String(body?.employee_no || "").trim() ||
       (await generateEmployeeNoByPolicy(
@@ -548,7 +621,8 @@ export async function POST(req: NextRequest) {
         companySettings,
         employmentType,
         hireDate,
-        newUid
+        newUid,
+        hqTenantId
       ));
 
     const { error: instErr } = await supabaseAdmin.from("instructor").insert({
@@ -559,7 +633,11 @@ export async function POST(req: NextRequest) {
       phone: formattedPhone,
       position: "본사 임직원",
       chat_position: jobTitle,
-      role: rankCode === "CEO" || rankCode === "DIRECTOR" ? "SUPER_ADMIN" : "ADMIN",
+      role:
+        !caller.isExternalHq &&
+        (rankCode === "CEO" || rankCode === "DIRECTOR")
+          ? "SUPER_ADMIN"
+          : "ADMIN",
       tenant_id: hqTenantId,
       department,
       status: "재직",
@@ -571,47 +649,55 @@ export async function POST(req: NextRequest) {
     }
 
     const nowIso = new Date().toISOString();
-
-    const { error: profErr } = await supabaseAdmin
-      .from("hq_member_profile")
-      .upsert(
-        {
-          instructor_id: newUid,
-          employee_no: empNo,
-          department,
-          rank_code: rankCode,
-          job_title: jobTitle,
-          is_dept_head: Boolean(body?.is_dept_head),
-          employment_type: String(body?.employment_type || "정규직"),
-          work_status: "재직",
-          hire_date: hireDate,
-          annual_leave_total: Number(body?.annual_leave_total ?? 15),
-          annual_leave_used: 0,
-          bank_name: body?.bank_name || null,
-          bank_account: body?.bank_account || null,
-          account_holder: body?.account_holder || name,
-          extension_no: body?.extension_no || null,
-          emergency_contact: body?.emergency_contact || null,
-          address: body?.address || null,
-          job_description: body?.job_description || null,
-          hr_memo: body?.hr_memo || null,
-          profile_extra: {
-            change_logs: [
-              {
-                at: nowIso,
-                actor_id: caller.userId,
-                actor_name: `${caller.name} (${caller.jobTitle})`,
-                summary: `${department} · ${jobTitle} 입사 정보 생성`,
-                kind: "CREATE",
-                effective_date: hireDate,
-                appointment_label: "신규 입사",
-              },
-            ],
+    const newProfPayload: Record<string, any> = {
+      instructor_id: newUid,
+      tenant_id: hqTenantId,
+      employee_no: empNo,
+      department,
+      rank_code: rankCode,
+      job_title: jobTitle,
+      is_dept_head: Boolean(body?.is_dept_head),
+      employment_type: String(body?.employment_type || "정규직"),
+      work_status: "재직",
+      hire_date: hireDate,
+      annual_leave_total: Number(body?.annual_leave_total ?? 15),
+      annual_leave_used: 0,
+      bank_name: body?.bank_name || null,
+      bank_account: body?.bank_account || null,
+      account_holder: body?.account_holder || name,
+      extension_no: body?.extension_no || null,
+      emergency_contact: body?.emergency_contact || null,
+      address: body?.address || null,
+      job_description: body?.job_description || null,
+      hr_memo: body?.hr_memo || null,
+      profile_extra: {
+        change_logs: [
+          {
+            at: nowIso,
+            actor_id: caller.userId,
+            actor_name: `${caller.name} (${caller.jobTitle})`,
+            summary: `${department} · ${jobTitle} 입사 정보 생성`,
+            kind: "CREATE",
+            effective_date: hireDate,
+            appointment_label: "신규 입사",
           },
-          updated_at: nowIso,
-        },
-        { onConflict: "instructor_id" }
-      );
+        ],
+      },
+      updated_at: nowIso,
+    };
+
+    let { error: profErr } = await supabaseAdmin
+      .from("hq_member_profile")
+      .upsert(newProfPayload, { onConflict: "instructor_id" });
+
+    if (profErr && isMissingHqColumnError(profErr)) {
+      const { tenant_id: _omit, ...legacyProf } = newProfPayload;
+      void _omit;
+      const retry = await supabaseAdmin
+        .from("hq_member_profile")
+        .upsert(legacyProf, { onConflict: "instructor_id" });
+      profErr = retry.error;
+    }
 
     if (profErr) {
       return apiFail(`인사 프로필 저장 실패: ${profErr.message}`, 500);
@@ -643,14 +729,26 @@ export async function PATCH(req: NextRequest) {
 
     const supabaseAdmin = getSupabaseAdmin();
 
-    // 가입대기 구성원은 일반 수정이 아닌 '가입 승인/반려' 절차로만 처리
+    // 타 워크스페이스 소속 구성원 수정 차단 & 가입대기 구성원 보호
     {
       const { data: pendingCheck } = await supabaseAdmin
         .from("instructor")
-        .select("status")
+        .select("tenant_id, status")
         .eq("instructor_id", targetId)
         .maybeSingle();
-      if (pendingCheck?.status === "가입대기") {
+      if (!pendingCheck) {
+        return apiFail("대상 구성원을 찾을 수 없습니다.", 404);
+      }
+      const targetTid = pendingCheck.tenant_id
+        ? String(pendingCheck.tenant_id)
+        : "";
+      if (!isSelf && !caller.hqTenantIds.has(targetTid)) {
+        return apiFail(
+          "타 워크스페이스 소속 구성원의 정보는 수정할 수 없습니다.",
+          403
+        );
+      }
+      if (pendingCheck.status === "가입대기") {
         return apiFail(
           "가입 대기 중인 구성원입니다. 구성원 관리 > 가입 대기 탭에서 가입 승인 또는 반려해 주세요.",
           400
@@ -1083,6 +1181,8 @@ export async function PATCH(req: NextRequest) {
           : "구성원 인사 · 개인정보 수정",
       delegated: caller.isDelegatedHrAdmin,
     }).catch(() => {});
+
+    invalidateHqCallerCache(targetId);
 
     return NextResponse.json({
       success: true,

@@ -1,7 +1,12 @@
 // src/lib/hq/auditLogServer.ts
 import type { NextRequest } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { readHqKvPayload, writeHqKvPayload } from "./hqKvStoreServer";
+import {
+  patchHqKvMapAtomic,
+  prependHqKvArrayAtomic,
+  readHqKvPayload,
+  writeHqKvPayload,
+} from "./hqKvStoreServer";
 import type {
   HqAuditActivityType,
   HqAuditEventType,
@@ -63,7 +68,6 @@ export async function appendHqAuditLog(
   }
 ): Promise<void> {
   try {
-    const prev = await readHqAuditLogs(supabaseAdmin);
     const nowIso = new Date().toISOString();
     const item: HqAuditLogItem = {
       id: `aud_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -79,13 +83,12 @@ export async function appendHqAuditLog(
       ip_address: extractClientIp(req),
       created_at: nowIso,
     };
-    const next = [item, ...prev].slice(0, MAX_AUDIT_LOGS);
-    await writeHqKvPayload(
-      supabaseAdmin,
-      "AUDIT_LOGS",
-      next,
-      AUDIT_LOGS_STORAGE_PATH
-    );
+    await prependHqKvArrayAtomic(supabaseAdmin, {
+      settingKey: "AUDIT_LOGS",
+      newItem: item,
+      maxItems: MAX_AUDIT_LOGS,
+      legacyStoragePath: AUDIT_LOGS_STORAGE_PATH,
+    });
   } catch {
     // 감사 로그 적재 실패가 본 비즈니스 로직을 막지 않도록 방어
   }
@@ -119,6 +122,26 @@ export async function writeLoginAttemptRecords(
       records,
       LOGIN_ATTEMPTS_STORAGE_PATH
     );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function patchLoginAttemptRecordAtomic(
+  supabaseAdmin: SupabaseClient,
+  key: string,
+  recordOrNull: HqLoginAttemptRecord | null
+): Promise<void> {
+  const cleanKey = String(key || "").trim();
+  if (!cleanKey) return;
+  try {
+    await patchHqKvMapAtomic(supabaseAdmin, {
+      settingKey: "LOGIN_ATTEMPTS",
+      subKey: null,
+      setEntries: recordOrNull ? { [cleanKey]: recordOrNull } : {},
+      deleteKeys: recordOrNull ? [] : [cleanKey],
+      legacyStoragePath: LOGIN_ATTEMPTS_STORAGE_PATH,
+    });
   } catch {
     // ignore storage errors
   }

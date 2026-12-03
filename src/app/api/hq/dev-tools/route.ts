@@ -19,6 +19,7 @@ import {
   isMissingHqTableError,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
+import { selectHqRowsByTenant } from "@/lib/hq/tenantScopeServer";
 import type { HqAuditLogItem, HqYearEndTaxYearStore } from "@/lib/hq/types";
 import {
   WORKFLOW_FORMS_STORAGE_PATH,
@@ -71,7 +72,9 @@ const AUDIT_LOGS_STORAGE_PATH = "hq_system_config/audit_logs.json";
 async function fetchDomainItems(
   supabaseAdmin: SupabaseClient,
   domain: DevToolDomainKey,
-  hqTenantIds: Set<string>
+  hqTenantIds: Set<string>,
+  workspaceTenantId: string,
+  companyGroupId: string
 ): Promise<DevToolRecordItem[]> {
   switch (domain) {
     case "members": {
@@ -90,7 +93,7 @@ async function fetchDomainItems(
         const id = String(inst.instructor_id);
         const prof = profMap.get(id);
         const isHqTenant = Boolean(inst.tenant_id && hqTenantIds.has(String(inst.tenant_id)));
-        if (!prof && !isHqTenant && String(inst.role || "").toUpperCase() !== "HQ") {
+        if (!isHqTenant) {
           continue;
         }
         items.push({
@@ -106,11 +109,20 @@ async function fetchDomainItems(
     }
 
     case "approvals": {
-      const { data, error } = await supabaseAdmin
-        .from("hq_approval_doc")
-        .select("*")
-        .order("submitted_at", { ascending: false })
-        .limit(1000);
+      const { data, error } = await selectHqRowsByTenant(
+        supabaseAdmin,
+        workspaceTenantId,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_approval_doc")
+            .select("*")
+            .order("submitted_at", { ascending: false })
+            .limit(1000);
+          if (withTid) q = q.eq("tenant_id", workspaceTenantId);
+          return q;
+        },
+        ["drafter_id"]
+      );
       if (error) return [];
       return (data || []).map((doc: any) => ({
         id: String(doc.approval_id),
@@ -123,11 +135,20 @@ async function fetchDomainItems(
     }
 
     case "expenses": {
-      const { data, error } = await supabaseAdmin
-        .from("hq_expense")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(1000);
+      const { data, error } = await selectHqRowsByTenant(
+        supabaseAdmin,
+        workspaceTenantId,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_expense")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .limit(1000);
+          if (withTid) q = q.eq("tenant_id", workspaceTenantId);
+          return q;
+        },
+        ["requester_id"]
+      );
       if (error) return [];
       return (data || []).map((row: any) => ({
         id: String(row.expense_id),
@@ -140,11 +161,20 @@ async function fetchDomainItems(
     }
 
     case "attendance": {
-      const { data, error } = await supabaseAdmin
-        .from("hq_attendance")
-        .select("*")
-        .order("work_date", { ascending: false })
-        .limit(1500);
+      const { data, error } = await selectHqRowsByTenant(
+        supabaseAdmin,
+        workspaceTenantId,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_attendance")
+            .select("*")
+            .order("work_date", { ascending: false })
+            .limit(1500);
+          if (withTid) q = q.eq("tenant_id", workspaceTenantId);
+          return q;
+        },
+        ["instructor_id"]
+      );
       if (error) return [];
       return (data || []).map((row: any) => ({
         id: String(row.attendance_id),
@@ -157,11 +187,20 @@ async function fetchDomainItems(
     }
 
     case "contracts": {
-      const { data, error } = await supabaseAdmin
-        .from("hq_contract")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(1000);
+      const { data, error } = await selectHqRowsByTenant(
+        supabaseAdmin,
+        workspaceTenantId,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_contract")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .limit(1000);
+          if (withTid) q = q.eq("tenant_id", workspaceTenantId);
+          return q;
+        },
+        ["target_member_id", "created_by"]
+      );
       if (error) return [];
       return (data || []).map((row: any) => ({
         id: String(row.contract_id),
@@ -174,12 +213,21 @@ async function fetchDomainItems(
     }
 
     case "payroll": {
-      const { data, error } = await supabaseAdmin
-        .from("hq_payroll")
-        .select("*")
-        .order("pay_month", { ascending: false })
-        .order("created_at", { ascending: false })
-        .limit(1500);
+      const { data, error } = await selectHqRowsByTenant(
+        supabaseAdmin,
+        workspaceTenantId,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_payroll")
+            .select("*")
+            .order("pay_month", { ascending: false })
+            .order("created_at", { ascending: false })
+            .limit(1500);
+          if (withTid) q = q.eq("tenant_id", workspaceTenantId);
+          return q;
+        },
+        ["member_id"]
+      );
       if (error) return [];
       return (data || []).map((row: any) => ({
         id: String(row.payroll_id),
@@ -192,11 +240,20 @@ async function fetchDomainItems(
     }
 
     case "publishing": {
-      const { data, error } = await supabaseAdmin
-        .from("hq_publication")
-        .select("*")
-        .order("created_at", { ascending: false })
-        .limit(1000);
+      const { data, error } = await selectHqRowsByTenant(
+        supabaseAdmin,
+        workspaceTenantId,
+        (withTid) => {
+          let q = supabaseAdmin
+            .from("hq_publication")
+            .select("*")
+            .order("created_at", { ascending: false })
+            .limit(1000);
+          if (withTid) q = q.eq("tenant_id", workspaceTenantId);
+          return q;
+        },
+        ["editor_id"]
+      );
       if (error) return [];
       return (data || []).map((row: any) => ({
         id: String(row.pub_id),
@@ -215,14 +272,21 @@ async function fetchDomainItems(
         .order("created_at", { ascending: false })
         .limit(500);
       if (error) return [];
-      return (data || []).map((r: any) => ({
-        id: String(r.room_id || r.id),
-        title: r.title || `(제목 없는 ${r.room_type || "대화"}방)`,
-        subtitle: `Room ID: ${r.room_id || r.id} | 유형: ${r.room_type || "-"}`,
-        badge: String(r.room_type || "CHAT"),
-        createdAt: r.created_at || null,
-        raw: r,
-      }));
+      return (data || [])
+        .filter(
+          (r: any) =>
+            !r.company_group_id ||
+            String(r.company_group_id).toLowerCase() ===
+              companyGroupId.toLowerCase()
+        )
+        .map((r: any) => ({
+          id: String(r.room_id || r.id),
+          title: r.title || `(제목 없는 ${r.room_type || "대화"}방)`,
+          subtitle: `Room ID: ${r.room_id || r.id} | 유형: ${r.room_type || "-"}`,
+          badge: String(r.room_type || "CHAT"),
+          createdAt: r.created_at || null,
+          raw: r,
+        }));
     }
 
     case "chat_messages": {
@@ -528,7 +592,13 @@ export async function GET(req: NextRequest) {
       const countsEntries = await Promise.all(
         allDomains.map(async (d) => {
           try {
-            const list = await fetchDomainItems(supabaseAdmin, d, caller.hqTenantIds);
+            const list = await fetchDomainItems(
+              supabaseAdmin,
+              d,
+              caller.hqTenantIds,
+              caller.workspaceTenantId,
+              caller.companyGroupId
+            );
             return [d, list.length] as const;
           } catch {
             return [d, 0] as const;
@@ -542,7 +612,13 @@ export async function GET(req: NextRequest) {
     }
 
     const domain = (req.nextUrl.searchParams.get("domain") || "approvals") as DevToolDomainKey;
-    const items = await fetchDomainItems(supabaseAdmin, domain, caller.hqTenantIds);
+    const items = await fetchDomainItems(
+      supabaseAdmin,
+      domain,
+      caller.hqTenantIds,
+      caller.workspaceTenantId,
+      caller.companyGroupId
+    );
 
     return NextResponse.json({
       success: true,

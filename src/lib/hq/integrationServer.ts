@@ -7,6 +7,15 @@ import {
   DEFAULT_INTEGRATION_SETTINGS,
   HQ_DEFAULT_GOOGLE_CALENDAR_ID,
 } from "./defaultIntegrationSettings";
+import {
+  canFilterByHqTenantColumn,
+  getActiveHqWorkspaceTenantId,
+  isMissingTenantIdColumnError,
+  isPrimaryHqTenant,
+  loadWorkspaceMemberIds,
+  markHqTenantColumnMissing,
+  PRIMARY_HQ_TENANT_ID,
+} from "./tenantScopeServer";
 import type {
   HqAccessTerminalProvider,
   HqAttendanceStatus,
@@ -15,15 +24,23 @@ import type {
 
 /**
  * 본부(HQ)에서 사용할 Google 캘린더 ID 결정
- * 1) [설정 > 연결 설정]에 입력한 캘린더 ID (단, 학원 공용 캘린더 ID와 같으면 무시)
- * 2) HQ_TARGET_CALENDAR_ID 환경변수
- * 3) 본부 기본 캘린더 (01000math@gmail.com)
- * ※ 학원 공용 TARGET_CALENDAR_ID로는 더 이상 폴백하지 않음 (학원 캘린더만 보이던 문제 해결)
+ * - 외부 분양 기업(EXTERNAL_HQ)은 본사 기본 캘린더(01000math@gmail.com)로 절대 폴백하지 않고,
+ *   해당 기업이 직접 연동 설정한 캘린더 ID만 사용합니다.
  */
-export function resolveHqCalendarId(customCalendarId?: string | null): string {
+export function resolveHqCalendarId(
+  customCalendarId?: string | null,
+  tenantId?: string | null
+): string {
   const custom = String(customCalendarId || "").trim();
   const academyCalId = (process.env.TARGET_CALENDAR_ID || "").trim();
   if (custom && custom !== academyCalId) return custom;
+
+  const effectiveTid =
+    tenantId !== undefined ? tenantId : getActiveHqWorkspaceTenantId();
+  if (!isPrimaryHqTenant(effectiveTid)) {
+    return "";
+  }
+
   return (
     (process.env.HQ_TARGET_CALENDAR_ID || "").trim() ||
     HQ_DEFAULT_GOOGLE_CALENDAR_ID
@@ -203,15 +220,40 @@ export async function batchSyncHqToGoogleCalendar(
 
   let syncedCount = 0;
 
-  // 승인 완료 문서 동기화
-  const { data: approvedDocs } = await supabaseAdmin
-    .from("hq_approval_doc")
-    .select("*")
-    .eq("status", "APPROVED")
-    .order("created_at", { ascending: false })
-    .limit(80);
+  const effectiveTid = getActiveHqWorkspaceTenantId() || PRIMARY_HQ_TENANT_ID;
 
-  for (const doc of approvedDocs || []) {
+  // 승인 완료 문서 동기화 (현재 워크스페이스 소속 문서만)
+  let approvedDocs: any[] = [];
+  if (canFilterByHqTenantColumn()) {
+    const res = await supabaseAdmin
+      .from("hq_approval_doc")
+      .select("*")
+      .eq("tenant_id", effectiveTid)
+      .eq("status", "APPROVED")
+      .order("created_at", { ascending: false })
+      .limit(80);
+    if (res.error && isMissingTenantIdColumnError(res.error)) {
+      markHqTenantColumnMissing();
+    } else {
+      approvedDocs = res.data || [];
+    }
+  }
+  if (!canFilterByHqTenantColumn()) {
+    const [memberIds, res] = await Promise.all([
+      loadWorkspaceMemberIds(supabaseAdmin, effectiveTid),
+      supabaseAdmin
+        .from("hq_approval_doc")
+        .select("*")
+        .eq("status", "APPROVED")
+        .order("created_at", { ascending: false })
+        .limit(80),
+    ]);
+    approvedDocs = (res.data || []).filter((d: any) =>
+      memberIds.has(String(d.drafter_id))
+    );
+  }
+
+  for (const doc of approvedDocs) {
     try {
       const inserted = await syncApprovalDocToGoogleCalendar(
         supabaseAdmin,
@@ -344,26 +386,18 @@ export async function ingestTerminalAttendanceEvents(
   const termCfg = integrations[provider];
   const providerLabel = TERMINAL_PROVIDER_LABELS[provider];
 
-  // 본사 재직 구성원 조회
-  const [instRes, profRes, tenantRes] = await Promise.all([
+  const effectiveTid = getActiveHqWorkspaceTenantId() || PRIMARY_HQ_TENANT_ID;
+
+  // 현재 워크스페이스 재직 구성원만 조회 (타 기업 구성원 혼입 차단)
+  const [instRes, profRes] = await Promise.all([
     supabaseAdmin
       .from("instructor")
-      .select("instructor_id, name, department, tenant_id, status"),
+      .select("instructor_id, name, department, tenant_id, status")
+      .eq("tenant_id", effectiveTid),
     supabaseAdmin
       .from("hq_member_profile")
       .select("instructor_id, department, employee_no"),
-    supabaseAdmin.from("academy_tenant").select("tenant_id, name, tenant_type"),
   ]);
-
-  const hqTenantIds = new Set<string>([FALLBACK_HQ_TENANT_ID]);
-  (tenantRes.data || []).forEach((t: any) => {
-    if (
-      String(t.tenant_type || "").toUpperCase() === "HQ" ||
-      String(t.name || "").includes("본사")
-    ) {
-      hqTenantIds.add(String(t.tenant_id));
-    }
-  });
 
   const profMap = new Map<string, any>();
   (profRes.data || []).forEach((p: any) => {
@@ -382,7 +416,7 @@ export async function ingestTerminalAttendanceEvents(
       (r: any) =>
         r.status !== "퇴사" &&
         r.status !== "퇴직" &&
-        (!r.tenant_id || hqTenantIds.has(String(r.tenant_id)))
+        r.status !== "가입대기"
     )
     .map((r: any) => {
       const pf = profMap.get(String(r.instructor_id));

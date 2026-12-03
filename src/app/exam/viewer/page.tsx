@@ -4,6 +4,7 @@
 import React, { useEffect, useState, useRef, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { normalizeMasterCategoryRow } from "@/lib/normalize";
+import { pollAsyncJobUntilDone } from "@/lib/asyncJobClient";
 import { supabase } from "@/lib/supabase";
 import { saveExamViewerMasterAction } from "@/app/actions/clinicActions";
 import { processExamViewerHomeworkAndAssignAction } from "@/app/actions/auth";
@@ -2197,12 +2198,62 @@ export default function ExamViewerPage() {
       if (!examId) throw new Error('저장된 시험지 ID를 찾을 수 없습니다.');
 
       const { data: { session } } = await supabase.auth.getSession();
+      const token = session?.access_token || '';
+      const desiredName = `${examTitle || '시험지'}.pdf`;
 
-      const res = await fetch(`/api/exam-pdf?exam_id=${examId}`, { 
+      const triggerDownloadFromUrl = async (downloadUrl: string) => {
+        const fileRes = await fetch(downloadUrl, { cache: 'no-store' });
+        if (!fileRes.ok) throw new Error('생성된 PDF 파일 다운로드에 실패했습니다.');
+        const blob = await fileRes.blob();
+        const objUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = objUrl;
+        a.download = desiredName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        URL.revokeObjectURL(objUrl);
+      };
+
+      // 1순위: 비동기 작업 큐 + 4시간 아티팩트 캐시 요청 (60초 타임아웃 원천 방지)
+      const enqueueRes = await fetch(`/api/exam-pdf?exam_id=${examId}`, {
+        method: 'POST',
         cache: 'no-store',
         headers: {
-          'Authorization': `Bearer ${session?.access_token}`
+          'Content-Type': 'application/json',
+          ...(token ? { 'Authorization': `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({
+          exam_id: examId,
+          filename: examTitle || '시험지',
+        }),
+      });
+
+      if (enqueueRes.ok) {
+        const enqueueBody = await enqueueRes.json().catch(() => ({}));
+        if (enqueueBody?.status === 'SUCCEEDED' && enqueueBody?.downloadUrl) {
+          await triggerDownloadFromUrl(enqueueBody.downloadUrl);
+          return;
         }
+        if (enqueueBody?.jobId && !enqueueBody?.fallbackSync) {
+          const doneSnap = await pollAsyncJobUntilDone({
+            jobId: enqueueBody.jobId,
+            accessToken: token,
+            pollIntervalMs: 1200,
+            timeoutMs: 240_000,
+          });
+          if (!doneSnap.downloadUrl) {
+            throw new Error('완료된 PDF 다운로드 경로를 받지 못했습니다.');
+          }
+          await triggerDownloadFromUrl(doneSnap.downloadUrl);
+          return;
+        }
+      }
+
+      // 폴백: DB 비동기 큐 테이블 미적용 환경에서는 기존 동기식 GET 호출 유지
+      const res = await fetch(`/api/exam-pdf?exam_id=${examId}`, { 
+        cache: 'no-store',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : undefined,
       });
       
       if (!res.ok) {
@@ -2213,7 +2264,7 @@ export default function ExamViewerPage() {
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = url; a.download = `${examTitle || '시험지'}.pdf`;
+      a.href = url; a.download = desiredName;
       document.body.appendChild(a); a.click(); a.remove();
       URL.revokeObjectURL(url);
     } catch (e: any) { 

@@ -1,7 +1,12 @@
 // src/app/api/hq/messenger/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { readHqKvPayload, writeHqKvPayload } from "@/lib/hq/hqKvStoreServer";
+import {
+  mutateHqKvPayload,
+  patchHqKvMapAtomic,
+  readHqKvPayload,
+  writeHqKvPayload,
+} from "@/lib/hq/hqKvStoreServer";
 import {
   getActiveViewerMemberIdsForRoom,
   sendHqPushToMembers,
@@ -20,29 +25,42 @@ import {
   getSupabaseAdmin,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
+import {
+  bindHqRequestTenantContext,
+  normalizeTenantRow,
+  PRIMARY_COMPANY_GROUP_ID,
+  type RawTenantRow,
+} from "@/lib/hq/tenantScopeServer";
 
 interface MessengerCaller {
   userId: string;
   name: string;
+  companyGroupId: string;
   isHq: boolean;
   isAdmin: boolean;
   canPromoteTeamHub: boolean;
 }
 
 /**
- * 본부(HQ) 임직원 및 본부 팀 허브/대화방에 초대된 학원 지점 구성원 공용 인증.
- * - HQ 사용자는 requireHqCaller 의 모든 권한·IP 보안 정책을 그대로 적용
- * - 학원 지점 사용자는 본인 참여 방의 공지·중요·팀허브 열람 및 개인 고정/정렬만 허용 (팀 허브 승격 권한 없음)
+ * 본부(HQ / EXTERNAL_HQ) 임직원 및 직영 지점 구성원 공용 메신저 인증.
+ * - 모든 채팅 메타(고정공지·중요표시·팀허브·유저정렬)는 소속 법인 그룹(companyGroupId) 단위로 완벽 격리됩니다.
  */
 async function requireMessengerCaller(
   req: NextRequest
 ): Promise<MessengerCaller | NextResponse> {
   const hqRes = await requireHqCaller(req);
   if (!(hqRes instanceof NextResponse)) {
+    // 채팅 메타는 법인 그룹(본사+직영분원 통합, 외부기업 독립) 키 공간을 사용
+    bindHqRequestTenantContext({
+      workspaceTenantId: hqRes.companyGroupId,
+      companyGroupId: hqRes.companyGroupId,
+      isExternalHq: hqRes.isExternalHq,
+    });
     const isAdmin = hqRes.isHqAdmin || hqRes.isDevSuperAdmin;
     return {
       userId: hqRes.userId,
       name: hqRes.name,
+      companyGroupId: hqRes.companyGroupId,
       isHq: true,
       isAdmin,
       canPromoteTeamHub: hqRes.rankLevel >= 4 || isAdmin,
@@ -68,7 +86,7 @@ async function requireMessengerCaller(
       .select("instructor_id, name, role, position, tenant_id, status")
       .eq("instructor_id", user.id)
       .maybeSingle(),
-    supabaseAdmin.from("academy_tenant").select("tenant_id, name, tenant_type"),
+    supabaseAdmin.from("academy_tenant").select("*"),
   ]);
 
   const inst = instRes.data;
@@ -76,22 +94,30 @@ async function requireMessengerCaller(
   const st = String(inst.status || "");
   if (st === "퇴사" || st === "퇴직" || st === "가입대기") return hqRes;
 
-  // HQ 소속인데 requireHqCaller에서 403이 났다면(IP 제한 등) 그대로 차단 유지
-  const hqTenantIds = new Set<string>([FALLBACK_HQ_TENANT_ID]);
-  (tenantRes.data || []).forEach((t: any) => {
-    if (
-      String(t.tenant_type || "").toUpperCase() === "HQ" ||
-      isHqTenantName(t.name)
-    ) {
-      hqTenantIds.add(String(t.tenant_id));
-    }
+  const tenantMap = new Map<string, ReturnType<typeof normalizeTenantRow>>();
+  ((tenantRes.data || []) as RawTenantRow[]).forEach((t) => {
+    const info = normalizeTenantRow(t);
+    tenantMap.set(info.tenantId, info);
   });
-  const isHqTenant = Boolean(inst.tenant_id && hqTenantIds.has(String(inst.tenant_id)));
-  if (isHqTenant) return hqRes;
+
+  const myTid = inst.tenant_id ? String(inst.tenant_id) : "";
+  const myTenantInfo = myTid ? tenantMap.get(myTid) : undefined;
+  // HQ / EXTERNAL_HQ 소속인데 requireHqCaller에서 403이 났다면(IP 제한 등) 그대로 차단 유지
+  if (myTenantInfo?.isAnyHqWorkspace) return hqRes;
+
+  const companyGroupId =
+    myTenantInfo?.companyGroupId || PRIMARY_COMPANY_GROUP_ID;
+
+  bindHqRequestTenantContext({
+    workspaceTenantId: companyGroupId,
+    companyGroupId,
+    isExternalHq: companyGroupId !== PRIMARY_COMPANY_GROUP_ID,
+  });
 
   return {
     userId: user.id,
     name: String(inst.name || "선생님"),
+    companyGroupId,
     isHq: false,
     isAdmin: false,
     canPromoteTeamHub: false,
@@ -599,7 +625,7 @@ export async function POST(req: NextRequest) {
     }
 
     // -------------------------------------------------------------------------
-    // 6. 개인별 대화방 상단 고정 / 해제
+    // 6. 개인별 대화방 상단 고정 / 해제 (원자적 사용자별 부분 패치)
     // -------------------------------------------------------------------------
     if (action === "TOGGLE_PIN_ROOM") {
       const roomId = String(body?.room_id || "").trim();
@@ -620,13 +646,12 @@ export async function POST(req: NextRequest) {
         pinnedRoomIds: nextPinnedIds,
         pinnedOrder: nextPinnedOrder,
       };
-      allPrefs[caller.userId] = nextUserPrefs;
-      await writeHqKvPayload(
-        supabaseAdmin,
-        CHAT_USER_PREFS_SETTING_KEY,
-        allPrefs,
-        CHAT_USER_PREFS_STORAGE_PATH
-      );
+      await patchHqKvMapAtomic(supabaseAdmin, {
+        settingKey: CHAT_USER_PREFS_SETTING_KEY,
+        subKey: null,
+        setEntries: { [caller.userId]: nextUserPrefs },
+        legacyStoragePath: CHAT_USER_PREFS_STORAGE_PATH,
+      });
 
       return NextResponse.json({
         success: true,
@@ -661,13 +686,12 @@ export async function POST(req: NextRequest) {
         return apiFail("유효하지 않은 정렬 섹션입니다.", 400);
       }
 
-      allPrefs[caller.userId] = nextUserPrefs;
-      await writeHqKvPayload(
-        supabaseAdmin,
-        CHAT_USER_PREFS_SETTING_KEY,
-        allPrefs,
-        CHAT_USER_PREFS_STORAGE_PATH
-      );
+      await patchHqKvMapAtomic(supabaseAdmin, {
+        settingKey: CHAT_USER_PREFS_SETTING_KEY,
+        subKey: null,
+        setEntries: { [caller.userId]: nextUserPrefs },
+        legacyStoragePath: CHAT_USER_PREFS_STORAGE_PATH,
+      });
 
       return NextResponse.json({
         success: true,
@@ -1148,7 +1172,7 @@ export async function POST(req: NextRequest) {
           .eq("instructor_id", caller.userId);
       }
 
-      // 본인 고정·정렬 목록에서도 나간 방 ID 정리
+      // 본인 고정·정렬 목록에서도 나간 방 ID 정리 (원자적 사용자 키 패치)
       let nextUserPrefs: HqChatUserRoomPrefs | undefined = undefined;
       try {
         const allPrefs = await readAllUserPrefs(supabaseAdmin);
@@ -1159,13 +1183,12 @@ export async function POST(req: NextRequest) {
           pinnedOrder: cur.pinnedOrder.filter((id) => id !== roomId),
           normalOrder: cur.normalOrder.filter((id) => id !== roomId),
         };
-        allPrefs[caller.userId] = cleaned;
-        await writeHqKvPayload(
-          supabaseAdmin,
-          CHAT_USER_PREFS_SETTING_KEY,
-          allPrefs,
-          CHAT_USER_PREFS_STORAGE_PATH
-        );
+        await patchHqKvMapAtomic(supabaseAdmin, {
+          settingKey: CHAT_USER_PREFS_SETTING_KEY,
+          subKey: null,
+          setEntries: { [caller.userId]: cleaned },
+          legacyStoragePath: CHAT_USER_PREFS_STORAGE_PATH,
+        });
         nextUserPrefs = cleaned;
       } catch {
         // ignore

@@ -2,10 +2,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { appendHqAuditLog } from "@/lib/hq/auditLogServer";
 import {
+  mutateLeavesLedgerServer,
+  mutateWorkMgmtStateServer,
   readLeavesLedgerServer,
   readWorkMgmtStateServer,
-  writeLeavesLedgerServer,
-  writeWorkMgmtStateServer,
 } from "@/lib/hq/leavesLedgerServer";
 import {
   apiFail,
@@ -131,11 +131,12 @@ export async function POST(req: NextRequest) {
         return apiFail("보상 휴가를 부여할 대상 또는 시간이 없습니다.");
       }
 
-      const leavesLedger = await readLeavesLedgerServer(supabaseAdmin);
+      const newCompGrants: HqCompLeaveGrantItem[] = [];
+      const newCustomGrants: any[] = [];
 
       validItems.forEach((it, idx) => {
         const gMin = Math.round(Number(it.granted_minutes));
-        const grantEntry: HqCompLeaveGrantItem = {
+        newCompGrants.push({
           id: `compg-${Date.now()}-${idx}`,
           member_id: String(it.member_id),
           member_name: String(it.member_name || ""),
@@ -149,11 +150,10 @@ export async function POST(req: NextRequest) {
           ),
           actor_name: caller.name,
           created_at: nowIso,
-        };
-        state.compGrants.unshift(grantEntry);
+        });
 
         // 휴가 관리 > 보상 휴가(cl-reward) 보유량에도 시간->일(8h=1일) 환산 반영
-        leavesLedger.customGrants.unshift({
+        newCustomGrants.push({
           id: `clg-comp-${Date.now()}-${idx}`,
           member_id: String(it.member_id),
           member_name: String(it.member_name || ""),
@@ -166,14 +166,21 @@ export async function POST(req: NextRequest) {
         });
       });
 
-      await Promise.all([
-        writeWorkMgmtStateServer(supabaseAdmin, state),
-        writeLeavesLedgerServer(supabaseAdmin, leavesLedger),
+      const [updatedState] = await Promise.all([
+        mutateWorkMgmtStateServer(supabaseAdmin, (curState) => {
+          curState.compGrants = [...newCompGrants, ...curState.compGrants];
+        }),
+        mutateLeavesLedgerServer(supabaseAdmin, (curLedger) => {
+          curLedger.customGrants = [
+            ...newCustomGrants,
+            ...curLedger.customGrants,
+          ];
+        }),
       ]);
 
       return NextResponse.json({
         success: true,
-        data: { compGrants: state.compGrants, count: validItems.length },
+        data: { compGrants: updatedState.compGrants, count: validItems.length },
       });
     }
 
@@ -191,33 +198,36 @@ export async function POST(req: NextRequest) {
         return apiFail("대상 구성원, 원래 휴일, 대체 휴무일을 모두 입력해 주세요.");
       }
 
-      const existingIdx = state.holidaySubstitutes.findIndex(
-        (h) => h.member_id === memberId && h.holiday_date === holidayDate
+      const updatedState = await mutateWorkMgmtStateServer(
+        supabaseAdmin,
+        (curState) => {
+          const existingIdx = curState.holidaySubstitutes.findIndex(
+            (h) => h.member_id === memberId && h.holiday_date === holidayDate
+          );
+          const item: HqHolidaySubstituteItem = {
+            id:
+              existingIdx >= 0
+                ? curState.holidaySubstitutes[existingIdx].id
+                : `hsub-${Date.now()}`,
+            member_id: memberId,
+            member_name: memberName,
+            department,
+            holiday_date: holidayDate,
+            holiday_kind: holidayKind,
+            substitute_date: substituteDate,
+            worked_minutes: workedMinutes,
+            memo,
+            actor_name: caller.name,
+            created_at: nowIso,
+          };
+
+          if (existingIdx >= 0) {
+            curState.holidaySubstitutes[existingIdx] = item;
+          } else {
+            curState.holidaySubstitutes.unshift(item);
+          }
+        }
       );
-      const item: HqHolidaySubstituteItem = {
-        id:
-          existingIdx >= 0
-            ? state.holidaySubstitutes[existingIdx].id
-            : `hsub-${Date.now()}`,
-        member_id: memberId,
-        member_name: memberName,
-        department,
-        holiday_date: holidayDate,
-        holiday_kind: holidayKind,
-        substitute_date: substituteDate,
-        worked_minutes: workedMinutes,
-        memo,
-        actor_name: caller.name,
-        created_at: nowIso,
-      };
-
-      if (existingIdx >= 0) {
-        state.holidaySubstitutes[existingIdx] = item;
-      } else {
-        state.holidaySubstitutes.unshift(item);
-      }
-
-      await writeWorkMgmtStateServer(supabaseAdmin, state);
 
       // 대체 휴무일에 hq_attendance 휴무 기록 자동 반영
       try {
@@ -243,7 +253,7 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        data: { holidaySubstitutes: state.holidaySubstitutes },
+        data: { holidaySubstitutes: updatedState.holidaySubstitutes },
       });
     }
 
@@ -274,8 +284,12 @@ export async function POST(req: NextRequest) {
         locked_by: caller.name,
         locked_at: nowIso,
       };
-      state.attendanceLocks.unshift(lockItem);
-      await writeWorkMgmtStateServer(supabaseAdmin, state);
+      const updatedState = await mutateWorkMgmtStateServer(
+        supabaseAdmin,
+        (curState) => {
+          curState.attendanceLocks.unshift(lockItem);
+        }
+      );
 
       await appendHqAuditLog(supabaseAdmin, req, {
         activity_type: "개인정보 접근",
@@ -291,17 +305,23 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         success: true,
-        data: { attendanceLocks: state.attendanceLocks },
+        data: { attendanceLocks: updatedState.attendanceLocks },
       });
     }
 
     if (action === "DELETE_LOCK") {
       const id = String(body?.id || "").trim();
-      state.attendanceLocks = state.attendanceLocks.filter((l) => l.id !== id);
-      await writeWorkMgmtStateServer(supabaseAdmin, state);
+      const updatedState = await mutateWorkMgmtStateServer(
+        supabaseAdmin,
+        (curState) => {
+          curState.attendanceLocks = curState.attendanceLocks.filter(
+            (l) => l.id !== id
+          );
+        }
+      );
       return NextResponse.json({
         success: true,
-        data: { attendanceLocks: state.attendanceLocks },
+        data: { attendanceLocks: updatedState.attendanceLocks },
       });
     }
 

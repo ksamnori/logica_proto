@@ -1,7 +1,8 @@
 // src/lib/hq/hqKvStoreServer.ts
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { SETTINGS_STORAGE_BUCKET } from "./companySettingsServer";
-import { isMissingHqTableError } from "./serverAuth";
+import { isMissingHqColumnError, isMissingHqTableError } from "./serverAuth";
+import { resolveEffectiveKvScope } from "./tenantScopeServer";
 
 interface HqKvEnvelope<T> {
   __hq_kv: true;
@@ -13,7 +14,67 @@ type LegacyStorageReadResult<T> =
   | { status: "not_found"; payload: null }
   | { status: "error"; payload: null };
 
+export interface HqKvMutateStep<T, R> {
+  nextPayload: T;
+  result: R;
+  skipWrite?: boolean;
+}
+
 const inFlightMigrations = new Map<string, Promise<unknown>>();
+const localKeyLocks = new Map<string, Promise<void>>();
+const seededSettingKeys = new Set<string>();
+
+const RPC_RETRY_COOLDOWN_MS = 60_000;
+let kvVersionColUnsupportedUntil = 0;
+let casRpcUnsupportedUntil = 0;
+let patchMapRpcUnsupportedUntil = 0;
+let prependArrayRpcUnsupportedUntil = 0;
+
+function isMissingRpcFunctionError(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const anyErr = err as { code?: unknown; message?: unknown; details?: unknown };
+  const code = String(anyErr.code || "");
+  const msg = String(anyErr.message || anyErr.details || "");
+  return (
+    code === "PGRST202" ||
+    code === "42883" ||
+    /Could not find the function|function .* does not exist/i.test(msg)
+  );
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * 동일 Node 인스턴스 내 동시 요청을 키별로 직렬화하여 불필요한 DB CAS 충돌을 선제 제거합니다.
+ * (다중 서버리스 인스턴스 간 동시성은 PostgreSQL CAS / 행 잠금 RPC가 보장합니다.)
+ */
+async function withLocalKeyLock<R>(
+  settingKey: string,
+  fn: () => Promise<R>
+): Promise<R> {
+  const prev = localKeyLocks.get(settingKey) || Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(
+    () => current,
+    () => current
+  );
+  localKeyLocks.set(settingKey, chained);
+
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (localKeyLocks.get(settingKey) === chained) {
+      localKeyLocks.delete(settingKey);
+    }
+  }
+}
 
 function isStorageNotFoundError(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
@@ -54,7 +115,6 @@ async function readLegacyStorageJsonNoCache<T>(
   storagePath: string
 ): Promise<LegacyStorageReadResult<T>> {
   try {
-    // 1. list()로 파일 존재 여부를 먼저 확인해 없는 파일에 대한 400(NoSuchKey) 경고 로그 원천 차단
     const { folder, fileName } = splitStoragePath(storagePath);
     if (fileName) {
       const { data: items, error: listErr } = await supabaseAdmin.storage
@@ -69,7 +129,6 @@ async function readLegacyStorageJsonNoCache<T>(
       }
     }
 
-    // 2. 실제 파일이 존재할 때만 Signed URL을 발급해 CDN 캐시를 우회하여 조회 (중복 download 폴백 제거)
     const { data: signed, error: signErr } = await supabaseAdmin.storage
       .from(SETTINGS_STORAGE_BUCKET)
       .createSignedUrl(storagePath, 60);
@@ -105,32 +164,37 @@ async function readLegacyStorageJsonNoCache<T>(
 }
 
 /**
- * PostgreSQL(hq_company_settings)을 1차 원장 저장소로 사용하여
- * Supabase Storage 공개 버킷 CDN 캐시로 인한 데이터 표류(Stale Read / Lost Update)를 원천 차단합니다.
+ * PostgreSQL(hq_company_settings)을 1차 원장 저장소로 사용하며,
+ * 외부 분양 테넌트(EXTERNAL_HQ) 및 독립 법인 그룹의 키를 자동으로 네임스페이스 격리합니다.
  */
 export async function readHqKvPayload<T>(
   supabaseAdmin: SupabaseClient,
   settingKey: string,
-  legacyStoragePath?: string
+  legacyStoragePath?: string,
+  tenantId?: string | null
 ): Promise<T | null> {
+  const { effectiveKey, effectiveStoragePath, allowLegacyStorageSeed } =
+    resolveEffectiveKvScope(settingKey, legacyStoragePath, tenantId);
+
   const { data, error } = await supabaseAdmin
     .from("hq_company_settings")
     .select("extra_settings")
-    .eq("setting_key", settingKey)
+    .eq("setting_key", effectiveKey)
     .maybeSingle();
 
   if (!error) {
     const raw = data?.extra_settings as HqKvEnvelope<T> | undefined;
     if (raw && raw.__hq_kv === true && raw.payload !== undefined) {
+      seededSettingKeys.add(effectiveKey);
       return raw.payload;
     }
 
-    if (!legacyStoragePath) {
+    // 외부 분양 기업은 기본 본사의 레거시 Storage JSON을 절대 상속하지 않음
+    if (!allowLegacyStorageSeed || !effectiveStoragePath) {
       return null;
     }
 
-    // 동일 인스턴스 내 동시 폴링 요청이 겹칠 때 중복 Storage 이관 시도를 1회로 병합
-    const existingJob = inFlightMigrations.get(settingKey) as
+    const existingJob = inFlightMigrations.get(effectiveKey) as
       | Promise<T | null>
       | undefined;
     if (existingJob) {
@@ -140,48 +204,59 @@ export async function readHqKvPayload<T>(
     const migrationJob = (async (): Promise<T | null> => {
       const result = await readLegacyStorageJsonNoCache<T>(
         supabaseAdmin,
-        legacyStoragePath
+        effectiveStoragePath
       );
 
-      // 파일이 존재하거나(found) 없음이 확인된 경우(not_found) 모두 DB에 마커를 기록해 반복 조회 차단
-      // 일시적 네트워크 오류(error)일 때는 DB에 null을 기록하지 않고 다음 요청에서 재시도 허용
       if (result.status === "found" || result.status === "not_found") {
-        const shouldIgnoreDuplicates =
-          result.status === "not_found" && data === null;
-
-        await supabaseAdmin
-          .from("hq_company_settings")
-          .upsert(
-            {
-              setting_key: settingKey,
+        if (data === null) {
+          await supabaseAdmin
+            .from("hq_company_settings")
+            .upsert(
+              {
+                setting_key: effectiveKey,
+                extra_settings: { __hq_kv: true, payload: result.payload },
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: "setting_key", ignoreDuplicates: true }
+            )
+            .then(
+              () => {
+                seededSettingKeys.add(effectiveKey);
+              },
+              () => {}
+            );
+        } else {
+          await supabaseAdmin
+            .from("hq_company_settings")
+            .update({
               extra_settings: { __hq_kv: true, payload: result.payload },
               updated_at: new Date().toISOString(),
-            },
-            shouldIgnoreDuplicates
-              ? { onConflict: "setting_key", ignoreDuplicates: true }
-              : { onConflict: "setting_key" }
-          )
-          .then(
-            () => {},
-            () => {}
-          );
+            })
+            .eq("setting_key", effectiveKey)
+            .then(
+              () => {
+                seededSettingKeys.add(effectiveKey);
+              },
+              () => {}
+            );
+        }
       }
 
       return result.payload;
     })();
 
-    inFlightMigrations.set(settingKey, migrationJob);
+    inFlightMigrations.set(effectiveKey, migrationJob);
     try {
       return await migrationJob;
     } finally {
-      inFlightMigrations.delete(settingKey);
+      inFlightMigrations.delete(effectiveKey);
     }
   }
 
-  if (isMissingHqTableError(error) && legacyStoragePath) {
+  if (isMissingHqTableError(error) && effectiveStoragePath) {
     const fallback = await readLegacyStorageJsonNoCache<T>(
       supabaseAdmin,
-      legacyStoragePath
+      effectiveStoragePath
     );
     return fallback.payload;
   }
@@ -193,11 +268,18 @@ export async function writeHqKvPayload<T>(
   supabaseAdmin: SupabaseClient,
   settingKey: string,
   payload: T,
-  legacyStoragePath?: string
+  legacyStoragePath?: string,
+  tenantId?: string | null
 ): Promise<void> {
+  const { effectiveKey, effectiveStoragePath } = resolveEffectiveKvScope(
+    settingKey,
+    legacyStoragePath,
+    tenantId
+  );
+
   const { error } = await supabaseAdmin.from("hq_company_settings").upsert(
     {
-      setting_key: settingKey,
+      setting_key: effectiveKey,
       extra_settings: { __hq_kv: true, payload },
       updated_at: new Date().toISOString(),
     },
@@ -205,18 +287,19 @@ export async function writeHqKvPayload<T>(
   );
 
   if (!error) {
+    seededSettingKeys.add(effectiveKey);
     return;
   }
 
   if (!isMissingHqTableError(error)) {
-    throw new Error(`원장 저장 실패 (${settingKey}): ${error.message}`);
+    throw new Error(`원장 저장 실패 (${effectiveKey}): ${error.message}`);
   }
 
-  if (legacyStoragePath) {
+  if (effectiveStoragePath) {
     const bytes = new TextEncoder().encode(JSON.stringify(payload, null, 2));
     const { error: upErr } = await supabaseAdmin.storage
       .from(SETTINGS_STORAGE_BUCKET)
-      .upload(legacyStoragePath, bytes, {
+      .upload(effectiveStoragePath, bytes, {
         contentType: "application/json",
         cacheControl: "0",
         upsert: true,
@@ -225,4 +308,406 @@ export async function writeHqKvPayload<T>(
       throw new Error(`스토리지 원장 저장 실패: ${upErr.message}`);
     }
   }
+}
+
+interface VersionedKvReadResult<T> {
+  payload: T | null;
+  kvVersion: number;
+  versionSupported: boolean;
+  tableMissing: boolean;
+}
+
+async function readHqKvWithVersion<T>(
+  supabaseAdmin: SupabaseClient,
+  settingKey: string,
+  legacyStoragePath?: string,
+  tenantId?: string | null
+): Promise<VersionedKvReadResult<T>> {
+  const { effectiveKey, effectiveStoragePath, allowLegacyStorageSeed } =
+    resolveEffectiveKvScope(settingKey, legacyStoragePath, tenantId);
+
+  const now = Date.now();
+  if (now >= kvVersionColUnsupportedUntil) {
+    const { data, error } = await supabaseAdmin
+      .from("hq_company_settings")
+      .select("extra_settings, kv_version")
+      .eq("setting_key", effectiveKey)
+      .maybeSingle();
+
+    if (!error) {
+      if (!data) {
+        if (allowLegacyStorageSeed && effectiveStoragePath) {
+          const seeded = await readHqKvPayload<T>(
+            supabaseAdmin,
+            effectiveKey,
+            effectiveStoragePath,
+            tenantId
+          );
+          if (seeded !== null || seededSettingKeys.has(effectiveKey)) {
+            const reread = await supabaseAdmin
+              .from("hq_company_settings")
+              .select("extra_settings, kv_version")
+              .eq("setting_key", effectiveKey)
+              .maybeSingle();
+            if (!reread.error && reread.data) {
+              const env = reread.data.extra_settings as
+                | HqKvEnvelope<T>
+                | undefined;
+              return {
+                payload:
+                  env && env.__hq_kv === true && env.payload !== undefined
+                    ? env.payload
+                    : seeded,
+                kvVersion: Number((reread.data as any).kv_version || 1),
+                versionSupported: true,
+                tableMissing: false,
+              };
+            }
+          }
+        }
+        return {
+          payload: null,
+          kvVersion: 0,
+          versionSupported: true,
+          tableMissing: false,
+        };
+      }
+
+      seededSettingKeys.add(effectiveKey);
+      const raw = data.extra_settings as HqKvEnvelope<T> | undefined;
+      if (raw && raw.__hq_kv === true && raw.payload !== undefined) {
+        return {
+          payload: raw.payload,
+          kvVersion: Number((data as any).kv_version || 1),
+          versionSupported: true,
+          tableMissing: false,
+        };
+      }
+      return {
+        payload: null,
+        kvVersion: Number((data as any).kv_version || 1),
+        versionSupported: true,
+        tableMissing: false,
+      };
+    }
+
+    if (isMissingHqColumnError(error)) {
+      kvVersionColUnsupportedUntil = now + RPC_RETRY_COOLDOWN_MS;
+    } else if (isMissingHqTableError(error)) {
+      const fallback = await readHqKvPayload<T>(
+        supabaseAdmin,
+        effectiveKey,
+        effectiveStoragePath,
+        tenantId
+      );
+      return {
+        payload: fallback,
+        kvVersion: 0,
+        versionSupported: false,
+        tableMissing: true,
+      };
+    }
+  }
+
+  const fallbackPayload = await readHqKvPayload<T>(
+    supabaseAdmin,
+    effectiveKey,
+    effectiveStoragePath,
+    tenantId
+  );
+  return {
+    payload: fallbackPayload,
+    kvVersion: 0,
+    versionSupported: false,
+    tableMissing: false,
+  };
+}
+
+/**
+ * 낙관적 동시성 제어(CAS: Compare-And-Swap) 기반 원자적 Read-Modify-Write 헬퍼 (멀티테넌트 격리 지원).
+ */
+export async function mutateHqKvPayload<T, R = void>(
+  supabaseAdmin: SupabaseClient,
+  settingKey: string,
+  mutator: (
+    current: T | null
+  ) => HqKvMutateStep<T, R> | Promise<HqKvMutateStep<T, R>>,
+  options?: {
+    legacyStoragePath?: string;
+    maxRetries?: number;
+    tenantId?: string | null;
+  }
+): Promise<R> {
+  const maxRetries = Math.max(1, options?.maxRetries ?? 8);
+  const { effectiveKey, effectiveStoragePath } = resolveEffectiveKvScope(
+    settingKey,
+    options?.legacyStoragePath,
+    options?.tenantId
+  );
+
+  return withLocalKeyLock(effectiveKey, async () => {
+    const initial = await readHqKvWithVersion<T>(
+      supabaseAdmin,
+      effectiveKey,
+      effectiveStoragePath,
+      options?.tenantId
+    );
+
+    let currentPayload = initial.payload;
+    let currentVersion = initial.kvVersion;
+    const canUseCas =
+      initial.versionSupported &&
+      !initial.tableMissing &&
+      Date.now() >= casRpcUnsupportedUntil;
+
+    if (!canUseCas) {
+      const step = await mutator(currentPayload);
+      if (!step.skipWrite) {
+        await writeHqKvPayload(
+          supabaseAdmin,
+          effectiveKey,
+          step.nextPayload,
+          effectiveStoragePath,
+          options?.tenantId
+        );
+      }
+      return step.result;
+    }
+
+    for (let attempt = 0; attempt < maxRetries; attempt++) {
+      const step = await mutator(currentPayload);
+      if (step.skipWrite) {
+        return step.result;
+      }
+
+      const { data: casRows, error: casErr } = await supabaseAdmin.rpc(
+        "hq_kv_cas_write",
+        {
+          p_setting_key: effectiveKey,
+          p_expected_version: currentVersion,
+          p_payload: step.nextPayload,
+        }
+      );
+
+      if (casErr) {
+        if (isMissingRpcFunctionError(casErr) || isMissingHqColumnError(casErr)) {
+          casRpcUnsupportedUntil = Date.now() + RPC_RETRY_COOLDOWN_MS;
+          await writeHqKvPayload(
+            supabaseAdmin,
+            effectiveKey,
+            step.nextPayload,
+            effectiveStoragePath,
+            options?.tenantId
+          );
+          return step.result;
+        }
+        throw new Error(
+          `원장 동시성 저장 실패 (${effectiveKey}): ${casErr.message}`
+        );
+      }
+
+      const row = Array.isArray(casRows) ? casRows[0] : casRows;
+      if (row?.applied === true) {
+        seededSettingKeys.add(effectiveKey);
+        return step.result;
+      }
+
+      currentVersion = Number(row?.current_version ?? 0);
+      currentPayload = (row?.current_payload ?? null) as T | null;
+
+      if (attempt < maxRetries - 1) {
+        await sleepMs(6 + attempt * 8 + Math.floor(Math.random() * 8));
+      }
+    }
+
+    const latest = await readHqKvWithVersion<T>(
+      supabaseAdmin,
+      effectiveKey,
+      effectiveStoragePath,
+      options?.tenantId
+    );
+    const finalStep = await mutator(latest.payload);
+    if (!finalStep.skipWrite) {
+      await writeHqKvPayload(
+        supabaseAdmin,
+        effectiveKey,
+        finalStep.nextPayload,
+        effectiveStoragePath,
+        options?.tenantId
+      );
+    }
+    return finalStep.result;
+  });
+}
+
+async function ensureLegacySeededOnce(
+  supabaseAdmin: SupabaseClient,
+  settingKey: string,
+  legacyStoragePath?: string,
+  tenantId?: string | null
+): Promise<void> {
+  const { effectiveKey, effectiveStoragePath, allowLegacyStorageSeed } =
+    resolveEffectiveKvScope(settingKey, legacyStoragePath, tenantId);
+  if (
+    !allowLegacyStorageSeed ||
+    !effectiveStoragePath ||
+    seededSettingKeys.has(effectiveKey)
+  ) {
+    return;
+  }
+  await readHqKvPayload(
+    supabaseAdmin,
+    effectiveKey,
+    effectiveStoragePath,
+    tenantId
+  );
+}
+
+/**
+ * 단일 SQL 쿼리로 JSONB 맵의 특정 키들만 원자적으로 추가·갱신·삭제합니다 (멀티테넌트 격리 지원).
+ */
+export async function patchHqKvMapAtomic<T = Record<string, unknown>>(
+  supabaseAdmin: SupabaseClient,
+  params: {
+    settingKey: string;
+    subKey?: string | null;
+    setEntries?: Record<string, unknown>;
+    deleteKeys?: string[];
+    legacyStoragePath?: string;
+    tenantId?: string | null;
+  }
+): Promise<T> {
+  const {
+    settingKey,
+    subKey = null,
+    setEntries = {},
+    deleteKeys = [],
+    legacyStoragePath,
+    tenantId,
+  } = params;
+
+  const { effectiveKey, effectiveStoragePath } = resolveEffectiveKvScope(
+    settingKey,
+    legacyStoragePath,
+    tenantId
+  );
+
+  await ensureLegacySeededOnce(
+    supabaseAdmin,
+    settingKey,
+    legacyStoragePath,
+    tenantId
+  );
+
+  if (Date.now() >= patchMapRpcUnsupportedUntil) {
+    const { data, error } = await supabaseAdmin.rpc("hq_kv_patch_map", {
+      p_setting_key: effectiveKey,
+      p_sub_key: subKey,
+      p_set_entries: setEntries,
+      p_delete_keys: deleteKeys,
+    });
+
+    if (!error) {
+      seededSettingKeys.add(effectiveKey);
+      return (data ?? {}) as T;
+    }
+
+    if (isMissingRpcFunctionError(error) || isMissingHqColumnError(error)) {
+      patchMapRpcUnsupportedUntil = Date.now() + RPC_RETRY_COOLDOWN_MS;
+    } else if (!isMissingHqTableError(error)) {
+      throw new Error(`원자적 맵 갱신 실패 (${effectiveKey}): ${error.message}`);
+    }
+  }
+
+  return mutateHqKvPayload<Record<string, any>, T>(
+    supabaseAdmin,
+    effectiveKey,
+    (cur) => {
+      const root =
+        cur && typeof cur === "object" && !Array.isArray(cur) ? { ...cur } : {};
+      if (!subKey) {
+        for (const k of deleteKeys) delete root[k];
+        Object.assign(root, setEntries);
+      } else {
+        const prevSub =
+          root[subKey] &&
+          typeof root[subKey] === "object" &&
+          !Array.isArray(root[subKey])
+            ? { ...root[subKey] }
+            : {};
+        for (const k of deleteKeys) delete prevSub[k];
+        Object.assign(prevSub, setEntries);
+        root[subKey] = prevSub;
+      }
+      return { nextPayload: root, result: root as unknown as T };
+    },
+    { legacyStoragePath: effectiveStoragePath, tenantId }
+  );
+}
+
+/**
+ * 단일 SQL 쿼리로 JSONB 배열 선두에 항목 1건을 원자적으로 추가하고 최대 길이를 유지합니다 (멀티테넌트 격리 지원).
+ */
+export async function prependHqKvArrayAtomic<T>(
+  supabaseAdmin: SupabaseClient,
+  params: {
+    settingKey: string;
+    newItem: T;
+    maxItems?: number;
+    legacyStoragePath?: string;
+    tenantId?: string | null;
+  }
+): Promise<void> {
+  const {
+    settingKey,
+    newItem,
+    maxItems = 500,
+    legacyStoragePath,
+    tenantId,
+  } = params;
+
+  const { effectiveKey, effectiveStoragePath } = resolveEffectiveKvScope(
+    settingKey,
+    legacyStoragePath,
+    tenantId
+  );
+
+  await ensureLegacySeededOnce(
+    supabaseAdmin,
+    settingKey,
+    legacyStoragePath,
+    tenantId
+  );
+
+  if (Date.now() >= prependArrayRpcUnsupportedUntil) {
+    const { error } = await supabaseAdmin.rpc("hq_kv_prepend_array", {
+      p_setting_key: effectiveKey,
+      p_new_item: newItem,
+      p_max_items: maxItems,
+    });
+
+    if (!error) {
+      seededSettingKeys.add(effectiveKey);
+      return;
+    }
+
+    if (isMissingRpcFunctionError(error) || isMissingHqColumnError(error)) {
+      prependArrayRpcUnsupportedUntil = Date.now() + RPC_RETRY_COOLDOWN_MS;
+    } else if (!isMissingHqTableError(error)) {
+      throw new Error(
+        `원자적 배열 추가 실패 (${effectiveKey}): ${error.message}`
+      );
+    }
+  }
+
+  await mutateHqKvPayload<T[], void>(
+    supabaseAdmin,
+    effectiveKey,
+    (cur) => {
+      const prev = Array.isArray(cur) ? cur : [];
+      const next = [newItem, ...prev].slice(0, Math.max(1, maxItems));
+      return { nextPayload: next, result: undefined };
+    },
+    { legacyStoragePath: effectiveStoragePath, tenantId }
+  );
 }

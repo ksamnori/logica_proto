@@ -20,6 +20,9 @@ export default function HqSidebar() {
     isHqAdmin,
     isDevSuperAdmin,
     companySettings,
+    isExternalHq,
+    isWorkspaceSwitched,
+    switchWorkspace,
     canAccessMenu,
     pendingApprovalCount,
     unsignedContractCount,
@@ -118,6 +121,7 @@ export default function HqSidebar() {
       { href: "/hq/messenger", icon: "💬", label: "사내 메신저" },
       ...(isDevSuperAdmin
         ? [
+            { href: "/hq/tenants", icon: "🌐", label: "기업 · 지점 분양 관리 (Lv.6)", always: true },
             { href: "/hq/permissions", icon: "🔐", label: "포털 권한 관리 (Lv.6)", always: true },
             { href: "/hq/dev-tools", icon: "🛠️", label: "개발자 데이터 관리 (Lv.6)", always: true },
           ]
@@ -176,8 +180,33 @@ export default function HqSidebar() {
     );
   }
 
+  const brandTitle =
+    companySettings?.company_name?.trim() || "(주)천종현수학연구소";
+  const brandSubtitle =
+    companySettings?.extra_settings?.workspace_subtitle?.trim() ||
+    (isExternalHq
+      ? "올인원 그룹웨어 · HR 워크스페이스"
+      : "출판 · 연구 본부 올인원 HR");
+  const brandInitial = brandTitle
+    .replace(/^\(주\)|^주식회사|\s+/g, "")
+    .slice(0, 2)
+    .toUpperCase() || "HQ";
+
   return (
     <aside className="print:hidden w-[244px] bg-slate-900 text-slate-200 flex flex-col border-r border-slate-800 shrink-0 z-20 select-none">
+      {isWorkspaceSwitched && (
+        <div className="px-3 py-2 bg-indigo-600 text-white text-[11px] font-bold flex items-center justify-between gap-2 border-b border-indigo-500">
+          <span className="truncate">🔄 전환 접속: {brandTitle}</span>
+          <button
+            type="button"
+            onClick={() => void switchWorkspace(null)}
+            className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[10px] font-extrabold shrink-0"
+          >
+            복귀
+          </button>
+        </div>
+      )}
+
       {/* 상단 브랜드 로고 영역 */}
       <div
         onClick={() => router.push(hqHref("/hq"))}
@@ -185,8 +214,8 @@ export default function HqSidebar() {
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-extrabold text-sm shadow-md shrink-0 overflow-hidden">
-              <span>HQ</span>
+            <div className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-extrabold text-xs shadow-md shrink-0 overflow-hidden">
+              <span>{isExternalHq ? brandInitial : "HQ"}</span>
               {companyLogoUrl && (
                 <img
                   src={companyLogoUrl}
@@ -197,10 +226,10 @@ export default function HqSidebar() {
             </div>
             <div className="min-w-0">
               <h1 className="text-[14px] font-bold text-white leading-tight truncate">
-                {companySettings?.company_name || "(주)천종현수학연구소"}
+                {brandTitle}
               </h1>
               <p className="text-[11px] font-semibold text-slate-400 mt-0.5 truncate">
-                출판 · 연구 본부 올인원 HR
+                {brandSubtitle}
               </p>
             </div>
           </div>
@@ -610,6 +639,21 @@ export default function HqSidebar() {
 
               {isDevSuperAdmin && (
                 <Link
+                  href={hqHref("/hq/tenants")}
+                  className={navItemClass("/hq/tenants")}
+                >
+                  <span className="flex items-center gap-2.5 truncate">
+                    <span>🌐</span>
+                    <span>기업 · 지점 분양 관리</span>
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded-md bg-rose-600 text-white text-[9px] font-extrabold shrink-0">
+                    Lv.6
+                  </span>
+                </Link>
+              )}
+
+              {isDevSuperAdmin && (
+                <Link
                   href={hqHref("/hq/permissions")}
                   className={navItemClass("/hq/permissions")}
                 >
@@ -657,7 +701,7 @@ export default function HqSidebar() {
 
       {/* 하단 상태 표시 */}
       <div className="p-3.5 border-t border-slate-800 text-[11px] text-slate-500 flex items-center justify-between">
-        <span>HQ Publishing Suite</span>
+        <span>{isExternalHq ? "Enterprise Workspace" : "HQ Publishing Suite"}</span>
         <span className="text-emerald-400 font-bold">● 정상 연결</span>
       </div>
     </aside>

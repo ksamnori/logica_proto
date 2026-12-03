@@ -124,14 +124,27 @@ export default function HqSignupPage() {
   const [customJobTitle, setCustomJobTitle] = useState("");
 
   const [hasTopAdmin, setHasTopAdmin] = useState(true);
+  const [companyCode, setCompanyCode] = useState("");
+  const [companyBrandName, setCompanyBrandName] = useState("Enterprise Workspace");
+  const [isExternalHq, setIsExternalHq] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
   useEffect(() => {
-    fetch("/api/hq/auth/signup")
+    const paramCode =
+      typeof window !== "undefined"
+        ? new URLSearchParams(window.location.search).get("company") || ""
+        : "";
+    if (paramCode) setCompanyCode(paramCode.trim());
+    const qs = paramCode ? `?company=${encodeURIComponent(paramCode.trim())}` : "";
+
+    fetch(`/api/hq/auth/signup${qs}`)
       .then((r) => r.json())
       .then((json) => {
         const d = json?.data;
         if (!d) return;
+        if (d.companyName) setCompanyBrandName(String(d.companyName));
+        if (d.companyCode && !paramCode) setCompanyCode(String(d.companyCode));
+        if (typeof d.isExternalHq === "boolean") setIsExternalHq(d.isExternalHq);
         if (typeof d.hasTopAdmin === "boolean") {
           setHasTopAdmin(d.hasTopAdmin);
         }
@@ -208,6 +221,7 @@ export default function HqSignupPage() {
           department: finalDept,
           rank_code: inferredRank,
           job_title: finalTitle,
+          company_code: companyCode.trim() || undefined,
         }),
       });
       const json = await res.json();
@@ -217,10 +231,13 @@ export default function HqSignupPage() {
 
       alert(
         json.data?.pending
-          ? "📨 본부 임직원 가입 신청이 접수되었습니다.\n최고 관리자의 승인 후 로그인할 수 있으며, 승인되면 인증하신 휴대폰 번호로 안내 문자가 발송됩니다."
-          : "🏢 본부 구성원 계정 생성이 완료되었습니다.\n로그인 화면으로 이동합니다."
+          ? "📨 임직원 가입 신청이 접수되었습니다.\n최고 관리자의 승인 후 로그인할 수 있으며, 승인되면 인증하신 휴대폰 번호로 안내 문자가 발송됩니다."
+          : "🏢 임직원 계정 생성이 완료되었습니다.\n로그인 화면으로 이동합니다."
       );
-      router.replace(hqHref("/hq/login"));
+      const loginTarget = companyCode.trim()
+        ? `/hq/login?company=${encodeURIComponent(companyCode.trim())}`
+        : "/hq/login";
+      router.replace(hqHref(loginTarget));
     } catch (error: any) {
       alert(`가입 실패: ${error?.message || "오류가 발생했습니다."}`);
     } finally {
@@ -236,13 +253,14 @@ export default function HqSignupPage() {
         <div className="text-center mb-7">
           <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-brand text-xs font-extrabold mb-2.5">
             <span>👤</span>
-            <span>본부 임직원 가입</span>
+            <span>임직원 계정 등록</span>
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-            천종현수학연구소 <span className="text-brand">HQ</span>
+            {companyBrandName}{" "}
+            {!isExternalHq && <span className="text-brand">HQ</span>}
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-1.5 font-medium">
-            출판 · 연구 본부 임직원 계정 등록
+            소속 임직원 전용 그룹웨어 계정 등록
           </p>
         </div>
 
@@ -257,7 +275,7 @@ export default function HqSignupPage() {
               value={name}
               onChange={(e) => setName(e.target.value)}
               className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand font-bold text-slate-900"
-              placeholder="예: 김편집"
+              placeholder="예: 홍길동"
             />
           </div>
 

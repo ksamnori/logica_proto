@@ -168,13 +168,17 @@ export function inferRankCodeFromHrSelection(params: {
 
 /**
  * 특정 조직 노드(orgName)의 실제 조직장(대표 포함)을 탐색합니다.
- * - 개발자용 수퍼어드민(SUPER_ADMIN, Lv.6) 계정이더라도 해당 조직에 직접 배정되거나 조직장으로 지정된 경우에만 매칭되며,
- *   단순 직급 숫자(rank_level >= 5)로 인해 타 부서 개발자 계정이 대표 대신 선택되는 현상을 원천 차단합니다.
+ * - 명시 지정된 leader_id -> 회사 설정 ceo_names(대표 노드) -> org_assignments.is_leader -> 주부서 is_dept_head -> 대표 직책/직급 순으로 정확히 탐색합니다.
+ * - 개발자용 수퍼어드민(SUPER_ADMIN, Lv.6) 계정은 명시 지정되거나 ceo_names에 등록된 경우에만 매칭하여 오탐을 차단합니다.
  */
 export function findOrgNodeLeader(
   orgName: string,
   members: HqMember[] = [],
-  options?: { isRootNode?: boolean }
+  options?: {
+    isRootNode?: boolean;
+    ceoNames?: string[];
+    explicitLeaderId?: string | null;
+  }
 ): HqMember | undefined {
   const cleanOrg = (orgName || "").trim();
   if (!cleanOrg || cleanOrg === "퇴직" || cleanOrg === "미지정") {
@@ -185,10 +189,30 @@ export function findOrgNodeLeader(
     (m) => m.work_status === "재직" && !m.is_ghost
   );
 
+  // 0) 조직 노드에 명시적으로 지정된 leader_id 최우선
+  if (options?.explicitLeaderId) {
+    const byExplicitId = activeMembers.find(
+      (m) => String(m.instructor_id) === String(options.explicitLeaderId)
+    );
+    if (byExplicitId) return byExplicitId;
+  }
+
   const isCeoLikeOrg =
     cleanOrg === "대표" ||
     cleanOrg.startsWith("대표") ||
     Boolean(options?.isRootNode);
+
+  const normalizedCeoNames = (options?.ceoNames || [])
+    .map((n) => String(n || "").trim())
+    .filter(Boolean);
+
+  // 대표 노드의 경우 회사 정보에 등록된 대표자명(ceo_names)과 일치하는 재직 구성원 우선 매칭
+  if (isCeoLikeOrg && normalizedCeoNames.length > 0) {
+    const byCeoSetting = activeMembers.find((m) =>
+      normalizedCeoNames.includes((m.name || "").trim())
+    );
+    if (byCeoSetting) return byCeoSetting;
+  }
 
   const directMembers = activeMembers.filter((m) => {
     if ((m.department || "").trim() === cleanOrg) return true;
@@ -217,25 +241,42 @@ export function findOrgNodeLeader(
   );
   if (deptHead) return deptHead;
 
-  // 3) 최상위 '대표' 조직 노드의 경우 해당 노드에 배치된 대표 구성원 반환
+  // 3) 최상위 '대표' 조직 노드의 경우 직급(CEO) 또는 대표·소장·원장 직위/직책 보유자 탐색 (타 부서 겸직 대표 포함)
   if (isCeoLikeOrg) {
+    const nonDevActive = activeMembers.filter(
+      (m) => m.rank_code !== "SUPER_ADMIN"
+    );
+
     const directCeo =
       directMembers.find((m) => m.rank_code === "CEO") ||
-      directMembers.find((m) => /대표|소장|사장/.test(m.job_title || "")) ||
-      (cleanOrg.startsWith("대표") || directMembers.length === 1
+      directMembers.find(
+        (m) =>
+          m.rank_code !== "SUPER_ADMIN" &&
+          /대표|대표이사|소장|사장|원장/.test(
+            `${m.job_title || ""} ${m.profile_extra?.hr_position || ""}`
+          )
+      ) ||
+      (cleanOrg.startsWith("대표") && directMembers.length === 1
         ? directMembers[0]
         : undefined);
     if (directCeo) return directCeo;
 
-    if (cleanOrg.startsWith("대표")) {
-      return (
-        activeMembers.find((m) => m.rank_code === "CEO") ||
-        activeMembers.find(
-          (m) =>
-            /대표/.test(m.job_title || "") && m.rank_code !== "SUPER_ADMIN"
+    const globalCeo =
+      nonDevActive.find((m) => m.rank_code === "CEO") ||
+      nonDevActive.find((m) =>
+        (m.profile_extra?.org_assignments || []).some(
+          (a) =>
+            (a?.org_name || "").trim().startsWith("대표") ||
+            /대표|대표이사|소장|사장/.test(a?.title || "")
         )
-      );
-    }
+      ) ||
+      nonDevActive.find((m) =>
+        /대표|대표이사|소장|사장/.test(
+          `${m.job_title || ""} ${m.profile_extra?.hr_position || ""}`
+        )
+      ) ||
+      nonDevActive.find((m) => /대표/.test(m.name || ""));
+    if (globalCeo) return globalCeo;
   }
 
   return undefined;

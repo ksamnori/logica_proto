@@ -17,6 +17,11 @@ import {
   isMissingHqTableError,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
+import {
+  belongsToHqWorkspace,
+  isMissingTenantIdColumnError,
+  selectHqRowsByTenant,
+} from "@/lib/hq/tenantScopeServer";
 import type {
   HqPrintRunItem,
   HqPublicationMeta,
@@ -48,15 +53,25 @@ function todayYmd(): string {
 async function checkIsbn(
   supabaseAdmin: Admin,
   rawIsbn: string,
+  workspaceTenantId: string,
   selfPubId?: string
 ): Promise<string | null> {
   if (!rawIsbn) return null;
   const v = validateIsbn13(rawIsbn);
   if (!v.ok) return `ISBN 확인 필요: ${v.message}`;
-  const { data } = await supabaseAdmin
-    .from("hq_publication")
-    .select("pub_id, title, isbn")
-    .not("isbn", "is", null);
+  const { data } = await selectHqRowsByTenant(
+    supabaseAdmin,
+    workspaceTenantId,
+    (withTid) => {
+      let q = supabaseAdmin
+        .from("hq_publication")
+        .select("pub_id, editor_id, title, isbn")
+        .not("isbn", "is", null);
+      if (withTid) q = q.eq("tenant_id", workspaceTenantId);
+      return q;
+    },
+    ["editor_id"]
+  );
   const dup = (data || []).find(
     (r: any) => r.pub_id !== selfPubId && normalizeIsbn(r.isbn) === v.digits
   );
@@ -104,10 +119,16 @@ async function writePublication(
           .single();
   let res = await run(fields);
   let degraded = false;
+  if (res.error && isMissingTenantIdColumnError(res.error) && "tenant_id" in fields) {
+    const { tenant_id: _t, ...noTid } = fields;
+    void _t;
+    res = await run(noTid);
+  }
   if (res.error && isMissingHqColumnError(res.error) && "pub_meta" in fields) {
     degraded = true;
-    const { pub_meta: _omit, ...rest } = fields;
+    const { pub_meta: _omit, tenant_id: _t, ...rest } = fields;
     void _omit;
+    void _t;
     res = await run(rest);
   }
   return { data: res.data, error: res.error, degraded };
@@ -136,11 +157,21 @@ export async function GET(req: NextRequest) {
     if (caller instanceof NextResponse) return caller;
 
     const supabaseAdmin = getSupabaseAdmin();
-    const { data, error } = await supabaseAdmin
-      .from("hq_publication")
-      .select("*")
-      .order("press_deadline", { ascending: true, nullsFirst: false })
-      .order("updated_at", { ascending: false });
+    const tid = caller.workspaceTenantId;
+    const { data, error } = await selectHqRowsByTenant(
+      supabaseAdmin,
+      tid,
+      (withTid) => {
+        let q = supabaseAdmin
+          .from("hq_publication")
+          .select("*")
+          .order("press_deadline", { ascending: true, nullsFirst: false })
+          .order("updated_at", { ascending: false });
+        if (withTid) q = q.eq("tenant_id", tid);
+        return q;
+      },
+      ["editor_id"]
+    );
 
     if (error) {
       if (isMissingHqTableError(error)) {
@@ -199,7 +230,7 @@ export async function POST(req: NextRequest) {
     const supabaseAdmin = getSupabaseAdmin();
     const isbn = String(body?.isbn || "").trim() || null;
     const isbnErr =
-      (await checkIsbn(supabaseAdmin, isbn || "")) ||
+      (await checkIsbn(supabaseAdmin, isbn || "", caller.workspaceTenantId)) ||
       checkExtraMetaIsbns(body?.pub_meta, isbn);
     if (isbnErr) return apiFail(isbnErr);
 
@@ -213,6 +244,7 @@ export async function POST(req: NextRequest) {
 
     const manualBookCode = String(body?.book_code || "").trim();
     const basePayload = {
+      tenant_id: caller.workspaceTenantId,
       title,
       subtitle: String(body?.subtitle || "").trim() || null,
       series_name: String(body?.series_name || "").trim() || null,
@@ -299,6 +331,16 @@ export async function PATCH(req: NextRequest) {
       .eq("pub_id", pubId)
       .maybeSingle();
     if (findErr || !existing) return apiFail("도서를 찾을 수 없습니다.", 404);
+    if (
+      !(await belongsToHqWorkspace(
+        supabaseAdmin,
+        existing,
+        caller.workspaceTenantId,
+        ["editor_id"]
+      ))
+    ) {
+      return apiFail("타 워크스페이스의 도서 공정은 수정할 수 없습니다.", 403);
+    }
     const existingMeta: HqPublicationMeta = existing.pub_meta || {};
 
     // ── 중쇄(같은 ISBN) / 개정판(새 ISBN) 발행 등록 ──
@@ -458,8 +500,12 @@ export async function PATCH(req: NextRequest) {
     const stageMeta = PUB_STAGES.find((s) => s.code === stage) || PUB_STAGES[0];
     const isbn = String(body?.isbn || "").trim() || null;
     const isbnErr =
-      (await checkIsbn(supabaseAdmin, isbn || "", pubId)) ||
-      checkExtraMetaIsbns(body?.pub_meta, isbn);
+      (await checkIsbn(
+        supabaseAdmin,
+        isbn || "",
+        caller.workspaceTenantId,
+        pubId
+      )) || checkExtraMetaIsbns(body?.pub_meta, isbn);
     if (isbnErr) return apiFail(isbnErr);
 
     const editionInfo = String(body?.edition_info || "").trim() || null;
@@ -523,6 +569,23 @@ export async function DELETE(req: NextRequest) {
     if (!id) return apiFail("삭제할 도서 ID가 필요합니다.");
 
     const supabaseAdmin = getSupabaseAdmin();
+    const { data: existing } = await supabaseAdmin
+      .from("hq_publication")
+      .select("pub_id, tenant_id, editor_id")
+      .eq("pub_id", id)
+      .maybeSingle();
+    if (!existing) return apiFail("도서를 찾을 수 없습니다.", 404);
+    if (
+      !(await belongsToHqWorkspace(
+        supabaseAdmin,
+        existing,
+        caller.workspaceTenantId,
+        ["editor_id"]
+      ))
+    ) {
+      return apiFail("타 워크스페이스의 도서 공정은 삭제할 수 없습니다.", 403);
+    }
+
     const { error } = await supabaseAdmin
       .from("hq_publication")
       .delete()

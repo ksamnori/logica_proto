@@ -1,10 +1,25 @@
 // src/lib/hq/companySettingsServer.ts
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
+  buildExternalDefaultCompanySettings,
+  DEFAULT_EXTERNAL_ENABLED_MODULES,
   DEFAULT_HQ_COMPANY_SETTINGS,
+  DEFAULT_PRIMARY_ENABLED_MODULES,
+  type ExternalCompanySeedMeta,
   formatEmpNoPreview,
 } from "./defaultCompanySettings";
 import { isMissingHqTableError } from "./serverAuth";
+import {
+  canFilterByHqTenantColumn,
+  getActiveHqTenantContext,
+  isMissingTenantIdColumnError,
+  isPrimaryHqTenant,
+  loadWorkspaceMemberIds,
+  markHqTenantColumnMissing,
+  PRIMARY_HQ_TENANT_ID,
+  scopedHqSettingKey,
+  scopedHqStoragePath,
+} from "./tenantScopeServer";
 import type { HqCompanySettings } from "./types";
 
 export { formatEmpNoPreview };
@@ -13,8 +28,20 @@ export const SETTINGS_STORAGE_BUCKET = "system_images";
 export const SETTINGS_STORAGE_FALLBACK_PATH =
   "hq_system_config/company_settings.json";
 
-export function normalizeCompanySettings(raw: any): HqCompanySettings {
-  const def = DEFAULT_HQ_COMPANY_SETTINGS;
+export interface NormalizeCompanySettingsOptions {
+  isExternalHq?: boolean;
+  externalSeed?: ExternalCompanySeedMeta;
+}
+
+export function normalizeCompanySettings(
+  raw: any,
+  options?: NormalizeCompanySettingsOptions
+): HqCompanySettings {
+  const isExternal = Boolean(options?.isExternalHq);
+  const def = isExternal
+    ? buildExternalDefaultCompanySettings(options?.externalSeed)
+    : DEFAULT_HQ_COMPANY_SETTINGS;
+
   if (!raw || typeof raw !== "object") return def;
 
   const rawHolidays = raw.holidays_json || raw.holidays_by_year || {};
@@ -40,6 +67,16 @@ export function normalizeCompanySettings(raw: any): HqCompanySettings {
       ? raw.extra_settings
       : {};
 
+  const defaultModules = isExternal
+    ? DEFAULT_EXTERNAL_ENABLED_MODULES
+    : DEFAULT_PRIMARY_ENABLED_MODULES;
+
+  const rawModules =
+    incomingExtra.enabled_modules &&
+    typeof incomingExtra.enabled_modules === "object"
+      ? incomingExtra.enabled_modules
+      : def.extra_settings.enabled_modules || defaultModules;
+
   return {
     company_name: String(raw.company_name || def.company_name),
     company_code: String(raw.company_code || def.company_code),
@@ -50,10 +87,10 @@ export function normalizeCompanySettings(raw: any): HqCompanySettings {
     phone: String(raw.phone ?? def.phone),
     founded_date: String(raw.founded_date || def.founded_date).slice(0, 10),
     address: String(raw.address ?? def.address),
-    business_reg_no: String(raw.business_reg_no || ""),
+    business_reg_no: String(raw.business_reg_no ?? def.business_reg_no ?? ""),
     corp_reg_no: String(raw.corp_reg_no || ""),
-    cover_image_url: raw.cover_image_url || null,
-    logo_image_url: raw.logo_image_url || null,
+    cover_image_url: raw.cover_image_url ?? def.cover_image_url ?? null,
+    logo_image_url: raw.logo_image_url ?? def.logo_image_url ?? null,
     seals: Array.isArray(raw.seals_json)
       ? raw.seals_json
       : Array.isArray(raw.seals)
@@ -73,6 +110,16 @@ export function normalizeCompanySettings(raw: any): HqCompanySettings {
     extra_settings: {
       ...def.extra_settings,
       ...incomingExtra,
+      workspace_subtitle:
+        typeof incomingExtra.workspace_subtitle === "string" &&
+        incomingExtra.workspace_subtitle.trim()
+          ? incomingExtra.workspace_subtitle.trim()
+          : def.extra_settings.workspace_subtitle,
+      enabled_modules: {
+        ...defaultModules,
+        ...(def.extra_settings.enabled_modules || {}),
+        ...rawModules,
+      },
       doc_folders: Array.isArray(incomingExtra.doc_folders)
         ? incomingExtra.doc_folders
         : def.extra_settings.doc_folders,
@@ -157,12 +204,10 @@ export function normalizeCompanySettings(raw: any): HqCompanySettings {
 
               const upgraded = incomingExtra.custom_leaves.map((cl: any) => {
                 if (!cl || typeof cl !== "object") return cl;
-                // 플렉스 v2 기본값 동기화 전 구버전 시드 항목은 플렉스 표준 기본값으로 1회 업그레이드하고, 이후 사용자 저장본(_flex_v2: true)은 그대로 존중
                 const matchedDef = defById.get(String(cl.id || ""));
                 if (matchedDef && !cl._flex_v2) {
                   return { ...matchedDef, _subfertility_4d_law_2026: true };
                 }
-                // 남녀고용평등법 개정 반영: 기존 난임치료 맞춤 휴가(6일 중 유급 2일 -> 4일) 자동 변경
                 if (
                   String(cl.id || "") === "cl-subfertility" &&
                   !cl._subfertility_4d_law_2026
@@ -210,21 +255,11 @@ export function normalizeCompanySettings(raw: any): HqCompanySettings {
               incomingExtra.payroll_settings.pay_items.length > 0
                 ? incomingExtra.payroll_settings.pay_items
                 : def.extra_settings.payroll_settings?.pay_items || [],
-            deduction_items: Array.isArray(
-              incomingExtra.payroll_settings.deduction_items
-            )
-              ? incomingExtra.payroll_settings.deduction_items
-              : [],
-            certificates: Array.isArray(
-              incomingExtra.payroll_settings.certificates
-            )
-              ? incomingExtra.payroll_settings.certificates
-              : [],
-            tax_workplaces: Array.isArray(
-              incomingExtra.payroll_settings.tax_workplaces
-            )
-              ? incomingExtra.payroll_settings.tax_workplaces
-              : [],
+            deduction_items:
+              Array.isArray(incomingExtra.payroll_settings.deduction_items) &&
+              incomingExtra.payroll_settings.deduction_items.length > 0
+                ? incomingExtra.payroll_settings.deduction_items
+                : def.extra_settings.payroll_settings?.deduction_items || [],
           }
         : def.extra_settings.payroll_settings,
       retiree_doc_settings:
@@ -236,16 +271,6 @@ export function normalizeCompanySettings(raw: any): HqCompanySettings {
         ? {
             ...def.extra_settings.security_settings,
             ...incomingExtra.security_settings,
-            two_factor_exempt_ips: Array.isArray(
-              incomingExtra.security_settings.two_factor_exempt_ips
-            )
-              ? incomingExtra.security_settings.two_factor_exempt_ips
-              : [],
-            otp_reset_logs: Array.isArray(
-              incomingExtra.security_settings.otp_reset_logs
-            )
-              ? incomingExtra.security_settings.otp_reset_logs
-              : [],
             allowed_ips: Array.isArray(
               incomingExtra.security_settings.allowed_ips
             )
@@ -324,41 +349,124 @@ export function normalizeCompanySettings(raw: any): HqCompanySettings {
   };
 }
 
+async function fetchExternalSeedFromTenantTable(
+  supabaseAdmin: SupabaseClient,
+  tenantId: string
+): Promise<ExternalCompanySeedMeta | undefined> {
+  try {
+    const { data } = await supabaseAdmin
+      .from("academy_tenant")
+      .select("*")
+      .eq("tenant_id", tenantId)
+      .maybeSingle();
+    if (!data) return undefined;
+    return {
+      companyName: data.name || undefined,
+      companyCode: data.company_code || undefined,
+      ceoName: data.ceo_name || undefined,
+      phone: data.phone || undefined,
+      address: data.address || undefined,
+      businessRegNo: data.business_number || undefined,
+      logoImageUrl: data.logo_url || null,
+      workspaceSubtitle: data.workspace_subtitle || undefined,
+      enabledModules:
+        data.enabled_modules && typeof data.enabled_modules === "object"
+          ? data.enabled_modules
+          : undefined,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function readCompanySettingsServer(
-  supabaseAdmin: SupabaseClient
+  supabaseAdmin: SupabaseClient,
+  options?: {
+    tenantId?: string | null;
+    isExternalHq?: boolean;
+    externalSeed?: ExternalCompanySeedMeta;
+  }
 ): Promise<{ settings: HqCompanySettings; usingFallback: boolean }> {
+  const activeCtx = getActiveHqTenantContext();
+  const effectiveTenantId =
+    options?.tenantId !== undefined
+      ? options.tenantId || PRIMARY_HQ_TENANT_ID
+      : activeCtx?.workspaceTenantId || PRIMARY_HQ_TENANT_ID;
+
+  const isExternal =
+    options?.isExternalHq !== undefined
+      ? options.isExternalHq
+      : !isPrimaryHqTenant(effectiveTenantId);
+
+  const settingKey = scopedHqSettingKey("MAIN", effectiveTenantId);
+  const fallbackStoragePath = scopedHqStoragePath(
+    SETTINGS_STORAGE_FALLBACK_PATH,
+    effectiveTenantId
+  );
+
   const { data, error } = await supabaseAdmin
     .from("hq_company_settings")
     .select("*")
-    .eq("setting_key", "MAIN")
+    .eq("setting_key", settingKey)
     .maybeSingle();
+
+  let externalSeed = options?.externalSeed;
+  if (isExternal && !externalSeed && !data) {
+    externalSeed = await fetchExternalSeedFromTenantTable(
+      supabaseAdmin,
+      effectiveTenantId
+    );
+  }
+
+  const normOpts: NormalizeCompanySettingsOptions = {
+    isExternalHq: isExternal,
+    externalSeed,
+  };
 
   if (!error) {
     if (data) {
-      return { settings: normalizeCompanySettings(data), usingFallback: false };
+      return {
+        settings: normalizeCompanySettings(data, normOpts),
+        usingFallback: false,
+      };
     }
-    return { settings: DEFAULT_HQ_COMPANY_SETTINGS, usingFallback: false };
+    return {
+      settings: isExternal
+        ? buildExternalDefaultCompanySettings(externalSeed)
+        : DEFAULT_HQ_COMPANY_SETTINGS,
+      usingFallback: false,
+    };
   }
 
-  if (isMissingHqTableError(error)) {
+  if (isMissingHqTableError(error) && fallbackStoragePath) {
     try {
       const { data: blob } = await supabaseAdmin.storage
         .from(SETTINGS_STORAGE_BUCKET)
-        .download(SETTINGS_STORAGE_FALLBACK_PATH);
+        .download(fallbackStoragePath);
       if (blob) {
         const text = await blob.text();
         return {
-          settings: normalizeCompanySettings(JSON.parse(text)),
+          settings: normalizeCompanySettings(JSON.parse(text), normOpts),
           usingFallback: true,
         };
       }
     } catch {
       // ignore missing fallback file
     }
-    return { settings: DEFAULT_HQ_COMPANY_SETTINGS, usingFallback: true };
+    return {
+      settings: isExternal
+        ? buildExternalDefaultCompanySettings(externalSeed)
+        : DEFAULT_HQ_COMPANY_SETTINGS,
+      usingFallback: true,
+    };
   }
 
-  return { settings: DEFAULT_HQ_COMPANY_SETTINGS, usingFallback: true };
+  return {
+    settings: isExternal
+      ? buildExternalDefaultCompanySettings(externalSeed)
+      : DEFAULT_HQ_COMPANY_SETTINGS,
+    usingFallback: true,
+  };
 }
 
 export async function generateEmployeeNoByPolicy(
@@ -366,8 +474,14 @@ export async function generateEmployeeNoByPolicy(
   settings: HqCompanySettings,
   employmentType: string,
   hireDateIso: string,
-  fallbackUid: string
+  fallbackUid: string,
+  tenantId?: string | null
 ): Promise<string> {
+  const effectiveTenantId =
+    tenantId !== undefined
+      ? tenantId || PRIMARY_HQ_TENANT_ID
+      : getActiveHqTenantContext()?.workspaceTenantId || PRIMARY_HQ_TENANT_ID;
+
   const policies = settings.extra_settings?.emp_no_policies || [];
   const matched = policies.find(
     (p) =>
@@ -375,8 +489,10 @@ export async function generateEmployeeNoByPolicy(
   );
 
   if (!matched) {
-    const year = String(hireDateIso).slice(0, 4) || String(new Date().getFullYear());
-    return `HQ-${year}-${fallbackUid.slice(0, 4).toUpperCase()}`;
+    const year =
+      String(hireDateIso).slice(0, 4) || String(new Date().getFullYear());
+    const prefix = isPrimaryHqTenant(effectiveTenantId) ? "HQ" : "EMP";
+    return `${prefix}-${year}-${fallbackUid.slice(0, 4).toUpperCase()}`;
   }
 
   const dt = hireDateIso.replace(/[^0-9]/g, "");
@@ -390,12 +506,33 @@ export async function generateEmployeeNoByPolicy(
   const basePrefix = `${matched.prefix || ""}${dateStr}`;
   const digits = Math.min(6, Math.max(2, Number(matched.seq_digits || 2)));
 
-  const { data: rows } = await supabaseAdmin
-    .from("hq_member_profile")
-    .select("employee_no");
+  let empRows: Array<{ employee_no?: string | null }> = [];
+  if (canFilterByHqTenantColumn()) {
+    const { data, error } = await supabaseAdmin
+      .from("hq_member_profile")
+      .select("employee_no")
+      .eq("tenant_id", effectiveTenantId);
+    if (error && isMissingTenantIdColumnError(error)) {
+      markHqTenantColumnMissing();
+    } else if (data) {
+      empRows = data;
+    }
+  }
+
+  if (empRows.length === 0 && !canFilterByHqTenantColumn()) {
+    const [memberIds, allRes] = await Promise.all([
+      loadWorkspaceMemberIds(supabaseAdmin, effectiveTenantId),
+      supabaseAdmin
+        .from("hq_member_profile")
+        .select("instructor_id, employee_no"),
+    ]);
+    empRows = (allRes.data || []).filter((r: any) =>
+      memberIds.has(String(r.instructor_id))
+    );
+  }
 
   let maxSeq = Math.max(0, Number(matched.start_seq || 1) - 1);
-  (rows || []).forEach((r: any) => {
+  empRows.forEach((r: any) => {
     const emp = String(r.employee_no || "");
     if (emp.startsWith(basePrefix)) {
       const tail = emp.slice(basePrefix.length);

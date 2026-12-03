@@ -8,9 +8,9 @@ import { isHqSubdomainHost } from "@/lib/hq/hqRouteUtils";
 export const metadata: Metadata = {
   title: {
     template: "%s | HQ",
-    default: "HQ | 천종현수학연구소 본부",
+    default: "HQ | 기업 통합 그룹웨어 워크스페이스",
   },
-  description: "(주)천종현수학연구소 출판·연구 본부 통합 관리 시스템",
+  description: "인사 · 근태 · 전자결재 · 정산 · 협업 통합 그룹웨어 시스템",
   manifest: "/manifest-hq.json",
   icons: {
     icon: [

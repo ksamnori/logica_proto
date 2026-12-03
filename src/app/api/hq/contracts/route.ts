@@ -16,6 +16,11 @@ import {
   isMissingHqTableError,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
+import {
+  belongsToHqWorkspace,
+  isMissingTenantIdColumnError,
+  selectHqRowsByTenant,
+} from "@/lib/hq/tenantScopeServer";
 import type {
   HqContractCategory,
   HqContractStatus,
@@ -52,12 +57,21 @@ async function insertContractRows(
 ) {
   let res = await supabaseAdmin.from("hq_contract").insert(rows).select("*");
   let degraded = false;
+  if (res.error && isMissingTenantIdColumnError(res.error)) {
+    const noTidRows = rows.map(({ tenant_id: _t, ...rest }) => {
+      void _t;
+      return rest;
+    });
+    res = await supabaseAdmin.from("hq_contract").insert(noTidRows).select("*");
+  }
   if (res.error && isMissingHqColumnError(res.error)) {
     degraded = true;
-    res = await supabaseAdmin
-      .from("hq_contract")
-      .insert(rows.map(stripExtColumns))
-      .select("*");
+    const stripped = rows.map((r) => {
+      const { tenant_id: _t, ...rest } = stripExtColumns(r);
+      void _t;
+      return rest;
+    });
+    res = await supabaseAdmin.from("hq_contract").insert(stripped).select("*");
   }
   return { data: res.data, error: res.error, degraded };
 }
@@ -97,10 +111,20 @@ export async function GET(req: NextRequest) {
     if (caller instanceof NextResponse) return caller;
 
     const supabaseAdmin = getSupabaseAdmin();
-    const { data, error } = await supabaseAdmin
-      .from("hq_contract")
-      .select("*")
-      .order("created_at", { ascending: false });
+    const tid = caller.workspaceTenantId;
+    const { data, error } = await selectHqRowsByTenant(
+      supabaseAdmin,
+      tid,
+      (withTid) => {
+        let q = supabaseAdmin
+          .from("hq_contract")
+          .select("*")
+          .order("created_at", { ascending: false });
+        if (withTid) q = q.eq("tenant_id", tid);
+        return q;
+      },
+      ["target_member_id", "created_by"]
+    );
 
     if (error) {
       if (isMissingHqTableError(error)) {
@@ -199,6 +223,7 @@ export async function POST(req: NextRequest) {
           it.tax_type || CONTRACT_CATEGORIES[cat]?.taxDefault || "FOUR_INSURANCE";
         const isDraft = it.status === "DRAFT";
         return {
+          tenant_id: caller.workspaceTenantId,
           contract_no: generateContractNo(),
           category: cat,
           target_type: tType,
@@ -229,7 +254,7 @@ export async function POST(req: NextRequest) {
           status: (isDraft ? "DRAFT" : "SENT") as HqContractStatus,
           company_signer_name:
             String(it.company_signer_name || "").trim() ||
-            "(주)천종현수학연구소 대표이사 천종현",
+            `${caller.workspaceTenantName} 대표이사`,
           company_signed_at: isDraft ? null : nowIso,
           created_by: caller.userId,
           created_at: nowIso,
@@ -292,6 +317,7 @@ export async function POST(req: NextRequest) {
 
     const supabaseAdmin = getSupabaseAdmin();
     const payload = {
+      tenant_id: caller.workspaceTenantId,
       contract_no: generateContractNo(),
       category,
       target_type: targetType,
@@ -319,7 +345,7 @@ export async function POST(req: NextRequest) {
       status: (isDraft ? "DRAFT" : "SENT") as HqContractStatus,
       company_signer_name:
         String(body?.company_signer_name || "").trim() ||
-        "천종현수학연구소 대표이사",
+        `${caller.workspaceTenantName} 대표이사`,
       // 임시저장은 회사 날인 전 상태 — 발송 시점에 회사 서명일시 기록
       company_signed_at: isDraft ? null : nowIso,
       created_by: caller.userId,
@@ -378,6 +404,16 @@ export async function PATCH(req: NextRequest) {
 
     if (findErr || !existing) {
       return apiFail("계약 문서를 찾을 수 없습니다.", 404);
+    }
+    if (
+      !(await belongsToHqWorkspace(
+        supabaseAdmin,
+        existing,
+        caller.workspaceTenantId,
+        ["target_member_id", "created_by"]
+      ))
+    ) {
+      return apiFail("타 워크스페이스의 계약 문서는 접근할 수 없습니다.", 403);
     }
 
     const nowIso = new Date().toISOString();
@@ -644,11 +680,21 @@ export async function DELETE(req: NextRequest) {
     const supabaseAdmin = getSupabaseAdmin();
     const { data: existing } = await supabaseAdmin
       .from("hq_contract")
-      .select("contract_id, status, created_by")
+      .select("contract_id, tenant_id, status, target_member_id, created_by")
       .eq("contract_id", contractId)
       .maybeSingle();
 
     if (!existing) return apiFail("계약서를 찾을 수 없습니다.", 404);
+    if (
+      !(await belongsToHqWorkspace(
+        supabaseAdmin,
+        existing,
+        caller.workspaceTenantId,
+        ["target_member_id", "created_by"]
+      ))
+    ) {
+      return apiFail("타 워크스페이스의 계약서는 삭제할 수 없습니다.", 403);
+    }
     if (!caller.isDevSuperAdmin) {
       if (!caller.isHrManager && existing.created_by !== caller.userId) {
         return apiFail("삭제 권한이 없습니다.", 403);

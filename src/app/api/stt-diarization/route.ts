@@ -3,6 +3,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import speech from '@google-cloud/speech';
 import { createClient } from '@supabase/supabase-js';
 
+export const runtime = 'nodejs';
+export const maxDuration = 300;
+
 const client = new speech.SpeechClient({
   credentials: {
     client_email: process.env.GOOGLE_CLIENT_EMAIL,

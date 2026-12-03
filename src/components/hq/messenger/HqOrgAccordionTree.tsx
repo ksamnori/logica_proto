@@ -166,7 +166,8 @@ export default function HqOrgAccordionTree({
   const activeMyTenantName = (
     preferredTenantName?.trim() ||
     meInst?.academy_tenant?.name ||
-    "천종현수학연구소"
+    hqMembers[0]?.tenant_name ||
+    "본부 워크스페이스"
   ).trim();
 
   const activeMyDeptName = useMemo(() => {
@@ -283,8 +284,16 @@ export default function HqOrgAccordionTree({
       const bTrim = b.trim();
       if (aTrim === activeMyTenantName) return -1;
       if (bTrim === activeMyTenantName) return 1;
-      if (aTrim.includes("천종현") || aTrim === "본사") return -1;
-      if (bTrim.includes("천종현") || bTrim === "본사") return 1;
+      const aIsHq =
+        aTrim.includes("천종현") ||
+        aTrim === "본사" ||
+        (byTenant.get(a) || []).some((m) => Boolean(m.is_hq_tenant));
+      const bIsHq =
+        bTrim.includes("천종현") ||
+        bTrim === "본사" ||
+        (byTenant.get(b) || []).some((m) => Boolean(m.is_hq_tenant));
+      if (aIsHq && !bIsHq) return -1;
+      if (!aIsHq && bIsHq) return 1;
       return aTrim.localeCompare(bTrim, "ko");
     });
 

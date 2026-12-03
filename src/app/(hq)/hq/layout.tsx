@@ -39,11 +39,18 @@ function HqWorkspaceFrame({
     instId,
     me,
     members,
+    companySettings,
     isHrManager,
     isBooting,
     canAccessMenu,
     refreshMembers,
   } = useHqShell();
+
+  useEffect(() => {
+    const brandName = companySettings?.company_name?.trim() || "HQ";
+    const label = HQ_ROUTE_TAB_TITLES[canonicalPath];
+    document.title = label ? `${label} | ${brandName}` : `${brandName} | HQ`;
+  }, [canonicalPath, companySettings?.company_name]);
 
   const existingDepts = useMemo(
     () => Array.from(new Set(members.map((m) => m.department).filter(Boolean))),
@@ -167,10 +174,14 @@ export default function HqLayout({ children }: { children: React.ReactNode }) {
   const [settingsTab, setSettingsTab] = useState("company");
 
   useEffect(() => {
-    const label = HQ_ROUTE_TAB_TITLES[canonicalPath];
-    document.title = label
-      ? `${label} | HQ`
-      : "HQ | 천종현수학연구소 본부";
+    if (
+      canonicalPath === "/hq/login" ||
+      canonicalPath === "/hq/signup" ||
+      canonicalPath.startsWith("/hq/sign/")
+    ) {
+      const label = HQ_ROUTE_TAB_TITLES[canonicalPath];
+      document.title = label ? `${label} | HQ` : "HQ 그룹웨어";
+    }
   }, [canonicalPath]);
 
   // 로그인·가입 화면 및 외부 저자 원격 서명 화면은 쉘(사이드바·헤더·세션 가드) 없이 단독 렌더링
