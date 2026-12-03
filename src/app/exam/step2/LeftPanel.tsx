@@ -545,23 +545,38 @@ export default function LeftPanel({ examData }: { examData: any }) {
   };
 
   const addNewQuestionToExam = async (q: any) => {
+    const normalizeId = (raw: any) => String(raw ?? '').trim().replace(/_added_\d+$/, '');
+    const existingIdSet = new Set(
+      questions.reduce(
+        (acc: string[], g: any) => acc.concat((g.items || []).map((i: any) => normalizeId(i?.question_id)).filter(Boolean)),
+        []
+      )
+    );
+
     const cloned = JSON.parse(JSON.stringify(q));
     let bundleItems = await ensureCompleteSubQuestionBundles(supabase, [cloned], newSearchResults, false);
+    bundleItems = bundleItems.filter((item: any) => !existingIdSet.has(normalizeId(item?.question_id)));
+
+    if (bundleItems.length === 0) {
+      alert("이미 현재 문제지에 포함되어 있는 문항입니다.");
+      return;
+    }
+
     if (bundleItems.length > 1) {
       await hydrateMissingQuestionImages(supabase, bundleItems);
       await fetchDepthMappings(bundleItems);
       await fetchParentSources(bundleItems);
       bundleItems = [...bundleItems].sort(compareSubQuestions);
     }
-    const addedIds = new Set(bundleItems.map((item: any) => String(item.question_id)));
+    const addedIds = new Set(bundleItems.map((item: any) => normalizeId(item.question_id)));
     const newGroup = {
-      id: bundleItems.length > 1 ? `merged_${Date.now()}_${bundleItems[0].question_id}` : `single_${cloned.question_id}_${Date.now()}`,
+      id: bundleItems.length > 1 ? `merged_${Date.now()}_${bundleItems[0].question_id}` : `single_${bundleItems[0].question_id}_${Date.now()}`,
       is_group: bundleItems.length > 1,
       is_merged_text: bundleItems.length > 1,
       items: bundleItems,
     };
     setQuestions((prev: any) => [...prev, newGroup]);
-    setNewSearchResults((prev: any) => prev.filter((item: any) => !addedIds.has(String(item.question_id))));
+    setNewSearchResults((prev: any) => prev.filter((item: any) => !addedIds.has(normalizeId(item.question_id))));
     setTimeout(() => {
       const rightList = document.getElementById('right-problem-list');
       if (rightList) rightList.scrollTo({ top: rightList.scrollHeight, behavior: 'smooth' });
@@ -569,19 +584,45 @@ export default function LeftPanel({ examData }: { examData: any }) {
   };
 
   const addTwinToExam = (newQ: any) => {
-    if (!twinTarget) return;
+    if (!twinTarget || !newQ) return;
+    const normalizeId = (raw: any) => String(raw ?? '').trim().replace(/_added_\d+$/, '');
+    const targetNormId = normalizeId(newQ.question_id);
+    const alreadyExists = questions.some((g: any) =>
+      (g.items || []).some((it: any) => normalizeId(it?.question_id) === targetNormId)
+    );
+    if (alreadyExists) {
+      alert("이미 현재 문제지에 포함되어 있는 문항입니다.");
+      return;
+    }
     const cloned = JSON.parse(JSON.stringify(newQ));
-    cloned.question_id = cloned.question_id + '_added_' + Date.now();
+    cloned.question_id = targetNormId;
     const newQuestions = [...questions];
-    newQuestions.splice(twinTarget.idx + 1, 0, { id: 'single_' + cloned.question_id, items: [cloned] });
+    newQuestions.splice(twinTarget.idx + 1, 0, { id: `single_${targetNormId}_${Date.now()}`, items: [cloned] });
     setQuestions(newQuestions);
     setTwinViewOpen(false);
   };
 
   const replaceWithTwin = (newQ: any) => {
-    if (!twinTarget) return;
+    if (!twinTarget || !newQ) return;
+    const normalizeId = (raw: any) => String(raw ?? '').trim().replace(/_added_\d+$/, '');
+    const targetNormId = normalizeId(newQ.question_id);
+    const alreadyExistsElsewhere = questions.some((g: any, gIdx: number) =>
+      (g.items || []).some(
+        (it: any, sIdx: number) =>
+          !(gIdx === twinTarget.idx && sIdx === twinTarget.subIdx) &&
+          normalizeId(it?.question_id) === targetNormId
+      )
+    );
+    if (alreadyExistsElsewhere) {
+      alert("이미 현재 문제지의 다른 번호에 포함되어 있는 문항입니다.");
+      return;
+    }
+    const cloned = JSON.parse(JSON.stringify(newQ));
+    cloned.question_id = targetNormId;
     const newQuestions = [...questions];
-    newQuestions[twinTarget.idx].items[twinTarget.subIdx] = newQ;
+    const updatedGroup = { ...newQuestions[twinTarget.idx], items: [...newQuestions[twinTarget.idx].items] };
+    updatedGroup.items[twinTarget.subIdx] = cloned;
+    newQuestions[twinTarget.idx] = updatedGroup;
     setQuestions(newQuestions);
     setTwinViewOpen(false);
   };

@@ -6,6 +6,13 @@ import { getDiffLabelByRate, smartSplitTaxonomy, getDepth5Name, getDepth6Name, e
 import { DIAGNOSTIC_SEMESTERS, QUARTERLY_SEMESTERS, getDiagnosticQuarterInfo, matchDiagnosticSemester, filterQuarterlyQuestionsByLevel } from "../step1/useStep1Data";
 import { normalizeMasterCategories, normalizeMasterCategoryRow } from "../../../lib/normalize";
 import { isConfidentialQuestionObj } from "../../../lib/confidentialExamGuard";
+import { sanitizeExamItemsAction } from "@/app/actions/clinicActions";
+import {
+  dedupeExamItems,
+  fetchQuestionsWithFallback,
+  normalizeExamQuestionId,
+  resolveQuestionOrPlaceholder,
+} from "@/lib/examItemIntegrity";
 
 const URL_MASTER_CAT = "https://kfwlmbwornivkrvoeqdh.supabase.co/storage/v1/object/public/system_data/Master_Category.json";
 const URL_MASTER_ITEM = "https://kfwlmbwornivkrvoeqdh.supabase.co/storage/v1/object/public/system_data/Master_Item.json";
@@ -213,20 +220,12 @@ export function useExamData() {
       setTimeout(() => sessionStorage.removeItem('restoreExamQuestions'), 1500);
       try {
         const parsedGroups = JSON.parse(sessionStorage.getItem('examQuestions') || "[]");
-        const toRealId = (qid: string) => String(qid).replace(/_added_\d+$/, '');
+        const toRealId = (qid: string) => normalizeExamQuestionId(qid);
         
         const flatParsed = parsedGroups.reduce((acc: any[], val: any) => acc.concat(Array.isArray(val) ? val : [val]), []);
-        const realIds = [...new Set(flatParsed.map(toRealId))];
+        const realIds = [...new Set(flatParsed.map(toRealId).filter(Boolean))];
 
-        let allData: any[] = [];
-        for (let i = 0; i < realIds.length; i += 100) {
-          const chunk = realIds.slice(i, i + 100);
-          const { data, error } = await supabase.from('question_db').select('*').in('question_id', chunk);
-          if (error) throw error;
-          if (data) allData = allData.concat(data);
-        }
-        
-        const byId = new Map(allData.map(q => [String(q.question_id), q]));
+        const byId = await fetchQuestionsWithFallback(supabase, realIds);
 
         const mergedTextQuestions = JSON.parse(sessionStorage.getItem('examUserMergedTextQuestions') || '[]');
         try {
@@ -236,31 +235,35 @@ export function useExamData() {
         const customGroupMap = new Map<string, string>();
         mergedTextQuestions.forEach((arr: any[], idx: number) => {
            const gId = `restored_custom_group_${idx}`;
-           arr.forEach(qid => customGroupMap.set(String(qid), gId));
+           arr.forEach(qid => customGroupMap.set(toRealId(String(qid)), gId));
         });
 
         const groupMap = new Map<string, any>();
+        const seenRestoredIds = new Set<string>();
         let sortCounter = 0;
 
         parsedGroups.forEach((group: any) => {
           const qids = Array.isArray(group) ? group : [group];
           
           qids.forEach((qid: string) => {
-            const real = byId.get(toRealId(qid));
-            if (!real) return;
-            const copy = JSON.parse(JSON.stringify(real));
-            copy.question_id = qid; 
+            const normId = toRealId(qid);
+            if (!normId || seenRestoredIds.has(normId)) return;
+            seenRestoredIds.add(normId);
+
+            const resolved = resolveQuestionOrPlaceholder(byId, normId, seenRestoredIds.size);
+            const copy = JSON.parse(JSON.stringify(resolved));
+            copy.question_id = normId; 
             
-            let gId = customGroupMap.get(String(toRealId(qid))) || customGroupMap.get(String(qid));
+            let gId = customGroupMap.get(normId) || customGroupMap.get(String(qid));
             if (!gId) {
                if (Array.isArray(group)) gId = `array_group_${sortCounter}`;
-               else gId = `single_${qid}_${Math.random()}`;
+               else gId = `single_${normId}_${sortCounter}`;
             }
 
             if (!groupMap.has(gId)) {
               groupMap.set(gId, { 
                 id: gId, 
-                is_merged_text: !!(customGroupMap.get(String(toRealId(qid))) || customGroupMap.get(String(qid))), 
+                is_merged_text: !!(customGroupMap.get(normId) || customGroupMap.get(String(qid))), 
                 items: [], 
                 sort_order: sortCounter 
               });
@@ -358,19 +361,23 @@ export function useExamData() {
           return router.push("/exam/step1");
         }
 
-        const qIds = examItems.map((item: any) => item.question_id);
-        let allData: any[] = [];
-        for (let i = 0; i < qIds.length; i += 100) {
-          const chunk = qIds.slice(i, i + 100);
-          const { data: questionsData, error: qErr } = await supabase.from("question_db").select("*").in('question_id', chunk);
-          if (qErr) throw qErr;
-          if (questionsData) allData = allData.concat(questionsData);
+        const isDuplicateFlow = Boolean(duplicateUrlId || duplicateSessionId);
+        const { uniqueItems, hadDuplicates } = dedupeExamItems(examItems);
+        if (hadDuplicates) {
+          void sanitizeExamItemsAction(String(loadExamId));
         }
 
-        const orderedQuestions = examItems.map((item: any) => {
-          const q = allData.find((qu: any) => String(qu.question_id) === String(item.question_id));
-          return q ? { ...q, sort_order: item.sort_order } : null;
-        }).filter(Boolean);
+        const qIds = uniqueItems.map((item: any) => item.question_id);
+        const qMap = await fetchQuestionsWithFallback(supabase, qIds);
+
+        const orderedQuestions = uniqueItems.map((item: any, idx: number) => {
+          const q = resolveQuestionOrPlaceholder(qMap, item.question_id, idx + 1);
+          return {
+            ...q,
+            sort_order: item.sort_order,
+            ...(isDuplicateFlow ? {} : { exam_item_id: item.exam_item_id }),
+          };
+        });
 
         let groupMap = new Map();
         orderedQuestions.forEach((q: any) => {
@@ -1227,22 +1234,31 @@ export function useExamData() {
   const goToStep3 = () => {
     if (questions.length === 0) return alert("출제할 문항이 없습니다.");
     
-    // 💡 질문 리스트(questions) 안에 있는 모든 문항 ID들을 배열로 추출하여 세션에 구워줍니다.
-    const allQuestionIds = questions.map(g => {
-        if (g.is_merged_text || (g.items && g.items.length > 1)) {
-           // 병합 문항은 배열 형태로 묶어줍니다.
-           return g.items.map((i: any) => i.question_id);
-        }
-        // 일반 문항은 단일 ID로 저장합니다.
-        return g.items[0].question_id;
+    // 💡 질문 리스트(questions) 안에 있는 모든 문항 ID들을 중복 없이 추출하여 세션에 구워줍니다.
+    const seenStep3QIds = new Set<string>();
+    const allQuestionIds: any[] = [];
+    const userMergedTextQuestions: string[][] = [];
+
+    questions.forEach((g) => {
+      const uniqueGroupQIds: string[] = [];
+      (g.items || []).forEach((i: any) => {
+        const normId = normalizeExamQuestionId(i?.question_id);
+        if (!normId || seenStep3QIds.has(normId)) return;
+        seenStep3QIds.add(normId);
+        uniqueGroupQIds.push(normId);
+      });
+      if (uniqueGroupQIds.length === 0) return;
+
+      if (g.is_merged_text || uniqueGroupQIds.length > 1) {
+        allQuestionIds.push(uniqueGroupQIds);
+        userMergedTextQuestions.push(uniqueGroupQIds);
+      } else {
+        allQuestionIds.push(uniqueGroupQIds[0]);
+      }
     });
 
     sessionStorage.setItem("examQuestions", JSON.stringify(allQuestionIds));
-    sessionStorage.setItem("qCount", String(questions.length));
-    
-    const userMergedTextQuestions = questions
-      .filter(g => g.is_merged_text || (g.items && g.items.length > 1))
-      .map(g => g.items.map((i: any) => i.question_id));
+    sessionStorage.setItem("qCount", String(allQuestionIds.length));
     sessionStorage.setItem('examUserMergedTextQuestions', JSON.stringify(userMergedTextQuestions));
     sessionStorage.setItem('examHiddenImageQuestions', JSON.stringify(Array.from(hiddenImageIds)));
 

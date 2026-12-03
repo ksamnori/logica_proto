@@ -15,6 +15,12 @@ const isEndedEnrollment = (e: any): boolean => {
 import GradingBoard from "./GradingBoard";
 import TaTopBar from "../TaTopBar";
 import { useTaEntry } from "../TaEntryGate";
+import { sanitizeExamItemsAction } from "@/app/actions/clinicActions";
+import {
+  clearExamBuilderSessionKeys,
+  dedupeExamItems,
+  normalizeExamQuestionId,
+} from "@/lib/examItemIntegrity";
 
 interface StudentInfo {
   id: string;
@@ -80,13 +86,7 @@ const STATUS_STYLE: Record<string, string> = {
 };
 
 const purgeOldSession = () => {
-  const keysToRemove = [
-    'restoreExamQuestions', 'examQuestions', 'examTitle', 'examSubTitle', 'examType', 'examMode', 'testCategory', 'testSourceFilter', 'diagnosticQuestionIds', 'quarterlyQuestionIds',
-    'editOriginalType', 'editOriginalId', 'editStudentId', 'editClassId', 'editMasterId',
-    'examUserMergedTextQuestions', 'examHiddenImageQuestions', 'clinicTargetStudentId', 'clinicTargetClassId',
-    'editHomeworkId', 'editExamId', 'duplicateExamId'
-  ];
-  keysToRemove.forEach(k => sessionStorage.removeItem(k));
+  clearExamBuilderSessionKeys();
 };
 
 const getKstDateStr = (iso: string) => {
@@ -391,14 +391,33 @@ export default function TaGradingPage() {
       let count = 1;
       
       if (['exam', 'hw_exam', 'print', 'similar', 'overdue'].includes(item.kind)) {
-        const { data: baseEx } = await supabase.from('exam_assignment').select('exam_id, class_id, exam_master!inner(title)').eq('assignment_id', item.assignmentId).single();
+        const { data: baseEx } = await supabase
+          .from('exam_assignment')
+          .select('exam_id, class_id, created_at, exam_master!inner(title, exam_type, tenant_id, created_at)')
+          .eq('assignment_id', item.assignmentId)
+          .single();
         
         if (baseEx && baseEx.class_id) {
           const m = Array.isArray(baseEx.exam_master) ? baseEx.exam_master[0] : baseEx.exam_master;
           const exTitle = m?.title;
-          
-          const { data: masters } = await supabase.from('exam_master').select('exam_id').eq('title', exTitle);
-          const masterIds = masters?.map(x => x.exam_id) || [];
+          const exType = m?.exam_type || '';
+          const isPersonalClinicType = ['오답프린트', '오답', '오답유사', '과제오답유사', '미완료과제'].includes(exType);
+
+          let masterIds: string[] = [baseEx.exam_id];
+          if (isPersonalClinicType && exTitle) {
+            let masterQuery = supabase
+              .from('exam_master')
+              .select('exam_id, created_at')
+              .eq('title', exTitle)
+              .eq('exam_type', exType);
+            if (m?.tenant_id) masterQuery = masterQuery.eq('tenant_id', m.tenant_id);
+            const { data: masters } = await masterQuery;
+            const baseDay = getKstDateStr(m?.created_at || baseEx.created_at);
+            const sameDayIds = (masters || [])
+              .filter((x: any) => !baseDay || getKstDateStr(x.created_at) === baseDay)
+              .map((x: any) => x.exam_id);
+            masterIds = Array.from(new Set([baseEx.exam_id, ...sameDayIds]));
+          }
           
           const { data: assigns } = await supabase.from('exam_assignment').select('student_id').in('exam_id', masterIds).eq('class_id', baseEx.class_id);
           
@@ -524,10 +543,14 @@ export default function TaGradingPage() {
     
     try {
       setIsLoading(true);
-      const { data: items, error } = await supabase.from('exam_item').select('question_id').eq('exam_id', masterId).order('sort_order');
+      const { data: items, error } = await supabase.from('exam_item').select('exam_item_id, question_id, sort_order').eq('exam_id', masterId).order('sort_order');
       if (error) throw error;
       
-      const qIds = items?.map(i => String(i.question_id)) || [];
+      const { uniqueItems, hadDuplicates } = dedupeExamItems(items || []);
+      if (hadDuplicates) {
+        void sanitizeExamItemsAction(String(masterId));
+      }
+      const qIds = uniqueItems.map(i => normalizeExamQuestionId(i.question_id)).filter(Boolean);
       if (qIds.length === 0) return alert('연결된 문제 데이터를 찾을 수 없습니다.');
 
       const { data: masterData } = await supabase.from('exam_master').select('layout_settings').eq('exam_id', masterId).single();

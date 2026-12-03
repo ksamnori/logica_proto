@@ -57,6 +57,80 @@ export async function getExamsAction(clientTenantId?: string) {
     if (error) throw error;
     const exams = data || [];
 
+    // 🌟 최근 60개 시험지에 대해 exam_item 중복 복사 행(동일 question_id) 자동 치유 및 total_questions 실문항 수 동기화
+    const recentExams = exams.slice(0, 60);
+    if (recentExams.length > 0) {
+      try {
+        const recentExamIds = recentExams.map((e: any) => e.exam_id).filter(Boolean);
+        const { data: recentItems } = await supabaseAdmin
+          .from("exam_item")
+          .select("exam_id, exam_item_id, question_id, sort_order")
+          .in("exam_id", recentExamIds)
+          .order("sort_order", { ascending: true })
+          .order("exam_item_id", { ascending: true });
+
+        if (Array.isArray(recentItems) && recentItems.length > 0) {
+          const groupedByExam = new Map<string, any[]>();
+          recentItems.forEach((row: any) => {
+            const eid = String(row.exam_id);
+            if (!groupedByExam.has(eid)) groupedByExam.set(eid, []);
+            groupedByExam.get(eid)!.push(row);
+          });
+
+          const duplicateItemIdsToDelete: any[] = [];
+          const masterCountUpdates: Promise<any>[] = [];
+
+          recentExams.forEach((exam: any) => {
+            const eid = String(exam.exam_id);
+            const rows = groupedByExam.get(eid);
+            if (!rows || rows.length === 0) return;
+
+            const seenQIds = new Set<string>();
+            let uniqueCount = 0;
+            rows.forEach((r: any) => {
+              const qKey = String(r.question_id ?? "").trim().replace(/_added_\d+$/, "");
+              if (!qKey || qKey === "null" || qKey === "undefined") {
+                if (r.exam_item_id != null) duplicateItemIdsToDelete.push(r.exam_item_id);
+                return;
+              }
+              if (seenQIds.has(qKey)) {
+                if (r.exam_item_id != null) duplicateItemIdsToDelete.push(r.exam_item_id);
+                return;
+              }
+              seenQIds.add(qKey);
+              uniqueCount++;
+            });
+
+            if (uniqueCount > 0 && Number(exam.total_questions) !== uniqueCount) {
+              exam.total_questions = uniqueCount;
+              masterCountUpdates.push(
+                Promise.resolve(
+                  supabaseAdmin
+                    .from("exam_master")
+                    .update({ total_questions: uniqueCount })
+                    .eq("exam_id", exam.exam_id)
+                ).catch(() => {})
+              );
+            }
+          });
+
+          if (duplicateItemIdsToDelete.length > 0) {
+            for (let i = 0; i < duplicateItemIdsToDelete.length; i += 150) {
+              await supabaseAdmin
+                .from("exam_item")
+                .delete()
+                .in("exam_item_id", duplicateItemIdsToDelete.slice(i, i + 150));
+            }
+          }
+          if (masterCountUpdates.length > 0) {
+            await Promise.all(masterCountUpdates);
+          }
+        }
+      } catch (healErr) {
+        console.error("문제지 중복 문항/문항수 자동 보정 중 경고:", healErr);
+      }
+    }
+
     // 🌟 최근 30개 이내 시험지 중 문항이 있으면서 아직 단원 범위(scope_start)가 백필되지 않은 시험지만 가볍게 보완
     // (이미 '-' 등으로 확인 완료된 시험지는 재조회하지 않아 문제지가 수천 개 쌓여도 초기 로딩 속도 유지)
     const needsEnrichExams = exams.slice(0, 30).filter(

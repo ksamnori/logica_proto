@@ -3,6 +3,12 @@ import { useState, useCallback } from 'react';
 import { SupabaseClient } from '@supabase/supabase-js';
 import { resolvePendingHomeworkQuestions } from '@/lib/clinicHomework';
 import { isConfidentialIncorrectRecord } from '@/lib/confidentialExamGuard';
+import { sanitizeExamItemsAction } from '@/app/actions/clinicActions';
+import {
+  dedupeExamItems,
+  fetchQuestionsWithFallback,
+  resolveQuestionOrPlaceholder,
+} from '@/lib/examItemIntegrity';
 import { formatMathTextForWeb, getCleanUrl, safeParseOptions, combineDbHints, textbookHintFields, hydrateHintState } from '../utils';
 
 // 대문항(그룹) 기준 균등 배점 + 서브문항((1),(2) 등) 분할 배점 및 TO/RO 부분점수(score_ratio) 계산 유틸리티
@@ -525,7 +531,22 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
 
       setGlobalExamTitle(matchedTitle || `이번 주 ${displayLabel}`);
       const { data: items } = await supabaseClient.from('exam_item').select('*, question_db(*)').eq('exam_id', matchedExamId).order('sort_order', { ascending: true });
-      const validItems = (items || []).filter((it:any) => it.question_db);
+      const { uniqueItems, hadDuplicates } = dedupeExamItems(items || []);
+      if (hadDuplicates && matchedExamId) {
+        void sanitizeExamItemsAction(String(matchedExamId));
+      }
+      const missingIds = uniqueItems
+        .filter((it: any) => !it.question_db)
+        .map((it: any) => it.question_id);
+      const fallbackMap =
+        missingIds.length > 0
+          ? await fetchQuestionsWithFallback(supabaseClient, missingIds)
+          : new Map<string, any>();
+
+      const validItems = uniqueItems.map((it: any, idx: number) => ({
+        ...it,
+        question_db: it.question_db || resolveQuestionOrPlaceholder(fallbackMap, it.question_id, idx + 1),
+      }));
 
       if (validItems.length === 0) { setPendingQCount(`이번 주 ${displayLabel}: 문제 없음`); setQuestions([]); return; }
 
@@ -590,7 +611,22 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
     if (!data?.exam_id) return { rows: [], title: null };
 
     const { data: items } = await supabaseClient.from('exam_item').select('*, question_db(*)').eq('exam_id', data.exam_id).order('sort_order', { ascending: true });
-    const validItems = (items || []).filter((it: any) => it.question_db);
+    const { uniqueItems, hadDuplicates } = dedupeExamItems(items || []);
+    if (hadDuplicates && data.exam_id) {
+      void sanitizeExamItemsAction(String(data.exam_id));
+    }
+    const missingIds = uniqueItems
+      .filter((it: any) => !it.question_db)
+      .map((it: any) => it.question_id);
+    const fallbackMap =
+      missingIds.length > 0
+        ? await fetchQuestionsWithFallback(supabaseClient, missingIds)
+        : new Map<string, any>();
+
+    const validItems = uniqueItems.map((it: any, idx: number) => ({
+      ...it,
+      question_db: it.question_db || resolveQuestionOrPlaceholder(fallbackMap, it.question_id, idx + 1),
+    }));
     
     const master: any = Array.isArray(data.exam_master) ? data.exam_master[0] : data.exam_master;
     const title = master?.title || null;

@@ -5,6 +5,14 @@ import React, { useEffect, useState, useRef, Suspense, memo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { triggerRealtimeQuestionCalibration } from "@/lib/questionRateCalibrationClient";
+import { sanitizeExamItemsAction } from "@/app/actions/clinicActions";
+import { buildMergedQuestionGroups } from "@/app/exam/step2/examUtils";
+import {
+  dedupeExamItems,
+  fetchQuestionsWithFallback,
+  normalizeExamQuestionId,
+  resolveQuestionOrPlaceholder,
+} from "@/lib/examItemIntegrity";
 // 대문항(그룹) 기준 균등 배점 + 서브문항((1),(2) 등) 분할 배점 및 TO/RO 부분점수(score_ratio) 계산 유틸리티
 
 /**
@@ -568,54 +576,76 @@ function HomeworkReviewContent() {
         setHomeworkInfo({ homework_title: em.title, exam_id: em?.exam_id || aData.exam_id, class: aData.class, textbook: { title: em.exam_type || '학습지' }, exam_type: em.exam_type });
         setHwResult({ status: aData.status, hw_result_id: aData.assignment_id }); 
         
-        const { data: items } = await supabase.from('exam_item').select('question_id, sort_order, assigned_score').eq('exam_id', em.exam_id).order('sort_order');
-        const qIds = items?.map(i => i.question_id) || [];
-        
-        let qs: any[] = [];
-        if (qIds.length > 0) {
-          const { data } = await supabase.from('question_db').select('*').in('question_id', qIds);
-          qs = data || [];
-        }
-        
-        const sortedQs = items?.map(item => {
-          const q = qs.find(q => String(q.question_id) === String(item.question_id));
-          return q ? { ...q, tq_id: q.question_id, item_assigned_score: item.assigned_score } : null; 
-        }).filter(Boolean) || [];
+        const { data: items } = await supabase
+          .from('exam_item')
+          .select('exam_item_id, question_id, sort_order, assigned_score')
+          .eq('exam_id', em.exam_id)
+          .order('sort_order');
 
-        const userMergedTextQuestions = extractMergedQuestionGroups(em.layout_settings);
+        const { uniqueItems, hadDuplicates } = dedupeExamItems(items || []);
+        if (hadDuplicates && em?.exam_id) {
+          void sanitizeExamItemsAction(String(em.exam_id));
+        }
+
+        const qIds = uniqueItems.map(i => i.question_id);
+        const qMap = await fetchQuestionsWithFallback(supabase, qIds);
+        
+        const sortedQs = uniqueItems.map((item, idx) => {
+          const q = resolveQuestionOrPlaceholder(qMap, item.question_id, idx + 1);
+          const normQId = normalizeExamQuestionId(item.question_id);
+          return {
+            ...q,
+            question_id: normQId,
+            tq_id: normQId,
+            item_assigned_score: item.assigned_score,
+            sort_order: item.sort_order,
+          };
+        });
+
+        const parsedLayout = typeof em?.layout_settings === 'string'
+          ? (() => { try { return JSON.parse(em.layout_settings); } catch { return null; } })()
+          : em?.layout_settings;
+        const userMergedTextQuestions = extractMergedQuestionGroups(parsedLayout);
 
         const customGroupMap = new Map<string, string>();
         userMergedTextQuestions.forEach((arr, idx) => {
             const gId = `custom_group_${idx}`;
-            arr.forEach(qid => customGroupMap.set(String(qid), gId));
+            arr.forEach(qid => customGroupMap.set(normalizeExamQuestionId(qid), gId));
         });
 
-        const groupMap = new Map(); const builtGroups: any[] = [];
-        sortedQs.forEach((q: any) => {
-            let gId = customGroupMap.get(String(q.question_id));
-            let isMerged = !!gId;
-            if (!gId) {
-              const parsed = parseQNum(q.question_number);
-              const pageKey = String(q.page_number || q.final_printed_page || q.detected_page_num || '');
-              const bookKey = String(q.book_name || q.pdf_source || '');
-              if (parsed.paren > 0 && parsed.main !== 99999) {
-                gId = `paren_group_${bookKey}_${pageKey}_${parsed.main}_${parsed.dash}`;
-                isMerged = true;
-              } else {
-                gId = `single_${q.question_id}_${Math.random()}`;
-              }
+        let builtGroups: any[] = [];
+        const lType = String(em?.exam_type || '');
+        const isQuarterlyCandidate =
+          (lType.includes('분기평가') || lType.includes('분기테스트')) &&
+          (Boolean(parsedLayout?.isQuarterlyLock) || sortedQs.length >= 30);
+
+        // 시험지 뷰어(/exam/viewer)와 100% 동일한 병합 기준 적용 (임의 paren_group 자동 병합으로 문항 수가 줄어드는 현상 차단)
+        if ((isAdm || isQuarterlyCandidate) && userMergedTextQuestions.length === 0 && sortedQs.length > 0) {
+          const mergedBuilt = buildMergedQuestionGroups(sortedQs, true, true);
+          builtGroups = mergedBuilt.map((mg: any) => ({
+            id: mg.id,
+            items: mg.items,
+            is_merged_text: Boolean(mg.is_merged_text),
+          }));
+        } else {
+          const groupMap = new Map<string, any>();
+          sortedQs.forEach((q: any, idx: number) => {
+            const normId = normalizeExamQuestionId(q.question_id);
+            const customGId = customGroupMap.get(normId);
+            const gId = customGId || `single_${normId}_${idx}`;
+
+            if (!groupMap.has(gId)) {
+              const newG = {
+                id: gId,
+                items: [],
+                is_merged_text: Boolean(customGId),
+              };
+              groupMap.set(gId, newG);
+              builtGroups.push(newG);
             }
-            
-            if (!groupMap.has(gId)) { 
-              const newG = { 
-                 id: gId, items: [], 
-                 is_merged_text: isMerged 
-              }; 
-              groupMap.set(gId, newG); 
-              builtGroups.push(newG); 
-            }
-            groupMap.get(gId).items.push(q);
-        });
+            groupMap.get(gId)!.items.push(q);
+          });
+        }
 
         const baseGroupScore = 100 / (builtGroups.length || 1);
         let mainNum = 1;
@@ -721,11 +751,16 @@ function HomeworkReviewContent() {
       if (resData) hwResultIdRef.current = resData.hw_result_id;
 
       if (hwData && hwData.target_questions) {
-        const tqIds = safeParseIds(hwData.target_questions);
+        const tqIds = Array.from(new Set(safeParseIds(hwData.target_questions)));
         if (tqIds.length > 0) {
-          const { data: tqs } = await supabase.from('textbook_question')
-            .select('*, question_db(*)')
-            .in('tq_id', tqIds);
+          let tqs: any[] = [];
+          for (let i = 0; i < tqIds.length; i += 120) {
+            const chunk = tqIds.slice(i, i + 120);
+            const { data: chunkTqs } = await supabase.from('textbook_question')
+              .select('*, question_db(*)')
+              .in('tq_id', chunk);
+            if (chunkTqs) tqs = tqs.concat(chunkTqs);
+          }
 
           tqs?.sort((a: any, b: any) => {
             const qA_db = a.question_db || {};
@@ -916,10 +951,12 @@ function HomeworkReviewContent() {
         const dynamicSourceType = isExamHw ? (homeworkInfo?.exam_type || '시험지') : '교재과제';
 
         if (isExamHw && assignmentId) {
-          const [ { data: existingA }, { data: existingI } ] = await Promise.all([
-            supabase.from('student_answer').select('answer_id').eq('exam_assignment_id', assignmentId).eq('question_id', tqId).maybeSingle(),
-            supabase.from('student_incorrect_record').select('record_id').eq('student_id', studentId).eq('question_id', tqId).maybeSingle()
+          const [ { data: existingAList }, { data: existingIList } ] = await Promise.all([
+            supabase.from('student_answer').select('answer_id').eq('exam_assignment_id', assignmentId).eq('question_id', tqId).order('answer_id', { ascending: true }).limit(1),
+            supabase.from('student_incorrect_record').select('record_id').eq('student_id', studentId).eq('question_id', tqId).order('record_id', { ascending: true }).limit(1)
           ]);
+          const existingA = existingAList?.[0] || null;
+          const existingI = existingIList?.[0] || null;
 
           if (existingA) {
             let upRes = await supabase.from('student_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).eq('answer_id', existingA.answer_id);
@@ -949,10 +986,11 @@ function HomeworkReviewContent() {
           }
         } else {
           const resolvedQuestionId = targetQ?.question_id || null;
-          const [ { data: existingA }, { data: incList } ] = await Promise.all([
-            supabase.from('student_homework_answer').select('hw_answer_id').eq('homework_id', homeworkId).eq('student_id', studentId).eq('tq_id', tqId).maybeSingle(),
+          const [ { data: existingAList }, { data: incList } ] = await Promise.all([
+            supabase.from('student_homework_answer').select('hw_answer_id').eq('homework_id', homeworkId).eq('student_id', studentId).eq('tq_id', tqId).order('hw_answer_id', { ascending: true }).limit(1),
             supabase.from('student_incorrect_record').select('record_id, tq_id, question_id').eq('student_id', studentId)
           ]);
+          const existingA = existingAList?.[0] || null;
           const existingI = (incList || []).find((r: any) =>
             String(r.tq_id) === String(tqId) || (resolvedQuestionId && r.question_id && String(r.question_id) === String(resolvedQuestionId))
           );

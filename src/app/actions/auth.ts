@@ -1024,6 +1024,7 @@ export async function forceCompleteHomeworkBatchAction(params: {
 
 export async function processExamViewerHomeworkAndAssignAction(params: {
   editOriginalHwId?: number | null;
+  editOriginalExamAssignId?: number | string | null;
   splitHwIds?: number[];
   splitCommonTqIds?: number[];
   examId?: string | null;
@@ -1043,6 +1044,60 @@ export async function processExamViewerHomeworkAndAssignAction(params: {
 
     let finalStudentId = params.targetStudentId || null;
     let finalClassId = params.targetClassId || null;
+
+    const uniqueFlatQIds = Array.from(
+      new Set(
+        (params.flatQIds || [])
+          .map((qId) => String(qId || "").trim().replace(/_added_\d+$/, ""))
+          .filter(Boolean)
+      )
+    );
+    const validQIdSet = new Set(uniqueFlatQIds);
+
+    // 🌟 개별 학생의 기존 시험 배정(editOriginalExamAssignId)에서 [문제 수정]으로 진입한 경우:
+    // 공용 시험지 보호를 위해 사본(forked examId)이 생성되었다면 해당 배정의 exam_id만 새 시험지로 연결하고,
+    // 삭제된 문항의 잔여 student_answer만 정리합니다.
+    if (params.editOriginalExamAssignId && params.examId) {
+      const assignNum = Number(params.editOriginalExamAssignId);
+      if (Number.isFinite(assignNum) && assignNum > 0) {
+        const { data: origAssign } = await supabaseAdmin
+          .from("exam_assignment")
+          .select("assignment_id, exam_id, student_id, class_id")
+          .eq("assignment_id", assignNum)
+          .maybeSingle();
+
+        if (origAssign) {
+          if (!finalStudentId) finalStudentId = origAssign.student_id;
+          if (!finalClassId) finalClassId = origAssign.class_id;
+
+          if (String(origAssign.exam_id) !== String(params.examId)) {
+            await supabaseAdmin
+              .from("exam_assignment")
+              .update({ exam_id: params.examId })
+              .eq("assignment_id", assignNum);
+          }
+
+          if (validQIdSet.size > 0) {
+            const { data: prevAnswers } = await supabaseAdmin
+              .from("student_answer")
+              .select("answer_id, question_id")
+              .eq("exam_assignment_id", assignNum);
+
+            const removedAnswerIds = (prevAnswers || [])
+              .filter((a: any) => !validQIdSet.has(String(a.question_id || "").trim()))
+              .map((a: any) => a.answer_id)
+              .filter((id: any) => id != null);
+
+            if (removedAnswerIds.length > 0) {
+              await supabaseAdmin
+                .from("student_answer")
+                .delete()
+                .in("answer_id", removedAnswerIds);
+            }
+          }
+        }
+      }
+    }
 
     if (params.editOriginalHwId) {
       const hwNum = Number(params.editOriginalHwId);
@@ -1098,12 +1153,16 @@ export async function processExamViewerHomeworkAndAssignAction(params: {
       }
     }
 
-    const students =
-      params.targetStudents && params.targetStudents.length > 0
-        ? params.targetStudents
-        : finalStudentId
-        ? [finalStudentId]
-        : [];
+    const students = Array.from(
+      new Set(
+        (params.targetStudents && params.targetStudents.length > 0
+          ? params.targetStudents
+          : finalStudentId
+          ? [finalStudentId]
+          : []
+        ).filter(Boolean)
+      )
+    );
 
     if (students.length > 0 && params.examId) {
       let assignTenantId = resolvedTenant;
@@ -1138,10 +1197,9 @@ export async function processExamViewerHomeworkAndAssignAction(params: {
         if (insErr) throw insErr;
       }
 
-      const qIds = params.flatQIds || [];
-      if (qIds.length > 0) {
+      if (uniqueFlatQIds.length > 0 && !params.editOriginalExamAssignId) {
         const allTasks = students.flatMap((stuId) =>
-          qIds.map((qId) => ({
+          uniqueFlatQIds.map((qId) => ({
             student_id: stuId,
             task_type: "유형오답클리닉",
             question_id: String(qId),

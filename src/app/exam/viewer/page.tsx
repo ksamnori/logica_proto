@@ -6,9 +6,16 @@ import { useRouter } from "next/navigation";
 import { normalizeMasterCategoryRow } from "@/lib/normalize";
 import { pollAsyncJobUntilDone } from "@/lib/asyncJobClient";
 import { supabase } from "@/lib/supabase";
-import { saveExamViewerMasterAction } from "@/app/actions/clinicActions";
+import { saveExamViewerMasterAction, sanitizeExamItemsAction } from "@/app/actions/clinicActions";
 import { processExamViewerHomeworkAndAssignAction } from "@/app/actions/auth";
 import { getISOWeekKST, getKSTDateString } from "@/lib/classRound";
+import {
+  clearExamBuilderSessionKeys,
+  dedupeExamItems,
+  fetchQuestionsWithFallback,
+  normalizeExamQuestionId,
+  resolveQuestionOrPlaceholder,
+} from "@/lib/examItemIntegrity";
 
 import ViewerHeader from "@/components/exam/ViewerHeader";
 import ViewerSidebar from "@/components/exam/ViewerSidebar";
@@ -553,6 +560,26 @@ export default function ExamViewerPage() {
   const isNewExamRef = useRef<boolean>(false);
   const rebuildExamIdRef = useRef<string | null>(null);
   const currentExamIdRef = useRef<string | null>(null);
+  const saveInFlightRef = useRef<Promise<boolean> | null>(null);
+  const pendingEditContextRef = useRef<{
+    editOriginalType: string | null;
+    editOriginalId: string | null;
+    editMasterId: string | null;
+    editExamId: string | null;
+    targetStudentId: string | null;
+    targetClassId: string | null;
+    splitHwIds?: number[];
+    splitCommonTqIds?: number[];
+    multiStudentIds: string[];
+  }>({
+    editOriginalType: null,
+    editOriginalId: null,
+    editMasterId: null,
+    editExamId: null,
+    targetStudentId: null,
+    targetClassId: null,
+    multiStudentIds: [],
+  });
   
   const [savedExamId, setSavedExamId] = useState<string | null>(null);
   const [isExamDistributed, setIsExamDistributed] = useState<boolean>(false);
@@ -719,9 +746,7 @@ export default function ExamViewerPage() {
       }
 
       const flatQIds = Array.from(allQids);
-      const { data: questions } = await supabase.from('question_db').select('*').in('question_id', flatQIds);
-      const qMap = new Map();
-      questions?.forEach(q => qMap.set(String(q.question_id), q));
+      const qMap = await fetchQuestionsWithFallback(supabase, flatQIds);
 
       for (let index = 0; index < bulkItems.length; index++) {
         const item = bulkItems[index];
@@ -737,10 +762,13 @@ export default function ExamViewerPage() {
           badge = item.examSubTitle || '';
           lType = item.examType || '과제프린트';
           
+          const seenHwQ = new Set<string>();
           item.examQuestions.forEach((qid: string, idx: number) => {
              const realId = getRealId(qid);
-             const q = qMap.get(realId);
-             if (q) orderedQuestions.push({ ...q, question_id: qid, sort_order: idx + 1 });
+             if (!realId || seenHwQ.has(realId)) return;
+             seenHwQ.add(realId);
+             const q = resolveQuestionOrPlaceholder(qMap, realId, idx + 1);
+             orderedQuestions.push({ ...q, question_id: realId, sort_order: orderedQuestions.length + 1 });
           });
         } else {
           const { data: examData } = await supabase.from('exam_master').select('*').eq('exam_id', item.exam_id).single();
@@ -774,9 +802,13 @@ export default function ExamViewerPage() {
           }
 
           const { data: examItems } = await supabase.from('exam_item').select('*').eq('exam_id', item.exam_id).order('sort_order');
-          examItems?.forEach((i: any) => {
-            const q = qMap.get(String(i.question_id));
-            if (q) orderedQuestions.push({ ...q, sort_order: i.sort_order });
+          const { uniqueItems, hadDuplicates } = dedupeExamItems(examItems || []);
+          if (hadDuplicates && item.exam_id) {
+            void sanitizeExamItemsAction(String(item.exam_id));
+          }
+          uniqueItems.forEach((i: any, idx: number) => {
+            const q = resolveQuestionOrPlaceholder(qMap, i.question_id, idx + 1);
+            orderedQuestions.push({ ...q, sort_order: i.sort_order });
           });
         }
 
@@ -1005,10 +1037,18 @@ export default function ExamViewerPage() {
         rebuildExamIdRef.current = null;
         isNewExamRef.current = false;
         setSavedExamId(urlExamId);
-        // ⚠️ 중요: 단순 조회 진입 시 editExamId를 sessionStorage에 세팅하면,
-        // 저장/뒤로가기 시 targetExamIdToRebuild가 활성화되어 exam_item을 삭제(재생성)하므로 절대 여기서 editExamId를 세팅하지 않음!
-        // (이전 단계 버튼 클릭 시에만 ViewerHeader에서 editExamId를 세팅함)
-        ['restoreExamQuestions', 'examQuestions', 'examUserMergedTextQuestions', 'examHiddenImageQuestions', 'duplicateExamId', 'editExamId'].forEach(k => sessionStorage.removeItem(k));
+        pendingEditContextRef.current = {
+          editOriginalType: null,
+          editOriginalId: null,
+          editMasterId: null,
+          editExamId: null,
+          targetStudentId: null,
+          targetClassId: null,
+          multiStudentIds: [],
+        };
+        // ⚠️ 중요: 단순 조회 진입 시 이전 탭/흐름에서 남은 editOriginalId·splitHomeworkIds·editExamId 등이 남아있으면
+        // 인쇄/PDF/저장 시 의도치 않은 재구축이나 중복 문제지 생성이 발생하므로 관련 세션 키를 전부 정리합니다.
+        clearExamBuilderSessionKeys();
 
         const { data: examData } = await supabase.from('exam_master').select('*').eq('exam_id', urlExamId).single();
         if (!examData) throw new Error("시험지를 찾을 수 없습니다.");
@@ -1025,13 +1065,17 @@ export default function ExamViewerPage() {
         setIsExamDistributed(!!(assignmentCheck && assignmentCheck.length > 0));
 
         const { data: examItems } = await supabase.from('exam_item').select('*').eq('exam_id', urlExamId).order('sort_order');
-        const qIds = examItems?.map((i: any) => i.question_id) || [];
-        const { data: questions } = await supabase.from('question_db').select('*').in('question_id', qIds);
+        const { uniqueItems, hadDuplicates } = dedupeExamItems(examItems || []);
+        if (hadDuplicates || (uniqueItems.length > 0 && Number(examData.total_questions) !== uniqueItems.length)) {
+          void sanitizeExamItemsAction(urlExamId);
+        }
+        const qIds = uniqueItems.map((i: any) => i.question_id);
+        const qMap = await fetchQuestionsWithFallback(supabase, qIds);
         
-        orderedQuestions = examItems?.map((item: any) => {
-            const q = questions?.find(qu => qu.question_id === item.question_id);
-            return q ? { ...q, sort_order: item.sort_order } : null;
-        }).filter(Boolean) || [];
+        orderedQuestions = uniqueItems.map((item: any, idx: number) => {
+            const q = resolveQuestionOrPlaceholder(qMap, item.question_id, idx + 1);
+            return { ...q, sort_order: item.sort_order };
+        });
 
         let userMergedTextQuestions: any[][] = [];
         if (dbLayoutSettings && dbLayoutSettings.userMergedTextQuestions) {
@@ -1168,6 +1212,28 @@ export default function ExamViewerPage() {
         const editOriginalId = sessionStorage.getItem('editOriginalId');
         const editMasterId = sessionStorage.getItem('editMasterId'); 
         const editExamId = sessionStorage.getItem('editExamId'); 
+        const splitHwIdsRaw = sessionStorage.getItem('splitHomeworkIds');
+        const splitCommonTqIdsRaw = sessionStorage.getItem('splitCommonTqIds');
+        const multiStudentsRaw = sessionStorage.getItem('clinicTargetStudentIds');
+
+        let parsedSplitHwIds: number[] | undefined = undefined;
+        let parsedSplitCommonTqIds: number[] | undefined = undefined;
+        let parsedMultiStudentIds: string[] = [];
+        try { if (splitHwIdsRaw) parsedSplitHwIds = JSON.parse(splitHwIdsRaw); } catch {}
+        try { if (splitCommonTqIdsRaw) parsedSplitCommonTqIds = JSON.parse(splitCommonTqIdsRaw); } catch {}
+        try { if (multiStudentsRaw && !editExamId) parsedMultiStudentIds = JSON.parse(multiStudentsRaw); } catch {}
+
+        pendingEditContextRef.current = {
+          editOriginalType,
+          editOriginalId,
+          editMasterId,
+          editExamId,
+          targetStudentId: editExamId ? null : (sessionStorage.getItem('clinicTargetStudentId') || sessionStorage.getItem('editStudentId')),
+          targetClassId: editExamId ? null : (sessionStorage.getItem('clinicTargetClassId') || sessionStorage.getItem('editClassId')),
+          splitHwIds: parsedSplitHwIds,
+          splitCommonTqIds: parsedSplitCommonTqIds,
+          multiStudentIds: Array.isArray(parsedMultiStudentIds) ? parsedMultiStudentIds : [],
+        };
 
         let loadExamId = null;
         if (editOriginalType === 'exam') {
@@ -1182,14 +1248,15 @@ export default function ExamViewerPage() {
             rebuildExamIdRef.current = null;
         }
 
-        title = sessionStorage.getItem('examTitle') || '새로운 테스트';
+        const sessionTitle = sessionStorage.getItem('examTitle');
+        title = sessionTitle || '새로운 테스트';
         badge = sessionStorage.getItem('examSubTitle') || '';
 
         if (loadExamId) {
             const { data: origExam } = await supabase.from('exam_master').select('*').eq('exam_id', loadExamId).single();
             if (origExam) {
-                title = origExam.title;
-                badge = origExam.sub_title || '';
+                title = (editOriginalType === 'exam' && sessionTitle) ? sessionTitle : origExam.title;
+                badge = badge || origExam.sub_title || '';
                 lType = origExam.exam_type || '선택없음';
                 dbLayoutSettings = origExam.layout_settings || null;
                 wWeek = origExam.test_week || null;
@@ -1233,8 +1300,8 @@ export default function ExamViewerPage() {
         const flatQIds = parsedData.reduce((acc: string[], val: any) => acc.concat(Array.isArray(val) ? val.map(String) : [String(val)]), []);
 
         const realQIds = flatQIds.map((id: string) => getRealId(id));
-
-        const { data: questions } = await supabase.from('question_db').select('*').in('question_id', realQIds);
+        const qMap = await fetchQuestionsWithFallback(supabase, realQIds);
+        const fetchedQuestionList = Array.from(qMap.values());
         
         let userMergedTextQuestions: any[][] = [];
         if (sessionStorage.getItem('examUserMergedTextQuestions')) {
@@ -1246,14 +1313,18 @@ export default function ExamViewerPage() {
             if (arr.length > 0) customGroupMap.set(getRealId(String(arr[0])), true); 
         });
 
+        const seenViewerQIds = new Set<string>();
         const groups: any[] = [];
         parsedData.forEach((group: any, gIdx: number) => {
             const qids = Array.isArray(group) ? group.map(String) : [String(group)];
-            const items = qids.map((qid: string) => {
-                const realId = getRealId(qid);
-                const dbQ = questions?.find(qu => String(qu.question_id) === realId);
-                return dbQ ? { ...dbQ, question_id: qid } : null; 
-            }).filter(Boolean);
+            const items: any[] = [];
+            qids.forEach((qid: string, subIdx: number) => {
+                const realId = normalizeExamQuestionId(getRealId(qid));
+                if (!realId || seenViewerQIds.has(realId)) return;
+                seenViewerQIds.add(realId);
+                const resolvedQ = resolveQuestionOrPlaceholder(qMap, realId, gIdx + subIdx + 1);
+                items.push({ ...resolvedQ, question_id: realId });
+            });
 
             if (items.length > 0) {
                 const isMergedGroup = items.some((it: any) => customGroupMap.get(getRealId(String(it.question_id)))) || items.length > 1;
@@ -1262,11 +1333,11 @@ export default function ExamViewerPage() {
                 }
                 const firstQid = items[0].question_id;
                 groups.push({
-                    id: `group_${gIdx}_${firstQid}`,
+                    id: `group_${groups.length}_${firstQid}`,
                     questions: items,
                     repQ: items[0],
-                    sort_order: gIdx + 1,
-                    displayNum: gIdx + 1,
+                    sort_order: groups.length + 1,
+                    displayNum: groups.length + 1,
                     is_merged_text: isMergedGroup
                 });
             }
@@ -1328,7 +1399,7 @@ export default function ExamViewerPage() {
             const majorGradeSession = sessionStorage.getItem('majorGrade') || '';
             badge = (majorGradeSession && majorGradeSession !== '공통 과정')
               ? majorGradeSession
-              : (extractDiagnosticBadge(questions || [], title, false) || badge);
+              : (extractDiagnosticBadge(fetchedQuestionList, title, false) || badge);
           }
         } else if (isQuarterlySpecialExam) {
           lType = '분기평가';
@@ -1337,7 +1408,7 @@ export default function ExamViewerPage() {
           }
           if (!badge || badge === '공통 과정') {
             badge =
-              extractDiagnosticBadge(questions || [], title, true) ||
+              extractDiagnosticBadge(fetchedQuestionList, title, true) ||
               (sessionStorage.getItem('majorGrade') && sessionStorage.getItem('majorGrade') !== '공통 과정'
                 ? sessionStorage.getItem('majorGrade')!
                 : badge);
@@ -2025,158 +2096,206 @@ export default function ExamViewerPage() {
   };
 
   const saveExam = async (skipNav: boolean = false): Promise<boolean> => {
-    setIsSaving(true);
-    try {
-      const instId = localStorage.getItem('logica_instructor_id');
-      const myTenantId = localStorage.getItem('logica_tenant_id'); 
-      
-      if (!instId) throw new Error("로그인 정보를 찾을 수 없습니다.");
-
-      const flatQIds = examStateRef.current?.groups?.reduce((acc: string[], g: any) => acc.concat((g.questions || []).map((q: any) => getRealId(q.question_id))), []) || [];
-
-      // 🛡️ [절대 보호막] 문항 데이터가 아직 로드되지 않았거나 0개일 때는 절대 DB 덮어쓰기나 exam_item 삭제를 수행하지 않음!
-      if (!examStateRef.current || !Array.isArray(examStateRef.current.groups) || examStateRef.current.groups.length === 0 || flatQIds.length === 0) {
-        alert("⚠️ 시험지 문항 데이터가 아직 로드되지 않았거나 비어 있어 저장을 중단했습니다. (기존 문제지 보호)");
-        return false;
+    // 🌟 동기식 Ref 락: 저장 버튼·인쇄·PDF·이탈 모달이 동시에 saveExam을 호출하더라도
+    // 병렬 DELETE + INSERT로 인해 exam_item이 2배로 복제되는 경쟁 상태를 원천 차단합니다.
+    if (saveInFlightRef.current) {
+      const sharedOk = await saveInFlightRef.current;
+      if (sharedOk && !skipNav) {
+        router.push('/exam-list');
       }
+      return sharedOk;
+    }
 
-      if (layoutType === '입학테스트' && examStateRef.current?.groups.length !== 30) throw new Error('입학테스트 문제는 30개로 고정되어 있습니다.');
-      
-      let userMergedTextQuestions: string[][] = [];
-      if (examStateRef.current?.groups) {
-         userMergedTextQuestions = examStateRef.current.groups
-            .filter((g: any) => (g.is_merged_text || (g.questions && g.questions.length > 1)) && g.questions && g.questions.length > 0)
-            .map((g: any) => [...g.questions].sort(compareSubQuestions).map((q: any) => getRealId(q.question_id)));
-      } else if (sessionStorage.getItem('examUserMergedTextQuestions')) {
-         userMergedTextQuestions = JSON.parse(sessionStorage.getItem('examUserMergedTextQuestions') || '[]');
-      }
+    const executeSave = async (): Promise<boolean> => {
+      setIsSaving(true);
+      try {
+        const instId = localStorage.getItem('logica_instructor_id');
+        const myTenantId = localStorage.getItem('logica_tenant_id'); 
+        
+        if (!instId) throw new Error("로그인 정보를 찾을 수 없습니다.");
 
-      const hiddenImageQuestions = Array.from(hiddenImageSetRef.current || []);
-      const isQuarterlyLocked = (layoutType === '분기평가' || layoutType === '분기테스트') && isAdmissionLock;
-      const finalLayoutSettings = { 
-         column: columns, split: splits, titleMode, numberColor: colorNum, 
-         titleColor: colorTitle, lineColor: colorLine, examDate: examDate || null, 
-         template, userMergedTextQuestions, hiddenImageQuestions,
-         ...(isQuarterlyLocked ? { isQuarterlyLock: true } : {})
-      };
+        const rawFlatQIds = examStateRef.current?.groups?.reduce(
+          (acc: string[], g: any) => acc.concat((g.questions || []).map((q: any) => normalizeExamQuestionId(getRealId(q.question_id)))),
+          []
+        ) || [];
+        const flatQIds: string[] = Array.from(new Set<string>(rawFlatQIds.filter(Boolean)));
 
-      const isWeeklyTest = layoutType === '주간테스트';
-      const weeklyFields = isWeeklyTest && weeklyTargetGrade 
-        ? { test_week: testWeek, target_grade: weeklyTargetGrade } 
-        : { test_week: null, target_grade: null };
-
-      const summaryMetaFields = await computeExamSummaryMeta(
-        examStateRef.current?.groups || [],
-        displayBadge,
-        examTitle,
-        weeklyTargetGrade
-      );
-
-      const editOriginalType = sessionStorage.getItem('editOriginalType');
-      const editOriginalId = sessionStorage.getItem('editOriginalId');
-
-      const editExamId = sessionStorage.getItem('editExamId');
-
-      let targetStudentId = editExamId ? null : (sessionStorage.getItem('clinicTargetStudentId') || sessionStorage.getItem('editStudentId'));
-      let targetClassId = editExamId ? null : (sessionStorage.getItem('clinicTargetClassId') || sessionStorage.getItem('editClassId'));
-
-      let examId = currentExamIdRef.current;
-
-      const splitHwIdsStr = sessionStorage.getItem('splitHomeworkIds');
-      const targetExamIdToRebuild = rebuildExamIdRef.current || editExamId;
-
-      if (isNewExamRef.current || editOriginalId || splitHwIdsStr || targetExamIdToRebuild) {
-        const preItems: { question_id: any; sort_order: number; assigned_score: number | null }[] = [];
-        let fIdx = 1;
-        examStateRef.current?.groups.forEach((g: any, gIdx: number) => {
-          const score = (layoutType === '입학테스트' || isQuarterlyLocked) ? getDiagnosticMainScore(gIdx) : null;
-          (g.questions || []).forEach((q: any) => preItems.push({
-            question_id: getRealId(q.question_id),
-            sort_order: fIdx++,
-            assigned_score: score
-          }));
-        });
-        if (preItems.length === 0) {
-          throw new Error("저장할 문항이 비어 있어 기존 문제지 보호를 위해 저장을 중단했습니다.");
+        // 🛡️ [절대 보호막] 문항 데이터가 아직 로드되지 않았거나 0개일 때는 절대 DB 덮어쓰기나 exam_item 삭제를 수행하지 않음!
+        if (!examStateRef.current || !Array.isArray(examStateRef.current.groups) || examStateRef.current.groups.length === 0 || flatQIds.length === 0) {
+          alert("⚠️ 시험지 문항 데이터가 아직 로드되지 않았거나 비어 있어 저장을 중단했습니다. (기존 문제지 보호)");
+          return false;
         }
 
-        const saveRes = await saveExamViewerMasterAction({
-          targetExamIdToRebuild,
-          examId,
-          isRebuildOrNew: true,
-          masterPayload: {
-            title: examTitle, sub_title: displayBadge, exam_type: layoutType || '과제프린트',
-            total_questions: preItems.length, instructor_id: instId,
-            layout_settings: finalLayoutSettings, tenant_id: myTenantId,
-            ...weeklyFields,
-            ...summaryMetaFields
-          },
-          preItems
-        });
-        if (!saveRes.success || !saveRes.examId) throw new Error(saveRes.error || "문제지 저장 실패");
-        examId = saveRes.examId;
-      } else {
-        const saveRes = await saveExamViewerMasterAction({
-          examId,
-          isRebuildOrNew: false,
-          masterPayload: { title: examTitle, sub_title: displayBadge, exam_type: layoutType || '과제프린트', layout_settings: finalLayoutSettings, ...weeklyFields, ...summaryMetaFields }
-        });
-        if (!saveRes.success) throw new Error(saveRes.error || "레이아웃 설정 저장 실패");
-      }
+        if (layoutType === '입학테스트' && examStateRef.current?.groups.length !== 30) throw new Error('입학테스트 문제는 30개로 고정되어 있습니다.');
+        
+        let userMergedTextQuestions: string[][] = [];
+        if (examStateRef.current?.groups) {
+           userMergedTextQuestions = examStateRef.current.groups
+              .filter((g: any) => (g.is_merged_text || (g.questions && g.questions.length > 1)) && g.questions && g.questions.length > 0)
+              .map((g: any) =>
+                Array.from(
+                  new Set(
+                    [...g.questions]
+                      .sort(compareSubQuestions)
+                      .map((q: any) => normalizeExamQuestionId(getRealId(q.question_id)))
+                      .filter(Boolean)
+                  )
+                )
+              )
+              .filter((arr: string[]) => arr.length > 0);
+        } else if (sessionStorage.getItem('examUserMergedTextQuestions')) {
+           userMergedTextQuestions = JSON.parse(sessionStorage.getItem('examUserMergedTextQuestions') || '[]');
+        }
 
-      const splitCommonTqIdsStr = sessionStorage.getItem('splitCommonTqIds');
-      const splitHwIds = splitHwIdsStr ? JSON.parse(splitHwIdsStr) : undefined;
-      const splitCommonTqIds = splitCommonTqIdsStr ? JSON.parse(splitCommonTqIdsStr) : undefined;
-      const multiStudentsStr = sessionStorage.getItem('clinicTargetStudentIds');
-      const parsedMultiStudents: string[] = (multiStudentsStr && !editExamId) ? JSON.parse(multiStudentsStr) : [];
+        const hiddenImageQuestions = Array.from(hiddenImageSetRef.current || []);
+        const isQuarterlyLocked = (layoutType === '분기평가' || layoutType === '분기테스트') && isAdmissionLock;
+        const finalLayoutSettings = { 
+           column: columns, split: splits, titleMode, numberColor: colorNum, 
+           titleColor: colorTitle, lineColor: colorLine, examDate: examDate || null, 
+           template, userMergedTextQuestions, hiddenImageQuestions,
+           ...(isQuarterlyLocked ? { isQuarterlyLock: true } : {})
+        };
 
-      const postRes = await processExamViewerHomeworkAndAssignAction({
-        editOriginalHwId: (editOriginalType === 'hw' && editOriginalId) ? Number(editOriginalId) : null,
-        splitHwIds,
-        splitCommonTqIds,
-        examId,
-        targetStudents: parsedMultiStudents.length > 0 ? parsedMultiStudents : undefined,
-        targetStudentId,
-        targetClassId,
-        flatQIds,
-        clientTenantId: myTenantId || undefined,
-      });
-      if (!postRes.success) {
-        throw new Error(postRes.message || "과제 분리 및 시험지 배정 처리 실패");
-      }
-      if (postRes.targetStudentId) targetStudentId = postRes.targetStudentId;
-      if (postRes.targetClassId) targetClassId = postRes.targetClassId;
-      const targetStudents = parsedMultiStudents.length > 0 ? parsedMultiStudents : (targetStudentId ? [targetStudentId] : []);
+        const isWeeklyTest = layoutType === '주간테스트';
+        const weeklyFields = isWeeklyTest && weeklyTargetGrade 
+          ? { test_week: testWeek, target_grade: weeklyTargetGrade } 
+          : { test_week: null, target_grade: null };
 
-      hasUnsavedChangesRef.current = false;
-      isNewExamRef.current = false; 
-      currentExamIdRef.current = examId; 
-      setSavedExamId(examId); 
-      
-      const keysToRemove = [
-        'restoreExamQuestions', 'examQuestions', 'examTitle', 'examSubTitle', 'examType', 'examMode', 'testCategory', 'testSourceFilter', 'diagnosticQuestionIds', 'quarterlyQuestionIds', 'majorGrade', 'avgDifficulty', 'scopeStart', 'scopeEnd',
-        'editOriginalType', 'editOriginalId', 'editStudentId', 'editClassId', 'editMasterId',
-        'examUserMergedTextQuestions', 'examHiddenImageQuestions', 'clinicTargetStudentId', 'clinicTargetClassId', 'clinicTargetStudentIds',
-        'editHomeworkId', 'editExamId', 'duplicateExamId', 'splitHomeworkIds', 'splitCommonTqIds', 'isClinicMode'
-      ];
-      keysToRemove.forEach(k => sessionStorage.removeItem(k));
+        const summaryMetaFields = await computeExamSummaryMeta(
+          examStateRef.current?.groups || [],
+          displayBadge,
+          examTitle,
+          weeklyTargetGrade
+        );
 
-      if (!skipNav) {
-          if (targetStudents.length > 0) {
-              alert('✅ 맞춤 문제지가 성공적으로 생성되어 학생 기기로 자동 배부되었습니다!\n(원본 과제들은 안전하게 분리/파기되었습니다.)');
-              router.push('/learning');
-          } else {
-              alert('✅ 맞춤 문제지가 성공적으로 업데이트 되었습니다!\n문제지 관리 페이지로 이동합니다.');
-              router.push('/exam-list');
+        // 마운트 시점에 캡처된 편집 컨텍스트만 사용하여 다른 탭의 sessionStorage 오염 차단
+        const editCtx = pendingEditContextRef.current;
+        const editOriginalType = editCtx.editOriginalType;
+        const editOriginalId = editCtx.editOriginalId;
+        const editExamId = editCtx.editExamId;
+
+        let targetStudentId = editExamId ? null : editCtx.targetStudentId;
+        let targetClassId = editExamId ? null : editCtx.targetClassId;
+
+        let examId = currentExamIdRef.current;
+
+        const splitHwIds = editCtx.splitHwIds;
+        const splitCommonTqIds = editCtx.splitCommonTqIds;
+        const parsedMultiStudents = editExamId ? [] : (editCtx.multiStudentIds || []);
+        const targetExamIdToRebuild = rebuildExamIdRef.current || editExamId;
+
+        if (isNewExamRef.current || editOriginalId || (splitHwIds && splitHwIds.length > 0) || targetExamIdToRebuild) {
+          const seenPreQIds = new Set<string>();
+          const preItems: { question_id: string; sort_order: number; assigned_score: number | null }[] = [];
+          examStateRef.current?.groups.forEach((g: any, gIdx: number) => {
+            const score = (layoutType === '입학테스트' || isQuarterlyLocked) ? getDiagnosticMainScore(gIdx) : null;
+            (g.questions || []).forEach((q: any) => {
+              const normQ = normalizeExamQuestionId(getRealId(q.question_id));
+              if (!normQ || seenPreQIds.has(normQ)) return;
+              seenPreQIds.add(normQ);
+              preItems.push({
+                question_id: normQ,
+                sort_order: preItems.length + 1,
+                assigned_score: score
+              });
+            });
+          });
+          if (preItems.length === 0) {
+            throw new Error("저장할 문항이 비어 있어 기존 문제지 보호를 위해 저장을 중단했습니다.");
           }
+
+          const saveRes = await saveExamViewerMasterAction({
+            targetExamIdToRebuild,
+            examId,
+            isRebuildOrNew: true,
+            editOriginalAssignId: (editOriginalType === 'exam' && editOriginalId) ? editOriginalId : null,
+            masterPayload: {
+              title: examTitle, sub_title: displayBadge, exam_type: layoutType || '과제프린트',
+              total_questions: preItems.length, instructor_id: instId,
+              layout_settings: finalLayoutSettings, tenant_id: myTenantId,
+              ...weeklyFields,
+              ...summaryMetaFields
+            },
+            preItems
+          });
+          if (!saveRes.success || !saveRes.examId) throw new Error(saveRes.error || "문제지 저장 실패");
+          examId = saveRes.examId;
+        } else {
+          const saveRes = await saveExamViewerMasterAction({
+            examId,
+            isRebuildOrNew: false,
+            masterPayload: { title: examTitle, sub_title: displayBadge, exam_type: layoutType || '과제프린트', layout_settings: finalLayoutSettings, ...weeklyFields, ...summaryMetaFields }
+          });
+          if (!saveRes.success) throw new Error(saveRes.error || "레이아웃 설정 저장 실패");
+        }
+
+        const hasPostAssignWork =
+          Boolean(editOriginalId) ||
+          Boolean(splitHwIds && splitHwIds.length > 0) ||
+          parsedMultiStudents.length > 0 ||
+          Boolean(targetStudentId);
+
+        if (hasPostAssignWork) {
+          const postRes = await processExamViewerHomeworkAndAssignAction({
+            editOriginalHwId: (editOriginalType === 'hw' && editOriginalId) ? Number(editOriginalId) : null,
+            editOriginalExamAssignId: (editOriginalType === 'exam' && editOriginalId) ? editOriginalId : null,
+            splitHwIds,
+            splitCommonTqIds,
+            examId,
+            targetStudents: parsedMultiStudents.length > 0 ? parsedMultiStudents : undefined,
+            targetStudentId,
+            targetClassId,
+            flatQIds,
+            clientTenantId: myTenantId || undefined,
+          });
+          if (!postRes.success) {
+            throw new Error(postRes.message || "과제 분리 및 시험지 배정 처리 실패");
+          }
+          if (postRes.targetStudentId) targetStudentId = postRes.targetStudentId;
+          if (postRes.targetClassId) targetClassId = postRes.targetClassId;
+        }
+        const targetStudents = parsedMultiStudents.length > 0 ? parsedMultiStudents : (targetStudentId ? [targetStudentId] : []);
+
+        hasUnsavedChangesRef.current = false;
+        isNewExamRef.current = false; 
+        rebuildExamIdRef.current = null;
+        currentExamIdRef.current = examId; 
+        setSavedExamId(examId); 
+        pendingEditContextRef.current = {
+          editOriginalType: null,
+          editOriginalId: null,
+          editMasterId: null,
+          editExamId: null,
+          targetStudentId: null,
+          targetClassId: null,
+          multiStudentIds: [],
+        };
+        
+        clearExamBuilderSessionKeys();
+
+        if (!skipNav) {
+            if (targetStudents.length > 0) {
+                alert('✅ 맞춤 문제지가 성공적으로 생성되어 학생 기기로 자동 배부되었습니다!\n(원본 과제들은 안전하게 분리/파기되었습니다.)');
+                router.push('/learning');
+            } else {
+                alert('✅ 맞춤 문제지가 성공적으로 업데이트 되었습니다!\n문제지 관리 페이지로 이동합니다.');
+                router.push('/exam-list');
+            }
+        }
+        return true;
+      } catch (e: any) {
+        alert("저장 실패: " + e.message);
+        return false;
+      } finally {
+        setIsSaving(false);
       }
-      return true;
-    } catch (e: any) {
-      alert("저장 실패: " + e.message);
-      return false;
-    } finally {
-      setIsSaving(false);
-    }
+    };
+
+    const promise = executeSave().finally(() => {
+      saveInFlightRef.current = null;
+    });
+    saveInFlightRef.current = promise;
+    return promise;
   };
 
   const handlePrint = async () => {

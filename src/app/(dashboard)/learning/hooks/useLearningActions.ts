@@ -8,6 +8,12 @@ import {
   forceCompleteHomeworkBatchAction,
 } from "@/app/actions/auth"; 
 import { triggerRealtimeQuestionCalibration } from "@/lib/questionRateCalibrationClient";
+import { sanitizeExamItemsAction } from "@/app/actions/clinicActions";
+import {
+  clearExamBuilderSessionKeys,
+  dedupeExamItems,
+  normalizeExamQuestionId,
+} from "@/lib/examItemIntegrity";
 
 interface ActionProps {
   currentView: ViewState;
@@ -41,14 +47,7 @@ const safeParseIds = (raw: any): number[] => {
 };
 
 const purgeOldSession = () => {
-  const keysToRemove = [
-    'restoreExamQuestions', 'examQuestions', 'examTitle', 'examSubTitle', 'examType', 'examMode', 'testCategory', 'testSourceFilter', 'diagnosticQuestionIds', 'quarterlyQuestionIds',
-    'editOriginalType', 'editOriginalId', 'editStudentId', 'editClassId', 'editMasterId',
-    'examUserMergedTextQuestions', 'examHiddenImageQuestions', 'clinicTargetStudentId', 'clinicTargetClassId', 'clinicTargetStudentIds',
-    'editHomeworkId', 'editExamId', 'duplicateExamId', 'splitHomeworkIds', 'splitCommonTqIds',
-    'bulkPrintData' 
-  ];
-  keysToRemove.forEach(k => sessionStorage.removeItem(k));
+  clearExamBuilderSessionKeys();
 };
 
 export function useLearningActions({
@@ -581,6 +580,7 @@ export function useLearningActions({
       
     } else {
       if (!masterId) { toast.error('시험지 정보를 찾을 수 없습니다.'); return; }
+      purgeOldSession();
       window.open(`/exam/viewer?exam_id=${masterId}`, '_blank');
     }
   };
@@ -729,10 +729,14 @@ export function useLearningActions({
     
     try {
       setIsLoading(true);
-      const { data: items, error } = await supabase.from('exam_item').select('question_id').eq('exam_id', masterId).order('sort_order');
+      const { data: items, error } = await supabase.from('exam_item').select('exam_item_id, question_id, sort_order').eq('exam_id', masterId).order('sort_order');
       if (error) throw error;
       
-      const qIds = items?.map(i => String(i.question_id)) || [];
+      const { uniqueItems, hadDuplicates } = dedupeExamItems(items || []);
+      if (hadDuplicates) {
+        void sanitizeExamItemsAction(String(masterId));
+      }
+      const qIds = uniqueItems.map(i => normalizeExamQuestionId(i.question_id)).filter(Boolean);
       if (qIds.length === 0) return toast.error('연결된 문제 데이터를 찾을 수 없습니다.');
 
       const safeStudentName = studentName && studentName !== '알수없음' ? `[${studentName}] ` : '';

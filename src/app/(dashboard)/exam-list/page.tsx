@@ -4,8 +4,15 @@
 import { useEffect, useState, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { getExamsAction, deleteExamAction } from "@/app/actions/examActions";
+import { sanitizeExamItemsAction } from "@/app/actions/clinicActions";
 import { supabase } from "@/lib/supabase"; 
 import { ensureInstructorSession } from "@/lib/session";
+import {
+  clearExamBuilderSessionKeys,
+  dedupeExamItems,
+  fetchQuestionsWithFallback,
+  resolveQuestionOrPlaceholder,
+} from "@/lib/examItemIntegrity";
 
 // 분리된 모달 컴포넌트 임포트
 import PublishModal from "@/components/exam/PublishModal";
@@ -486,17 +493,40 @@ export default function ExamListPage() {
 
       if (error) throw error;
 
-      const orderedQuestions = (examItems || [])
-        .map((item: any) => {
-          const qdb: any = Array.isArray(item.question_db) ? item.question_db[0] : item.question_db;
-          if (!qdb) return null;
+      const { uniqueItems, hadDuplicates } = dedupeExamItems(examItems || []);
+      if (hadDuplicates) {
+        void sanitizeExamItemsAction(examId).then(() => {
+          loadExams(true);
+        });
+      }
+
+      const missingFallbackIds = uniqueItems
+        .filter((item: any) => {
+          const qdb = Array.isArray(item.question_db) ? item.question_db[0] : item.question_db;
+          return !qdb;
+        })
+        .map((item: any) => item.question_id);
+
+      const fallbackMap =
+        missingFallbackIds.length > 0
+          ? await fetchQuestionsWithFallback(supabase, missingFallbackIds)
+          : new Map<string, any>();
+
+      const orderedQuestions = uniqueItems.map((item: any, idx: number) => {
+        const qdb: any = Array.isArray(item.question_db) ? item.question_db[0] : item.question_db;
+        if (qdb) {
           return {
             ...qdb,
             question_id: qdb.question_id || item.question_id,
             sort_order: item.sort_order,
           };
-        })
-        .filter(Boolean);
+        }
+        const resolved = resolveQuestionOrPlaceholder(fallbackMap, item.question_id, idx + 1);
+        return {
+          ...resolved,
+          sort_order: item.sort_order,
+        };
+      });
 
       let userMergedTextQuestions: any[][] = [];
       const rawSettings = masterRow?.layout_settings;
@@ -1500,14 +1530,10 @@ export default function ExamListPage() {
   };
 
   const clearSessionStorageForExam = () => {
-    const keysToRemove = [
-      'restoreExamQuestions', 'examQuestions', 'examTitle', 'examSubTitle', 'examType', 'examMode', 'testCategory', 'testSourceFilter', 'diagnosticQuestionIds', 'quarterlyQuestionIds',
-      'editOriginalType', 'editOriginalId', 'editStudentId', 'editClassId', 'editMasterId',
-      'examUserMergedTextQuestions', 'examHiddenImageQuestions', 'clinicTargetStudentId', 'clinicTargetClassId', 'clinicTargetStudentIds',
-      'editHomeworkId', 'editExamId', 'duplicateExamId', 'splitHomeworkIds', 'splitCommonTqIds',
-      'isClinicMode', 'logica_exam_list_grading_modal', 'logica_exam_list_from_grading_modal'
-    ];
-    keysToRemove.forEach(k => sessionStorage.removeItem(k));
+    clearExamBuilderSessionKeys([
+      'logica_exam_list_grading_modal',
+      'logica_exam_list_from_grading_modal',
+    ]);
   };
 
   const createNewExam = () => {
