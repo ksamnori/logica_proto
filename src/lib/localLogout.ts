@@ -4,8 +4,10 @@
 // - Supabase JS의 auth.signOut()은 인자를 생략하면 기본값이 scope: 'global'로 동작하여
 //   동일 계정으로 접속 중인 다른 PC·스마트패드의 세션과 리프레시 토큰까지 일괄 폐기합니다.
 // - 반드시 localStorage를 비우기 전에 signOut({ scope: 'local' })을 먼저 실행하고,
-//   패드/키오스크 하드웨어 고유 식별 키는 보존한 채 인증 스토리지와 쿠키만 정리합니다.
+//   패드/키오스크 하드웨어 고유 식별 키는 보존한 채 인증 스토리지와 httpOnly 쿠키만 정리합니다.
 // ============================================================================
+
+import { clearServerSessionCookies } from "@/lib/clientSessionSync";
 
 const PRESERVED_DEVICE_KEYS = [
   '__kiosk_test_device_id',
@@ -30,8 +32,7 @@ export function clearLocalAuthStorage(): void {
   }
 
   sessionStorage.clear();
-  document.cookie = 'sb-access-token=; path=/; max-age=0;';
-  document.cookie = 'logica_tenant_id=; path=/; max-age=0;';
+  void clearServerSessionCookies();
 }
 
 export async function signOutLocalSession(
@@ -47,4 +48,5 @@ export async function signOutLocalSession(
   if (options?.clearStorage !== false) {
     clearLocalAuthStorage();
   }
+  await clearServerSessionCookies();
 }

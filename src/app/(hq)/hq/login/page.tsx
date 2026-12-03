@@ -4,6 +4,7 @@
 import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { syncServerSessionCookies } from "@/lib/clientSessionSync";
 import { isVirtualEmail, signInWithVirtualId } from "@/lib/virtualEmail";
 import { FALLBACK_HQ_TENANT_ID } from "@/lib/hq/constants";
 import { useHqHref } from "@/lib/hq/hqRoutes";
@@ -241,12 +242,15 @@ export default function HqLoginPage() {
         ? Number(policy.mobile_auto_logout_seconds || 31536000)
         : Number(policy.pc_auto_logout_seconds || 604800);
 
-      if (authData.session?.access_token) {
-        document.cookie = `sb-access-token=${authData.session.access_token}; path=/; max-age=${maxAgeSec};`;
-      }
       if (instData.tenant_id) {
-        document.cookie = `logica_tenant_id=${instData.tenant_id}; path=/; max-age=${maxAgeSec};`;
         localStorage.setItem("logica_tenant_id", String(instData.tenant_id));
+      }
+      if (authData.session?.access_token) {
+        await syncServerSessionCookies(
+          authData.session.access_token,
+          instData.tenant_id,
+          maxAgeSec
+        );
       }
 
       localStorage.setItem(

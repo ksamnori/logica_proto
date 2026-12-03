@@ -4,6 +4,10 @@
 import React, { useState } from "react";
 import { useRouter } from "next/navigation"; 
 import { supabase } from "@/lib/supabase";
+import {
+  clearServerSessionCookies,
+  syncServerSessionCookies,
+} from "@/lib/clientSessionSync";
 import { signInWithVirtualId } from "@/lib/virtualEmail";
 
 interface SuperAdminModalProps {
@@ -24,10 +28,9 @@ export default function SuperAdminModal({ isOpen, onClose }: SuperAdminModalProp
     setIsLoading(true);
 
     try {
-      await supabase.auth.signOut();
+      await supabase.auth.signOut({ scope: "local" }).catch(() => {});
       localStorage.clear();
-      document.cookie = "sb-access-token=; path=/; max-age=0;"; 
-      document.cookie = "logica_tenant_id=; path=/; max-age=0;";
+      await clearServerSessionCookies();
       
       const { data: authData, error: authError } = await signInWithVirtualId(
         supabase,
@@ -43,7 +46,7 @@ export default function SuperAdminModal({ isOpen, onClose }: SuperAdminModalProp
       }
 
       if (authData.session) {
-        document.cookie = `sb-access-token=${authData.session.access_token}; path=/; max-age=604800;`;
+        await syncServerSessionCookies(authData.session.access_token);
       }
 
       const { data: adminData, error: dbError } = await supabase
@@ -69,7 +72,6 @@ export default function SuperAdminModal({ isOpen, onClose }: SuperAdminModalProp
         // 🌟 [추가됨] 최고관리자도 시스템 이용을 위해 소속 지점(본사 등) 꼬리표를 챙겨야 합니다!
         if (adminData.tenant_id) {
           localStorage.setItem("logica_tenant_id", adminData.tenant_id);
-          document.cookie = `logica_tenant_id=${adminData.tenant_id}; path=/; max-age=604800;`;
         }
 
         sessionStorage.setItem("just_logged_in", "true");

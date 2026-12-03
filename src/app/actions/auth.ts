@@ -2,7 +2,7 @@
 "use server";
 
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
-import { resolveServerTenantId } from "@/lib/serverTenant";
+import { resolveVerifiedStaffCaller } from "@/lib/serverTenant";
 import { runRealtimeQuestionCalibration } from "@/lib/questionRateCalibrationServer";
 
 const getAdminClient = () =>
@@ -29,13 +29,18 @@ const safeParseIds = (raw: any): number[] => {
 
 async function getCallerTenant(clientTenantId?: string): Promise<{
   callerTenant: string;
-  cookieTenantId: string;
-  localTenantId: string;
+  isSuperCaller: boolean;
 }> {
-  const cookieTenantId = ((await resolveServerTenantId(clientTenantId)) || "").trim();
-  const localTenantId = (clientTenantId || "").trim();
-  const callerTenant = localTenantId || cookieTenantId;
-  return { callerTenant, cookieTenantId, localTenantId };
+  const verified = await resolveVerifiedStaffCaller(clientTenantId);
+  if (!verified) {
+    return { callerTenant: "", isSuperCaller: false };
+  }
+  const callerTenant =
+    verified.effectiveTenantId || (verified.isSuperAdmin ? "hq" : "");
+  return {
+    callerTenant,
+    isSuperCaller: verified.isSuperAdmin,
+  };
 }
 
 async function verifyClassAndResolveTenant(
@@ -47,8 +52,8 @@ async function verifyClassAndResolveTenant(
     return { ok: false, message: "반(class_id) 정보가 없습니다." };
   }
 
-  const { callerTenant, cookieTenantId, localTenantId } = await getCallerTenant(clientTenantId);
-  if (!callerTenant) {
+  const { callerTenant, isSuperCaller } = await getCallerTenant(clientTenantId);
+  if (!callerTenant && !isSuperCaller) {
     return { ok: false, message: "로그인 지점 정보가 없습니다. 다시 로그인해 주세요." };
   }
 
@@ -66,13 +71,11 @@ async function verifyClassAndResolveTenant(
   }
 
   const classTenantId = classRow.tenant_id ? String(classRow.tenant_id).trim() : null;
-  const isSuperCaller = callerTenant === "hq" || cookieTenantId === "hq" || localTenantId === "hq";
 
   if (
     !isSuperCaller &&
     classTenantId &&
-    classTenantId !== localTenantId &&
-    classTenantId !== cookieTenantId
+    classTenantId !== callerTenant
   ) {
     return { ok: false, message: "타 지점의 반 진도/과제는 변경할 수 없습니다." };
   }
@@ -1032,7 +1035,10 @@ export async function processExamViewerHomeworkAndAssignAction(params: {
 }) {
   const supabaseAdmin = getAdminClient();
   try {
-    const { callerTenant } = await getCallerTenant(params.clientTenantId);
+    const { callerTenant, isSuperCaller } = await getCallerTenant(params.clientTenantId);
+    if (!callerTenant && !isSuperCaller) {
+      return { success: false, message: "인증 정보가 없습니다. 다시 로그인해 주세요." };
+    }
     const resolvedTenant = callerTenant && callerTenant !== "hq" ? callerTenant : null;
 
     let finalStudentId = params.targetStudentId || null;

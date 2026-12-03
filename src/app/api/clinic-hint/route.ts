@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import {
-  checkSlidingWindowRateLimit,
+  checkDistributedRateLimit,
   getClientIpFromRequest,
   verifyClinicApiCaller,
 } from '@/lib/clinicApiGuard';
@@ -21,14 +21,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 🛡️ 호출 빈도 제한 (학생별 분당 30회 / 공유 공인IP 고려 IP당 분당 200회)
+    // 🛡️ 분산 호출 빈도 제한 (학생별 분당 30회 / 공유 공인IP 고려 IP당 분당 200회)
     const ip = getClientIpFromRequest(req);
-    const actorLimit = checkSlidingWindowRateLimit(
-      `hint:${caller.actorKey}`,
-      30,
-      60_000
-    );
-    const ipLimit = checkSlidingWindowRateLimit(`hint-ip:${ip}`, 200, 60_000);
+    const [actorLimit, ipLimit] = await Promise.all([
+      checkDistributedRateLimit(`hint:${caller.actorKey}`, 30, 60_000),
+      checkDistributedRateLimit(`hint-ip:${ip}`, 200, 60_000),
+    ]);
     if (!actorLimit.allowed || !ipLimit.allowed) {
       const retryAfter = Math.max(
         actorLimit.retryAfterSec,

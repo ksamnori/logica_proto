@@ -4,6 +4,8 @@
 // 로그인 시 저장된 실명(logica_instructor_name)과 직책(logica_instructor_position)을 우선 사용하며,
 // 세션이 살아있을 경우 instructor 테이블에서 최신 이름·직책을 동기화한다.
 
+import { clearServerSessionCookies } from '@/lib/clientSessionSync';
+
 export const TA_NAME_STORAGE_KEY = 'logica_ta_name';
 export const TA_POSITION_STORAGE_KEY = 'logica_ta_position';
 
@@ -100,9 +102,6 @@ export async function syncInstructorProfile(supabaseClient: any): Promise<{
           if (!localStorage.getItem('logica_tenant_id')) {
             localStorage.setItem('logica_tenant_id', inst.tenant_id);
           }
-          if (!document.cookie.includes('logica_tenant_id=')) {
-            document.cookie = `logica_tenant_id=${inst.tenant_id}; path=/; max-age=604800;`;
-          }
         }
       }
     }
@@ -126,7 +125,7 @@ export async function performTaLogout(supabaseClient: any): Promise<void> {
   const preservedKioskId = localStorage.getItem('__kiosk_test_device_id');
 
   try {
-    await supabaseClient?.auth?.signOut?.();
+    await supabaseClient?.auth?.signOut?.({ scope: 'local' });
   } catch {
     // 세션 만료 상태에서도 로컬 정리는 계속 수행
   }
@@ -136,6 +135,5 @@ export async function performTaLogout(supabaseClient: any): Promise<void> {
     localStorage.setItem('__kiosk_test_device_id', preservedKioskId);
   }
   sessionStorage.clear();
-  document.cookie = 'sb-access-token=; path=/; max-age=0;';
-  document.cookie = 'logica_tenant_id=; path=/; max-age=0;';
+  await clearServerSessionCookies();
 }

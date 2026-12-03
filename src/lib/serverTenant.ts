@@ -1,98 +1,133 @@
 // src/lib/serverTenant.ts
-import { createClient } from "@supabase/supabase-js";
 import { cookies } from "next/headers";
+import {
+  LEGACY_TENANT_COOKIE,
+  SB_ACCESS_COOKIE,
+  SESSION_SYNC_MARKER_COOKIE,
+  STAFF_SESSION_COOKIE,
+  STAFF_SESSION_MAX_AGE,
+  type VerifiedStaffSession,
+  resolveStaffFromAccessToken,
+  signStaffSessionToken,
+  verifyStaffSessionToken,
+} from "@/lib/staffSessionServer";
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const TENANT_COOKIE_MAX_AGE = 60 * 60 * 24 * 7; // 7일
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function isValidTenantValue(val: string | undefined | null): val is string {
   if (!val) return false;
   const trimmed = val.trim();
-  return trimmed.length > 0 && trimmed !== "undefined" && trimmed !== "null";
+  return (
+    trimmed.length > 0 &&
+    trimmed !== "undefined" &&
+    trimmed !== "null" &&
+    trimmed !== "hq"
+  );
 }
 
-function getSupabaseAdmin() {
-  return createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || "",
-    process.env.SUPABASE_SERVICE_ROLE_KEY || "",
-    { auth: { persistSession: false, autoRefreshToken: false } }
+export interface ResolvedServerStaffCaller {
+  userId: string;
+  dbTenantId: string;
+  effectiveTenantId?: string;
+  role: string;
+  isSuperAdmin: boolean;
+}
+
+/**
+ * 서버 액션 공통 교직원 신원·소속 지점 검증기 (위변조 차단)
+ * 1순위: 서버 서명된 httpOnly 쿠키(`logica_staff_session`) 검증 (DB 조회 0회)
+ * 2순위: 구 세션/미동기화 상태 호환 — `sb-access-token`으로 DB `instructor` 조회 후 httpOnly 서명 쿠키 자동 발급
+ * 보안 원칙: 클라이언트가 보낸 평문 `logica_tenant_id` 쿠키나 `clientTenantId` 인자는
+ *           최고관리자(`isSuperAdmin === true`)임이 서버에서 증명된 경우에만 허용합니다.
+ */
+export async function resolveVerifiedStaffCaller(
+  clientTenantId?: string
+): Promise<ResolvedServerStaffCaller | null> {
+  const cookieStore = await cookies();
+
+  let verified: VerifiedStaffSession | null = await verifyStaffSessionToken(
+    cookieStore.get(STAFF_SESSION_COOKIE)?.value
   );
+
+  if (!verified) {
+    let token = cookieStore.get(SB_ACCESS_COOKIE)?.value?.trim();
+    if (!token) {
+      const authCookie = cookieStore
+        .getAll()
+        .find((c) => c.name.startsWith("sb-") && c.name.endsWith("-auth-token"));
+      if (authCookie) {
+        try {
+          const parsed = JSON.parse(authCookie.value);
+          if (Array.isArray(parsed) && typeof parsed[0] === "string") {
+            token = parsed[0];
+          }
+        } catch {
+          // ignore malformed cookie
+        }
+      }
+    }
+
+    if (token) {
+      verified = await resolveStaffFromAccessToken(token);
+      if (verified) {
+        try {
+          const signedJwt = await signStaffSessionToken(verified);
+          cookieStore.set(STAFF_SESSION_COOKIE, signedJwt, {
+            httpOnly: true,
+            sameSite: "lax",
+            path: "/",
+            maxAge: STAFF_SESSION_MAX_AGE,
+          });
+          cookieStore.set(SESSION_SYNC_MARKER_COOKIE, "1", {
+            httpOnly: false,
+            sameSite: "lax",
+            path: "/",
+            maxAge: STAFF_SESSION_MAX_AGE,
+          });
+          cookieStore.set(LEGACY_TENANT_COOKIE, "", {
+            httpOnly: false,
+            sameSite: "lax",
+            path: "/",
+            maxAge: 0,
+          });
+        } catch {
+          // Server Component 렌더링 문맥에서 cookie set 불가 시 정상 무시
+        }
+      }
+    }
+  }
+
+  if (!verified) return null;
+
+  const trimmedClientTenant = (clientTenantId || "").trim();
+  let effectiveTenantId: string | undefined;
+
+  if (
+    verified.isSuperAdmin &&
+    trimmedClientTenant &&
+    UUID_RE.test(trimmedClientTenant)
+  ) {
+    effectiveTenantId = trimmedClientTenant;
+  } else if (isValidTenantValue(verified.tenantId)) {
+    effectiveTenantId = verified.tenantId;
+  }
+
+  return {
+    userId: verified.userId,
+    dbTenantId: verified.tenantId,
+    effectiveTenantId,
+    role: verified.role,
+    isSuperAdmin: verified.isSuperAdmin,
+  };
 }
 
 /**
  * 서버 액션 공통 소속 지점(tenant_id) 해석기
- * 1. `logica_tenant_id` 쿠키가 살아 있으면 즉시 반환 (추가 DB 호출 없음)
- * 2. 쿠키가 만료·누락되었더라도 `sb-access-token`(로그인 세션 토큰)이 유효하면
- *    DB `instructor.tenant_id`를 조회해 자동 복구 및 쿠키를 재발급합니다.
  */
-export async function resolveServerTenantId(clientTenantId?: string): Promise<string | undefined> {
-  const cookieStore = await cookies();
-  const cookieTenant = cookieStore.get("logica_tenant_id")?.value?.trim();
-  if (isValidTenantValue(cookieTenant) && cookieTenant !== "hq") {
-    return cookieTenant;
-  }
-
-  let token = cookieStore.get("sb-access-token")?.value?.trim();
-  if (!token) {
-    const authCookie = cookieStore
-      .getAll()
-      .find((c) => c.name.startsWith("sb-") && c.name.endsWith("-auth-token"));
-    if (authCookie) {
-      try {
-        const parsed = JSON.parse(authCookie.value);
-        if (Array.isArray(parsed) && typeof parsed[0] === "string") {
-          token = parsed[0];
-        }
-      } catch {
-        // ignore malformed cookie
-      }
-    }
-  }
-
-  if (token) {
-    try {
-      const supabaseAdmin = getSupabaseAdmin();
-      const { data: userData, error: userErr } = await supabaseAdmin.auth.getUser(token);
-      const userId = userData?.user?.id;
-
-      if (!userErr && userId) {
-        const { data: inst } = await supabaseAdmin
-          .from("instructor")
-          .select("tenant_id, role, position")
-          .eq("instructor_id", userId)
-          .maybeSingle();
-
-        const dbTenantId = inst?.tenant_id ? String(inst.tenant_id).trim() : "";
-        if (isValidTenantValue(dbTenantId)) {
-          try {
-            cookieStore.set("logica_tenant_id", dbTenantId, {
-              path: "/",
-              maxAge: TENANT_COOKIE_MAX_AGE,
-              httpOnly: false,
-            });
-          } catch {
-            // Server Component 렌더링 문맥 등에서 호출될 경우 set 실패 무시
-          }
-          return dbTenantId;
-        }
-
-        // 최고관리자 계정에 한해 instructor.tenant_id가 비어 있는 경우 검증된 clientTenantId 허용
-        const roleStr = String(inst?.role || "").toUpperCase();
-        const posStr = String(inst?.position || "");
-        const isSuperAdmin =
-          roleStr === "SUPER_ADMIN" || posStr.includes("최고관리자") || posStr.includes("대장");
-        if (isSuperAdmin && clientTenantId && UUID_RE.test(clientTenantId.trim())) {
-          return clientTenantId.trim();
-        }
-      }
-    } catch {
-      // 네트워크/토큰 검증 실패 시 아래 쿠키 기본값으로 폴백
-    }
-  }
-
-  if (isValidTenantValue(cookieTenant)) {
-    return cookieTenant;
-  }
-
-  return undefined;
+export async function resolveServerTenantId(
+  clientTenantId?: string
+): Promise<string | undefined> {
+  const caller = await resolveVerifiedStaffCaller(clientTenantId);
+  return caller?.effectiveTenantId;
 }

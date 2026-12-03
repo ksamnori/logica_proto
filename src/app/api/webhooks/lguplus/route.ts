@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
 import { phoneVariants } from '@/lib/normalize';
 import {
-  checkSlidingWindowRateLimit,
+  checkDistributedRateLimit,
   getClientIpFromRequest,
   isDuplicateBurst,
 } from '@/lib/clinicApiGuard';
@@ -38,9 +38,9 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // 🛡️ 2. IP 기반 호출 빈도 제한 (분당 60회)
+    // 🛡️ 2. IP 기반 분산 호출 빈도 제한 (분당 60회)
     const ip = getClientIpFromRequest(request);
-    const rate = checkSlidingWindowRateLimit(`lguplus-ip:${ip}`, 60, 60_000);
+    const rate = await checkDistributedRateLimit(`lguplus-ip:${ip}`, 60, 60_000);
     if (!rate.allowed) {
       return NextResponse.json(
         { error: 'Too many requests' },

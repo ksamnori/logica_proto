@@ -115,8 +115,10 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith("/contest-db");
 
   if (isProtectedRoute) {
-    const token = request.cookies.get("sb-access-token")?.value;
-    if (!token) {
+    const hasSession =
+      request.cookies.get("logica_staff_session")?.value ||
+      request.cookies.get("sb-access-token")?.value;
+    if (!hasSession) {
       return NextResponse.redirect(new URL("/", request.url));
     }
   }
