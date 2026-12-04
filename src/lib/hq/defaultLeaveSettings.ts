@@ -454,6 +454,32 @@ export function isManuallyGrantableCustomLeave(
 }
 
 /**
+ * '연차 소진 시 부여'(예: 병가 60일) 자동 부여 발동 조건 판별:
+ * 신규 가입 직후 아직 발생한 연차가 0일이어서 잔여가 0일인 경우(0 <= 0)에 기본 60일이 부여되는 오류를 방지합니다.
+ * 반드시 (1) 관리자 연차 확정이 완료되었고, (2) 올해 실제 부여(발생)된 연차가 0일 초과이며,
+ * (3) 사용 또는 차감으로 잔여 연차가 0일 이하로 모두 소진된 경우에만 true를 반환합니다.
+ */
+export function hasExhaustedAnnualLeaveForGrant(params: {
+  remainDays: number;
+  totalAutoGrantToDate: number;
+  totalAdjustedYear?: number;
+  totalUsedYear: number;
+  annualLeaveConfirmed?: boolean;
+}): boolean {
+  if (params.annualLeaveConfirmed === false) return false;
+  if (Number(params.remainDays) > 0) return false;
+
+  const autoGrant = Math.max(0, Number(params.totalAutoGrantToDate || 0));
+  const adj = Number(params.totalAdjustedYear || 0);
+  const used = Math.max(0, Number(params.totalUsedYear || 0));
+
+  const totalPositiveGrant = autoGrant + Math.max(0, adj);
+  const totalConsumed = used + Math.max(0, -adj);
+
+  return totalPositiveGrant > 0 && totalConsumed > 0;
+}
+
+/**
  * 구성원 성별("남" | "여" | "")에 따른 해당 휴가 적용 가능 여부 판별
  */
 export function isCustomLeaveEligibleForGender(

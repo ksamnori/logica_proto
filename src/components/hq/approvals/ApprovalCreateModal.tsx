@@ -22,6 +22,7 @@ import {
 import {
   DEFAULT_ANNUAL_LEAVE_SETTINGS,
   DEFAULT_CUSTOM_LEAVES,
+  isCustomLeaveEligibleForGender,
 } from "@/lib/hq/defaultLeaveSettings";
 import { isAnnualDeductibleLeaveType } from "@/lib/hq/leaveBalanceEngine";
 import {
@@ -153,7 +154,9 @@ export default function ApprovalCreateModal({
       });
     }
 
+    const myGender = me?.profile_extra?.gender || "";
     customLeaveList.forEach((cl) => {
+      if (!isCustomLeaveEligibleForGender(cl, myGender)) return;
       const daysVal =
         cl.grant_unit === "시간 단위 부여"
           ? Math.max(0.25, Math.round((cl.grant_amount / 8) * 100) / 100)
@@ -169,7 +172,7 @@ export default function ApprovalCreateModal({
     });
 
     return base;
-  }, [customLeaveList, primaryAnnualPolicy]);
+  }, [customLeaveList, primaryAnnualPolicy, me?.profile_extra?.gender]);
 
   // 선택된 양식 및 상태
   const [selectedForm, setSelectedForm] = useState<HqWorkflowFormDef | null>(

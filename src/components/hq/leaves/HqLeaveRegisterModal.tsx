@@ -9,6 +9,7 @@ import { DEFAULT_APPROVAL_POLICIES } from "@/lib/hq/defaultApprovalPolicies";
 import {
   DEFAULT_ANNUAL_LEAVE_SETTINGS,
   DEFAULT_CUSTOM_LEAVES,
+  hasExhaustedAnnualLeaveForGrant,
   isCustomLeaveEligibleForGender,
 } from "@/lib/hq/defaultLeaveSettings";
 import { resolvePolicyApprovalLine } from "@/lib/hq/defaultWorkflowForms";
@@ -377,8 +378,49 @@ export default function HqLeaveRegisterModal({
     const list =
       Array.isArray(raw) && raw.length > 0 ? raw : DEFAULT_CUSTOM_LEAVES;
     const gender = me?.profile_extra?.gender || "";
-    return list.filter((c) => isCustomLeaveEligibleForGender(c, gender));
-  }, [companySettings?.extra_settings?.custom_leaves, me?.profile_extra?.gender]);
+    const mySum = me
+      ? computeMemberAnnualLeaveLedgerForYear({
+          memberId: me.instructor_id,
+          hireDate: me.hire_date,
+          groupHireDate: me.profile_extra?.group_hire_date || null,
+          useMemberGroupHireDate: me.profile_extra?.use_group_hire_date !== false,
+          weeklyWorkHours: Number(me.profile_extra?.weekly_work_hours ?? 40),
+          resignDate: me.resign_date || null,
+          year: currentYear,
+          currentYear,
+          currentMonth,
+          policy: annualPolicy,
+          leaveDocs,
+          adjustments,
+          uploadedMonthly,
+        })
+      : null;
+    const isExhausted = mySum
+      ? hasExhaustedAnnualLeaveForGrant({
+          remainDays: mySum.availableRemainDays,
+          totalAutoGrantToDate: mySum.totalAutoGrantToDate,
+          totalAdjustedYear: mySum.totalAdjustedYear,
+          totalUsedYear: mySum.totalUsedYear,
+          annualLeaveConfirmed: me?.annual_leave_confirmed,
+        })
+      : false;
+
+    return list.filter((c) => {
+      if (!isCustomLeaveEligibleForGender(c, gender)) return false;
+      if (c.grant_method === "연차 소진 시 부여") return isExhausted;
+      if (c.grant_method === "관리자가 직접 부여") return false;
+      return true;
+    });
+  }, [
+    companySettings?.extra_settings?.custom_leaves,
+    me,
+    currentYear,
+    currentMonth,
+    annualPolicy,
+    leaveDocs,
+    adjustments,
+    uploadedMonthly,
+  ]);
 
   // 공휴일 Set
   const holidaySet = useMemo(() => {

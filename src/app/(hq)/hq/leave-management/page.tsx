@@ -18,6 +18,7 @@ import {
   DEFAULT_ANNUAL_LEAVE_SETTINGS,
   DEFAULT_CUSTOM_LEAVES,
   formatCustomGrantPeriodLabel,
+  hasExhaustedAnnualLeaveForGrant,
   isCustomGrantValidOnDate,
   isCustomLeaveEligibleForGender,
   isManuallyGrantableCustomLeave,
@@ -472,8 +473,18 @@ export default function HqLeaveManagementPage() {
       if (item.target_gender !== "모두" && !memberGender && grantedSum <= 0) {
         return "";
       }
-      const autoExhaustQuota =
-        annualRemainDays <= 0 ? Number(item.grant_amount || 0) : 0;
+      const memberObj = activeMembers.find((x) => x.instructor_id === memberId);
+      const sumObj = currentYearSummaryMap.get(memberId);
+      const isTrulyExhausted = hasExhaustedAnnualLeaveForGrant({
+        remainDays: annualRemainDays,
+        totalAutoGrantToDate: sumObj?.totalAutoGrantToDate ?? 0,
+        totalAdjustedYear: sumObj?.totalAdjustedYear ?? 0,
+        totalUsedYear: sumObj?.totalUsedYear ?? 0,
+        annualLeaveConfirmed: memberObj?.annual_leave_confirmed,
+      });
+      const autoExhaustQuota = isTrulyExhausted
+        ? Number(item.grant_amount || 0)
+        : 0;
       const rem = Math.max(
         0,
         Math.round((autoExhaustQuota + grantedSum - usedSum) * 100) / 100

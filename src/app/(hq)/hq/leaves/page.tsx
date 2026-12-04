@@ -18,6 +18,7 @@ import { resolveOrgSupervisorChain } from "@/lib/hq/orgTreeHelper";
 import {
   DEFAULT_ANNUAL_LEAVE_SETTINGS,
   DEFAULT_CUSTOM_LEAVES,
+  hasExhaustedAnnualLeaveForGrant,
   isCustomGrantValidOnDate,
   isCustomLeaveEligibleForGender,
   isManuallyGrantableCustomLeave,
@@ -360,11 +361,14 @@ export default function HqLeavesPage() {
   const displayedCustomLeaves = useMemo(() => {
     const myGender = me?.profile_extra?.gender || "";
     const myId = me?.instructor_id || "";
-    const myRemainAnnual = me
+    const mySummary = me
       ? computeMemberAnnualLeaveLedgerForYear({
           memberId: me.instructor_id,
           hireDate: me.hire_date,
           groupHireDate: me.profile_extra?.group_hire_date || null,
+          useMemberGroupHireDate: me.profile_extra?.use_group_hire_date !== false,
+          weeklyWorkHours: Number(me.profile_extra?.weekly_work_hours ?? 40),
+          resignDate: me.resign_date || null,
           year: currentYear,
           currentYear,
           currentMonth,
@@ -372,8 +376,17 @@ export default function HqLeavesPage() {
           leaveDocs,
           adjustments,
           uploadedMonthly,
-        }).availableRemainDays
-      : 0;
+        })
+      : null;
+    const isMyAnnualExhausted = mySummary
+      ? hasExhaustedAnnualLeaveForGrant({
+          remainDays: mySummary.availableRemainDays,
+          totalAutoGrantToDate: mySummary.totalAutoGrantToDate,
+          totalAdjustedYear: mySummary.totalAdjustedYear,
+          totalUsedYear: mySummary.totalUsedYear,
+          annualLeaveConfirmed: me?.annual_leave_confirmed,
+        })
+      : false;
     const todayIso = `${currentYear}-${String(currentMonth).padStart(
       2,
       "0"
@@ -391,7 +404,7 @@ export default function HqLeavesPage() {
           )
           .reduce((acc, g) => acc + Number(g.granted_amount || 0), 0);
         const autoExhaust =
-          c.grant_method === "연차 소진 시 부여" && myRemainAnnual <= 0
+          c.grant_method === "연차 소진 시 부여" && isMyAnnualExhausted
             ? Number(c.grant_amount || 0)
             : 0;
         const used = myLeaveDocs
@@ -497,9 +510,9 @@ export default function HqLeavesPage() {
     uploadedMonthly,
   ]);
 
-  // 내 올해 사용 가능 잔여 연차 일수 (오늘까지 실제 발생한 법정 연차 기준 실시간 반영)
-  const myAvailableAnnualDays = useMemo(() => {
-    if (!me) return 0;
+  // 내 올해 연차 원장 요약 및 사용 가능 잔여 연차 일수
+  const myAnnualSummary = useMemo(() => {
+    if (!me) return null;
     return computeMemberAnnualLeaveLedgerForYear({
       memberId: me.instructor_id,
       hireDate: me.hire_date,
@@ -514,7 +527,7 @@ export default function HqLeavesPage() {
       leaveDocs,
       adjustments,
       uploadedMonthly,
-    }).availableRemainDays;
+    });
   }, [
     me,
     currentYear,
@@ -524,6 +537,19 @@ export default function HqLeavesPage() {
     adjustments,
     uploadedMonthly,
   ]);
+
+  const myAvailableAnnualDays = myAnnualSummary?.availableRemainDays ?? 0;
+
+  const isMyAnnualExhaustedForGrant = useMemo(() => {
+    if (!myAnnualSummary) return false;
+    return hasExhaustedAnnualLeaveForGrant({
+      remainDays: myAnnualSummary.availableRemainDays,
+      totalAutoGrantToDate: myAnnualSummary.totalAutoGrantToDate,
+      totalAdjustedYear: myAnnualSummary.totalAdjustedYear,
+      totalUsedYear: myAnnualSummary.totalUsedYear,
+      annualLeaveConfirmed: me?.annual_leave_confirmed,
+    });
+  }, [myAnnualSummary, me?.annual_leave_confirmed]);
 
   const getMyCustomRemainDays = useCallback(
     (c: HqCustomLeaveItem): number => {
@@ -541,7 +567,7 @@ export default function HqLeavesPage() {
         )
         .reduce((acc, g) => acc + Number(g.granted_amount || 0), 0);
       const autoExhaust =
-        c.grant_method === "연차 소진 시 부여" && myAvailableAnnualDays <= 0
+        c.grant_method === "연차 소진 시 부여" && isMyAnnualExhaustedForGrant
           ? Number(c.grant_amount || 0)
           : 0;
       if (c.grant_method === "반복 부여") {
@@ -574,7 +600,7 @@ export default function HqLeavesPage() {
       currentMonth,
       now,
       customGrants,
-      myAvailableAnnualDays,
+      isMyAnnualExhaustedForGrant,
       myLeaveDocs,
     ]
   );

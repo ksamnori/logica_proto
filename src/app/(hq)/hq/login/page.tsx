@@ -497,6 +497,7 @@ export default function HqLoginPage() {
               </label>
               <button
                 type="button"
+                tabIndex={-1}
                 onClick={openResetModal}
                 className="text-xs font-bold text-brand hover:underline"
               >
@@ -537,7 +538,23 @@ export default function HqLoginPage() {
             신규 입사 임직원이신가요?{" "}
             <button
               type="button"
-              onClick={() => router.push(hqHref("/hq/signup"))}
+              onClick={() => {
+                const paramCode =
+                  typeof window !== "undefined"
+                    ? (
+                        new URLSearchParams(window.location.search).get(
+                          "company"
+                        ) || ""
+                      ).trim()
+                    : "";
+                router.push(
+                  hqHref(
+                    paramCode
+                      ? `/hq/signup?company=${encodeURIComponent(paramCode)}`
+                      : "/hq/signup"
+                  )
+                );
+              }}
               className="text-brand font-bold hover:underline ml-1"
             >
               본부 구성원 계정 등록

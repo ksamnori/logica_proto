@@ -5,6 +5,7 @@ import React, { useMemo, useState } from "react";
 import { hqFetch } from "@/lib/hq/clientApi";
 import {
   formatCustomGrantPeriodLabel,
+  hasExhaustedAnnualLeaveForGrant,
   isCustomGrantValidOnDate,
   isCustomLeaveEligibleForGender,
   isManuallyGrantableCustomLeave,
@@ -309,6 +310,18 @@ export default function HqMemberLeaveDetailView({
     [customGrants, member.instructor_id]
   );
 
+  const isMemberAnnualExhausted = useMemo(
+    () =>
+      hasExhaustedAnnualLeaveForGrant({
+        remainDays: currentYearSummary.availableRemainDays,
+        totalAutoGrantToDate: currentYearSummary.totalAutoGrantToDate,
+        totalAdjustedYear: currentYearSummary.totalAdjustedYear,
+        totalUsedYear: currentYearSummary.totalUsedYear,
+        annualLeaveConfirmed: member.annual_leave_confirmed,
+      }),
+    [currentYearSummary, member.annual_leave_confirmed]
+  );
+
   // 해당 구성원의 성별 및 직접부여·소진시부여 내역(유효기간 내)에 맞는 맞춤 휴가 카드 목록
   const visibleCustomCards = useMemo(() => {
     const getGrantInfo = (c: HqCustomLeaveItem) => {
@@ -323,8 +336,7 @@ export default function HqMemberLeaveDetailView({
         0
       );
       const autoExhaustQuota =
-        c.grant_method === "연차 소진 시 부여" &&
-        currentYearSummary.availableRemainDays <= 0
+        c.grant_method === "연차 소진 시 부여" && isMemberAnnualExhausted
           ? Number(c.grant_amount || 0)
           : 0;
       const used = memberLeaveDocs
@@ -388,7 +400,7 @@ export default function HqMemberLeaveDetailView({
     member.instructor_id,
     memberLeaveDocs,
     todayYmd,
-    currentYearSummary.availableRemainDays,
+    isMemberAnnualExhausted,
   ]);
 
   const handleDeleteMemberCustomGrant = async (grantId: string) => {
