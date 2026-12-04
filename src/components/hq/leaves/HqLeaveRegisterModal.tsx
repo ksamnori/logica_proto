@@ -1184,6 +1184,17 @@ export default function HqLeaveRegisterModal({
               .map((c) => c.id)
               .filter((id) => !id.startsWith("name:")),
             cc_member_names: ccList.map((c) => c.name),
+            cc_notify_modes: Object.fromEntries(
+              ccList.flatMap((c) => {
+                const entries: [string, HqCcNotifyMode][] = [
+                  [`name:${c.name}`, c.notifyMode || "BOTH"],
+                ];
+                if (c.id && !c.id.startsWith("name:")) {
+                  entries.push([c.id, c.notifyMode || "BOTH"]);
+                }
+                return entries;
+              })
+            ),
             field_values: {
               schedule_summary: `${formatDateRangeHeading(
                 effStart,

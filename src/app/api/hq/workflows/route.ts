@@ -2,6 +2,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { readCompanySettingsServer } from "@/lib/hq/companySettingsServer";
 import { DEFAULT_APPROVAL_TEMPLATES } from "@/lib/hq/defaultApprovalPolicies";
+import { sendHqPushToMembers } from "@/lib/hq/pushNotificationServer";
 import {
   apiFail,
   getSupabaseAdmin,
@@ -9,9 +10,11 @@ import {
 } from "@/lib/hq/serverAuth";
 import type {
   HqWorkflowFormDef,
+  HqWorkflowNotificationItem,
   HqWorkflowSavedView,
 } from "@/lib/hq/types";
 import {
+  appendWorkflowNotificationsServer,
   mutateWorkflowMetaPayload,
   readWorkflowFormsPayload,
   readWorkflowMetaPayload,
@@ -143,7 +146,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 3) 문서 의견/코멘트 스레드 등록 (기안자·결재자·참조자 소통)
+    // 3) 문서 의견/코멘트 스레드 등록 (기안자·결재자·참조자 소통 — 댓글 알림은 알림 설정과 무관하게 전원 수신)
     if (action === "ADD_COMMENT") {
       const approvalId = String(body?.approval_id || "").trim();
       const content = String(body?.content || "").trim();
@@ -176,9 +179,135 @@ export async function POST(req: NextRequest) {
         meta.docMetaById[approvalId] = existing;
         return { nextMeta: meta, result: existing };
       });
+
+      // 댓글 알림 생성 (플렉스 정책: 댓글 알림은 참조인의 알림 없음/완료 시 알림 설정과 관계없이 모두 수신)
+      try {
+        const [{ data: docRow }, { data: stepRows }, { data: instRows }] =
+          await Promise.all([
+            supabaseAdmin
+              .from("hq_approval_doc")
+              .select("approval_id, doc_no, title, drafter_id")
+              .eq("approval_id", approvalId)
+              .maybeSingle(),
+            supabaseAdmin
+              .from("hq_approval_step")
+              .select("approver_id")
+              .eq("approval_id", approvalId),
+            supabaseAdmin
+              .from("instructor")
+              .select("instructor_id, name, tenant_id, status")
+              .neq("status", "퇴직")
+              .neq("status", "퇴사"),
+          ]);
+
+        if (docRow) {
+          const nameToId = new Map<string, string>();
+          (instRows || []).forEach((r: any) => {
+            if (
+              r?.tenant_id &&
+              caller.hqTenantIds.has(String(r.tenant_id)) &&
+              r?.name &&
+              r?.instructor_id
+            ) {
+              nameToId.set(String(r.name).trim(), String(r.instructor_id));
+            }
+          });
+
+          const recipients = new Set<string>();
+          if (docRow.drafter_id) recipients.add(String(docRow.drafter_id));
+          (stepRows || []).forEach((s: any) => {
+            if (s?.approver_id) recipients.add(String(s.approver_id));
+          });
+          (docMeta.cc_member_ids || []).forEach((id) => {
+            if (id) recipients.add(String(id));
+          });
+          (docMeta.cc_member_names || []).forEach((nm) => {
+            const found = nameToId.get(String(nm || "").trim());
+            if (found) recipients.add(found);
+          });
+          recipients.delete(caller.userId);
+
+          const targetIds = Array.from(recipients);
+          if (targetIds.length > 0) {
+            const preview =
+              content.length > 36 ? `${content.slice(0, 36)}…` : content;
+            const commentNotifs: HqWorkflowNotificationItem[] = targetIds.map(
+              (uid, idx) => ({
+                id: `wfntf-${Date.now()}-${idx}-${Math.random()
+                  .toString(36)
+                  .slice(2, 6)}`,
+                recipient_id: uid,
+                approval_id: approvalId,
+                doc_no: docRow.doc_no || undefined,
+                doc_title: String(docRow.title || ""),
+                kind: "DOC_COMMENT",
+                actor_name: caller.name,
+                message: `${caller.name} 님이 「${docRow.title}」에 댓글을 남겼습니다: "${preview}"`,
+                created_at: nowIso,
+                read_at: null,
+              })
+            );
+            await appendWorkflowNotificationsServer(
+              supabaseAdmin,
+              commentNotifs
+            );
+            void sendHqPushToMembers(supabaseAdmin, {
+              targetMemberIds: targetIds,
+              excludeMemberId: caller.userId,
+              title: "💬 결재 문서 새 댓글",
+              body: `${caller.name} (${docRow.title}): ${preview}`,
+              data: {
+                targetTab: "APPROVALS",
+                approvalId,
+                eventType: "APPROVAL_COMMENT",
+              },
+            });
+          }
+        }
+      } catch {
+        // ignore comment notification errors
+      }
+
       return NextResponse.json({
         success: true,
         data: { docMeta },
+      });
+    }
+
+    // 4) 상단 워크플로우 알림 읽음 처리 (단건 / 문서별 / 전체 읽음)
+    if (action === "MARK_NOTIFICATIONS_READ") {
+      const markAll = Boolean(body?.all);
+      const targetNotifId = String(body?.notification_id || "").trim();
+      const targetApprovalId = String(body?.approval_id || "").trim();
+
+      const updatedNotifs = await mutateWorkflowMetaPayload<
+        HqWorkflowNotificationItem[]
+      >(supabaseAdmin, (meta) => {
+        const curList = Array.isArray(meta.notificationsByUser[caller.userId])
+          ? meta.notificationsByUser[caller.userId]
+          : [];
+        const nextList = curList.map((n) => {
+          if (n.read_at) return n;
+          if (
+            markAll ||
+            (targetNotifId && n.id === targetNotifId) ||
+            (targetApprovalId && n.approval_id === targetApprovalId)
+          ) {
+            return { ...n, read_at: nowIso };
+          }
+          return n;
+        });
+        meta.notificationsByUser[caller.userId] = nextList;
+        return { nextMeta: meta, result: nextList };
+      });
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          notifications: updatedNotifs,
+          unreadNotificationCount: updatedNotifs.filter((n) => !n.read_at)
+            .length,
+        },
       });
     }
 
@@ -227,6 +356,7 @@ export async function POST(req: NextRequest) {
           incoming?.attachment_mode === "REQUIRED"
             ? incoming.attachment_mode
             : "OPTIONAL",
+        _attachment_optional_v2: true,
         use_body: incoming?.use_body !== false,
         allow_doc_edit: incoming?.allow_doc_edit !== false,
         is_smart_form: Boolean(incoming?.is_smart_form),

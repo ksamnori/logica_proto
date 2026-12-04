@@ -1,7 +1,7 @@
 // src/components/hq/HqHeader.tsx
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useHqShell } from "./HqShellContext";
 import { ATTENDANCE_MODES, getRankMeta } from "@/lib/hq/constants";
@@ -9,6 +9,7 @@ import { resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import { DesktopPushToggleButton } from "@/components/common/DesktopPushManager";
 import { useHqHref } from "@/lib/hq/hqRoutes";
 import { toCanonicalHqPath } from "@/lib/hq/hqRouteUtils";
+import type { HqWorkflowNotificationKind } from "@/lib/hq/types";
 
 const PAGE_TITLES: Record<string, { title: string; subtitle: string }> = {
   "/hq": {
@@ -116,6 +117,55 @@ function formatKstTime(iso?: string | null): string {
   });
 }
 
+function formatNotifTimeLabel(iso?: string | null): string {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  const diffSec = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 1000));
+  if (diffSec < 60) return "방금 전";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)}분 전`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)}시간 전`;
+  return `${dt.getMonth() + 1}월 ${dt.getDate()}일`;
+}
+
+function getNotifKindBadge(kind: HqWorkflowNotificationKind): {
+  label: string;
+  className: string;
+} {
+  switch (kind) {
+    case "APPROVAL_TURN":
+      return {
+        label: "✍️ 승인 요청",
+        className: "bg-rose-50 text-rose-700 border-rose-200",
+      };
+    case "CC_REQUESTED":
+      return {
+        label: "🔔 참조 · 승인요청",
+        className: "bg-blue-50 text-blue-700 border-blue-200",
+      };
+    case "CC_COMPLETED":
+      return {
+        label: "📌 참조 · 승인완료",
+        className: "bg-emerald-50 text-emerald-700 border-emerald-200",
+      };
+    case "DOC_APPROVED":
+      return {
+        label: "✅ 승인 완료",
+        className: "bg-emerald-50 text-emerald-700 border-emerald-200",
+      };
+    case "DOC_REJECTED":
+      return {
+        label: "↩️ 반려",
+        className: "bg-amber-50 text-amber-800 border-amber-200",
+      };
+    case "DOC_COMMENT":
+      return {
+        label: "💬 댓글",
+        className: "bg-violet-50 text-violet-700 border-violet-200",
+      };
+  }
+}
+
 export default function HqHeader() {
   const pathname = usePathname();
   const canonicalPath = toCanonicalHqPath(pathname);
@@ -125,8 +175,10 @@ export default function HqHeader() {
     me,
     pendingApprovalCount,
     approvalAlertActive,
-    newApprovalArrivedCount,
     dismissApprovalAlert,
+    workflowNotifications,
+    unreadWorkflowNotifCount,
+    markWorkflowNotificationsRead,
     pendingMeetingAlertCount,
     meetingAlertActive,
     dismissMeetingAlert,
@@ -144,13 +196,22 @@ export default function HqHeader() {
   } = useHqShell();
 
   const [clockBusy, setClockBusy] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+  const notifWrapRef = useRef<HTMLDivElement>(null);
 
-  // 결재함에 진입하면 새 결재 도착 알림(깜빡임)을 자동 해제
   useEffect(() => {
-    if (canonicalPath === "/hq/approvals" && approvalAlertActive) {
-      dismissApprovalAlert();
-    }
-  }, [approvalAlertActive, canonicalPath, dismissApprovalAlert]);
+    if (!notifOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (
+        notifWrapRef.current &&
+        !notifWrapRef.current.contains(e.target as Node)
+      ) {
+        setNotifOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [notifOpen]);
 
   const meta = PAGE_TITLES[canonicalPath] || {
     title: "본부 워크스페이스",
@@ -398,80 +459,195 @@ export default function HqHeader() {
           </div>
         )}
 
-        {pendingApprovalCount > 0 && canonicalPath !== "/hq/approvals" && (
-          <div className="relative hidden sm:block">
-            <button
-              type="button"
-              onClick={() => {
-                dismissApprovalAlert();
-                router.push(hqHref("/hq/approvals"));
-              }}
-              title={`내 결재 대기 문서 ${pendingApprovalCount}건`}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors ${
-                approvalAlertActive
-                  ? "hq-approval-flash bg-rose-600 border-rose-600 text-white"
-                  : "bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700"
-              }`}
-            >
-              <span className="hq-bell-ring inline-block">🔔</span>
-              <span>결재 대기</span>
-              <span
-                className={`px-1.5 py-0.5 rounded-full text-[11px] leading-none ${
+        {/* 상단 워크플로우 · 참조 · 댓글 실시간 통합 알림 센터 (모든 페이지에서 상시 노출) */}
+        <div ref={notifWrapRef} className="relative">
+          {(() => {
+            const badgeNum =
+              unreadWorkflowNotifCount > 0
+                ? unreadWorkflowNotifCount
+                : pendingApprovalCount;
+            const hasActiveAlert =
+              unreadWorkflowNotifCount > 0 || pendingApprovalCount > 0;
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  setNotifOpen((prev) => !prev);
+                  if (approvalAlertActive) dismissApprovalAlert();
+                }}
+                title={
+                  unreadWorkflowNotifCount > 0
+                    ? `안 읽은 알림 ${unreadWorkflowNotifCount}건 (결재 대기 ${pendingApprovalCount}건)`
+                    : pendingApprovalCount > 0
+                      ? `내 결재 대기 문서 ${pendingApprovalCount}건`
+                      : "워크플로우 · 참조 알림"
+                }
+                className={`relative flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-bold transition-colors ${
                   approvalAlertActive
-                    ? "bg-white text-rose-600"
-                    : "bg-rose-600 text-white"
+                    ? "hq-approval-flash bg-rose-600 border-rose-600 text-white"
+                    : hasActiveAlert
+                      ? "bg-rose-50 hover:bg-rose-100 border-rose-200 text-rose-700"
+                      : "bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-600"
                 }`}
               >
-                {pendingApprovalCount}건
-              </span>
-              {approvalAlertActive && (
-                <span className="absolute -top-1 -right-1 flex h-3 w-3">
-                  <span className="absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75 animate-ping" />
-                  <span className="relative inline-flex h-3 w-3 rounded-full bg-amber-400 ring-2 ring-white" />
+                <span
+                  className={
+                    approvalAlertActive ? "hq-bell-ring inline-block" : ""
+                  }
+                >
+                  🔔
                 </span>
-              )}
-            </button>
-
-            {/* 새 결재 도착 토스트 (모든 페이지 공통) */}
-            {approvalAlertActive && newApprovalArrivedCount > 0 && (
-              <div className="absolute right-0 top-full mt-2 w-72 rounded-2xl bg-white border border-rose-200 shadow-2xl p-3.5 z-50 whitespace-normal">
-                <div className="flex items-start gap-2.5">
-                  <span className="hq-bell-ring inline-block text-lg leading-none mt-0.5">
-                    🔔
+                <span className="hidden sm:inline">알림</span>
+                {badgeNum > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[11px] leading-none font-extrabold ${
+                      approvalAlertActive
+                        ? "bg-white text-rose-600"
+                        : "bg-rose-600 text-white"
+                    }`}
+                  >
+                    {badgeNum > 99 ? "99+" : badgeNum}
                   </span>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-xs font-extrabold text-slate-900">
-                      새 결재 문서가 도착했어요
-                    </div>
-                    <p className="text-[11px] text-slate-500 mt-0.5 leading-relaxed">
-                      내 승인을 기다리는 문서가 {newApprovalArrivedCount}건 새로
-                      들어왔습니다. (총 {pendingApprovalCount}건 대기)
-                    </p>
-                    <div className="mt-2.5 flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          dismissApprovalAlert();
-                          router.push(hqHref("/hq/approvals"));
-                        }}
-                        className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-extrabold"
-                      >
-                        결재함 열기
-                      </button>
-                      <button
-                        type="button"
-                        onClick={dismissApprovalAlert}
-                        className="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-[11px] font-bold"
-                      >
-                        나중에
-                      </button>
-                    </div>
-                  </div>
+                )}
+                {approvalAlertActive && (
+                  <span className="absolute -top-1 -right-1 flex h-3 w-3">
+                    <span className="absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75 animate-ping" />
+                    <span className="relative inline-flex h-3 w-3 rounded-full bg-amber-400 ring-2 ring-white" />
+                  </span>
+                )}
+              </button>
+            );
+          })()}
+
+          {notifOpen && (
+            <div className="absolute right-0 top-full mt-2 w-[340px] sm:w-[380px] rounded-2xl bg-white border border-slate-200 shadow-2xl z-50 overflow-hidden whitespace-normal">
+              <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/70">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-sm">🔔</span>
+                  <span className="text-xs font-extrabold text-slate-900">
+                    워크플로우 · 참조 알림
+                  </span>
+                  {unreadWorkflowNotifCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-rose-600 text-white text-[10px] font-extrabold">
+                      {unreadWorkflowNotifCount}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  {unreadWorkflowNotifCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void markWorkflowNotificationsRead({ all: true })
+                      }
+                      className="text-[11px] font-bold text-brand hover:underline"
+                    >
+                      모두 읽음
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setNotifOpen(false);
+                      router.push(hqHref("/hq/approvals"));
+                    }}
+                    className="text-[11px] font-bold text-slate-500 hover:text-slate-800"
+                  >
+                    내 문서함 →
+                  </button>
                 </div>
               </div>
-            )}
-          </div>
-        )}
+
+              {pendingApprovalCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotifOpen(false);
+                    router.push(hqHref("/hq/approvals"));
+                  }}
+                  className="w-full px-4 py-2.5 bg-rose-50/80 hover:bg-rose-50 border-b border-rose-100 flex items-center justify-between text-xs transition-colors"
+                >
+                  <span className="font-extrabold text-rose-800">
+                    ✍️ 내 승인 차례 대기 문서 {pendingApprovalCount}건
+                  </span>
+                  <span className="text-[11px] font-bold text-rose-600">
+                    바로 확인 ›
+                  </span>
+                </button>
+              )}
+
+              <div className="max-h-[380px] overflow-y-auto divide-y divide-slate-100 custom-scroll">
+                {workflowNotifications.length === 0 ? (
+                  <div className="px-4 py-10 text-center text-xs text-slate-400 font-semibold">
+                    도착한 참조 · 승인 · 댓글 알림이 없습니다.
+                  </div>
+                ) : (
+                  workflowNotifications.slice(0, 40).map((n) => {
+                    const badge = getNotifKindBadge(n.kind);
+                    const isUnread = !n.read_at;
+                    return (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => {
+                          void markWorkflowNotificationsRead({
+                            notificationId: n.id,
+                          });
+                          setNotifOpen(false);
+                          if (canonicalPath === "/hq/approvals") {
+                            window.dispatchEvent(
+                              new CustomEvent("hq:open-approval-doc", {
+                                detail: { approvalId: n.approval_id },
+                              })
+                            );
+                          } else {
+                            router.push(
+                              hqHref(
+                                `/hq/approvals?doc=${encodeURIComponent(
+                                  n.approval_id
+                                )}`
+                              )
+                            );
+                          }
+                        }}
+                        className={`w-full px-4 py-3 text-left hover:bg-slate-50 transition-colors flex items-start gap-2.5 ${
+                          isUnread ? "bg-blue-50/35" : "bg-white"
+                        }`}
+                      >
+                        <span
+                          className={`mt-1.5 w-2 h-2 rounded-full shrink-0 ${
+                            isUnread ? "bg-blue-600" : "bg-transparent"
+                          }`}
+                        />
+                        <div className="flex-1 min-w-0 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-extrabold ${badge.className}`}
+                            >
+                              {badge.label}
+                            </span>
+                            <span className="text-[10.5px] font-semibold text-slate-400 shrink-0">
+                              {formatNotifTimeLabel(n.created_at)}
+                            </span>
+                          </div>
+                          <p
+                            className={`text-xs leading-snug line-clamp-2 ${
+                              isUnread
+                                ? "font-extrabold text-slate-900"
+                                : "font-medium text-slate-600"
+                            }`}
+                          >
+                            {n.message}
+                          </p>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </div>
+          )}
+        </div>
 
         <button
           type="button"

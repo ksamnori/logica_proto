@@ -40,9 +40,12 @@ import type {
   HqApprovalDoc,
   HqApprovalDocType,
   HqApprovalStep,
+  HqCcNotifyMode,
   HqWorkflowDocMeta,
+  HqWorkflowNotificationItem,
 } from "@/lib/hq/types";
 import {
+  appendWorkflowNotificationsServer,
   mutateWorkflowMetaPayload,
   readWorkflowMetaPayload,
 } from "@/lib/hq/workflowStorageServer";
@@ -55,6 +58,68 @@ function generateDocNo(prefix: string): string {
   const rand = String(Math.floor(1000 + Math.random() * 9000));
   const sec = String(now.getSeconds()).padStart(2, "0");
   return `${prefix}-${ym}-${sec}${rand}`;
+}
+
+function makeNotifId(): string {
+  return `wfntf-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+async function resolveCcRecipientsWithModes(
+  supabaseAdmin: SupabaseClient,
+  hqTenantIds: Set<string>,
+  docMeta?: HqWorkflowDocMeta | null
+): Promise<{ memberId: string; mode: HqCcNotifyMode }[]> {
+  if (!docMeta) return [];
+  const rawIds = Array.isArray(docMeta.cc_member_ids)
+    ? docMeta.cc_member_ids.map(String).filter(Boolean)
+    : [];
+  const rawNames = Array.isArray(docMeta.cc_member_names)
+    ? docMeta.cc_member_names.map((n) => String(n || "").trim()).filter(Boolean)
+    : [];
+  const modesMap = docMeta.cc_notify_modes || {};
+
+  const { data: instRows } = await supabaseAdmin
+    .from("instructor")
+    .select("instructor_id, name, status, tenant_id")
+    .neq("status", "퇴직")
+    .neq("status", "퇴사");
+
+  const byId = new Map<string, string>();
+  const byName = new Map<string, string>();
+  (instRows || []).forEach((r: any) => {
+    const tid = r.tenant_id ? String(r.tenant_id) : "";
+    if (!hqTenantIds.has(tid)) return;
+    const id = String(r.instructor_id || "");
+    const nm = String(r.name || "").trim();
+    if (id) byId.set(id, nm);
+    if (id && nm && !byName.has(nm)) byName.set(nm, id);
+  });
+
+  const resolved = new Map<string, HqCcNotifyMode>();
+  rawIds.forEach((id) => {
+    if (!byId.has(id)) return;
+    const nm = byId.get(id) || "";
+    const mode =
+      modesMap[id] ||
+      (nm ? modesMap[`name:${nm}`] : undefined) ||
+      ("BOTH" as HqCcNotifyMode);
+    resolved.set(id, mode);
+  });
+
+  rawNames.forEach((nm) => {
+    const matchedId = byName.get(nm);
+    if (!matchedId || resolved.has(matchedId)) return;
+    const mode =
+      modesMap[matchedId] ||
+      modesMap[`name:${nm}`] ||
+      ("BOTH" as HqCcNotifyMode);
+    resolved.set(matchedId, mode);
+  });
+
+  return Array.from(resolved.entries()).map(([memberId, mode]) => ({
+    memberId,
+    mode,
+  }));
 }
 
 async function applyPostApprovalSideEffects(
@@ -661,6 +726,15 @@ export async function GET(req: NextRequest) {
       return cur && cur.approver_id === caller.userId && cur.status === "CURRENT";
     }).length;
 
+    const myNotifications = Array.isArray(
+      metaPayload.notificationsByUser?.[caller.userId]
+    )
+      ? metaPayload.notificationsByUser[caller.userId]
+      : [];
+    const unreadNotificationCount = myNotifications.filter(
+      (n) => !n.read_at
+    ).length;
+
     return NextResponse.json({
       success: true,
       schemaMissing: false,
@@ -671,6 +745,8 @@ export async function GET(req: NextRequest) {
         canViewCompanyArchive,
         canDeleteCompanyDoc,
         myPendingCount,
+        notifications: myNotifications,
+        unreadNotificationCount,
         docs: visibleDocs,
       },
     });
@@ -894,11 +970,24 @@ export async function POST(req: NextRequest) {
       return apiFail(`승인 단계 저장 실패: ${stepErr.message}`, 500);
     }
 
-    // 워크플로우 양식 메타데이터 (양식명, 참조자, 커스텀 필드값, 참조문서, 다중첨부) 저장
+    // 워크플로우 양식 메타데이터 (양식명, 참조자, 참조알림옵션, 커스텀 필드값, 참조문서, 다중첨부) 저장
     const rawMeta = body?.workflow_meta;
+    let savedDocMeta: HqWorkflowDocMeta | null = null;
     if (rawMeta && typeof rawMeta === "object") {
       try {
         const approvalIdStr = String(createdDoc.approval_id);
+        const normalizedNotifyModes: Record<string, HqCcNotifyMode> = {};
+        if (
+          rawMeta.cc_notify_modes &&
+          typeof rawMeta.cc_notify_modes === "object"
+        ) {
+          Object.entries(rawMeta.cc_notify_modes).forEach(([k, v]) => {
+            if (v === "BOTH" || v === "COMPLETE_ONLY" || v === "NONE") {
+              normalizedNotifyModes[String(k)] = v;
+            }
+          });
+        }
+
         const docMeta: HqWorkflowDocMeta = {
           approval_id: approvalIdStr,
           form_id: rawMeta.form_id ? String(rawMeta.form_id) : null,
@@ -910,6 +999,7 @@ export async function POST(req: NextRequest) {
           cc_member_names: Array.isArray(rawMeta.cc_member_names)
             ? rawMeta.cc_member_names.map(String)
             : [],
+          cc_notify_modes: normalizedNotifyModes,
           field_values:
             rawMeta.field_values && typeof rawMeta.field_values === "object"
               ? rawMeta.field_values
@@ -931,6 +1021,7 @@ export async function POST(req: NextRequest) {
             : [],
           comments: [],
         };
+        savedDocMeta = docMeta;
         await mutateWorkflowMetaPayload(supabaseAdmin, (metaStore) => {
           metaStore.docMetaById[approvalIdStr] = docMeta;
         });
@@ -939,17 +1030,97 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const newNotifs: HqWorkflowNotificationItem[] = [];
+    const resolvedCcList = await resolveCcRecipientsWithModes(
+      supabaseAdmin,
+      caller.hqTenantIds,
+      savedDocMeta
+    ).catch(() => [] as { memberId: string; mode: HqCcNotifyMode }[]);
+
+    // 참조자 ID 배열에 이름으로만 등록된 실제 멤버 UUID도 보강 저장
+    if (savedDocMeta && resolvedCcList.length > 0) {
+      const mergedCcIds = Array.from(
+        new Set([
+          ...(savedDocMeta.cc_member_ids || []),
+          ...resolvedCcList.map((r) => r.memberId),
+        ])
+      );
+      if (mergedCcIds.length !== (savedDocMeta.cc_member_ids || []).length) {
+        await mutateWorkflowMetaPayload(supabaseAdmin, (metaStore) => {
+          const cur = metaStore.docMetaById[String(createdDoc.approval_id)];
+          if (cur) cur.cc_member_ids = mergedCcIds;
+        }).catch(() => {});
+      }
+    }
+
     if (instantComplete) {
       await applyPostApprovalSideEffects(supabaseAdmin, createdDoc, caller.name);
-    } else {
-      const firstStepApprovers: string[] = (
-        Array.isArray(stepRows) ? stepRows : []
-      )
+
+      const ccCompletedIds = resolvedCcList
         .filter(
-          (s: { step_order?: number; approver_id?: string }) =>
-            s.step_order === 1 && Boolean(s.approver_id)
+          (r) =>
+            r.memberId !== caller.userId &&
+            (r.mode === "BOTH" || r.mode === "COMPLETE_ONLY")
         )
-        .map((s: { approver_id?: string }) => String(s.approver_id));
+        .map((r) => r.memberId);
+
+      ccCompletedIds.forEach((uid) => {
+        newNotifs.push({
+          id: makeNotifId(),
+          recipient_id: uid,
+          approval_id: String(createdDoc.approval_id),
+          doc_no: docNo,
+          doc_title: title,
+          kind: "CC_COMPLETED",
+          actor_name: caller.name,
+          message: `${caller.name} 님의 「${title}」 참조 문서가 완료되었습니다.`,
+          created_at: nowIso,
+          read_at: null,
+        });
+      });
+
+      if (ccCompletedIds.length > 0) {
+        void sendHqPushToMembers(supabaseAdmin, {
+          targetMemberIds: ccCompletedIds,
+          excludeMemberId: caller.userId,
+          title: "📌 참조 문서 승인 완료",
+          body: `${caller.name}: ${title}`,
+          data: {
+            targetTab: "APPROVALS",
+            approvalId: String(createdDoc.approval_id),
+            eventType: "APPROVAL_CC_COMPLETED",
+          },
+        });
+      }
+    } else {
+      const firstStepApprovers: string[] = Array.from(
+        new Set(
+          (Array.isArray(stepRows) ? stepRows : [])
+            .filter(
+              (s: { step_order?: number; approver_id?: string }) =>
+                s.step_order === 1 &&
+                Boolean(s.approver_id) &&
+                String(s.approver_id) !== caller.userId
+            )
+            .map((s: { approver_id?: string }) => String(s.approver_id))
+        )
+      );
+
+      firstStepApprovers.forEach((uid) => {
+        newNotifs.push({
+          id: makeNotifId(),
+          recipient_id: uid,
+          approval_id: String(createdDoc.approval_id),
+          doc_no: docNo,
+          doc_title: title,
+          kind: "APPROVAL_TURN",
+          actor_name: caller.name,
+          message: `${caller.name} 님이 「${title}」 문서의 승인을 요청했습니다.`,
+          created_at: nowIso,
+          read_at: null,
+        });
+      });
+
       if (firstStepApprovers.length > 0) {
         void sendHqPushToMembers(supabaseAdmin, {
           targetMemberIds: firstStepApprovers,
@@ -963,25 +1134,48 @@ export async function POST(req: NextRequest) {
           },
         });
       }
+
+      // 플렉스 참조 알림 규칙: 'BOTH'(승인 요청, 완료 시 알림)인 참조인에게만 요청 시점 알림 발송
+      const ccRequestIds = resolvedCcList
+        .filter((r) => r.memberId !== caller.userId && r.mode === "BOTH")
+        .map((r) => r.memberId);
+
+      ccRequestIds.forEach((uid) => {
+        newNotifs.push({
+          id: makeNotifId(),
+          recipient_id: uid,
+          approval_id: String(createdDoc.approval_id),
+          doc_no: docNo,
+          doc_title: title,
+          kind: "CC_REQUESTED",
+          actor_name: caller.name,
+          message: `${caller.name} 님이 「${title}」 문서에 참조자로 지정했습니다.`,
+          created_at: nowIso,
+          read_at: null,
+        });
+      });
+
+      if (ccRequestIds.length > 0) {
+        void sendHqPushToMembers(supabaseAdmin, {
+          targetMemberIds: ccRequestIds,
+          excludeMemberId: caller.userId,
+          title: Boolean(body?.is_auto_delegated)
+            ? "📌 자동 전결 참조 문서"
+            : "🔔 참조 문서 도착 (승인 요청)",
+          body: `${caller.name}: ${title}`,
+          data: {
+            targetTab: "APPROVALS",
+            approvalId: String(createdDoc.approval_id),
+            eventType: "APPROVAL_CC",
+          },
+        });
+      }
     }
 
-    const ccIdsForPush: string[] = Array.isArray(rawMeta?.cc_member_ids)
-      ? rawMeta.cc_member_ids.map((id: unknown) => String(id)).filter(Boolean)
-      : [];
-    if (ccIdsForPush.length > 0) {
-      void sendHqPushToMembers(supabaseAdmin, {
-        targetMemberIds: ccIdsForPush,
-        excludeMemberId: caller.userId,
-        title: Boolean(body?.is_auto_delegated)
-          ? "📌 자동 전결 참조 문서"
-          : "📌 결재 참조 문서 도착",
-        body: `${caller.name}: ${title}`,
-        data: {
-          targetTab: "APPROVALS",
-          approvalId: String(createdDoc.approval_id),
-          eventType: "APPROVAL_CC",
-        },
-      });
+    if (newNotifs.length > 0) {
+      await appendWorkflowNotificationsServer(supabaseAdmin, newNotifs).catch(
+        () => {}
+      );
     }
 
     return NextResponse.json({
@@ -1166,7 +1360,22 @@ export async function PATCH(req: NextRequest) {
         })
         .eq("approval_id", approvalId);
 
-      if (doc.drafter_id) {
+      if (doc.drafter_id && String(doc.drafter_id) !== caller.userId) {
+        await appendWorkflowNotificationsServer(supabaseAdmin, [
+          {
+            id: makeNotifId(),
+            recipient_id: String(doc.drafter_id),
+            approval_id: approvalId,
+            doc_no: doc.doc_no || undefined,
+            doc_title: String(doc.title || ""),
+            kind: "DOC_REJECTED",
+            actor_name: caller.name,
+            message: `${caller.name} 님이 「${doc.title}」 문서를 반려했습니다: ${comment}`,
+            created_at: nowIso,
+            read_at: null,
+          },
+        ]).catch(() => {});
+
         void sendHqPushToMembers(supabaseAdmin, {
           targetMemberIds: [String(doc.drafter_id)],
           excludeMemberId: caller.userId,
@@ -1207,7 +1416,22 @@ export async function PATCH(req: NextRequest) {
 
       await applyPostApprovalSideEffects(supabaseAdmin, doc, caller.name);
 
-      if (doc.drafter_id) {
+      const completionNotifs: HqWorkflowNotificationItem[] = [];
+
+      if (doc.drafter_id && String(doc.drafter_id) !== caller.userId) {
+        completionNotifs.push({
+          id: makeNotifId(),
+          recipient_id: String(doc.drafter_id),
+          approval_id: approvalId,
+          doc_no: doc.doc_no || undefined,
+          doc_title: String(doc.title || ""),
+          kind: "DOC_APPROVED",
+          actor_name: caller.name,
+          message: `「${doc.title}」 문서가 최종 승인 완료되었습니다.`,
+          created_at: nowIso,
+          read_at: null,
+        });
+
         void sendHqPushToMembers(supabaseAdmin, {
           targetMemberIds: [String(doc.drafter_id)],
           excludeMemberId: caller.userId,
@@ -1219,6 +1443,63 @@ export async function PATCH(req: NextRequest) {
             eventType: "APPROVAL_APPROVED",
           },
         });
+      }
+
+      // 플렉스 참조 알림 규칙: 'BOTH'(승인 요청·완료 시 알림) 또는 'COMPLETE_ONLY'(승인 완료 시 알림)인 참조인에게 완료 알림 발송
+      try {
+        const metaStore = await readWorkflowMetaPayload(supabaseAdmin);
+        const docMeta = metaStore.docMetaById?.[approvalId] || null;
+        const resolvedCc = await resolveCcRecipientsWithModes(
+          supabaseAdmin,
+          caller.hqTenantIds,
+          docMeta
+        );
+        const ccCompleteTargets = resolvedCc
+          .filter(
+            (r) =>
+              r.memberId !== caller.userId &&
+              r.memberId !== String(doc.drafter_id || "") &&
+              (r.mode === "BOTH" || r.mode === "COMPLETE_ONLY")
+          )
+          .map((r) => r.memberId);
+
+        ccCompleteTargets.forEach((uid) => {
+          completionNotifs.push({
+            id: makeNotifId(),
+            recipient_id: uid,
+            approval_id: approvalId,
+            doc_no: doc.doc_no || undefined,
+            doc_title: String(doc.title || ""),
+            kind: "CC_COMPLETED",
+            actor_name: caller.name,
+            message: `${doc.drafter_name} 님의 「${doc.title}」 참조 문서가 최종 승인되었습니다.`,
+            created_at: nowIso,
+            read_at: null,
+          });
+        });
+
+        if (ccCompleteTargets.length > 0) {
+          void sendHqPushToMembers(supabaseAdmin, {
+            targetMemberIds: ccCompleteTargets,
+            excludeMemberId: caller.userId,
+            title: "📌 참조 문서 승인 완료",
+            body: `${doc.drafter_name}: ${doc.title} (최종 승인)`,
+            data: {
+              targetTab: "APPROVALS",
+              approvalId,
+              eventType: "APPROVAL_CC_COMPLETED",
+            },
+          });
+        }
+      } catch {
+        // ignore CC notification errors
+      }
+
+      if (completionNotifs.length > 0) {
+        await appendWorkflowNotificationsServer(
+          supabaseAdmin,
+          completionNotifs
+        ).catch(() => {});
       }
 
       return NextResponse.json({ success: true, data: { status: "APPROVED" } });
@@ -1253,7 +1534,25 @@ export async function PATCH(req: NextRequest) {
     const nextStepRow = steps.find(
       (s: any) => Number(s.step_order) === nextOrder
     );
-    if (nextStepRow?.approver_id) {
+    if (
+      nextStepRow?.approver_id &&
+      String(nextStepRow.approver_id) !== caller.userId
+    ) {
+      await appendWorkflowNotificationsServer(supabaseAdmin, [
+        {
+          id: makeNotifId(),
+          recipient_id: String(nextStepRow.approver_id),
+          approval_id: approvalId,
+          doc_no: doc.doc_no || undefined,
+          doc_title: String(doc.title || ""),
+          kind: "APPROVAL_TURN",
+          actor_name: caller.name,
+          message: `${doc.drafter_name} 님의 「${doc.title}」 (${nextOrder}단계) 승인 차례입니다.`,
+          created_at: nowIso,
+          read_at: null,
+        },
+      ]).catch(() => {});
+
       void sendHqPushToMembers(supabaseAdmin, {
         targetMemberIds: [String(nextStepRow.approver_id)],
         excludeMemberId: caller.userId,

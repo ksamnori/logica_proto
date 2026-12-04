@@ -37,6 +37,7 @@ import type {
   HqApprovalDoc,
   HqApprovalDocType,
   HqApprovalPolicyItem,
+  HqCcNotifyMode,
   HqCustomLeaveItem,
   HqMember,
   HqWorkflowDocAttachment,
@@ -82,10 +83,26 @@ export default function ApprovalCreateModal({
 
   const effectiveForms = useMemo(() => {
     const wfPols = allApprovalPolicies.filter((p) => p.category === "workflow");
-    const baseForms =
+    const baseForms = (
       workflowForms && workflowForms.length > 0
         ? workflowForms
-        : DEFAULT_WORKFLOW_FORMS;
+        : DEFAULT_WORKFLOW_FORMS
+    ).map((f) => {
+      if (
+        !f._attachment_optional_v2 &&
+        f.attachment_mode === "REQUIRED" &&
+        (f.id === "wf-expense-post" ||
+          String(f.title || "").includes("지출결의서(사후)") ||
+          String(f.title || "").includes("지출품의서(사후)"))
+      ) {
+        return {
+          ...f,
+          attachment_mode: "OPTIONAL" as const,
+          _attachment_optional_v2: true,
+        };
+      }
+      return f;
+    });
     return mergeFormsWithPolicies(baseForms, wfPols);
   }, [workflowForms, allApprovalPolicies]);
 
@@ -207,9 +224,10 @@ export default function ApprovalCreateModal({
   const [merchantName, setMerchantName] = useState("");
   const [cardLast4, setCardLast4] = useState("");
 
-  // 첨부 파일 목록
+  // 첨부 파일 목록 & 드래그앤드롭 상태
   const [attachments, setAttachments] = useState<HqWorkflowDocAttachment[]>([]);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [isDragOver, setIsDragOver] = useState(false);
 
   // 구매 품의 품목 리스트
   const [items, setItems] = useState<PurchaseLineItem[]>([
@@ -224,9 +242,10 @@ export default function ApprovalCreateModal({
   const [lineManuallyEdited, setLineManuallyEdited] = useState(false);
   const [steps, setSteps] = useState<ResolvedWorkflowStep[]>([]);
   const [ccMembers, setCcMembers] = useState<
-    { id: string; name: string; dept: string }[]
+    { id: string; name: string; dept: string; notifyMode: HqCcNotifyMode }[]
   >([]);
   const [addingCc, setAddingCc] = useState(false);
+  const [openCcNotifyKey, setOpenCcNotifyKey] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const applyWorkflowForm = (form: HqWorkflowFormDef) => {
@@ -586,19 +605,54 @@ export default function ApprovalCreateModal({
       d.drafter_id === me.instructor_id
   );
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const uploadFilesBatch = async (fileList: FileList | File[]) => {
+    const incoming = Array.from(fileList || []);
+    if (incoming.length === 0) return;
+
+    if (attachments.length + incoming.length > 30) {
+      alert("첨부파일은 최대 30개까지 등록할 수 있습니다.");
+      return;
+    }
+
+    const MAX_BYTES = 10 * 1024 * 1024;
+    const oversized = incoming.find((f) => f.size > MAX_BYTES);
+    if (oversized) {
+      alert(
+        `'${oversized.name}' 파일 크기가 10MB를 초과합니다. 10MB 이하 파일만 첨부해 주세요.`
+      );
+      return;
+    }
+
     setUploadingFile(true);
     try {
-      const path = await uploadHqReceiptFile(file, "hq_approval_receipts");
-      setAttachments((prev) => [...prev, { name: file.name, url: path }]);
+      const uploaded: HqWorkflowDocAttachment[] = [];
+      for (const file of incoming) {
+        const path = await uploadHqReceiptFile(file, "hq_approval_receipts");
+        uploaded.push({ name: file.name, url: path });
+      }
+      setAttachments((prev) => [...prev, ...uploaded]);
     } catch (err: any) {
       alert(err?.message || "첨부파일 업로드 실패");
     } finally {
       setUploadingFile(false);
-      e.target.value = "";
     }
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    await uploadFilesBatch(files);
+    e.target.value = "";
+  };
+
+  const handleDropFiles = async (e: React.DragEvent<HTMLElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragOver(false);
+    if (uploadingFile) return;
+    const files = e.dataTransfer?.files;
+    if (!files || files.length === 0) return;
+    await uploadFilesBatch(files);
   };
 
   const handleAddStep = () => {
@@ -787,6 +841,15 @@ export default function ApprovalCreateModal({
             form_icon: selectedForm?.icon || "📋",
             cc_member_ids: ccMembers.map((c) => c.id).filter(Boolean),
             cc_member_names: ccMembers.map((c) => c.name),
+            cc_notify_modes: Object.fromEntries(
+              ccMembers.flatMap((c) => {
+                const entries: [string, HqCcNotifyMode][] = [
+                  [`name:${c.name}`, c.notifyMode || "BOTH"],
+                ];
+                if (c.id) entries.push([c.id, c.notifyMode || "BOTH"]);
+                return entries;
+              })
+            ),
             field_values: fieldValues,
             field_labels: fieldLabels,
             ref_doc_id: linkedDoc?.approval_id || null,
@@ -1492,26 +1555,71 @@ export default function ApprovalCreateModal({
               </div>
             )}
 
-            {/* 첨부 파일 업로더 */}
+            {/* 첨부 파일 업로더 (드래그앤드롭 + 다중 첨부 지원) */}
             {selectedForm?.attachment_mode !== "NONE" && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-extrabold text-slate-700">
-                    📎 첨부 파일{" "}
-                    {selectedForm?.attachment_mode === "REQUIRED" && (
+                    📎 첨부파일{" "}
+                    {selectedForm?.attachment_mode === "REQUIRED" ? (
                       <span className="text-rose-500">(필수 첨부 *)</span>
+                    ) : (
+                      <span className="text-[11px] font-semibold text-slate-400">
+                        (선택)
+                      </span>
                     )}
                   </span>
-                  <label className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-slate-700 cursor-pointer">
-                    {uploadingFile ? "업로드 중..." : "+ 파일 첨부"}
-                    <input
-                      type="file"
-                      accept="image/*,.pdf,.xlsx,.xls,.csv,.doc,.docx,.hwp,.zip"
-                      onChange={handleFileUpload}
-                      className="hidden"
-                    />
-                  </label>
+                  {attachments.length > 0 && (
+                    <span className="text-[11px] font-bold text-slate-400">
+                      {attachments.length} / 30개
+                    </span>
+                  )}
                 </div>
+
+                <label
+                  onDragEnter={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setIsDragOver(true);
+                  }}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!isDragOver) setIsDragOver(true);
+                  }}
+                  onDragLeave={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setIsDragOver(false);
+                  }}
+                  onDrop={handleDropFiles}
+                  className={`flex flex-col sm:flex-row items-center justify-between gap-2 px-4 py-3.5 rounded-2xl border-2 border-dashed cursor-pointer transition-colors ${
+                    isDragOver
+                      ? "border-[#00c458] bg-emerald-50/70 text-emerald-900"
+                      : "border-slate-200 hover:border-slate-300 bg-slate-50/60 hover:bg-slate-50 text-slate-500"
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    <span>📎</span>
+                    <span>
+                      {uploadingFile
+                        ? "첨부파일을 업로드하고 있습니다..."
+                        : isDragOver
+                          ? "여기에 파일을 놓아 바로 첨부하세요"
+                          : "파일 추가 혹은 여기로 드래그 (10MB 이하, 최대 30개)"}
+                    </span>
+                  </div>
+                  <span className="px-3 py-1 rounded-xl bg-white border border-slate-200 text-xs font-bold text-slate-700 shrink-0 shadow-2xs">
+                    {uploadingFile ? "업로드 중..." : "+ 파일 추가"}
+                  </span>
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/*,.pdf,.xlsx,.xls,.csv,.doc,.docx,.hwp,.zip,.ppt,.pptx,.txt"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                </label>
 
                 {attachments.length > 0 && (
                   <div className="flex flex-wrap gap-2">
@@ -1566,10 +1674,13 @@ export default function ApprovalCreateModal({
         </form>
 
         {/* ================= 우측: 양식 기반 승인 단계 & 참조자 패널 ================= */}
-        <aside className="lg:w-[320px] border-t lg:border-t-0 lg:border-l border-slate-100 bg-slate-50/50 p-5 overflow-y-auto space-y-5 shrink-0 custom-scroll">
+        <aside
+          onClick={() => setOpenCcNotifyKey(null)}
+          className="lg:w-[320px] border-t lg:border-t-0 lg:border-l border-slate-100 bg-slate-50/50 p-5 overflow-y-auto space-y-5 shrink-0 custom-scroll"
+        >
           <div className="flex items-center justify-between">
             <span className="text-xs font-extrabold text-slate-900">
-              승인 및 참조 대상
+              승인 · 참조
             </span>
             <span
               className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold ${
@@ -1582,17 +1693,24 @@ export default function ApprovalCreateModal({
             </span>
           </div>
 
-          {/* 참조자 */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-bold text-slate-500">참조</span>
+          {/* 참조자 (플렉스 스타일: 아바타 + 이름/부서 + 제거 버튼 + 🔔 알림 설정 드롭다운) */}
+          <div className="space-y-2.5">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-bold text-slate-500 shrink-0">
+                참조
+              </span>
+              <div className="flex-1 h-px bg-slate-200/70" />
               {allowLineEdit && (
                 <button
                   type="button"
-                  onClick={() => setAddingCc((v) => !v)}
-                  className="text-[11px] font-bold text-[#00a84b] hover:underline"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setAddingCc((v) => !v);
+                  }}
+                  title="참조자 추가"
+                  className="w-6 h-6 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-bold flex items-center justify-center"
                 >
-                  + 참조 추가
+                  +
                 </button>
               )}
             </div>
@@ -1600,6 +1718,7 @@ export default function ApprovalCreateModal({
             {addingCc && allowLineEdit && (
               <select
                 defaultValue=""
+                onClick={(e) => e.stopPropagation()}
                 onChange={(e) => {
                   const m = selectableApproverOptions.find(
                     (item) => item.id === e.target.value
@@ -1611,6 +1730,7 @@ export default function ApprovalCreateModal({
                         id: m.id.startsWith("preset:") ? "" : m.id,
                         name: m.name,
                         dept: m.dept,
+                        notifyMode: "BOTH",
                       },
                     ]);
                   }
@@ -1632,31 +1752,132 @@ export default function ApprovalCreateModal({
             {ccMembers.length === 0 ? (
               <div className="text-xs text-slate-400">지정된 참조자 없음</div>
             ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {ccMembers.map((cc, idx) => (
-                  <span
-                    key={`${cc.name}-${idx}`}
-                    className="px-2.5 py-1 rounded-full bg-white border border-slate-200 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5"
-                  >
-                    <span className="w-4 h-4 rounded-full bg-emerald-500 text-white text-[9px] font-extrabold flex items-center justify-center">
-                      {cc.name.slice(-2)}
-                    </span>
-                    <span>{cc.name}</span>
-                    {allowLineEdit && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setCcMembers((prev) =>
-                            prev.filter((_, i) => i !== idx)
-                          )
-                        }
-                        className="text-slate-400 hover:text-rose-500 text-[10px]"
-                      >
-                        ✕
-                      </button>
-                    )}
-                  </span>
-                ))}
+              <div className="space-y-2">
+                {ccMembers.map((cc, idx) => {
+                  const rowKey = cc.id || `name:${cc.name}:${idx}`;
+                  const curMode: HqCcNotifyMode = cc.notifyMode || "BOTH";
+                  return (
+                    <div
+                      key={rowKey}
+                      className="p-2.5 rounded-xl bg-white border border-slate-200/90 flex items-center justify-between gap-2 relative"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="w-8 h-8 rounded-xl bg-teal-500 text-white text-[11px] font-extrabold flex items-center justify-center shrink-0">
+                          {cc.name.slice(-2)}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-extrabold text-slate-900 truncate">
+                            {cc.name}
+                          </div>
+                          {cc.dept && (
+                            <div className="text-[10.5px] text-slate-400 truncate">
+                              {cc.dept}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0 relative">
+                        {allowLineEdit && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setCcMembers((prev) =>
+                                prev.filter((_, i) => i !== idx)
+                              );
+                            }}
+                            title="참조 제외"
+                            className="w-4 h-4 rounded-full bg-slate-200 hover:bg-rose-500 text-white text-[9px] font-extrabold flex items-center justify-center transition-colors"
+                          >
+                            ✕
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setOpenCcNotifyKey((prev) =>
+                              prev === rowKey ? null : rowKey
+                            );
+                          }}
+                          className={`px-2.5 py-1 rounded-full border text-[11px] font-bold flex items-center gap-1 transition-colors ${
+                            curMode === "NONE"
+                              ? "border-slate-200 bg-slate-50 text-slate-400"
+                              : "border-blue-300 bg-blue-50/50 text-blue-600 hover:bg-blue-50"
+                          }`}
+                        >
+                          <span>{curMode === "NONE" ? "🔕" : "🔔"}</span>
+                          <span>
+                            {curMode === "NONE"
+                              ? "알림 없음"
+                              : curMode === "COMPLETE_ONLY"
+                                ? "완료 알림"
+                                : "알림"}
+                          </span>
+                          <span className="text-[9px]">▾</span>
+                        </button>
+
+                        {openCcNotifyKey === rowKey && (
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="absolute right-0 top-9 z-50 w-56 rounded-2xl bg-white border border-slate-200 shadow-2xl py-2 text-xs"
+                          >
+                            <div className="px-3.5 py-1 text-[10.5px] font-bold text-slate-400">
+                              알림 설정
+                            </div>
+                            {(
+                              [
+                                {
+                                  mode: "BOTH" as const,
+                                  label: "승인 요청, 완료 시 알림",
+                                },
+                                {
+                                  mode: "COMPLETE_ONLY" as const,
+                                  label: "승인 완료 시 알림",
+                                },
+                                {
+                                  mode: "NONE" as const,
+                                  label: "알림 없음",
+                                },
+                              ]
+                            ).map((opt) => (
+                              <button
+                                key={opt.mode}
+                                type="button"
+                                onClick={() => {
+                                  setCcMembers((prev) =>
+                                    prev.map((item, i) =>
+                                      i === idx
+                                        ? { ...item, notifyMode: opt.mode }
+                                        : item
+                                    )
+                                  );
+                                  setOpenCcNotifyKey(null);
+                                }}
+                                className={`w-full px-3.5 py-2 text-left font-bold flex items-center gap-2 hover:bg-slate-50 ${
+                                  curMode === opt.mode
+                                    ? "bg-slate-50 text-slate-900"
+                                    : "text-slate-700"
+                                }`}
+                              >
+                                <span className="w-3.5 text-[#00c458] font-extrabold">
+                                  {curMode === opt.mode ? "✓" : ""}
+                                </span>
+                                <span>{opt.label}</span>
+                              </button>
+                            ))}
+                            <div className="mt-1 pt-2 px-3.5 border-t border-slate-100 text-[10.5px] text-slate-400 flex items-center gap-1">
+                              <span>ⓘ</span>
+                              <span>댓글 알림은 설정과 관계없이 수신돼요.</span>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

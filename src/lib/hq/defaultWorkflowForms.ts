@@ -9,6 +9,7 @@ import type {
   HqApprovalDocType,
   HqApprovalPolicyItem,
   HqAutoDelegationRule,
+  HqCcNotifyMode,
   HqMember,
   HqOrgChartNode,
   HqPolicyAssignee,
@@ -80,7 +81,7 @@ export const DEFAULT_WORKFLOW_FORMS: HqWorkflowFormDef[] = [
     category_name: "지출 · 비용",
     title: "1.지출품의서(사후)",
     description:
-      "아래 항목들(날짜, 용처·거래처, 금액)을 입력해주시고 영수증 및 증빙자료를 첨부해주세요. 사전 지출계획서가 승인된 건은 [참조 문서]로 연결해 주세요.",
+      "아래 항목들(날짜, 용처·거래처, 금액)을 입력해주시고 문서 양식란에는 상세한 내용을 적어주세요. 사전 지출계획서가 승인된 건은 [참조 문서]로 연결해 주세요.",
     icon: "📋",
     icon_bg: "#dbeafe",
     mapped_doc_type: "EXPENSE",
@@ -99,7 +100,8 @@ export const DEFAULT_WORKFLOW_FORMS: HqWorkflowFormDef[] = [
     ],
     body_template:
       "1. 지출 목적 및 사유:\n\n2. 세부 내역 (날짜 / 거래처 / 금액):\n- \n\n3. 비고 (영수증·세금계산서 증빙 확인):",
-    attachment_mode: "REQUIRED",
+    attachment_mode: "OPTIONAL",
+    _attachment_optional_v2: true,
     use_body: true,
     allow_doc_edit: true,
     allow_edit: seedPost?.allow_edit ?? true,
@@ -552,7 +554,12 @@ export interface ResolvedWorkflowStep {
 
 export interface ResolvedWorkflowLine {
   steps: ResolvedWorkflowStep[];
-  ccMembers: { id: string; name: string; dept: string }[];
+  ccMembers: {
+    id: string;
+    name: string;
+    dept: string;
+    notifyMode: HqCcNotifyMode;
+  }[];
   allowEdit: boolean;
   zeroStepConfigured: boolean;
   autoDelegated: boolean;
@@ -811,17 +818,27 @@ export function resolvePolicyApprovalLine(params: {
     });
   });
 
-  const ccMembers: { id: string; name: string; dept: string }[] = [];
+  const ccMembers: {
+    id: string;
+    name: string;
+    dept: string;
+    notifyMode: HqCcNotifyMode;
+  }[] = [];
   const seenCc = new Set<string>();
   targetCc.forEach((c) => {
     const m = resolveAssigneeToMember(c, me, members, orgNodes);
     const key = m ? m.instructor_id : `name:${c.name}`;
     if (seenCc.has(key)) return;
     seenCc.add(key);
+    const notifyMode: HqCcNotifyMode =
+      c.notify_mode === "COMPLETE_ONLY" || c.notify_mode === "NONE"
+        ? c.notify_mode
+        : "BOTH";
     ccMembers.push({
       id: m ? m.instructor_id : "",
       name: m ? m.name : c.name,
       dept: m ? m.department : c.sub_label || "",
+      notifyMode,
     });
   });
 
@@ -908,6 +925,7 @@ export function resolvePolicyApprovalLine(params: {
                 : skippedCeo.approver_id,
               name: skippedCeo.approver_name,
               dept: skippedCeo.approver_dept || "대표",
+              notifyMode: "BOTH",
             });
           }
         }

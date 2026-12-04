@@ -40,10 +40,12 @@ import {
 import { useHqHref } from "@/lib/hq/hqRoutes";
 import { subscribeHqMeetingsBroadcast } from "@/lib/hq/meetingsRealtime";
 import type {
+  HqApprovalDoc,
   HqAttendanceRecord,
   HqCompanySettings,
   HqMeetingItem,
   HqMember,
+  HqWorkflowNotificationItem,
   HqWorkMode,
 } from "@/lib/hq/types";
 
@@ -80,6 +82,14 @@ interface HqShellState {
   /** 마지막 알림 해제 이후 새로 도착한 결재 문서 수 */
   newApprovalArrivedCount: number;
   dismissApprovalAlert: () => void;
+  /** 상단 워크플로우 · 참조 · 댓글 통합 알림 목록 */
+  workflowNotifications: HqWorkflowNotificationItem[];
+  unreadWorkflowNotifCount: number;
+  markWorkflowNotificationsRead: (opts?: {
+    all?: boolean;
+    notificationId?: string;
+    approvalId?: string;
+  }) => Promise<void>;
   /** 전체 본부 미팅 목록 (실시간 브로드캐스트 + 15초 폴링으로 자동 동기화) */
   meetings: HqMeetingItem[];
   /** 7일 이내 예정 미팅 중 내 참석응답/일정변경 재확인이 필요한 건수 */
@@ -162,7 +172,12 @@ export function HqShellProvider({
   const [pendingApprovalCount, setPendingApprovalCount] = useState(0);
   const [approvalAlertActive, setApprovalAlertActive] = useState(false);
   const [newApprovalArrivedCount, setNewApprovalArrivedCount] = useState(0);
+  const [workflowNotifications, setWorkflowNotifications] = useState<
+    HqWorkflowNotificationItem[]
+  >([]);
   const lastPendingCountRef = useRef<number | null>(null);
+  const lastApprovalsSigRef = useRef<string>("");
+  const seenWorkflowNotifIdsRef = useRef<Set<string> | null>(null);
   const [meetings, setMeetings] = useState<HqMeetingItem[]>([]);
   const [pendingMeetingAlertCount, setPendingMeetingAlertCount] = useState(0);
   const [meetingAlertActive, setMeetingAlertActive] = useState(false);
@@ -299,7 +314,14 @@ export function HqShellProvider({
       const res = await hqFetch<{
         success: boolean;
         schemaMissing: boolean;
-        data: { myPendingCount: number };
+        data: {
+          myPendingCount: number;
+          docs?: HqApprovalDoc[];
+          notifications?: HqWorkflowNotificationItem[];
+          unreadNotificationCount?: number;
+          canViewCompanyArchive?: boolean;
+          canDeleteCompanyDoc?: boolean;
+        };
       }>("/api/hq/approvals");
       if (res.schemaMissing) setSchemaMissing(true);
       const nextCount = Number(res.data?.myPendingCount || 0);
@@ -307,10 +329,44 @@ export function HqShellProvider({
       lastPendingCountRef.current = nextCount;
       setPendingApprovalCount(nextCount);
 
-      // 최초 로드 이후 내 결재 대기 건수가 늘어났다면 → 새 결재 도착 알림(깜빡임) 활성화
+      const notifs = Array.isArray(res.data?.notifications)
+        ? res.data.notifications
+        : [];
+      setWorkflowNotifications(notifs);
+
+      // 1) 신규 상단 알림(참조 도착·승인요청·승인완료·반려·댓글) 실시간 토스트 및 벨 활성화
+      if (seenWorkflowNotifIdsRef.current === null) {
+        seenWorkflowNotifIdsRef.current = new Set(notifs.map((n) => n.id));
+      } else {
+        const newlyArrived = notifs.filter(
+          (n) => !n.read_at && !seenWorkflowNotifIdsRef.current?.has(n.id)
+        );
+        notifs.forEach((n) => seenWorkflowNotifIdsRef.current?.add(n.id));
+
+        if (newlyArrived.length > 0) {
+          setNewApprovalArrivedCount((c) => c + newlyArrived.length);
+          setApprovalAlertActive(true);
+          newlyArrived.slice(0, 2).forEach((n) => {
+            const prefix =
+              n.kind === "CC_REQUESTED"
+                ? "🔔 [참조 · 승인요청]"
+                : n.kind === "CC_COMPLETED"
+                  ? "📌 [참조 · 승인완료]"
+                  : n.kind === "APPROVAL_TURN"
+                    ? "✍️ [승인 요청]"
+                    : n.kind === "DOC_APPROVED"
+                      ? "✅ [승인 완료]"
+                      : n.kind === "DOC_REJECTED"
+                        ? "↩️ [문서 반려]"
+                        : "💬 [문서 댓글]";
+            toast.info(`${prefix} ${n.message}`, { autoClose: 5500 });
+          });
+        }
+      }
+
+      // 2) 기존 결재 대기 건수 증가 감지 보조
       if (prevCount !== null && nextCount > prevCount) {
         const added = nextCount - prevCount;
-        setNewApprovalArrivedCount((c) => c + added);
         setApprovalAlertActive(true);
         if (typeof window !== "undefined") {
           window.dispatchEvent(
@@ -319,14 +375,84 @@ export function HqShellProvider({
             })
           );
         }
-      } else if (nextCount === 0) {
+      } else if (nextCount === 0 && notifs.every((n) => Boolean(n.read_at))) {
         setApprovalAlertActive(false);
         setNewApprovalArrivedCount(0);
+      }
+
+      // 3) 열려 있는 내 문서함(/hq/approvals) 및 상세 모달에 실시간 문서 목록 동기화 브로드캐스트
+      const docsList = Array.isArray(res.data?.docs) ? res.data.docs : [];
+      const sig = JSON.stringify({
+        p: nextCount,
+        d: docsList.map((d) => [
+          d.approval_id,
+          d.status,
+          d.current_step_order,
+          d.updated_at,
+          d.workflow_meta?.comments?.length || 0,
+        ]),
+        n: notifs.map((n) => [n.id, Boolean(n.read_at)]),
+      });
+      if (sig !== lastApprovalsSigRef.current) {
+        lastApprovalsSigRef.current = sig;
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(
+            new CustomEvent("hq:approvals-remote-sync", {
+              detail: res.data,
+            })
+          );
+        }
       }
     } catch {
       // ignore badge fetch errors when offline/unauth
     }
   }, []);
+
+  const unreadWorkflowNotifCount = useMemo(
+    () => workflowNotifications.filter((n) => !n.read_at).length,
+    [workflowNotifications]
+  );
+
+  const markWorkflowNotificationsRead = useCallback(
+    async (opts?: {
+      all?: boolean;
+      notificationId?: string;
+      approvalId?: string;
+    }) => {
+      const nowIso = new Date().toISOString();
+      setWorkflowNotifications((prev) =>
+        prev.map((n) => {
+          if (n.read_at) return n;
+          if (
+            opts?.all ||
+            (opts?.notificationId && n.id === opts.notificationId) ||
+            (opts?.approvalId && n.approval_id === opts.approvalId)
+          ) {
+            return { ...n, read_at: nowIso };
+          }
+          return n;
+        })
+      );
+      if (opts?.all) {
+        setApprovalAlertActive(false);
+        setNewApprovalArrivedCount(0);
+      }
+      try {
+        await hqFetch("/api/hq/workflows", {
+          method: "POST",
+          body: {
+            action: "MARK_NOTIFICATIONS_READ",
+            all: Boolean(opts?.all),
+            notification_id: opts?.notificationId,
+            approval_id: opts?.approvalId,
+          },
+        });
+      } catch {
+        // ignore
+      }
+    },
+    []
+  );
 
   const dismissApprovalAlert = useCallback(() => {
     setApprovalAlertActive(false);
@@ -655,24 +781,18 @@ export function HqShellProvider({
     };
 
     const unsubApprovalStep = subscribePostgresChanges(
-      { table: "hq_approval_step", events: ["INSERT", "UPDATE"] },
-      (payload) => {
-        const row: any = payload.new || {};
-        if (!row.approver_id || String(row.approver_id) === String(instId)) {
-          scheduleApprovalRefresh();
-        }
+      { table: "hq_approval_step", events: ["INSERT", "UPDATE", "DELETE"] },
+      () => {
+        scheduleApprovalRefresh();
       }
     );
     const unsubApprovalDoc = subscribePostgresChanges(
-      { table: "hq_approval_doc", events: ["INSERT", "UPDATE"] },
+      { table: "hq_approval_doc", events: ["INSERT", "UPDATE", "DELETE"] },
       () => scheduleApprovalRefresh()
     );
 
     // =====================================================================
-    // 미팅(일정 변경·새 초대·RSVP) 실시간 감지:
-    // 1) WebSocket Broadcast 즉시 수신 (~0.2초)
-    // 2) Postgres hq_company_settings(HQ_MEETINGS) WAL 변경 수신
-    // 3) 15초 주기 자동 폴링 보장 (30초 이내 100% 자동 반영) + 탭 복귀 즉시 갱신
+    // 미팅(일정 변경·새 초대·RSVP) 및 워크플로우 메타(참조·댓글·알림) 실시간 감지
     // =====================================================================
     let meetingsDebounce: ReturnType<typeof setTimeout> | null = null;
     const scheduleMeetingsRefresh = () => {
@@ -695,6 +815,9 @@ export function HqShellProvider({
         if (!sk || sk === "HQ_MEETINGS" || sk.endsWith(":HQ_MEETINGS")) {
           scheduleMeetingsRefresh();
         }
+        if (!sk || sk === "WORKFLOW_META" || sk.endsWith(":WORKFLOW_META")) {
+          scheduleApprovalRefresh();
+        }
       }
     );
 
@@ -702,7 +825,7 @@ export function HqShellProvider({
       if (document.visibilityState === "visible") {
         refreshApprovalBadge();
       }
-    }, 30_000);
+    }, 10_000);
 
     const meetingsPollTimer = window.setInterval(() => {
       if (document.visibilityState !== "hidden") {
@@ -832,6 +955,9 @@ export function HqShellProvider({
   const switchWorkspace = useCallback(
     async (tenantId: string | null, tenantName?: string | null) => {
       setHqWorkspaceOverride(tenantId, tenantName);
+      lastPendingCountRef.current = null;
+      lastApprovalsSigRef.current = "";
+      seenWorkflowNotifIdsRef.current = null;
       setIsBooting(true);
       try {
         await Promise.all([
@@ -937,6 +1063,9 @@ export function HqShellProvider({
         approvalAlertActive,
         newApprovalArrivedCount,
         dismissApprovalAlert,
+        workflowNotifications,
+        unreadWorkflowNotifCount,
+        markWorkflowNotificationsRead,
         meetings,
         pendingMeetingAlertCount,
         meetingAlertActive,

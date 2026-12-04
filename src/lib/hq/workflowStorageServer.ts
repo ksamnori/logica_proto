@@ -27,6 +27,7 @@ import type {
   HqCompanySettings,
   HqWorkflowDocMeta,
   HqWorkflowFormDef,
+  HqWorkflowNotificationItem,
   HqWorkflowSavedView,
 } from "./types";
 
@@ -43,6 +44,7 @@ export interface StoredWorkflowMetaPayload {
   docMetaById: Record<string, HqWorkflowDocMeta>;
   starredByUser: Record<string, string[]>;
   savedViewsByUser: Record<string, HqWorkflowSavedView[]>;
+  notificationsByUser: Record<string, HqWorkflowNotificationItem[]>;
 }
 
 export async function readWorkflowFormsPayload(
@@ -64,7 +66,23 @@ export async function readWorkflowFormsPayload(
         Array.isArray(parsed.deletedFormIds) ? parsed.deletedFormIds : []
       );
       const savedForms: HqWorkflowFormDef[] = Array.isArray(parsed.forms)
-        ? parsed.forms
+        ? parsed.forms.map((f) => {
+            if (
+              f &&
+              !f._attachment_optional_v2 &&
+              f.attachment_mode === "REQUIRED" &&
+              (f.id === "wf-expense-post" ||
+                String(f.title || "").includes("지출결의서(사후)") ||
+                String(f.title || "").includes("지출품의서(사후)"))
+            ) {
+              return {
+                ...f,
+                attachment_mode: "OPTIONAL" as const,
+                _attachment_optional_v2: true,
+              };
+            }
+            return f;
+          })
         : DEFAULT_WORKFLOW_FORMS;
       const merged = mergeFormsWithPolicies(
         savedForms,
@@ -218,6 +236,11 @@ export async function readWorkflowMetaPayload(
           parsed.savedViewsByUser && typeof parsed.savedViewsByUser === "object"
             ? parsed.savedViewsByUser
             : {},
+        notificationsByUser:
+          parsed.notificationsByUser &&
+          typeof parsed.notificationsByUser === "object"
+            ? parsed.notificationsByUser
+            : {},
       };
     }
   } catch {
@@ -227,6 +250,7 @@ export async function readWorkflowMetaPayload(
     docMetaById: {},
     starredByUser: {},
     savedViewsByUser: {},
+    notificationsByUser: {},
   };
 }
 
@@ -267,6 +291,11 @@ export async function mutateWorkflowMetaPayload<R = StoredWorkflowMetaPayload>(
           raw?.savedViewsByUser && typeof raw.savedViewsByUser === "object"
             ? { ...raw.savedViewsByUser }
             : {},
+        notificationsByUser:
+          raw?.notificationsByUser &&
+          typeof raw.notificationsByUser === "object"
+            ? { ...raw.notificationsByUser }
+            : {},
       };
       const out = mutator(working);
       const nextMeta = out && out.nextMeta ? out.nextMeta : working;
@@ -282,4 +311,27 @@ export async function mutateWorkflowMetaPayload<R = StoredWorkflowMetaPayload>(
     },
     { legacyStoragePath: WORKFLOW_META_STORAGE_PATH }
   );
+}
+
+const MAX_NOTIFS_PER_USER = 80;
+
+export async function appendWorkflowNotificationsServer(
+  supabaseAdmin: SupabaseClient,
+  items: HqWorkflowNotificationItem[]
+): Promise<void> {
+  const valid = (items || []).filter((it) => Boolean(it?.recipient_id));
+  if (valid.length === 0) return;
+
+  await mutateWorkflowMetaPayload(supabaseAdmin, (meta) => {
+    for (const item of valid) {
+      const uid = String(item.recipient_id);
+      const prev = Array.isArray(meta.notificationsByUser[uid])
+        ? meta.notificationsByUser[uid]
+        : [];
+      meta.notificationsByUser[uid] = [item, ...prev].slice(
+        0,
+        MAX_NOTIFS_PER_USER
+      );
+    }
+  });
 }

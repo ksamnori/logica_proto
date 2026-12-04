@@ -1938,6 +1938,8 @@ export interface HqWorkflowFormDef {
   ref_file_url?: string | null;
   ref_file_name?: string | null;
   attachment_mode: "NONE" | "OPTIONAL" | "REQUIRED";
+  /** 관리자가 양식 빌더에서 첨부 필수 여부를 직접 저장했는지 여부 (레거시 기본 필수 해제 마이그레이션용) */
+  _attachment_optional_v2?: boolean;
   use_body: boolean;
   allow_doc_edit: boolean;
   is_smart_form?: boolean;
@@ -2053,6 +2055,27 @@ export interface HqWorkEditApprovalPayload {
   after: HqWorkEditComparisonSnapshot;
 }
 
+export type HqWorkflowNotificationKind =
+  | "APPROVAL_TURN"
+  | "CC_REQUESTED"
+  | "CC_COMPLETED"
+  | "DOC_APPROVED"
+  | "DOC_REJECTED"
+  | "DOC_COMMENT";
+
+export interface HqWorkflowNotificationItem {
+  id: string;
+  recipient_id: string;
+  approval_id: string;
+  doc_no?: string;
+  doc_title: string;
+  kind: HqWorkflowNotificationKind;
+  actor_name: string;
+  message: string;
+  created_at: string;
+  read_at?: string | null;
+}
+
 export interface HqWorkflowDocMeta {
   approval_id: string;
   form_id: string | null;
@@ -2060,6 +2083,8 @@ export interface HqWorkflowDocMeta {
   form_icon: string;
   cc_member_ids: string[];
   cc_member_names: string[];
+  /** 참조인별 알림 수신 설정 (키: instructor_id 또는 `name:${이름}`) */
+  cc_notify_modes?: Record<string, HqCcNotifyMode>;
   field_values: Record<string, string>;
   field_labels?: Record<string, string>;
   step_auto_proceed?: Record<string, { enabled: boolean; days: number }>;

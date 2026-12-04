@@ -79,6 +79,7 @@ function HqApprovalsContent() {
     refreshApprovalBadge,
     refreshMembers,
     refreshCompanySettings,
+    markWorkflowNotificationsRead,
   } = useHqShell();
 
   const [docs, setDocs] = useState<HqApprovalDoc[]>([]);
@@ -157,9 +158,10 @@ function HqApprovalsContent() {
 
   const [selectedDoc, setSelectedDoc] = useState<HqApprovalDoc | null>(null);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    try {
+  const loadAll = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!opts?.silent) setLoading(true);
+      try {
       const [appRes, wfRes] = await Promise.all([
         hqFetch<{
           success: boolean;
@@ -208,10 +210,12 @@ function HqApprovalsContent() {
     } catch {
       setDocs([]);
       return [];
-    } finally {
-      setLoading(false);
-    }
-  }, [companySettings?.extra_settings?.approval_policies]);
+      } finally {
+        if (!opts?.silent) setLoading(false);
+      }
+    },
+    [companySettings?.extra_settings?.approval_policies]
+  );
 
   useEffect(() => {
     loadAll().then((list) => {
@@ -234,7 +238,7 @@ function HqApprovalsContent() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [me?.instructor_id]);
 
-  // URL 쿼리 (?new=1&type=...&policy=...) 진입 지원
+  // URL 쿼리 (?new=1&type=...&policy=... 또는 ?doc=<approval_id>) 진입 지원
   useEffect(() => {
     if (searchParams.get("new") === "1") {
       const reqType = searchParams.get("type") as HqApprovalDocType | null;
@@ -249,8 +253,86 @@ function HqApprovalsContent() {
       setCloneSourceDoc(null);
       setCreateOpen(true);
       router.replace("/hq/approvals");
+      return;
     }
-  }, [searchParams, router]);
+
+    const targetDocId = searchParams.get("doc");
+    if (targetDocId && docs.length > 0) {
+      const found = docs.find((d) => d.approval_id === targetDocId);
+      if (found) {
+        setSelectedDoc(found);
+        void markWorkflowNotificationsRead({ approvalId: targetDocId });
+        router.replace("/hq/approvals");
+      }
+    }
+  }, [searchParams, router, docs, markWorkflowNotificationsRead]);
+
+  // 실시간 결재·참조·댓글 변동 자동 반영 (사이드바 배지와 100% 동일 시점 동기화)
+  useEffect(() => {
+    const onRemoteSync = (e: Event) => {
+      const custom = e as CustomEvent<{
+        docs?: HqApprovalDoc[];
+        canViewCompanyArchive?: boolean;
+        canDeleteCompanyDoc?: boolean;
+      }>;
+      const nextDocs = custom.detail?.docs;
+      if (Array.isArray(nextDocs)) {
+        setDocs(nextDocs);
+        if (typeof custom.detail?.canViewCompanyArchive === "boolean") {
+          setCanViewCompanyArchive(custom.detail.canViewCompanyArchive);
+        }
+        if (typeof custom.detail?.canDeleteCompanyDoc === "boolean") {
+          setCanDeleteCompanyDoc(custom.detail.canDeleteCompanyDoc);
+        }
+        setSelectedDoc((prev) => {
+          if (!prev) return null;
+          return (
+            nextDocs.find((d) => d.approval_id === prev.approval_id) || prev
+          );
+        });
+      }
+    };
+
+    const onLocalMutation = () => {
+      void loadAll({ silent: true });
+    };
+
+    const onOpenDocEvent = (e: Event) => {
+      const approvalId = (e as CustomEvent<{ approvalId?: string }>).detail
+        ?.approvalId;
+      if (!approvalId) return;
+      void markWorkflowNotificationsRead({ approvalId });
+      setDocs((curDocs) => {
+        const hit = curDocs.find((d) => d.approval_id === approvalId);
+        if (hit) {
+          setSelectedDoc(hit);
+        } else {
+          void loadAll().then((fresh) => {
+            const freshHit = fresh.find((d) => d.approval_id === approvalId);
+            if (freshHit) setSelectedDoc(freshHit);
+          });
+        }
+        return curDocs;
+      });
+    };
+
+    window.addEventListener("hq:approvals-remote-sync", onRemoteSync);
+    window.addEventListener("hq:approval-updated", onLocalMutation);
+    window.addEventListener("hq:open-approval-doc", onOpenDocEvent);
+    return () => {
+      window.removeEventListener("hq:approvals-remote-sync", onRemoteSync);
+      window.removeEventListener("hq:approval-updated", onLocalMutation);
+      window.removeEventListener("hq:open-approval-doc", onOpenDocEvent);
+    };
+  }, [loadAll, markWorkflowNotificationsRead]);
+
+  useEffect(() => {
+    if (selectedDoc?.approval_id) {
+      void markWorkflowNotificationsRead({
+        approvalId: selectedDoc.approval_id,
+      });
+    }
+  }, [selectedDoc?.approval_id, markWorkflowNotificationsRead]);
 
   const isMyDoc = useCallback(
     (doc: HqApprovalDoc) => {
