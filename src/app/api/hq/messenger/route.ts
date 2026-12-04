@@ -31,6 +31,11 @@ import {
   PRIMARY_COMPANY_GROUP_ID,
   type RawTenantRow,
 } from "@/lib/hq/tenantScopeServer";
+import {
+  isBlockedStaffStatus,
+  STAFF_SESSION_COOKIE,
+  verifyStaffSessionToken,
+} from "@/lib/staffSessionServer";
 
 interface MessengerCaller {
   userId: string;
@@ -67,32 +72,47 @@ async function requireMessengerCaller(
     };
   }
 
-  // 401 등 세션 오류는 그대로 반환
-  if (hqRes.status !== 403) return hqRes;
-
-  const token = extractBearerOrCookieToken(req);
-  if (!token) return hqRes;
-
   const supabaseAdmin = getSupabaseAdmin();
-  const {
-    data: { user },
-    error: userErr,
-  } = await supabaseAdmin.auth.getUser(token);
-  if (userErr || !user) return hqRes;
+  let resolvedUserId = "";
+
+  if (hqRes.status === 403) {
+    const token = extractBearerOrCookieToken(req);
+    if (token) {
+      const {
+        data: { user },
+        error: userErr,
+      } = await supabaseAdmin.auth.getUser(token);
+      if (!userErr && user?.id) {
+        resolvedUserId = user.id;
+      }
+    }
+  }
+
+  // 클라이언트 Supabase JWT가 만료된 경우 서명된 httpOnly 교직원 세션 쿠키(STAFF_SESSION_COOKIE)로 안전 폴백
+  if (!resolvedUserId) {
+    const staffCookie = req.cookies.get(STAFF_SESSION_COOKIE)?.value;
+    if (staffCookie) {
+      const verified = await verifyStaffSessionToken(staffCookie);
+      if (verified?.userId) {
+        resolvedUserId = verified.userId;
+      }
+    }
+  }
+
+  if (!resolvedUserId) return hqRes;
 
   const [instRes, tenantRes] = await Promise.all([
     supabaseAdmin
       .from("instructor")
-      .select("instructor_id, name, role, position, tenant_id, status")
-      .eq("instructor_id", user.id)
+      .select("instructor_id, name, role, position, tenant_id, status, deleted_at")
+      .eq("instructor_id", resolvedUserId)
       .maybeSingle(),
     supabaseAdmin.from("academy_tenant").select("*"),
   ]);
 
   const inst = instRes.data;
   if (!inst) return hqRes;
-  const st = String(inst.status || "");
-  if (st === "퇴사" || st === "퇴직" || st === "가입대기") return hqRes;
+  if (isBlockedStaffStatus(inst.status, (inst as any).deleted_at)) return hqRes;
 
   const tenantMap = new Map<string, ReturnType<typeof normalizeTenantRow>>();
   ((tenantRes.data || []) as RawTenantRow[]).forEach((t) => {
@@ -102,11 +122,18 @@ async function requireMessengerCaller(
 
   const myTid = inst.tenant_id ? String(inst.tenant_id) : "";
   const myTenantInfo = myTid ? tenantMap.get(myTid) : undefined;
-  // HQ / EXTERNAL_HQ 소속인데 requireHqCaller에서 403이 났다면(IP 제한 등) 그대로 차단 유지
-  if (myTenantInfo?.isAnyHqWorkspace) return hqRes;
+  // HQ / EXTERNAL_HQ 소속인데 requireHqCaller에서 403(IP 제한 등)이 났다면 그대로 차단 유지 (401 쿠키 폴백은 허용)
+  if (myTenantInfo?.isAnyHqWorkspace && hqRes.status === 403) return hqRes;
 
   const companyGroupId =
     myTenantInfo?.companyGroupId || PRIMARY_COMPANY_GROUP_ID;
+  const isHqMember = Boolean(myTenantInfo?.isAnyHqWorkspace);
+  const roleUpper = String(inst.role || "").toUpperCase();
+  const posStr = String(inst.position || "");
+  const isAdmin =
+    roleUpper === "SUPER_ADMIN" ||
+    posStr.includes("최고관리자") ||
+    posStr.includes("대표");
 
   bindHqRequestTenantContext({
     workspaceTenantId: companyGroupId,
@@ -115,12 +142,12 @@ async function requireMessengerCaller(
   });
 
   return {
-    userId: user.id,
+    userId: resolvedUserId,
     name: String(inst.name || "선생님"),
     companyGroupId,
-    isHq: false,
-    isAdmin: false,
-    canPromoteTeamHub: false,
+    isHq: isHqMember,
+    isAdmin,
+    canPromoteTeamHub: isAdmin,
   };
 }
 
@@ -1202,6 +1229,325 @@ export async function POST(req: NextRequest) {
           leave_message: leaveMessageRow,
           ...(nextUserPrefs ? { userPrefs: nextUserPrefs } : {}),
         },
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. 서버 경유 대화방 목록·미읽음 배치 조회 (클라이언트 anon 42501 원천 방지 폴백)
+    // -------------------------------------------------------------------------
+    if (action === "LIST_ROOMS") {
+      const { data: memberRows, error: mErr } = await supabaseAdmin
+        .from("internal_chat_member")
+        .select(
+          "room_id, custom_title, last_read_at, internal_chat_room(title, room_type, created_at)"
+        )
+        .eq("instructor_id", caller.userId)
+        .or("is_active.eq.true,is_active.is.null");
+
+      if (mErr) return apiFail(mErr.message, 500);
+      const rawMembers = (memberRows || []) as Array<Record<string, any>>;
+      if (rawMembers.length === 0) {
+        return NextResponse.json({
+          success: true,
+          data: { memberRows: [], msgsData: [], peersData: [] },
+        });
+      }
+
+      const roomIds = rawMembers.map((r) => String(r.room_id));
+      const directRoomIds = rawMembers
+        .filter((r) => {
+          const rm = Array.isArray(r.internal_chat_room)
+            ? r.internal_chat_room[0]
+            : r.internal_chat_room;
+          return String(rm?.room_type || "").toUpperCase() === "DIRECT";
+        })
+        .map((r) => String(r.room_id));
+
+      const [msgsRes, peersRes] = await Promise.all([
+        supabaseAdmin
+          .from("internal_chat_message")
+          .select("message_id, room_id, sender_id, content, created_at")
+          .in("room_id", roomIds)
+          .order("created_at", { ascending: false })
+          .limit(Math.min(2500, Math.max(400, roomIds.length * 60))),
+        directRoomIds.length > 0
+          ? supabaseAdmin
+              .from("internal_chat_member")
+              .select(
+                "room_id, instructor_id, instructor(instructor_id, name, position, chat_position, profile_image_url)"
+              )
+              .in("room_id", directRoomIds)
+              .neq("instructor_id", caller.userId)
+          : Promise.resolve({ data: [] as any[] }),
+      ]);
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          memberRows: rawMembers,
+          msgsData: msgsRes.data || [],
+          peersData: peersRes.data || [],
+        },
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 12. 개별 대화방 메시지·참여자 조회 및 읽음 상태 동기화
+    // -------------------------------------------------------------------------
+    if (action === "GET_ROOM_CONTEXT") {
+      const roomId = String(body?.room_id || "").trim();
+      const limit = Math.min(1000, Math.max(50, Number(body?.limit) || 500));
+      const markRead = Boolean(body?.mark_read);
+      const activateMember = Boolean(body?.activate_member);
+      if (!roomId) return apiFail("대화방 ID가 필요합니다.", 400);
+
+      if (!(await isMemberOrAdmin(supabaseAdmin, roomId, caller.userId, isAdmin))) {
+        return apiFail("대화방 접근 권한이 없습니다.", 403);
+      }
+
+      const [msgRes, memRes] = await Promise.all([
+        supabaseAdmin
+          .from("internal_chat_message")
+          .select("*")
+          .eq("room_id", roomId)
+          .order("created_at", { ascending: false })
+          .limit(limit),
+        supabaseAdmin
+          .from("internal_chat_member")
+          .select(
+            "instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, department, profile_image_url)"
+          )
+          .eq("room_id", roomId),
+      ]);
+
+      const orderedMsgs = [...(msgRes.data || [])].reverse();
+      const latestCreated =
+        orderedMsgs.length > 0
+          ? String((orderedMsgs[orderedMsgs.length - 1] as any).created_at || "")
+          : "";
+      const readIso =
+        body?.read_iso ||
+        (latestCreated && new Date(latestCreated).getTime() > Date.now()
+          ? latestCreated
+          : new Date().toISOString());
+
+      if (markRead || activateMember) {
+        await supabaseAdmin
+          .from("internal_chat_member")
+          .update(
+            markRead
+              ? { last_read_at: readIso, is_active: true }
+              : { is_active: true }
+          )
+          .eq("room_id", roomId)
+          .eq("instructor_id", caller.userId);
+      }
+
+      return NextResponse.json({
+        success: true,
+        data: {
+          messages: orderedMsgs,
+          members: memRes.data || [],
+          readIso,
+        },
+      });
+    }
+
+    // -------------------------------------------------------------------------
+    // 13. 읽음 시각 / 1:1 방 별칭(custom_title) / DIRECT 재활성화 업데이트
+    // -------------------------------------------------------------------------
+    if (action === "MARK_READ") {
+      const roomId = String(body?.room_id || "").trim();
+      if (!roomId) return apiFail("대화방 ID가 필요합니다.", 400);
+      const patch: Record<string, any> = {};
+      if (body?.last_read_at) patch.last_read_at = String(body.last_read_at);
+      if (typeof body?.is_active === "boolean") patch.is_active = body.is_active;
+      if ("custom_title" in (body || {})) {
+        patch.custom_title = body.custom_title ? String(body.custom_title).trim() : null;
+      }
+      if (Object.keys(patch).length > 0) {
+        await supabaseAdmin
+          .from("internal_chat_member")
+          .update(patch)
+          .eq("room_id", roomId)
+          .eq("instructor_id", caller.userId);
+      }
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === "REACTIVATE_DIRECT_IF_NEEDED") {
+      const roomId = String(body?.room_id || "").trim();
+      if (!roomId) return apiFail("대화방 ID가 필요합니다.", 400);
+      const { data: roomRow } = await supabaseAdmin
+        .from("internal_chat_room")
+        .select("room_type")
+        .eq("room_id", roomId)
+        .maybeSingle();
+      if (String(roomRow?.room_type || "").toUpperCase() === "DIRECT") {
+        await supabaseAdmin
+          .from("internal_chat_member")
+          .update({ is_active: true })
+          .eq("room_id", roomId)
+          .eq("instructor_id", caller.userId);
+      }
+      return NextResponse.json({ success: true });
+    }
+
+    // -------------------------------------------------------------------------
+    // 14. 1:1 대화방 / 그룹 대화방 개설 및 메시지 전송 서버 폴백
+    // -------------------------------------------------------------------------
+    if (action === "START_DIRECT") {
+      const targetInstId = String(body?.target_id || "").trim();
+      const targetTitle = String(body?.title || "대화방").trim();
+      if (!targetInstId) return apiFail("대화 상대 ID가 필요합니다.", 400);
+
+      if (targetInstId === caller.userId) {
+        const { data: myRooms } = await supabaseAdmin
+          .from("internal_chat_member")
+          .select("room_id")
+          .eq("instructor_id", caller.userId);
+        const myRoomIds = (myRooms || []).map((r: any) => r.room_id);
+        if (myRoomIds.length > 0) {
+          const { data: selfRoom } = await supabaseAdmin
+            .from("internal_chat_room")
+            .select("room_id")
+            .in("room_id", myRoomIds)
+            .ilike("title", "%(나)%")
+            .limit(1)
+            .maybeSingle();
+          if (selfRoom?.room_id) {
+            return NextResponse.json({
+              success: true,
+              data: { room_id: String(selfRoom.room_id), title: targetTitle },
+            });
+          }
+        }
+        const { data: newRoom, error } = await supabaseAdmin
+          .from("internal_chat_room")
+          .insert({
+            room_type: "DIRECT",
+            title: targetTitle,
+            created_by: caller.userId,
+          })
+          .select()
+          .single();
+        if (error || !newRoom) return apiFail(error?.message || "방 생성 실패", 500);
+        await supabaseAdmin
+          .from("internal_chat_member")
+          .insert([{ room_id: newRoom.room_id, instructor_id: caller.userId }]);
+        return NextResponse.json({
+          success: true,
+          data: { room_id: String(newRoom.room_id), title: targetTitle },
+        });
+      }
+
+      const { data: targetRooms } = await supabaseAdmin
+        .from("internal_chat_member")
+        .select("room_id")
+        .eq("instructor_id", targetInstId);
+      let rId: string | null = null;
+      if (targetRooms && targetRooms.length > 0) {
+        const { data: common } = await supabaseAdmin
+          .from("internal_chat_member")
+          .select("room_id, internal_chat_room!inner(room_type)")
+          .eq("instructor_id", caller.userId)
+          .in(
+            "room_id",
+            targetRooms.map((r: any) => r.room_id)
+          )
+          .eq("internal_chat_room.room_type", "DIRECT");
+        if (common && common.length > 0) {
+          rId = String(common[0].room_id);
+        }
+      }
+      if (!rId) {
+        const { data: newRoom, error } = await supabaseAdmin
+          .from("internal_chat_room")
+          .insert({
+            room_type: "DIRECT",
+            title: targetTitle,
+            created_by: caller.userId,
+          })
+          .select()
+          .single();
+        if (error || !newRoom) return apiFail(error?.message || "방 생성 실패", 500);
+        rId = String(newRoom.room_id);
+        const { error: memErr } = await supabaseAdmin
+          .from("internal_chat_member")
+          .insert([
+            { room_id: rId, instructor_id: caller.userId },
+            { room_id: rId, instructor_id: targetInstId },
+          ]);
+        if (memErr) return apiFail(memErr.message, 500);
+      }
+      return NextResponse.json({
+        success: true,
+        data: { room_id: rId, title: targetTitle },
+      });
+    }
+
+    if (action === "CREATE_GROUP") {
+      const roomName = String(body?.title || "새 그룹 대화방").trim();
+      const rawIds: unknown[] = Array.isArray(body?.member_ids) ? body.member_ids : [];
+      const uniqueMemberIds = Array.from(
+        new Set([...rawIds.map((x) => String(x || "").trim()).filter(Boolean), caller.userId])
+      );
+      const { data: newRoom, error } = await supabaseAdmin
+        .from("internal_chat_room")
+        .insert({
+          room_type: "GROUP",
+          title: roomName,
+          created_by: caller.userId,
+        })
+        .select()
+        .single();
+      if (error || !newRoom) return apiFail(error?.message || "그룹방 생성 실패", 500);
+
+      const { error: memErr } = await supabaseAdmin
+        .from("internal_chat_member")
+        .insert(
+          uniqueMemberIds.map((uid) => ({
+            room_id: newRoom.room_id,
+            instructor_id: uid,
+          }))
+        );
+      if (memErr) return apiFail(memErr.message, 500);
+
+      return NextResponse.json({
+        success: true,
+        data: { room_id: String(newRoom.room_id), title: roomName },
+      });
+    }
+
+    if (action === "SEND_MESSAGE") {
+      const roomId = String(body?.room_id || "").trim();
+      const content = String(body?.content || "");
+      if (!roomId || !content) return apiFail("대화방 ID와 내용이 필요합니다.", 400);
+      if (!(await isMemberOrAdmin(supabaseAdmin, roomId, caller.userId, isAdmin))) {
+        return apiFail("대화방 참여자만 메시지를 보낼 수 있습니다.", 403);
+      }
+
+      const { data: newMsg, error } = await supabaseAdmin
+        .from("internal_chat_message")
+        .insert({
+          room_id: roomId,
+          sender_id: caller.userId,
+          content,
+        })
+        .select()
+        .single();
+      if (error || !newMsg) return apiFail(error?.message || "메시지 전송 실패", 500);
+
+      const readIso = new Date().toISOString();
+      await supabaseAdmin
+        .from("internal_chat_member")
+        .update({ last_read_at: readIso, is_active: true })
+        .eq("room_id", roomId)
+        .eq("instructor_id", caller.userId);
+
+      return NextResponse.json({
+        success: true,
+        data: { message: newMsg },
       });
     }
 

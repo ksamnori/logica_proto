@@ -10,6 +10,57 @@ import { supabase } from "@/lib/supabase";
 
 export const ROOM_PINS_STORAGE_KEY = "hq_chat_room_pins_v1";
 
+let inflightSessionCheck: Promise<boolean> | null = null;
+let noSessionCooldownUntil = 0;
+
+/**
+ * 브라우저 Supabase 클라이언트가 유효한 authenticated JWT를 보유 중인지 검사합니다.
+ * - 세션이 없거나 만료된 상태에서 anon 권한으로 internal_chat_* 테이블을 직접 조회해
+ *   PostgREST 42501(permission denied for table internal_chat_member) 에러가 발생하는 것을 원천 차단합니다.
+ */
+export async function hasValidSupabaseUserSession(): Promise<boolean> {
+  if (typeof window === "undefined") return false;
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (
+      session?.access_token &&
+      session.user?.id &&
+      (!session.expires_at || session.expires_at > nowSec + 15)
+    ) {
+      noSessionCooldownUntil = 0;
+      return true;
+    }
+
+    if (Date.now() < noSessionCooldownUntil) {
+      return false;
+    }
+
+    if (!inflightSessionCheck) {
+      inflightSessionCheck = (async () => {
+        try {
+          const { data: refreshed } = await supabase.auth.refreshSession();
+          if (refreshed?.session?.access_token && refreshed.session.user?.id) {
+            noSessionCooldownUntil = 0;
+            return true;
+          }
+        } catch {
+          // ignore refresh failure
+        }
+        noSessionCooldownUntil = Date.now() + 8_000;
+        return false;
+      })().finally(() => {
+        inflightSessionCheck = null;
+      });
+    }
+    return await inflightSessionCheck;
+  } catch {
+    return false;
+  }
+}
+
 export interface ChatReplyMeta {
   id: string;
   sender: string;
@@ -104,18 +155,27 @@ export async function reactivateDirectRoomIfNeeded(
 ): Promise<void> {
   if (!roomId || !instId || isSystemChatMessage(rawContent)) return;
   try {
-    const { data: roomRow } = await supabase
-      .from("internal_chat_room")
-      .select("room_type")
-      .eq("room_id", roomId)
-      .maybeSingle();
-    if (String(roomRow?.room_type || "").toUpperCase() === "DIRECT") {
-      await supabase
-        .from("internal_chat_member")
-        .update({ is_active: true })
+    if (await hasValidSupabaseUserSession()) {
+      const { data: roomRow, error: rErr } = await supabase
+        .from("internal_chat_room")
+        .select("room_type")
         .eq("room_id", roomId)
-        .eq("instructor_id", instId);
+        .maybeSingle();
+      if (!rErr) {
+        if (String(roomRow?.room_type || "").toUpperCase() === "DIRECT") {
+          await supabase
+            .from("internal_chat_member")
+            .update({ is_active: true })
+            .eq("room_id", roomId)
+            .eq("instructor_id", instId);
+        }
+        return;
+      }
     }
+    await hqFetch("/api/hq/messenger", {
+      method: "POST",
+      body: { action: "REACTIVATE_DIRECT_IF_NEEDED", room_id: roomId },
+    }).catch(() => {});
   } catch {
     // ignore
   }
@@ -603,17 +663,34 @@ export async function shareChatAttachmentFile(
 export async function fetchLatestRoomMessages<
   T extends { message_id: string; created_at: string }
 >(roomId: string, limit = 500): Promise<T[]> {
-  const { data, error } = await supabase
-    .from("internal_chat_message")
-    .select("*")
-    .eq("room_id", roomId)
-    .order("created_at", { ascending: false })
-    .limit(limit);
+  if (await hasValidSupabaseUserSession()) {
+    const { data, error } = await supabase
+      .from("internal_chat_message")
+      .select("*")
+      .eq("room_id", roomId)
+      .order("created_at", { ascending: false })
+      .limit(limit);
 
-  if (error || !data) {
+    if (!error && data) {
+      return ([...data] as T[]).reverse();
+    }
+    if (error && error.code !== "42501") {
+      return [];
+    }
+  }
+
+  try {
+    const res = await hqFetch<{
+      success: boolean;
+      data?: { messages?: T[] };
+    }>("/api/hq/messenger", {
+      method: "POST",
+      body: { action: "GET_ROOM_CONTEXT", room_id: roomId, limit },
+    });
+    return Array.isArray(res?.data?.messages) ? res.data!.messages! : [];
+  } catch {
     return [];
   }
-  return ([...data] as T[]).reverse();
 }
 
 /**

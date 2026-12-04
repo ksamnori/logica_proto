@@ -4,7 +4,10 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { hqFetch } from "@/lib/hq/clientApi";
-import { getChatMessagePreview } from "@/lib/hq/chatMessageHelper";
+import {
+  getChatMessagePreview,
+  hasValidSupabaseUserSession,
+} from "@/lib/hq/chatMessageHelper";
 import { isHqAndroidApk } from "@/lib/hq/hqAndroidBridge";
 import { useHqHref } from "@/lib/hq/hqRoutes";
 import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
@@ -244,33 +247,55 @@ export function DesktopPushManager({
 
     let cancelled = false;
 
-    // 내 참여 대화방 캐시 초기 적재
-    void supabase
-      .from("internal_chat_member")
-      .select("room_id, is_active, internal_chat_room(title, room_type)")
-      .eq("instructor_id", instId)
-      .then(({ data }) => {
-        if (cancelled || !data) return;
-        for (const row of data as any[]) {
-          const rId = String(row.room_id || "");
-          if (!rId) continue;
-          const meta = Array.isArray(row.internal_chat_room)
-            ? row.internal_chat_room[0]
-            : row.internal_chat_room;
-          const roomType = String(meta?.room_type || "DIRECT").toUpperCase();
-          roomCacheRef.current.set(rId, {
-            isMember: roomType === "DIRECT" || row.is_active !== false,
-            title: String(meta?.title || "대화방"),
-            roomType,
-          });
-        }
-      });
+    // 내 참여 대화방 캐시 초기 적재 (anon 42501 차단)
+    void (async () => {
+      let rows: any[] | null = null;
+      if (await hasValidSupabaseUserSession()) {
+        const { data, error } = await supabase
+          .from("internal_chat_member")
+          .select("room_id, is_active, internal_chat_room(title, room_type)")
+          .eq("instructor_id", instId);
+        if (!error && data) rows = data as any[];
+      }
+      if (!rows) {
+        const srv = await hqFetch<{
+          success: boolean;
+          data?: { memberRows?: any[] };
+        }>("/api/hq/messenger", {
+          method: "POST",
+          body: { action: "LIST_ROOMS" },
+        }).catch(() => null);
+        rows = srv?.data?.memberRows || null;
+      }
+      if (cancelled || !rows) return;
+      for (const row of rows) {
+        const rId = String(row.room_id || "");
+        if (!rId) continue;
+        const meta = Array.isArray(row.internal_chat_room)
+          ? row.internal_chat_room[0]
+          : row.internal_chat_room;
+        const roomType = String(meta?.room_type || "DIRECT").toUpperCase();
+        roomCacheRef.current.set(rId, {
+          isMember: roomType === "DIRECT" || row.is_active !== false,
+          title: String(meta?.title || "대화방"),
+          roomType,
+        });
+      }
+    })();
 
     const resolveRoomInfo = async (
       roomId: string
     ): Promise<RoomCacheEntry | null> => {
       const cached = roomCacheRef.current.get(roomId);
       if (cached && cached.isMember) return cached;
+
+      if (!(await hasValidSupabaseUserSession())) {
+        return {
+          isMember: false,
+          title: "",
+          roomType: "",
+        };
+      }
 
       const { data } = await supabase
         .from("internal_chat_member")

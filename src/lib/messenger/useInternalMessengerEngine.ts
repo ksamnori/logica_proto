@@ -15,6 +15,7 @@ import {
   computeSafeReadIso,
   fetchLatestRoomMessages,
   getChatMessagePreview,
+  hasValidSupabaseUserSession,
   isChatRoomVisibleOnScreen,
   isSystemChatMessage,
   mergeChatMessagesChronologically,
@@ -533,20 +534,94 @@ export function useInternalMessengerEngine({
     }
   }, [instId, enabled]);
 
-  // 2. 배치 쿼리 기반 대화방 목록 로더 (기존 3*N 쿼리 병목 -> 3 쿼리로 단축)
+  const preferServerApiRef = useRef(false);
+
+  const canQueryChatDirect = useCallback(async (): Promise<boolean> => {
+    if (preferServerApiRef.current) return false;
+    return await hasValidSupabaseUserSession();
+  }, []);
+
+  // 2. 배치 쿼리 기반 대화방 목록 로더 (클라이언트 anon 42501 차단 + 서버 API 자동 폴백)
   const loadRooms = useCallback(async () => {
     if (!instId || !enabled) return;
     setLoadingRooms(true);
     try {
-      const { data: memberRows } = await supabase
-        .from("internal_chat_member")
-        .select(
-          "room_id, custom_title, last_read_at, internal_chat_room(title, room_type, created_at)"
-        )
-        .eq("instructor_id", instId)
-        .or("is_active.eq.true,is_active.is.null");
+      let rawMembers: any[] = [];
+      let msgsResData: InternalMessengerMessage[] = [];
+      let peersResData: any[] = [];
+      let loadedViaDirect = false;
 
-      const rawMembers = (memberRows || []) as any[];
+      if (await canQueryChatDirect()) {
+        const { data: memberRows, error: mErr } = await supabase
+          .from("internal_chat_member")
+          .select(
+            "room_id, custom_title, last_read_at, internal_chat_room(title, room_type, created_at)"
+          )
+          .eq("instructor_id", instId)
+          .or("is_active.eq.true,is_active.is.null");
+
+        if (mErr) {
+          if (mErr.code === "42501") {
+            preferServerApiRef.current = true;
+          }
+        } else {
+          loadedViaDirect = true;
+          rawMembers = (memberRows || []) as any[];
+          if (rawMembers.length > 0) {
+            const roomIds = rawMembers.map((r) => String(r.room_id));
+            const directRoomIds = rawMembers
+              .filter(
+                (r) =>
+                  String(
+                    unwrap(r.internal_chat_room)?.room_type || ""
+                  ).toUpperCase() === "DIRECT"
+              )
+              .map((r) => String(r.room_id));
+
+            const [mRes, pRes] = await Promise.all([
+              supabase
+                .from("internal_chat_message")
+                .select("message_id, room_id, sender_id, content, created_at")
+                .in("room_id", roomIds)
+                .order("created_at", { ascending: false })
+                .limit(Math.min(2500, Math.max(400, roomIds.length * 60))),
+              directRoomIds.length > 0
+                ? supabase
+                    .from("internal_chat_member")
+                    .select(
+                      "room_id, instructor_id, instructor(instructor_id, name, position, chat_position, profile_image_url)"
+                    )
+                    .in("room_id", directRoomIds)
+                    .neq("instructor_id", instId)
+                : Promise.resolve({ data: [] as any[] }),
+            ]);
+            msgsResData = (mRes.data || []) as InternalMessengerMessage[];
+            peersResData = (pRes.data || []) as any[];
+          }
+        }
+      }
+
+      if (!loadedViaDirect) {
+        const srvRes = await hqFetch<{
+          success: boolean;
+          data?: {
+            memberRows?: any[];
+            msgsData?: InternalMessengerMessage[];
+            peersData?: any[];
+          };
+        }>("/api/hq/messenger", {
+          method: "POST",
+          body: { action: "LIST_ROOMS" },
+        }).catch(() => null);
+
+        if (!srvRes?.success || !srvRes.data) {
+          return;
+        }
+        rawMembers = srvRes.data.memberRows || [];
+        msgsResData = srvRes.data.msgsData || [];
+        peersResData = srvRes.data.peersData || [];
+      }
+
       if (rawMembers.length === 0) {
         setRooms([]);
         setUnreadCount(0);
@@ -554,32 +629,8 @@ export function useInternalMessengerEngine({
         return;
       }
 
-      const roomIds = rawMembers.map((r) => String(r.room_id));
-      const directRoomIds = rawMembers
-        .filter(
-          (r) =>
-            String(unwrap(r.internal_chat_room)?.room_type || "").toUpperCase() ===
-            "DIRECT"
-        )
-        .map((r) => String(r.room_id));
-
-      const [msgsRes, peersRes] = await Promise.all([
-        supabase
-          .from("internal_chat_message")
-          .select("message_id, room_id, sender_id, content, created_at")
-          .in("room_id", roomIds)
-          .order("created_at", { ascending: false })
-          .limit(Math.min(2500, Math.max(400, roomIds.length * 60))),
-        directRoomIds.length > 0
-          ? supabase
-              .from("internal_chat_member")
-              .select(
-                "room_id, instructor_id, instructor(instructor_id, name, position, chat_position, profile_image_url)"
-              )
-              .in("room_id", directRoomIds)
-              .neq("instructor_id", instId)
-          : Promise.resolve({ data: [] as any[] }),
-      ]);
+      const msgsRes = { data: msgsResData };
+      const peersRes = { data: peersResData };
 
       const msgsByRoom = new Map<string, InternalMessengerMessage[]>();
       ((msgsRes.data || []) as InternalMessengerMessage[]).forEach((m) => {
@@ -690,6 +741,7 @@ export function useInternalMessengerEngine({
   }, [
     instId,
     enabled,
+    canQueryChatDirect,
     isRoomActivelyViewed,
     enableAndroidNotificationDismiss,
   ]);
@@ -995,47 +1047,100 @@ export function useInternalMessengerEngine({
                 mergeChatMessagesChronologically(prev, [p.new_message])
               );
             }
-            void supabase
-              .from("internal_chat_member")
-              .select(
-                "instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, department, profile_image_url)"
-              )
-              .eq("room_id", roomId)
-              .then(({ data }) => {
-                if (data && String(activeRoomIdRef.current) === String(roomId)) {
+            void (async () => {
+              if (await canQueryChatDirect()) {
+                const { data, error } = await supabase
+                  .from("internal_chat_member")
+                  .select(
+                    "instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, department, profile_image_url)"
+                  )
+                  .eq("room_id", roomId);
+                if (!error && data && String(activeRoomIdRef.current) === String(roomId)) {
                   setRoomMembers(data as InternalMessengerMemberRow[]);
+                  return;
                 }
-              });
+              }
+              const ctxRes = await hqFetch<{
+                success: boolean;
+                data?: { members?: InternalMessengerMemberRow[] };
+              }>("/api/hq/messenger", {
+                method: "POST",
+                body: { action: "GET_ROOM_CONTEXT", room_id: roomId, limit: 50 },
+              }).catch(() => null);
+              if (
+                ctxRes?.data?.members &&
+                String(activeRoomIdRef.current) === String(roomId)
+              ) {
+                setRoomMembers(ctxRes.data.members);
+              }
+            })();
             void loadRooms();
           }
         })
         .subscribe();
 
       try {
-        const [latestMsgs, memRes] = await Promise.all([
-          fetchLatestRoomMessages<InternalMessengerMessage>(roomId, 500),
-          supabase
-            .from("internal_chat_member")
-            .select(
-              "instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, department, profile_image_url)"
-            )
-            .eq("room_id", roomId),
-        ]);
-
         const visibleNow = surfaceOpenRef.current && isChatRoomVisibleOnScreen();
-        const readIso = computeSafeReadIso(latestMsgs.map((m) => m.created_at));
+        let latestMsgs: InternalMessengerMessage[] = [];
+        let rawRoomMembers: InternalMessengerMemberRow[] = [];
+        let readIso = new Date().toISOString();
 
-        await supabase
-          .from("internal_chat_member")
-          .update(
-            visibleNow
-              ? { last_read_at: readIso, is_active: true }
-              : { is_active: true }
-          )
-          .eq("room_id", roomId)
-          .eq("instructor_id", instId);
+        if (await canQueryChatDirect()) {
+          const [mList, memRes] = await Promise.all([
+            fetchLatestRoomMessages<InternalMessengerMessage>(roomId, 500),
+            supabase
+              .from("internal_chat_member")
+              .select(
+                "instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, department, profile_image_url)"
+              )
+              .eq("room_id", roomId),
+          ]);
+          if (memRes.error?.code === "42501") {
+            preferServerApiRef.current = true;
+          } else {
+            latestMsgs = mList;
+            rawRoomMembers = (memRes.data || []) as InternalMessengerMemberRow[];
+            readIso = computeSafeReadIso(latestMsgs.map((m) => m.created_at));
+            await supabase
+              .from("internal_chat_member")
+              .update(
+                visibleNow
+                  ? { last_read_at: readIso, is_active: true }
+                  : { is_active: true }
+              )
+              .eq("room_id", roomId)
+              .eq("instructor_id", instId);
+          }
+        }
 
-        const syncedMembers = ((memRes.data || []) as InternalMessengerMemberRow[]).map(
+        if (preferServerApiRef.current || (latestMsgs.length === 0 && rawRoomMembers.length === 0)) {
+          const ctxRes = await hqFetch<{
+            success: boolean;
+            data?: {
+              messages?: InternalMessengerMessage[];
+              members?: InternalMessengerMemberRow[];
+              readIso?: string;
+            };
+          }>("/api/hq/messenger", {
+            method: "POST",
+            body: {
+              action: "GET_ROOM_CONTEXT",
+              room_id: roomId,
+              limit: 500,
+              mark_read: visibleNow,
+              activate_member: true,
+            },
+          }).catch(() => null);
+          if (ctxRes?.data) {
+            latestMsgs = ctxRes.data.messages || [];
+            rawRoomMembers = ctxRes.data.members || [];
+            readIso =
+              ctxRes.data.readIso ||
+              computeSafeReadIso(latestMsgs.map((m) => m.created_at));
+          }
+        }
+
+        const syncedMembers = rawRoomMembers.map(
           (m) =>
             String(m.instructor_id) === String(instId)
               ? {
@@ -1085,23 +1190,39 @@ export function useInternalMessengerEngine({
     if (!isSurfaceOpen || !enabled || !instId) return;
     if (activeView === "room" && activeRoomId) {
       const readIso = computeSafeReadIso(messages.map((m) => m.created_at));
-      void supabase
-        .from("internal_chat_member")
-        .update({ last_read_at: readIso, is_active: true })
-        .eq("room_id", activeRoomId)
-        .eq("instructor_id", instId)
-        .then(() => {
-          activeChannelRef.current?.send({
-            type: "broadcast",
-            event: "room_read",
-            payload: {
+      void (async () => {
+        if (await canQueryChatDirect()) {
+          const { error } = await supabase
+            .from("internal_chat_member")
+            .update({ last_read_at: readIso, is_active: true })
+            .eq("room_id", activeRoomId)
+            .eq("instructor_id", instId);
+          if (error?.code === "42501") {
+            preferServerApiRef.current = true;
+          }
+        }
+        if (preferServerApiRef.current || !(await hasValidSupabaseUserSession())) {
+          await hqFetch("/api/hq/messenger", {
+            method: "POST",
+            body: {
+              action: "MARK_READ",
               room_id: activeRoomId,
-              instructor_id: instId,
               last_read_at: readIso,
+              is_active: true,
             },
-          });
-          void loadRooms();
+          }).catch(() => {});
+        }
+        activeChannelRef.current?.send({
+          type: "broadcast",
+          event: "room_read",
+          payload: {
+            room_id: activeRoomId,
+            instructor_id: instId,
+            last_read_at: readIso,
+          },
         });
+        void loadRooms();
+      })();
     } else {
       void loadRooms();
     }
@@ -1118,28 +1239,64 @@ export function useInternalMessengerEngine({
         void loadRooms();
         return;
       }
-      const [latestMsgs, memRes] = await Promise.all([
-        fetchLatestRoomMessages<InternalMessengerMessage>(rId, 500),
-        supabase
-          .from("internal_chat_member")
-          .select(
-            "instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, department, profile_image_url)"
-          )
-          .eq("room_id", rId),
-      ]);
-      let syncedMembers = (memRes.data || []) as InternalMessengerMemberRow[];
-      if (isRoomActivelyViewed(rId)) {
+      const activelyViewed = isRoomActivelyViewed(rId);
+      let latestMsgs: InternalMessengerMessage[] = [];
+      let syncedMembers: InternalMessengerMemberRow[] = [];
+
+      if (await canQueryChatDirect()) {
+        const [mList, memRes] = await Promise.all([
+          fetchLatestRoomMessages<InternalMessengerMessage>(rId, 500),
+          supabase
+            .from("internal_chat_member")
+            .select(
+              "instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, department, profile_image_url)"
+            )
+            .eq("room_id", rId),
+        ]);
+        if (memRes.error?.code === "42501") {
+          preferServerApiRef.current = true;
+        } else {
+          latestMsgs = mList;
+          syncedMembers = (memRes.data || []) as InternalMessengerMemberRow[];
+          if (activelyViewed) {
+            const readIso = computeSafeReadIso(latestMsgs.map((m) => m.created_at));
+            syncedMembers = syncedMembers.map((m) =>
+              String(m.instructor_id) === String(instId)
+                ? { ...m, last_read_at: readIso, is_active: true }
+                : m
+            );
+            await supabase
+              .from("internal_chat_member")
+              .update({ last_read_at: readIso, is_active: true })
+              .eq("room_id", rId)
+              .eq("instructor_id", instId);
+          }
+        }
+      } else {
+        const ctxRes = await hqFetch<{
+          success: boolean;
+          data?: {
+            messages?: InternalMessengerMessage[];
+            members?: InternalMessengerMemberRow[];
+          };
+        }>("/api/hq/messenger", {
+          method: "POST",
+          body: {
+            action: "GET_ROOM_CONTEXT",
+            room_id: rId,
+            limit: 500,
+            mark_read: activelyViewed,
+            activate_member: activelyViewed,
+          },
+        }).catch(() => null);
+        if (ctxRes?.data) {
+          latestMsgs = ctxRes.data.messages || [];
+          syncedMembers = ctxRes.data.members || [];
+        }
+      }
+
+      if (activelyViewed) {
         const readIso = computeSafeReadIso(latestMsgs.map((m) => m.created_at));
-        syncedMembers = syncedMembers.map((m) =>
-          String(m.instructor_id) === String(instId)
-            ? { ...m, last_read_at: readIso, is_active: true }
-            : m
-        );
-        await supabase
-          .from("internal_chat_member")
-          .update({ last_read_at: readIso, is_active: true })
-          .eq("room_id", rId)
-          .eq("instructor_id", instId);
         activeChannelRef.current?.send({
           type: "broadcast",
           event: "room_read",
@@ -1286,11 +1443,22 @@ export function useInternalMessengerEngine({
               last_read_at: readIso,
             },
           });
-          await supabase
-            .from("internal_chat_member")
-            .update({ last_read_at: readIso })
-            .eq("room_id", newMsg.room_id)
-            .eq("instructor_id", instId);
+          if (await canQueryChatDirect()) {
+            await supabase
+              .from("internal_chat_member")
+              .update({ last_read_at: readIso })
+              .eq("room_id", newMsg.room_id)
+              .eq("instructor_id", instId);
+          } else {
+            await hqFetch("/api/hq/messenger", {
+              method: "POST",
+              body: {
+                action: "MARK_READ",
+                room_id: newMsg.room_id,
+                last_read_at: readIso,
+              },
+            }).catch(() => {});
+          }
           if (enableAndroidNotificationDismiss) {
             dismissDeliveredChatRoomNotifications(String(newMsg.room_id));
           }
@@ -1336,17 +1504,33 @@ export function useInternalMessengerEngine({
           activeRoomIdRef.current
         ) {
           const curId = activeRoomIdRef.current;
-          void supabase
-            .from("internal_chat_member")
-            .select(
-              "instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, department, profile_image_url)"
-            )
-            .eq("room_id", curId)
-            .then(({ data }) => {
-              if (data && String(activeRoomIdRef.current) === String(curId)) {
+          void (async () => {
+            if (await canQueryChatDirect()) {
+              const { data, error } = await supabase
+                .from("internal_chat_member")
+                .select(
+                  "instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, department, profile_image_url)"
+                )
+                .eq("room_id", curId);
+              if (!error && data && String(activeRoomIdRef.current) === String(curId)) {
                 setRoomMembers(data as InternalMessengerMemberRow[]);
+                return;
               }
-            });
+            }
+            const ctxRes = await hqFetch<{
+              success: boolean;
+              data?: { members?: InternalMessengerMemberRow[] };
+            }>("/api/hq/messenger", {
+              method: "POST",
+              body: { action: "GET_ROOM_CONTEXT", room_id: curId, limit: 50 },
+            }).catch(() => null);
+            if (
+              ctxRes?.data?.members &&
+              String(activeRoomIdRef.current) === String(curId)
+            ) {
+              setRoomMembers(ctxRes.data.members);
+            }
+          })();
         }
         void loadRooms();
       }
@@ -1401,6 +1585,28 @@ export function useInternalMessengerEngine({
         "님";
 
       try {
+        if (!(await canQueryChatDirect())) {
+          const desiredTitle =
+            targetInstId === String(instId)
+              ? `${targetName} (나)`
+              : `${targetName} ${targetPos}`;
+          const srv = await hqFetch<{
+            success: boolean;
+            data: { room_id: string; title: string };
+          }>("/api/hq/messenger", {
+            method: "POST",
+            body: {
+              action: "START_DIRECT",
+              target_id: targetInstId,
+              title: desiredTitle,
+            },
+          });
+          if (srv?.data?.room_id) {
+            setSelectedInstIds([]);
+            await openRoom(srv.data.room_id, srv.data.title || desiredTitle);
+          }
+          return;
+        }
         if (targetInstId === String(instId)) {
           const { data: myRooms } = await supabase
             .from("internal_chat_member")
@@ -1517,6 +1723,24 @@ export function useInternalMessengerEngine({
     const roomName = resolveUniqueGroupRoomTitle(inputName, existingTitles);
 
     try {
+      if (!(await canQueryChatDirect())) {
+        const srv = await hqFetch<{
+          success: boolean;
+          data: { room_id: string; title: string };
+        }>("/api/hq/messenger", {
+          method: "POST",
+          body: {
+            action: "CREATE_GROUP",
+            title: roomName,
+            member_ids: selectedInstIds.map(String),
+          },
+        });
+        if (srv?.data?.room_id) {
+          setSelectedInstIds([]);
+          await openRoom(String(srv.data.room_id), roomName);
+        }
+        return;
+      }
       const { data: newRoom, error } = await supabase
         .from("internal_chat_room")
         .insert({ room_type: "GROUP", title: roomName, created_by: instId })
@@ -1571,27 +1795,49 @@ export function useInternalMessengerEngine({
     });
 
     try {
-      const { data: newMsg, error } = await supabase
-        .from("internal_chat_message")
-        .insert({
-          room_id: activeRoomId,
-          sender_id: instId,
-          content: encodedContent,
-        })
-        .select()
-        .single();
-      if (error) throw error;
-      if (newMsg) {
-        const typedMsg = newMsg as InternalMessengerMessage;
+      let typedMsg: InternalMessengerMessage | null = null;
+      if (await canQueryChatDirect()) {
+        const { data: newMsg, error } = await supabase
+          .from("internal_chat_message")
+          .insert({
+            room_id: activeRoomId,
+            sender_id: instId,
+            content: encodedContent,
+          })
+          .select()
+          .single();
+        if (error?.code === "42501") {
+          preferServerApiRef.current = true;
+        } else if (error) {
+          throw error;
+        } else if (newMsg) {
+          typedMsg = newMsg as InternalMessengerMessage;
+          const readIso = computeSafeReadIso([typedMsg.created_at]);
+          await supabase
+            .from("internal_chat_member")
+            .update({ last_read_at: readIso })
+            .eq("room_id", activeRoomId)
+            .eq("instructor_id", instId);
+        }
+      }
+      if (!typedMsg) {
+        const srv = await hqFetch<{
+          success: boolean;
+          data: { message: InternalMessengerMessage };
+        }>("/api/hq/messenger", {
+          method: "POST",
+          body: {
+            action: "SEND_MESSAGE",
+            room_id: activeRoomId,
+            content: encodedContent,
+          },
+        });
+        typedMsg = srv?.data?.message || null;
+      }
+      if (typedMsg) {
         setMessages((prev) =>
-          mergeChatMessagesChronologically(prev, [typedMsg])
+          mergeChatMessagesChronologically(prev, [typedMsg!])
         );
-        const readIso = computeSafeReadIso([typedMsg.created_at]);
-        await supabase
-          .from("internal_chat_member")
-          .update({ last_read_at: readIso })
-          .eq("room_id", activeRoomId)
-          .eq("instructor_id", instId);
         void hqFetch("/api/hq/push", {
           method: "POST",
           body: {
@@ -1623,18 +1869,40 @@ export function useInternalMessengerEngine({
             reply: i === 0 ? currentReply : null,
             text: i === 0 ? captionText : "",
           });
-          const { data: newMsg, error } = await supabase
-            .from("internal_chat_message")
-            .insert({
-              room_id: activeRoomId,
-              sender_id: instId,
-              content: encoded,
-            })
-            .select()
-            .single();
-          if (error) throw error;
-          if (newMsg) {
-            const typedMsg = newMsg as InternalMessengerMessage;
+          let typedMsg: InternalMessengerMessage | null = null;
+          if (await canQueryChatDirect()) {
+            const { data: newMsg, error } = await supabase
+              .from("internal_chat_message")
+              .insert({
+                room_id: activeRoomId,
+                sender_id: instId,
+                content: encoded,
+              })
+              .select()
+              .single();
+            if (error?.code === "42501") {
+              preferServerApiRef.current = true;
+            } else if (error) {
+              throw error;
+            } else if (newMsg) {
+              typedMsg = newMsg as InternalMessengerMessage;
+            }
+          }
+          if (!typedMsg) {
+            const srv = await hqFetch<{
+              success: boolean;
+              data: { message: InternalMessengerMessage };
+            }>("/api/hq/messenger", {
+              method: "POST",
+              body: {
+                action: "SEND_MESSAGE",
+                room_id: activeRoomId,
+                content: encoded,
+              },
+            });
+            typedMsg = srv?.data?.message || null;
+          }
+          if (typedMsg) {
             setMessages((prev) =>
               mergeChatMessagesChronologically(prev, [typedMsg])
             );
@@ -1651,11 +1919,22 @@ export function useInternalMessengerEngine({
         }
         if (captionText) setChatInput("");
         if (currentReply) setReplyTarget(null);
-        await supabase
-          .from("internal_chat_member")
-          .update({ last_read_at: new Date().toISOString() })
-          .eq("room_id", activeRoomId)
-          .eq("instructor_id", instId);
+        if (await canQueryChatDirect()) {
+          await supabase
+            .from("internal_chat_member")
+            .update({ last_read_at: new Date().toISOString() })
+            .eq("room_id", activeRoomId)
+            .eq("instructor_id", instId);
+        } else {
+          await hqFetch("/api/hq/messenger", {
+            method: "POST",
+            body: {
+              action: "MARK_READ",
+              room_id: activeRoomId,
+              last_read_at: new Date().toISOString(),
+            },
+          }).catch(() => {});
+        }
         void loadRooms();
       } catch (err: unknown) {
         alert(
@@ -1993,12 +2272,23 @@ export function useInternalMessengerEngine({
       );
       if (nextCustom === null) return;
       try {
-        const { error } = await supabase
-          .from("internal_chat_member")
-          .update({ custom_title: nextCustom.trim() || null })
-          .eq("room_id", activeRoomId)
-          .eq("instructor_id", instId);
-        if (error) throw error;
+        if (await canQueryChatDirect()) {
+          const { error } = await supabase
+            .from("internal_chat_member")
+            .update({ custom_title: nextCustom.trim() || null })
+            .eq("room_id", activeRoomId)
+            .eq("instructor_id", instId);
+          if (error) throw error;
+        } else {
+          await hqFetch("/api/hq/messenger", {
+            method: "POST",
+            body: {
+              action: "MARK_READ",
+              room_id: activeRoomId,
+              custom_title: nextCustom.trim() || null,
+            },
+          });
+        }
         void loadRooms();
       } catch (e: any) {
         alert(`방 별칭 변경 실패: ${String(e?.message || e)}`);
@@ -2125,13 +2415,24 @@ export function useInternalMessengerEngine({
             new_message: result.new_message,
           },
         });
-        const { data } = await supabase
-          .from("internal_chat_member")
-          .select(
-            "instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, department, profile_image_url)"
-          )
-          .eq("room_id", result.room_id);
-        if (data) setRoomMembers(data as InternalMessengerMemberRow[]);
+        if (await canQueryChatDirect()) {
+          const { data } = await supabase
+            .from("internal_chat_member")
+            .select(
+              "instructor_id, is_active, last_read_at, instructor(instructor_id, name, position, chat_position, department, profile_image_url)"
+            )
+            .eq("room_id", result.room_id);
+          if (data) setRoomMembers(data as InternalMessengerMemberRow[]);
+        } else {
+          const ctxRes = await hqFetch<{
+            success: boolean;
+            data?: { members?: InternalMessengerMemberRow[] };
+          }>("/api/hq/messenger", {
+            method: "POST",
+            body: { action: "GET_ROOM_CONTEXT", room_id: result.room_id, limit: 50 },
+          }).catch(() => null);
+          if (ctxRes?.data?.members) setRoomMembers(ctxRes.data.members);
+        }
         void loadRooms();
       } else {
         await openRoom(result.room_id, result.title);

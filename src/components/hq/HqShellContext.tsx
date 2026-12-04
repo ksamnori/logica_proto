@@ -17,6 +17,7 @@ import {
   clearServerSessionCookies,
   syncServerSessionCookies,
 } from "@/lib/clientSessionSync";
+import { hasValidSupabaseUserSession } from "@/lib/hq/chatMessageHelper";
 import {
   purgeAllSharedRealtimeChannels,
   subscribePostgresChanges,
@@ -636,25 +637,66 @@ export function HqShellProvider({
     const uid = instId || localStorage.getItem("logica_instructor_id") || "";
     if (!uid) return;
     try {
-      const { data: myRooms } = await supabase
-        .from("internal_chat_member")
-        .select("room_id, last_read_at")
-        .eq("instructor_id", uid)
-        .eq("is_active", true);
+      let myRooms: Array<{ room_id: string; last_read_at?: string | null }> = [];
+      let msgs: Array<{
+        room_id: string;
+        sender_id: string;
+        content?: string | null;
+        created_at: string;
+      }> = [];
 
-      if (!myRooms || myRooms.length === 0) {
+      if (await hasValidSupabaseUserSession()) {
+        const { data: roomData, error: roomErr } = await supabase
+          .from("internal_chat_member")
+          .select("room_id, last_read_at")
+          .eq("instructor_id", uid)
+          .or("is_active.eq.true,is_active.is.null");
+
+        if (!roomErr) {
+          myRooms = (roomData || []) as any[];
+          if (myRooms.length > 0) {
+            const roomIds = myRooms.map((r) => r.room_id);
+            const { data: msgData } = await supabase
+              .from("internal_chat_message")
+              .select("room_id, sender_id, content, created_at")
+              .in("room_id", roomIds)
+              .neq("sender_id", uid)
+              .order("created_at", { ascending: false })
+              .limit(300);
+            msgs = (msgData || []) as any[];
+          }
+        } else {
+          const srv = await hqFetch<{
+            success: boolean;
+            data?: { memberRows?: any[]; msgsData?: any[] };
+          }>("/api/hq/messenger", {
+            method: "POST",
+            body: { action: "LIST_ROOMS" },
+          }).catch(() => null);
+          myRooms = srv?.data?.memberRows || [];
+          msgs = (srv?.data?.msgsData || []).filter(
+            (m: any) => String(m.sender_id) !== String(uid)
+          );
+        }
+      } else {
+        const srv = await hqFetch<{
+          success: boolean;
+          data?: { memberRows?: any[]; msgsData?: any[] };
+        }>("/api/hq/messenger", {
+          method: "POST",
+          body: { action: "LIST_ROOMS" },
+        }).catch(() => null);
+        if (!srv?.success || !srv.data) return;
+        myRooms = srv.data.memberRows || [];
+        msgs = (srv.data.msgsData || []).filter(
+          (m: any) => String(m.sender_id) !== String(uid)
+        );
+      }
+
+      if (myRooms.length === 0) {
         setUnreadChatCount(0);
         return;
       }
-
-      const roomIds = myRooms.map((r: any) => r.room_id);
-      const { data: msgs } = await supabase
-        .from("internal_chat_message")
-        .select("room_id, sender_id, content, created_at")
-        .in("room_id", roomIds)
-        .neq("sender_id", uid)
-        .order("created_at", { ascending: false })
-        .limit(300);
 
       const readMap = new Map<string, number>();
       myRooms.forEach((r: any) => {
@@ -680,9 +722,18 @@ export function HqShellProvider({
     let mounted = true;
 
     const boot = async () => {
-      const {
+      let {
         data: { session },
       } = await supabase.auth.getSession();
+
+      if (!session?.access_token) {
+        const refreshed = await supabase.auth
+          .refreshSession()
+          .catch(() => ({ data: { session: null } }));
+        if (refreshed?.data?.session?.access_token) {
+          session = refreshed.data.session;
+        }
+      }
 
       let uid =
         session?.user?.id || localStorage.getItem("logica_instructor_id") || "";

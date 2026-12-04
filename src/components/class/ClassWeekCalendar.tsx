@@ -311,6 +311,15 @@ export default function ClassWeekCalendar({ classId, className, canEdit, schedul
            return;
          }
 
+         const {
+           data: { session: activeChatSession },
+         } = await supabase.auth.getSession();
+         if (!activeChatSession?.access_token) {
+           alert("인증 세션이 만료되어 사내 메신저 알림을 보낼 수 없습니다. 다시 로그인해 주세요.");
+           setIsBusy(false);
+           return;
+         }
+
          let roomId = null;
          
          if (notificationTarget === myInstId) {
