@@ -37,6 +37,7 @@ import type {
   HqLeaveAdjustmentItem,
   HqLeavePromotionCampaign,
   HqLeavePromotionTargetItem,
+  HqMember,
   HqUploadedMonthlyUsageItem,
 } from "@/lib/hq/types";
 

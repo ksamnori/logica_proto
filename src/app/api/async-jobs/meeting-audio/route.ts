@@ -12,7 +12,7 @@ import {
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
-export const MEETING_AUDIO_TEMP_BUCKET = "meeting_audio_temp";
+const MEETING_AUDIO_TEMP_BUCKET = "meeting_audio_temp";
 
 interface ClovaSpeakerInfo {
   name?: string;
