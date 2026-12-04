@@ -3,12 +3,16 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import { hqFetch } from "@/lib/hq/clientApi";
-import { DEFAULT_INTEGRATION_SETTINGS } from "@/lib/hq/defaultIntegrationSettings";
+import {
+  DEFAULT_EMAIL_INTEGRATION_CONFIG,
+  DEFAULT_INTEGRATION_SETTINGS,
+} from "@/lib/hq/defaultIntegrationSettings";
 import type {
   HqAccessTerminalConfig,
   HqAccessTerminalProvider,
   HqCompanyExtraSettings,
   HqCompanySettings,
+  HqEmailIntegrationConfig,
   HqGoogleCalendarIntegrationConfig,
   HqIntegrationSettings,
   HqMember,
@@ -153,8 +157,17 @@ function parseAccessControlCsv(rawText: string): ParsedCsvPunch[] {
 function BrandLogo({
   kind,
 }: {
-  kind: "slack" | "gcal" | "secom" | "adt_caps" | "kt_telecop";
+  kind: "email" | "slack" | "gcal" | "secom" | "adt_caps" | "kt_telecop";
 }) {
+  if (kind === "email") {
+    return (
+      <div className="w-9 h-9 rounded-xl bg-white border border-slate-100 flex items-center justify-center shrink-0">
+        <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-blue-600 to-indigo-600 flex items-center justify-center text-white text-[13px] font-black shadow-2xs">
+          ✉️
+        </div>
+      </div>
+    );
+  }
   if (kind === "slack") {
     return (
       <div className="w-9 h-9 rounded-xl bg-white border border-slate-100 flex items-center justify-center shrink-0">
@@ -280,6 +293,10 @@ export default function HqIntegrationSettingsSection({
   const integ: HqIntegrationSettings = useMemo(() => {
     const raw = settings.extra_settings?.integration_settings;
     return {
+      email: {
+        ...DEFAULT_EMAIL_INTEGRATION_CONFIG,
+        ...(raw?.email || {}),
+      },
       slack: { ...DEFAULT_INTEGRATION_SETTINGS.slack, ...(raw?.slack || {}) },
       google_calendar: {
         ...DEFAULT_INTEGRATION_SETTINGS.google_calendar,
@@ -302,10 +319,16 @@ export default function HqIntegrationSettingsSection({
     hasGoogleServiceAccount: boolean;
     serviceAccountEmail: string;
     defaultTargetCalendarId: string;
+    hasServerEmailEnv?: boolean;
+    serverEmailProviderLabel?: string;
+    serverEmailSenderPreview?: string;
   }>({
     hasGoogleServiceAccount: false,
     serviceAccountEmail: "",
     defaultTargetCalendarId: "",
+    hasServerEmailEnv: false,
+    serverEmailProviderLabel: "",
+    serverEmailSenderPreview: "",
   });
 
   useEffect(() => {
@@ -315,6 +338,9 @@ export default function HqIntegrationSettingsSection({
         hasGoogleServiceAccount: boolean;
         serviceAccountEmail: string;
         defaultTargetCalendarId: string;
+        hasServerEmailEnv?: boolean;
+        serverEmailProviderLabel?: string;
+        serverEmailSenderPreview?: string;
       };
     }>("/api/hq/integrations")
       .then((res) => {
@@ -324,6 +350,9 @@ export default function HqIntegrationSettingsSection({
   }, []);
 
   // 모달 오픈 상태
+  const [emailDraft, setEmailDraft] =
+    useState<HqEmailIntegrationConfig | null>(null);
+  const [testEmailTarget, setTestEmailTarget] = useState("");
   const [slackDraft, setSlackDraft] =
     useState<HqSlackIntegrationConfig | null>(null);
   const [gcalDraft, setGcalDraft] =
@@ -619,6 +648,39 @@ export default function HqIntegrationSettingsSection({
   // =========================================================================
   // 3) Slack 테스트 발송
   // =========================================================================
+  const handleTestEmail = async () => {
+    if (!emailDraft) return;
+    if (!testEmailTarget.trim() || !testEmailTarget.includes("@")) {
+      alert("테스트 메일을 수신할 실제 이메일 주소를 입력해 주세요.");
+      return;
+    }
+    setBusyAction("TEST_EMAIL");
+    try {
+      const res = await hqFetch<{
+        success: boolean;
+        data: { senderEmail: string; mode: string };
+      }>("/api/hq/integrations", {
+        method: "POST",
+        body: {
+          action: "TEST_EMAIL",
+          to_email: testEmailTarget.trim(),
+          email_config: emailDraft,
+        },
+      });
+      setEmailDraft({
+        ...emailDraft,
+        last_tested_at: new Date().toISOString(),
+      });
+      alert(
+        `[${testEmailTarget.trim()}] 주소로 테스트 메일이 정상 발송되었습니다! (${res.data?.mode} · ${res.data?.senderEmail})`
+      );
+    } catch (err: any) {
+      alert(err?.message || "테스트 이메일 발송에 실패했습니다.");
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleTestSlack = async () => {
     if (!slackDraft) return;
     setBusyAction("TEST_SLACK");
@@ -686,6 +748,55 @@ export default function HqIntegrationSettingsSection({
           </div>
 
           <div className="space-y-2.5">
+            {/* 0. 이메일 알림 (워크플로우 승인·반려 결과 통보) */}
+            {(() => {
+              const emailCfg = integ.email || DEFAULT_EMAIL_INTEGRATION_CONFIG;
+              const isEmailReady =
+                emailCfg.enabled &&
+                ((emailCfg.provider === "ENV_AUTO" &&
+                  Boolean(serverEnv.hasServerEmailEnv)) ||
+                  (emailCfg.provider === "SMTP" &&
+                    Boolean(emailCfg.smtp_host && emailCfg.smtp_user)) ||
+                  (emailCfg.provider === "RESEND" &&
+                    Boolean(emailCfg.resend_api_key && emailCfg.from_email)));
+              return (
+                <div
+                  onClick={() => {
+                    const fallbackTo =
+                      activeMembers.find(
+                        (m) => m.email && !m.email.endsWith("@1000math.com")
+                      )?.email || "";
+                    setTestEmailTarget(fallbackTo);
+                    setEmailDraft({ ...emailCfg });
+                  }}
+                  className="px-5 py-4 rounded-2xl border border-slate-200/90 bg-white hover:border-slate-300 flex items-center justify-between gap-4 cursor-pointer shadow-2xs transition-colors"
+                >
+                  <div className="flex items-center gap-3.5 min-w-0">
+                    <BrandLogo kind="email" />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[13px] font-bold text-slate-900">
+                          이메일 알림 (워크플로우 결과 통보)
+                        </span>
+                        {isEmailReady && (
+                          <span className="text-[11px] text-blue-600 font-semibold truncate max-w-[220px]">
+                            ·{" "}
+                            {emailCfg.provider === "ENV_AUTO"
+                              ? serverEnv.serverEmailSenderPreview || "서버 환경변수"
+                              : emailCfg.from_email || emailCfg.smtp_user}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        품의서 · 지출결의서 · 휴가 등 결재 서류가 승인 또는 반려되면 구성원의 가입 이메일로 결과를 발송해요.
+                      </p>
+                    </div>
+                  </div>
+                  {renderStatusRight(isEmailReady)}
+                </div>
+              );
+            })()}
+
             {/* 1. Slack */}
             <div
               onClick={() => setSlackDraft({ ...integ.slack })}
@@ -1656,6 +1767,329 @@ export default function HqIntegrationSettingsSection({
                       "Slack 연결 설정이 저장되었습니다."
                     );
                     setSlackDraft(null);
+                  }}
+                  className="px-5 py-2 rounded-xl bg-[#00c458] hover:bg-[#00b04f] text-white font-extrabold"
+                >
+                  저장하기
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================= */}
+      {/* 모달 4: 이메일 알림 (워크플로우 승인·반려 결과 메일) 설정 모달        */}
+      {/* ================================================================= */}
+      {emailDraft && (
+        <div className="fixed inset-0 bg-slate-900/45 z-[75] flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-[520px] max-h-[90vh] rounded-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden text-xs">
+            <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between shrink-0">
+              <div className="flex items-center gap-2.5">
+                <BrandLogo kind="email" />
+                <div>
+                  <h3 className="text-[15px] font-extrabold text-slate-900">
+                    워크플로우 이메일 통보 설정
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    결재 서류 승인 · 반려 시 구성원의 가입 이메일 주소로 결과를 발송합니다.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEmailDraft(null)}
+                className="w-7 h-7 rounded-lg hover:bg-slate-100 text-slate-400 flex items-center justify-center font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto custom-scroll p-6 space-y-4">
+              <div className="px-4 py-3.5 rounded-xl border border-slate-200 flex items-center justify-between">
+                <span className="font-bold text-slate-800">
+                  워크플로우 결과 이메일 발송 사용
+                </span>
+                {renderSwitch(emailDraft.enabled, () =>
+                  setEmailDraft({ ...emailDraft, enabled: !emailDraft.enabled })
+                )}
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1.5">
+                  발송 서버 방식
+                </label>
+                <div className="grid grid-cols-3 gap-1.5 p-1 rounded-xl bg-slate-100 font-bold">
+                  {(
+                    [
+                      { key: "ENV_AUTO", label: "서버 환경변수" },
+                      { key: "SMTP", label: "SMTP 직접 설정" },
+                      { key: "RESEND", label: "Resend API" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      disabled={!canEdit}
+                      onClick={() =>
+                        setEmailDraft({ ...emailDraft, provider: opt.key })
+                      }
+                      className={`py-2 rounded-lg transition-all ${
+                        emailDraft.provider === opt.key
+                          ? "bg-white text-slate-900 shadow-2xs"
+                          : "text-slate-500 hover:text-slate-700"
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {emailDraft.provider === "ENV_AUTO" && (
+                <div className="rounded-xl bg-blue-50/70 border border-blue-100 p-4 space-y-1.5">
+                  <div className="font-extrabold text-blue-900">
+                    {serverEnv.hasServerEmailEnv
+                      ? `🟢 서버 메일 환경변수 감지됨 (${serverEnv.serverEmailProviderLabel})`
+                      : "⚠️ 서버 환경변수 미설정 — 상단 탭에서 SMTP 또는 Resend를 직접 설정할 수 있습니다"}
+                  </div>
+                  <p className="text-[11px] text-blue-800/80 leading-relaxed">
+                    서버 <code className="px-1 py-0.5 rounded bg-white font-mono text-[10px]">.env</code>에{" "}
+                    <code className="px-1 py-0.5 rounded bg-white font-mono text-[10px]">
+                      SMTP_HOST / SMTP_PORT / SMTP_USER / SMTP_PASS
+                    </code>{" "}
+                    또는{" "}
+                    <code className="px-1 py-0.5 rounded bg-white font-mono text-[10px]">
+                      RESEND_API_KEY
+                    </code>
+                    를 등록하거나, 상단 탭에서 <b>[SMTP 직접 설정]</b>(Gmail 앱 비밀번호 · 네이버웍스 · 하이웍스 등)을 선택해 바로 연결할 수 있습니다.
+                  </p>
+                </div>
+              )}
+
+              {emailDraft.provider === "SMTP" && (
+                <div className="space-y-3 rounded-xl border border-slate-200 p-4 bg-slate-50/40">
+                  <div className="grid grid-cols-3 gap-2">
+                    <div className="col-span-2">
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        SMTP 호스트
+                      </label>
+                      <input
+                        value={emailDraft.smtp_host}
+                        disabled={!canEdit}
+                        onChange={(e) =>
+                          setEmailDraft({
+                            ...emailDraft,
+                            smtp_host: e.target.value,
+                          })
+                        }
+                        placeholder="smtp.gmail.com"
+                        className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 font-mono text-[11px] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        포트 (SSL 465 / TLS 587)
+                      </label>
+                      <input
+                        type="number"
+                        value={emailDraft.smtp_port}
+                        disabled={!canEdit}
+                        onChange={(e) => {
+                          const p = Number(e.target.value || 465);
+                          setEmailDraft({
+                            ...emailDraft,
+                            smtp_port: p,
+                            smtp_secure: p === 465,
+                          });
+                        }}
+                        placeholder="465"
+                        className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 font-mono text-[11px] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        SMTP 계정 (이메일)
+                      </label>
+                      <input
+                        value={emailDraft.smtp_user}
+                        disabled={!canEdit}
+                        onChange={(e) =>
+                          setEmailDraft({
+                            ...emailDraft,
+                            smtp_user: e.target.value,
+                          })
+                        }
+                        placeholder="account@gmail.com"
+                        className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 font-mono text-[11px] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                        SMTP 비밀번호 (앱 비밀번호)
+                      </label>
+                      <input
+                        type="password"
+                        value={emailDraft.smtp_pass}
+                        disabled={!canEdit}
+                        onChange={(e) =>
+                          setEmailDraft({
+                            ...emailDraft,
+                            smtp_pass: e.target.value,
+                          })
+                        }
+                        placeholder="••••••••••••••••"
+                        className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 font-mono text-[11px] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {emailDraft.provider === "RESEND" && (
+                <div className="space-y-3 rounded-xl border border-slate-200 p-4 bg-slate-50/40">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                      Resend API Key
+                    </label>
+                    <input
+                      type="password"
+                      value={emailDraft.resend_api_key}
+                      disabled={!canEdit}
+                      onChange={(e) =>
+                        setEmailDraft({
+                          ...emailDraft,
+                          resend_api_key: e.target.value,
+                        })
+                      }
+                      placeholder="re_..."
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 font-mono text-[11px] focus:outline-none"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    발신자 표시 이름 (선택)
+                  </label>
+                  <input
+                    value={emailDraft.from_name}
+                    disabled={!canEdit}
+                    onChange={(e) =>
+                      setEmailDraft({
+                        ...emailDraft,
+                        from_name: e.target.value,
+                      })
+                    }
+                    placeholder={`${settings.company_name || "천종현수학연구소"} HQ`}
+                    className="w-full px-3 py-2 rounded-xl bg-[#f5f6f8] font-semibold focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    발신 이메일 주소{" "}
+                    {emailDraft.provider === "RESEND" ? "(필수)" : "(선택)"}
+                  </label>
+                  <input
+                    type="email"
+                    value={emailDraft.from_email}
+                    disabled={!canEdit}
+                    onChange={(e) =>
+                      setEmailDraft({
+                        ...emailDraft,
+                        from_email: e.target.value,
+                      })
+                    }
+                    placeholder="noreply@company.com"
+                    className="w-full px-3 py-2 rounded-xl bg-[#f5f6f8] font-mono text-[11px] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-200 divide-y divide-slate-100">
+                <div className="px-4 py-3 flex items-center justify-between">
+                  <span className="font-bold text-slate-700">
+                    품의 · 결재 문서 최종 승인 시 기안자 메일 발송
+                  </span>
+                  {renderSwitch(emailDraft.notify_approval_approved, () =>
+                    setEmailDraft({
+                      ...emailDraft,
+                      notify_approval_approved:
+                        !emailDraft.notify_approval_approved,
+                    })
+                  )}
+                </div>
+                <div className="px-4 py-3 flex items-center justify-between">
+                  <span className="font-bold text-slate-700">
+                    품의 · 결재 문서 반려 시 기안자 메일 발송 (반려 사유 포함)
+                  </span>
+                  {renderSwitch(emailDraft.notify_approval_rejected, () =>
+                    setEmailDraft({
+                      ...emailDraft,
+                      notify_approval_rejected:
+                        !emailDraft.notify_approval_rejected,
+                    })
+                  )}
+                </div>
+                <div className="px-4 py-3 flex items-center justify-between">
+                  <span className="font-bold text-slate-700">
+                    최종 승인 완료 시 참조자(CC)에게도 메일 발송
+                  </span>
+                  {renderSwitch(emailDraft.notify_approval_cc, () =>
+                    setEmailDraft({
+                      ...emailDraft,
+                      notify_approval_cc: !emailDraft.notify_approval_cc,
+                    })
+                  )}
+                </div>
+              </div>
+
+              {canEdit && (
+                <div className="flex gap-2">
+                  <input
+                    type="email"
+                    value={testEmailTarget}
+                    onChange={(e) => setTestEmailTarget(e.target.value)}
+                    placeholder="수신 확인할 실제 이메일 주소 입력"
+                    className="flex-1 px-3 py-2.5 rounded-xl bg-[#f5f6f8] font-mono text-[11px] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={handleTestEmail}
+                    className="px-4 py-2.5 rounded-xl border border-slate-200 hover:bg-slate-50 font-bold text-slate-700 shrink-0"
+                  >
+                    {busyAction === "TEST_EMAIL"
+                      ? "발송 중..."
+                      : "📨 테스트 메일 발송"}
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div className="px-6 py-4 border-t border-slate-100 flex justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setEmailDraft(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 font-bold text-slate-600"
+              >
+                취소
+              </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={async () => {
+                    await saveIntegrationPatch(
+                      { email: emailDraft },
+                      "워크플로우 이메일 통보 설정이 저장되었습니다."
+                    );
+                    setEmailDraft(null);
                   }}
                   className="px-5 py-2 rounded-xl bg-[#00c458] hover:bg-[#00b04f] text-white font-extrabold"
                 >

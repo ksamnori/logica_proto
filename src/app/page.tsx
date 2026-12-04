@@ -9,6 +9,10 @@ import {
   syncServerSessionCookies,
 } from "@/lib/clientSessionSync";
 import { purgeAllSharedRealtimeChannels } from "@/lib/postgresRealtimeHub";
+import {
+  forceSignOutBlockedInstructor,
+  isResignedInstructor,
+} from "@/lib/session";
 import { signInWithVirtualId } from "@/lib/virtualEmail";
 
 export default function LoginPage() {
@@ -55,21 +59,46 @@ export default function LoginPage() {
       await clearServerSessionCookies();
 
       // 아이디만 입력 시 학원(@logicaclass.com) → 본부(@1000math.com) → 기존(@logica.com) 순으로 자동 시도
-      const { data: authData, error: authError } = await signInWithVirtualId(
+      let { data: authData, error: authError } = await signInWithVirtualId(
         supabase,
         loginId,
         loginPw,
         "ACADEMY"
       );
 
+      // 실제 이메일로 Auth가 등록된 본사 최고관리자 등이 휴대폰 번호로 로그인할 때 서버 역추적 폴백 지원
+      if (authError && !loginId.trim().includes("@")) {
+        try {
+          const fbRes = await fetch("/api/hq/auth/password-login", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              login_id: loginId.trim(),
+              password: loginPw,
+              portal: "ACADEMY",
+              device: "학원 포털 웹",
+            }),
+          });
+          const fbJson = await fbRes.json().catch(() => null);
+          if (fbRes.ok && fbJson?.success && fbJson?.data?.session) {
+            const setRes = await supabase.auth.setSession({
+              access_token: fbJson.data.session.access_token,
+              refresh_token: fbJson.data.session.refresh_token,
+            });
+            if (!setRes.error && setRes.data?.user) {
+              authData = setRes.data;
+              authError = null;
+            }
+          }
+        } catch {
+          // ignore fallback network error
+        }
+      }
+
       if (authError) {
         alert("계정 정보 또는 비밀번호가 틀렸습니다.");
         setIsLoading(false);
         return;
-      }
-
-      if (authData.session) {
-        await syncServerSessionCookies(authData.session.access_token);
       }
 
       const userId = authData.user?.id;
@@ -86,16 +115,31 @@ export default function LoginPage() {
         .single();
 
       if (dbError || !instructorData) {
+        await forceSignOutBlockedInstructor();
         alert("강사 정보를 불러오는데 실패했습니다.");
         setIsLoading(false);
         return;
       }
 
-      if (instructorData.status === "가입대기") {
-        await supabase.auth.signOut().catch(() => {});
+      if (isResignedInstructor(instructorData)) {
+        await forceSignOutBlockedInstructor();
+        alert("퇴사 처리된 계정은 접속할 수 없습니다.");
+        setIsLoading(false);
+        return;
+      }
+
+      if (String(instructorData.status || "").trim() === "가입대기") {
+        await forceSignOutBlockedInstructor();
         alert("가입 승인 대기 중인 계정입니다. 최고 관리자 승인 후 이용할 수 있습니다.");
         setIsLoading(false);
         return;
+      }
+
+      if (authData.session) {
+        await syncServerSessionCookies(
+          authData.session.access_token,
+          instructorData.tenant_id
+        );
       }
 
       const role = instructorData.role;
@@ -220,10 +264,6 @@ export default function LoginPage() {
         return;
       }
 
-      if (authData.session) {
-        await syncServerSessionCookies(authData.session.access_token);
-      }
-
       const userId = authData.user?.id;
       if (!userId) {
         alert("유저 인증 정보를 확인할 수 없습니다.");
@@ -238,16 +278,31 @@ export default function LoginPage() {
         .single();
 
       if (dbError || !instructorData) {
+        await forceSignOutBlockedInstructor();
         alert("강사 정보를 불러오는데 실패했습니다.");
         setIsLoading(false);
         return;
       }
 
-      if (instructorData.status === "가입대기") {
-        await supabase.auth.signOut().catch(() => {});
+      if (isResignedInstructor(instructorData)) {
+        await forceSignOutBlockedInstructor();
+        alert("퇴사 처리된 계정은 접속할 수 없습니다.");
+        setIsLoading(false);
+        return;
+      }
+
+      if (String(instructorData.status || "").trim() === "가입대기") {
+        await forceSignOutBlockedInstructor();
         alert("가입 승인 대기 중인 계정입니다. 최고 관리자 승인 후 이용할 수 있습니다.");
         setIsLoading(false);
         return;
+      }
+
+      if (authData.session) {
+        await syncServerSessionCookies(
+          authData.session.access_token,
+          instructorData.tenant_id
+        );
       }
 
       const role = instructorData.role;

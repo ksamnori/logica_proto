@@ -339,14 +339,14 @@ export default function MemberFormModal({
 
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  사내 이메일
+                  이메일 주소 (결재 결과 수신)
                 </label>
                 <input
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   className="w-full px-3.5 py-2 rounded-xl border border-slate-300 font-medium text-slate-800"
-                  placeholder="name@1000math.com"
+                  placeholder="example@company.com"
                 />
               </div>
 

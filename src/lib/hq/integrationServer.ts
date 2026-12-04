@@ -4,6 +4,7 @@ import { google } from "googleapis";
 import { readCompanySettingsServer } from "./companySettingsServer";
 import { FALLBACK_HQ_TENANT_ID } from "./constants";
 import {
+  DEFAULT_EMAIL_INTEGRATION_CONFIG,
   DEFAULT_INTEGRATION_SETTINGS,
   HQ_DEFAULT_GOOGLE_CALENDAR_ID,
 } from "./defaultIntegrationSettings";
@@ -111,6 +112,10 @@ export async function getMergedIntegrationSettings(
   const raw = settings.extra_settings?.integration_settings;
   return {
     integrations: {
+      email: {
+        ...DEFAULT_EMAIL_INTEGRATION_CONFIG,
+        ...(raw?.email || {}),
+      },
       slack: { ...DEFAULT_INTEGRATION_SETTINGS.slack, ...(raw?.slack || {}) },
       google_calendar: {
         ...DEFAULT_INTEGRATION_SETTINGS.google_calendar,

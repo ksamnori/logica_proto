@@ -1,6 +1,12 @@
 // src/app/api/hq/integrations/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { appendHqAuditLog } from "@/lib/hq/auditLogServer";
+import { readCompanySettingsServer } from "@/lib/hq/companySettingsServer";
+import { DEFAULT_EMAIL_INTEGRATION_CONFIG } from "@/lib/hq/defaultIntegrationSettings";
+import {
+  getServerEmailEnvStatus,
+  sendTestHqEmail,
+} from "@/lib/hq/emailNotificationServer";
 import {
   batchSyncHqToGoogleCalendar,
   ingestTerminalAttendanceEvents,
@@ -15,7 +21,10 @@ import {
   getSupabaseAdmin,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
-import type { HqAccessTerminalProvider } from "@/lib/hq/types";
+import type {
+  HqAccessTerminalProvider,
+  HqEmailIntegrationConfig,
+} from "@/lib/hq/types";
 
 export const runtime = "nodejs";
 
@@ -27,6 +36,7 @@ export async function GET(req: NextRequest) {
     const hasGoogleServiceAccount = Boolean(
       process.env.GOOGLE_CLIENT_EMAIL && process.env.GOOGLE_PRIVATE_KEY
     );
+    const emailEnv = getServerEmailEnvStatus(caller.workspaceTenantId);
 
     return NextResponse.json({
       success: true,
@@ -37,6 +47,9 @@ export async function GET(req: NextRequest) {
           "",
           caller.workspaceTenantId
         ),
+        hasServerEmailEnv: emailEnv.hasServerEmailEnv,
+        serverEmailProviderLabel: emailEnv.providerLabel,
+        serverEmailSenderPreview: emailEnv.senderPreview,
       },
     });
   } catch (e: any) {
@@ -59,6 +72,37 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const action = String(body?.action || "");
     const supabaseAdmin = getSupabaseAdmin();
+
+    if (action === "TEST_EMAIL") {
+      const toEmail = String(body?.to_email || caller.email || "").trim();
+      const rawDraft =
+        body?.email_config && typeof body.email_config === "object"
+          ? body.email_config
+          : {};
+      const draftConfig: HqEmailIntegrationConfig = {
+        ...DEFAULT_EMAIL_INTEGRATION_CONFIG,
+        ...rawDraft,
+      };
+      const { settings } = await readCompanySettingsServer(supabaseAdmin, {
+        tenantId: caller.workspaceTenantId,
+        isExternalHq: caller.isExternalHq,
+      });
+      const companyName =
+        settings.company_name?.trim() ||
+        caller.workspaceTenantName ||
+        "HQ 워크스페이스";
+      const result = await sendTestHqEmail({
+        draftConfig,
+        toEmail,
+        companyName,
+        actorName: `${caller.name} (${caller.jobTitle})`,
+        isExternalHq: caller.isExternalHq,
+      });
+      return NextResponse.json({
+        success: true,
+        data: result,
+      });
+    }
 
     if (action === "TEST_GCAL") {
       const calendarId = String(body?.calendar_id || "");

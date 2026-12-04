@@ -1,5 +1,8 @@
 // src/lib/hq/defaultIntegrationSettings.ts
-import type { HqIntegrationSettings } from "./types";
+import type {
+  HqEmailIntegrationConfig,
+  HqIntegrationSettings,
+} from "./types";
 
 /**
  * 본부(HQ) 기본 Google 캘린더 ID
@@ -8,7 +11,25 @@ import type { HqIntegrationSettings } from "./types";
  */
 export const HQ_DEFAULT_GOOGLE_CALENDAR_ID = "01000math@gmail.com";
 
+export const DEFAULT_EMAIL_INTEGRATION_CONFIG: HqEmailIntegrationConfig = {
+  enabled: true,
+  provider: "ENV_AUTO",
+  from_name: "",
+  from_email: "",
+  smtp_host: "",
+  smtp_port: 465,
+  smtp_secure: true,
+  smtp_user: "",
+  smtp_pass: "",
+  resend_api_key: "",
+  notify_approval_approved: true,
+  notify_approval_rejected: true,
+  notify_approval_cc: false,
+  last_tested_at: null,
+};
+
 export const DEFAULT_INTEGRATION_SETTINGS: HqIntegrationSettings = {
+  email: { ...DEFAULT_EMAIL_INTEGRATION_CONFIG },
   slack: {
     enabled: false,
     webhook_url: "",

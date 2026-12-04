@@ -13,6 +13,7 @@ import {
   parseAutoLogoutSeconds,
 } from "@/lib/hq/defaultSecuritySettings";
 import { apiFail, getSupabaseAdmin } from "@/lib/hq/serverAuth";
+import { isBlockedStaffStatus } from "@/lib/staffSessionServer";
 import {
   bindHqRequestTenantContext,
   isPrimaryHqTenant,
@@ -333,9 +334,7 @@ export async function POST(req: NextRequest) {
     // 4. 로그인 성공 시 구성원 상태 및 기업 본부 접근 권한 검증 (서버에서 검증하여 RLS 편차 방지)
     const { data: instData } = await supabaseAdmin
       .from("instructor")
-      .select(
-        "instructor_id, name, role, position, chat_position, department, tenant_id, status"
-      )
+      .select("*")
       .eq("instructor_id", authedUser.id)
       .maybeSingle();
 
@@ -364,8 +363,16 @@ export async function POST(req: NextRequest) {
       ...(memberCompanySettings.extra_settings?.security_settings || {}),
     };
 
-    if (instData.status === "퇴사" || instData.status === "퇴직") {
-      return apiFail("퇴직 처리된 계정은 접속할 수 없습니다.", 403);
+    if (
+      instData.status !== "가입대기" &&
+      isBlockedStaffStatus((instData as any).status, (instData as any).deleted_at)
+    ) {
+      return apiFail(
+        portal === "ACADEMY"
+          ? "퇴사 처리된 계정은 접속할 수 없습니다."
+          : "퇴직 처리된 계정은 접속할 수 없습니다.",
+        403
+      );
     }
     if (instData.status === "가입대기") {
       return apiFail(

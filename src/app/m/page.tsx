@@ -19,6 +19,10 @@ import {
   purgeAllSharedRealtimeChannels,
   subscribePostgresChanges,
 } from "@/lib/postgresRealtimeHub";
+import {
+  forceSignOutBlockedInstructor,
+  isResignedInstructor,
+} from "@/lib/session";
 import { supabase } from "@/lib/supabase";
 
 type MobileBottomTab = "schedule" | "staff_chat" | "parent_chat";
@@ -132,13 +136,23 @@ export default function MobileInstructorPortalPage() {
   const loadDashboard = async (id: string) => {
     const { data } = await supabase
       .from("instructor")
-      .select(
-        "name, department, role, position, chat_position, tenant_id, profile_image_url"
-      )
+      .select("*")
       .eq("instructor_id", id)
       .maybeSingle();
 
     if (!data) return;
+    if (isResignedInstructor(data)) {
+      setAuthState("login");
+      await forceSignOutBlockedInstructor();
+      alert("퇴사 처리된 계정은 접속할 수 없습니다.");
+      return;
+    }
+    if (String(data.status || "").trim() === "가입대기") {
+      setAuthState("login");
+      await forceSignOutBlockedInstructor();
+      alert("가입 승인 대기 중인 계정입니다.");
+      return;
+    }
 
     const isSuperLevel =
       data.role === "SUPER_ADMIN" ||

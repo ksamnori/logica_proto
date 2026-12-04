@@ -3,6 +3,7 @@
 
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { resolveVerifiedStaffCaller } from "@/lib/serverTenant";
+import { invalidateStaffActiveStatusCache } from "@/lib/staffSessionServer";
 import { runRealtimeQuestionCalibration } from "@/lib/questionRateCalibrationServer";
 
 const getAdminClient = () =>
@@ -1217,4 +1218,11 @@ export async function processExamViewerHomeworkAndAssignAction(params: {
     console.error("processExamViewerHomeworkAndAssignAction 오류:", err);
     return { success: false, message: err?.message || "과제 분할/배정 처리 실패" };
   }
+}
+
+export async function notifyInstructorStatusChangedAction(instructorId: string) {
+  const cleanId = String(instructorId || "").trim();
+  if (!cleanId) return { ok: false };
+  invalidateStaffActiveStatusCache(cleanId);
+  return { ok: true };
 }

@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { HQ_DEFAULT_DEPARTMENTS } from "@/lib/hq/constants";
 import { useHqHref } from "@/lib/hq/hqRoutes";
 import { inferRankCodeFromHrSelection } from "@/lib/hq/orgTreeHelper";
+import { isVirtualEmail } from "@/lib/virtualEmail";
 
 interface SignupOrgOption {
   name: string;
@@ -13,11 +14,42 @@ interface SignupOrgOption {
   depth: number;
 }
 
+function validateRealSignupEmail(raw: string): {
+  valid: boolean;
+  message: string;
+} {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) {
+    return {
+      valid: false,
+      message: "품의·결재 승인 및 반려 결과 통보 메일을 수신할 실제 이메일을 입력해 주세요.",
+    };
+  }
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmed)) {
+    return {
+      valid: false,
+      message: "올바른 이메일 주소 형식(예: name@company.com)으로 입력해 주세요.",
+    };
+  }
+  if (isVirtualEmail(trimmed)) {
+    return {
+      valid: false,
+      message:
+        "시스템 내부 가상 도메인(@1000math.com 등)은 사용할 수 없습니다. 실제 수신 가능한 이메일을 입력해 주세요.",
+    };
+  }
+  return {
+    valid: true,
+    message: "✓ 사용 가능한 이메일 주소입니다. (별도 이메일 인증 불필요)",
+  };
+}
+
 export default function HqSignupPage() {
   const router = useRouter();
   const hqHref = useHqHref();
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
 
@@ -143,7 +175,9 @@ export default function HqSignupPage() {
 
   const [hasTopAdmin, setHasTopAdmin] = useState(true);
   const [companyCode, setCompanyCode] = useState("");
-  const [companyBrandName, setCompanyBrandName] = useState("Enterprise Workspace");
+  const [companyBrandName, setCompanyBrandName] = useState(
+    "Enterprise Workspace"
+  );
   const [isExternalHq, setIsExternalHq] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -192,6 +226,8 @@ export default function HqSignupPage() {
     return `${res.slice(0, 3)}-${res.slice(3, 7)}-${res.slice(7, 11)}`;
   };
 
+  const emailValidation = validateRealSignupEmail(email);
+
   const handleSignup = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -199,9 +235,21 @@ export default function HqSignupPage() {
       department === "__CUSTOM__" ? customDept.trim() : department;
     const finalTitle =
       jobTitle === "__CUSTOM__" ? customJobTitle.trim() : jobTitle.trim();
+    const cleanEmail = email.trim().toLowerCase();
 
-    if (!name.trim() || !phone || !password || !finalDept || !finalTitle) {
-      alert("모든 필수 항목을 입력해 주세요.");
+    if (
+      !name.trim() ||
+      !phone ||
+      !cleanEmail ||
+      !password ||
+      !finalDept ||
+      !finalTitle
+    ) {
+      alert("모든 필수 항목(성명, 휴대폰 번호, 이메일 주소, 비밀번호, 조직, 직책)을 입력해 주세요.");
+      return;
+    }
+    if (!emailValidation.valid) {
+      alert(emailValidation.message);
       return;
     }
     if (!isPhoneVerified) {
@@ -237,6 +285,7 @@ export default function HqSignupPage() {
         body: JSON.stringify({
           name: name.trim(),
           phone,
+          email: cleanEmail,
           password,
           password_confirm: passwordConfirm,
           verification_token: verificationToken,
@@ -253,8 +302,8 @@ export default function HqSignupPage() {
 
       alert(
         json.data?.pending
-          ? "📨 임직원 가입 신청이 접수되었습니다.\n최고 관리자의 승인 후 로그인할 수 있으며, 승인되면 인증하신 휴대폰 번호로 안내 문자가 발송됩니다."
-          : "🏢 임직원 계정 생성이 완료되었습니다.\n로그인 화면으로 이동합니다."
+          ? "📨 임직원 가입 신청이 접수되었습니다.\n최고 관리자의 승인 후 휴대폰 번호(또는 등록하신 이메일)로 로그인할 수 있으며, 승인되면 안내 문자가 발송됩니다."
+          : "🏢 임직원 계정 생성이 완료되었습니다.\n휴대폰 번호(또는 등록하신 이메일)로 로그인하실 수 있습니다."
       );
       const loginTarget = companyCode.trim()
         ? `/hq/login?company=${encodeURIComponent(companyCode.trim())}`
@@ -363,7 +412,9 @@ export default function HqSignupPage() {
                     maxLength={6}
                     value={verifyCode}
                     onChange={(e) =>
-                      setVerifyCode(e.target.value.replace(/[^0-9]/g, "").slice(0, 6))
+                      setVerifyCode(
+                        e.target.value.replace(/[^0-9]/g, "").slice(0, 6)
+                      )
                     }
                     className="w-full px-3.5 py-2.5 pr-14 bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand font-bold tracking-widest text-slate-900"
                     placeholder="인증번호 6자리"
@@ -389,9 +440,39 @@ export default function HqSignupPage() {
               </div>
             ) : (
               <p className="mt-1.5 text-[11px] text-slate-400">
-                본인 명의 휴대폰으로 인증번호를 받아 인증한 번호만 가입할 수 있습니다.
+                본인 명의 휴대폰으로 SMS 인증번호를 받아 인증한 번호로 로그인합니다.
               </p>
             )}
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              이메일 주소 <span className="text-rose-500">*</span>
+            </label>
+            <input
+              type="email"
+              required
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              autoComplete="email"
+              className={`w-full px-3.5 py-2.5 bg-slate-50 border rounded-xl focus:outline-none focus:ring-2 focus:ring-brand font-bold text-slate-900 ${
+                email && !emailValidation.valid
+                  ? "border-rose-300"
+                  : "border-slate-200"
+              }`}
+              placeholder="example@company.com"
+            />
+            <p
+              className={`mt-1 text-[11px] ${
+                !email
+                  ? "text-slate-400 font-medium"
+                  : emailValidation.valid
+                    ? "text-emerald-600 font-bold"
+                    : "text-rose-500 font-bold"
+              }`}
+            >
+              {emailValidation.message}
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -456,7 +537,9 @@ export default function HqSignupPage() {
               {passwordConfirm && (
                 <p
                   className={`mt-1 text-[11px] font-bold ${
-                    passwordConfirm === password ? "text-emerald-600" : "text-rose-500"
+                    passwordConfirm === password
+                      ? "text-emerald-600"
+                      : "text-rose-500"
                   }`}
                 >
                   {passwordConfirm === password
@@ -527,7 +610,7 @@ export default function HqSignupPage() {
 
           <button
             type="submit"
-            disabled={isLoading || !isPhoneVerified}
+            disabled={isLoading || !isPhoneVerified || !emailValidation.valid}
             className="w-full bg-brand hover:bg-brand-hover text-white font-bold py-3.5 rounded-xl shadow-lg transition-colors mt-3 disabled:opacity-50"
           >
             {isLoading

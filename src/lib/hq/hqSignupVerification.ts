@@ -9,7 +9,7 @@ import crypto from "crypto";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { SolapiMessageService } from "solapi";
 import { readHqKvPayload, writeHqKvPayload } from "@/lib/hq/hqKvStoreServer";
-import { virtualEmailCandidates } from "@/lib/virtualEmail";
+import { isVirtualEmail, virtualEmailCandidates } from "@/lib/virtualEmail";
 
 const SIGNUP_CODE_KV_KEY = "hq_signup_phone_codes_v1";
 const CODE_TTL_MS = 5 * 60 * 1000;
@@ -70,6 +70,18 @@ export function formatPhoneDashed(clean: string): string {
   return clean;
 }
 
+export function normalizeRealEmail(raw: unknown): string {
+  return String(raw || "").trim().toLowerCase();
+}
+
+export function isValidRealEmailFormat(email: string): boolean {
+  const clean = normalizeRealEmail(email);
+  if (!clean || clean.length > 254) return false;
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean)) return false;
+  if (isVirtualEmail(clean)) return false;
+  return true;
+}
+
 /** Solapi 문자 발송 (본부 공용) */
 export async function sendHqSms(to: string, text: string): Promise<void> {
   const apiKey = process.env.SOLAPI_API_KEY || "";
@@ -105,6 +117,26 @@ export async function isPhoneAlreadyRegistered(
       `login_id.eq.${cleanPhone},phone.eq.${dashed},phone.eq.${cleanPhone},${emailFilters}`
     )
     .limit(1);
+  return Array.isArray(data) && data.length > 0;
+}
+
+/** 이미 가입(가입대기 포함)된 실제 이메일 주소인지 확인 */
+export async function isEmailAlreadyRegistered(
+  supabaseAdmin: SupabaseClient,
+  rawEmail: string,
+  excludeInstructorId?: string
+): Promise<boolean> {
+  const clean = normalizeRealEmail(rawEmail);
+  if (!clean) return false;
+  let query = supabaseAdmin
+    .from("instructor")
+    .select("instructor_id")
+    .ilike("email", clean)
+    .limit(5);
+  if (excludeInstructorId) {
+    query = query.neq("instructor_id", excludeInstructorId);
+  }
+  const { data } = await query;
   return Array.isArray(data) && data.length > 0;
 }
 

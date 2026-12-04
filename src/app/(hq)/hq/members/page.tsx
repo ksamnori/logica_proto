@@ -1263,6 +1263,7 @@ export default function HqMembersPage() {
                       <tr>
                         <th className="py-2.5 pl-8 pr-3 min-w-[160px]">이름</th>
                         <th className="py-2.5 px-3 min-w-[150px]">휴대폰 (로그인 ID)</th>
+                        <th className="py-2.5 px-3 min-w-[180px]">이메일</th>
                         <th className="py-2.5 px-3 min-w-[140px]">신청 조직</th>
                         <th className="py-2.5 px-3 min-w-[110px]">신청 직위·직책</th>
                         <th className="py-2.5 px-3 min-w-[150px]">신청 일시</th>
@@ -1288,6 +1289,9 @@ export default function HqMembersPage() {
                                   ✓ 본인인증 완료
                                 </div>
                               )}
+                            </td>
+                            <td className="py-3 px-3 text-slate-700 whitespace-nowrap">
+                              {m.email || req?.requested_email || "-"}
                             </td>
                             <td className="py-3 px-3 text-slate-700">
                               {req?.requested_department || m.department}

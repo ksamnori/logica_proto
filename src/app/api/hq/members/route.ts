@@ -28,8 +28,13 @@ import {
   type LeaveLedgerDocLite,
 } from "@/lib/hq/leaveBalanceEngine";
 import { readLeavesLedgerServer } from "@/lib/hq/leavesLedgerServer";
-import { isPhoneAlreadyRegistered } from "@/lib/hq/hqSignupVerification";
-import { buildHqVirtualEmail } from "@/lib/virtualEmail";
+import {
+  isEmailAlreadyRegistered,
+  isPhoneAlreadyRegistered,
+  isValidRealEmailFormat,
+  normalizeRealEmail,
+} from "@/lib/hq/hqSignupVerification";
+import { buildHqVirtualEmail, isVirtualEmail } from "@/lib/virtualEmail";
 import { resolveMemberDisplayPosition } from "@/lib/hq/orgTreeHelper";
 import type {
   HqMember,
@@ -404,7 +409,9 @@ export async function GET(req: NextRequest) {
       return {
         instructor_id: id,
         name: inst.name || "이름 미등록",
-        email: inst.email || "",
+        email:
+          inst.email ||
+          String(rawProfileExtra?.signup_request?.requested_email || ""),
         phone: inst.phone || "",
         profile_image_url: inst.profile_image_url || inst.profile_image || null,
         tenant_id: tId,
@@ -609,15 +616,34 @@ export async function POST(req: NextRequest) {
     }
 
     const formattedPhone = `${cleanPhone.slice(0, 3)}-${cleanPhone.slice(3, 7)}-${cleanPhone.slice(7, 11)}`;
-    const authEmail = buildHqVirtualEmail(cleanPhone);
-    const displayEmail = String(body?.email || "").trim() || authEmail;
+    const requestedRealEmail = normalizeRealEmail(body?.email);
+    if (
+      requestedRealEmail &&
+      !isVirtualEmail(requestedRealEmail) &&
+      !isValidRealEmailFormat(requestedRealEmail)
+    ) {
+      return apiFail("올바른 이메일 주소 형식(예: name@company.com)으로 입력해주세요.");
+    }
+
+    const useRealAuthEmail =
+      Boolean(requestedRealEmail) && !isVirtualEmail(requestedRealEmail);
+    const authEmail = useRealAuthEmail
+      ? requestedRealEmail
+      : buildHqVirtualEmail(cleanPhone);
+    const displayEmail = requestedRealEmail || authEmail;
 
     const supabaseAdmin = getSupabaseAdmin();
     const hqTenantId = caller.workspaceTenantId || FALLBACK_HQ_TENANT_ID;
 
-    // 기존 @logica.com 계정과 신규 @logicaclass.com 계정이 같은 번호로 중복 생성되지 않도록 사전 확인
+    // 기존 @logica.com 계정과 신규 계정이 같은 번호·이메일로 중복 생성되지 않도록 사전 확인
     if (await isPhoneAlreadyRegistered(supabaseAdmin, cleanPhone)) {
       return apiFail("이미 등록된 연락처(계정)입니다.");
+    }
+    if (
+      useRealAuthEmail &&
+      (await isEmailAlreadyRegistered(supabaseAdmin, requestedRealEmail))
+    ) {
+      return apiFail("이미 다른 계정에서 사용 중인 이메일 주소입니다.");
     }
 
     const { data: createdAuth, error: authErr } =
@@ -630,7 +656,11 @@ export async function POST(req: NextRequest) {
     if (authErr || !createdAuth?.user?.id) {
       const msg = authErr?.message || "";
       if (/already|registered|exists/i.test(msg)) {
-        return apiFail("이미 등록된 연락처(계정)입니다.");
+        return apiFail(
+          useRealAuthEmail
+            ? "이미 등록된 이메일 주소입니다. 다른 이메일을 입력해주세요."
+            : "이미 등록된 연락처(계정)입니다."
+        );
       }
       return apiFail(`계정 생성 실패: ${msg}`, 400);
     }
@@ -801,8 +831,33 @@ export async function PATCH(req: NextRequest) {
       changedLabels.push("휴대전화");
     }
     if (body.email !== undefined) {
-      instPatch.email = body.email || null;
+      const cleanNextEmail = normalizeRealEmail(body.email);
+      if (
+        cleanNextEmail &&
+        !isVirtualEmail(cleanNextEmail) &&
+        !isValidRealEmailFormat(cleanNextEmail)
+      ) {
+        return apiFail("올바른 이메일 주소 형식으로 입력해주세요.");
+      }
+      if (
+        cleanNextEmail &&
+        !isVirtualEmail(cleanNextEmail) &&
+        (await isEmailAlreadyRegistered(supabaseAdmin, cleanNextEmail, targetId))
+      ) {
+        return apiFail("이미 다른 구성원 계정에서 사용 중인 이메일 주소입니다.");
+      }
+      instPatch.email = cleanNextEmail || null;
       changedLabels.push("이메일");
+
+      // 실제 이메일로 변경된 경우 Supabase Auth 이메일도 함께 동기화 (전화번호 로그인은 그대로 유지)
+      if (cleanNextEmail && !isVirtualEmail(cleanNextEmail)) {
+        await supabaseAdmin.auth.admin
+          .updateUserById(targetId, {
+            email: cleanNextEmail,
+            email_confirm: true,
+          })
+          .catch(() => {});
+      }
     }
     if (body.profile_image_url !== undefined) {
       instPatch.profile_image_url = body.profile_image_url || null;

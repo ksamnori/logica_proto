@@ -7,7 +7,9 @@ import { supabase } from "@/lib/supabase";
 import { buildAcademyVirtualEmail, buildHqVirtualEmail } from "@/lib/virtualEmail";
 import { formatPhone, normalizeGrade, phoneVariants } from "@/lib/normalize";
 import { hashPin } from "@/app/actions/studentAuth";
+import { notifyInstructorStatusChangedAction } from "@/app/actions/auth";
 import { deleteStudentCompletely } from "@/app/actions/consultation";
+import { forceSignOutBlockedInstructor, isResignedInstructor } from "@/lib/session";
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://kfwlmbwornivkrvoeqdh.supabase.co';
 const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imtmd2xtYndvcm5pdmtydm9lcWRoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3NDUzNzQsImV4cCI6MjA5NTMyMTM3NH0.Kh9MPHzUxf9xLRYTH_UqoIhxOm4lybA_OL8Z60H9vqo';
@@ -113,11 +115,11 @@ export default function AdminDashboardPage() {
         if (session?.user?.id) {
           const { data: inst } = await supabase
             .from('instructor')
-            .select('instructor_id, role, position, name, tenant_id')
+            .select('*')
             .eq('instructor_id', session.user.id)
             .maybeSingle();
             
-          if (inst) {
+          if (inst && !isResignedInstructor(inst)) {
             instId = inst.instructor_id || ""; 
             localStorage.setItem('logica_instructor_id', instId);
             localStorage.setItem('logica_instructor_name', inst.name || '관리자');
@@ -136,11 +138,17 @@ export default function AdminDashboardPage() {
 
       const { data } = await supabase
         .from('instructor')
-        .select('position, name, role, tenant_id')
+        .select('*')
         .eq('instructor_id', instId)
         .single();
         
       if (data) {
+        if (isResignedInstructor(data)) {
+          await forceSignOutBlockedInstructor();
+          alert('퇴사 처리된 계정은 접속할 수 없습니다.');
+          window.location.href = '/';
+          return;
+        }
         const posStr = String(data.position || "");
         const roleStr = String(data.role || "");
         const isSuper = roleStr === 'SUPER_ADMIN' || posStr.includes('최고관리자') || posStr.includes('대장');
@@ -497,10 +505,29 @@ export default function AdminDashboardPage() {
     else if (editInst.position === '테스트/체험') assignedRole = 'GUEST';
 
     try {
-      let updateQuery = supabase.from('instructor').update({
-        name: editInst.name, position: editInst.position, role: assignedRole,
-        phone: editInst.phone || null, email: editInst.email || null, status: editInst.status, tenant_id: targetTenantId
-      }).eq('instructor_id', editInst.instructor_id);
+      const nextDeletedAt =
+        editInst.status === '퇴사'
+          ? new Date().toISOString()
+          : editInst.status === '재직' || editInst.status === '휴직'
+            ? null
+            : undefined;
+      const patchPayload: Record<string, any> = {
+        name: editInst.name,
+        position: editInst.position,
+        role: assignedRole,
+        phone: editInst.phone || null,
+        email: editInst.email || null,
+        status: editInst.status,
+        tenant_id: targetTenantId,
+      };
+      if (nextDeletedAt !== undefined) {
+        patchPayload.deleted_at = nextDeletedAt;
+      }
+
+      let updateQuery = supabase
+        .from('instructor')
+        .update(patchPayload)
+        .eq('instructor_id', editInst.instructor_id);
 
       if (!isStrictSuperAdmin && myTenantId) {
         updateQuery = updateQuery.eq('tenant_id', myTenantId);
@@ -509,6 +536,9 @@ export default function AdminDashboardPage() {
       const { error } = await updateQuery;
 
       if (error) throw error;
+      if (editInst.instructor_id) {
+        void notifyInstructorStatusChangedAction(editInst.instructor_id);
+      }
       alert('선생님 정보가 성공적으로 수정되었습니다.');
       setIsEditModalOpen(false);
       loadInstructors();
@@ -522,6 +552,7 @@ export default function AdminDashboardPage() {
       if (!isStrictSuperAdmin && myTenantId) q = q.eq('tenant_id', myTenantId);
       const { error } = await q;
       if (error) throw error;
+      void notifyInstructorStatusChangedAction(id);
       alert('안전하게 퇴사 처리가 완료되었습니다.');
       loadInstructors();
     } catch (e: any) { alert('퇴사 처리 실패: ' + e.message); }

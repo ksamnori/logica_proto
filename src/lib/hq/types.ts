@@ -365,6 +365,7 @@ export interface HqProfileExtra {
 export interface HqSignupRequestInfo {
   requested_at: string;
   phone_verified_at?: string;
+  requested_email?: string;
   requested_department?: string;
   requested_job_title?: string;
   approved_at?: string;
@@ -1578,7 +1579,27 @@ export interface HqSlackIntegrationConfig {
   last_tested_at?: string | null;
 }
 
+export type HqEmailTransportProvider = "ENV_AUTO" | "SMTP" | "RESEND";
+
+export interface HqEmailIntegrationConfig {
+  enabled: boolean;
+  provider: HqEmailTransportProvider;
+  from_name: string;
+  from_email: string;
+  smtp_host: string;
+  smtp_port: number;
+  smtp_secure: boolean;
+  smtp_user: string;
+  smtp_pass: string;
+  resend_api_key: string;
+  notify_approval_approved: boolean;
+  notify_approval_rejected: boolean;
+  notify_approval_cc: boolean;
+  last_tested_at?: string | null;
+}
+
 export interface HqIntegrationSettings {
+  email?: HqEmailIntegrationConfig;
   slack: HqSlackIntegrationConfig;
   google_calendar: HqGoogleCalendarIntegrationConfig;
   secom: HqAccessTerminalConfig;

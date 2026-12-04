@@ -2,9 +2,10 @@
 //
 // 조교(TA) 및 클리닉 패드/채점 화면이 공유하는 인증·직책·로그아웃 유틸리티.
 // 로그인 시 저장된 실명(logica_instructor_name)과 직책(logica_instructor_position)을 우선 사용하며,
-// 세션이 살아있을 경우 instructor 테이블에서 최신 이름·직책을 동기화한다.
+// 세션이 살아있을 경우 instructor 테이블에서 최신 이름·직책·퇴사 여부를 동기화한다.
 
 import { clearServerSessionCookies } from '@/lib/clientSessionSync';
+import { isResignedInstructor } from '@/lib/session';
 
 export const TA_NAME_STORAGE_KEY = 'logica_ta_name';
 export const TA_POSITION_STORAGE_KEY = 'logica_ta_position';
@@ -69,7 +70,9 @@ export async function syncInstructorProfile(supabaseClient: any): Promise<{
 
   try {
     if (!instId && supabaseClient?.auth?.getSession) {
-      const { data: { session } } = await supabaseClient.auth.getSession();
+      const {
+        data: { session },
+      } = await supabaseClient.auth.getSession();
       if (session?.user?.id) {
         instId = session.user.id;
       }
@@ -78,11 +81,21 @@ export async function syncInstructorProfile(supabaseClient: any): Promise<{
     if (instId && supabaseClient?.from) {
       const { data: inst } = await supabaseClient
         .from('instructor')
-        .select('instructor_id, name, position, role, tenant_id')
+        .select('*')
         .eq('instructor_id', instId)
         .maybeSingle();
 
       if (inst) {
+        if (
+          isResignedInstructor(inst) ||
+          String(inst.status || '').trim() === '가입대기'
+        ) {
+          await performTaLogout(supabaseClient);
+          alert('퇴사 처리되었거나 비활성화된 계정은 접속할 수 없습니다.');
+          window.location.replace('/');
+          return { instructorId: '', name: '', position: '' };
+        }
+
         name = String(inst.name || name || '').trim();
         position = resolvePositionLabel(inst.position, inst.role) || position;
 

@@ -7,6 +7,7 @@ import { getActiveSeatLayout } from '@/app/actions/clinicSeatLayout';
 import { listPadDevicesByTenant } from '@/app/actions/clinicPadDevice';
 import { Seat, SEAT_LAYOUT_UPDATED_EVENT, DEFAULT_CANVAS_W, DEFAULT_CANVAS_H, DEFAULT_SEAT_CARD_W, DEFAULT_SEAT_CARD_H } from '@/lib/clinicSeatLayout';
 import { resolvePositionLabel } from '@/app/clinic/ta/taAccess';
+import { forceSignOutBlockedInstructor, isResignedInstructor } from '@/lib/session';
 import { triggerRealtimeQuestionCalibration } from '@/lib/questionRateCalibrationClient';
 
 // 대문항(그룹) 기준 균등 배점 + 서브문항((1),(2) 등) 분할 배점 및 TO/RO 부분점수(score_ratio) 계산 유틸리티
@@ -295,7 +296,7 @@ export function useSupervisorData() {
 
     useEffect(() => {
         setIsMounted(true);
-        const verifyAdminAccess = () => {
+        const verifyAdminAccess = async () => {
             const instId = localStorage.getItem('logica_instructor_id');
             const role = localStorage.getItem('logica_instructor_role') || '';
             const position = localStorage.getItem('logica_instructor_position') || '';
@@ -304,6 +305,22 @@ export function useSupervisorData() {
                 setAuthMessage('로그인이 필요합니다. 먼저 시스템에 로그인해 주세요.');
                 setIsAuthorized(false);
                 return;
+            }
+
+            try {
+                const { data: inst } = await supabaseClient
+                    .from('instructor')
+                    .select('*')
+                    .eq('instructor_id', instId)
+                    .maybeSingle();
+                if (inst && (isResignedInstructor(inst) || String(inst.status || '').trim() === '가입대기')) {
+                    setAuthMessage('퇴사 처리된 계정은 접속할 수 없습니다.');
+                    setIsAuthorized(false);
+                    await forceSignOutBlockedInstructor();
+                    return;
+                }
+            } catch {
+                // 네트워크 일시 오류 시 로컬 권한 판정 유지
             }
 
             if (
@@ -316,7 +333,7 @@ export function useSupervisorData() {
                 setIsAuthorized(false);
             }
         };
-        verifyAdminAccess();
+        void verifyAdminAccess();
     }, []);
 
     useEffect(() => {

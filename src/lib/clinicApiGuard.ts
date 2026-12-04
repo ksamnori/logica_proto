@@ -2,6 +2,7 @@
 import { NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { jwtVerify } from "jose";
+import { isBlockedStaffStatus } from "@/lib/staffSessionServer";
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -328,6 +329,23 @@ export async function verifyClinicApiCaller(
           error,
         } = await supabase.auth.getUser(sbToken);
         if (!error && user?.id) {
+          const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+          if (serviceKey) {
+            const supabaseAdmin = createClient(supabaseUrl, serviceKey, {
+              auth: { persistSession: false, autoRefreshToken: false },
+            });
+            const { data: inst } = await supabaseAdmin
+              .from("instructor")
+              .select("*")
+              .eq("instructor_id", user.id)
+              .maybeSingle();
+            if (
+              inst &&
+              isBlockedStaffStatus((inst as any).status, (inst as any).deleted_at)
+            ) {
+              return { authorized: false, actorKey: "anonymous" };
+            }
+          }
           const actorKey = `staff:${user.id}`;
           state.verifiedCache.set(cacheKey, {
             actorKey,

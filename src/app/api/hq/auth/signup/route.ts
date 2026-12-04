@@ -26,6 +26,10 @@ import {
   cleanPhoneDigits,
   confirmSignupVerificationCode,
   HqSignupVerifyError,
+  isEmailAlreadyRegistered,
+  isPhoneAlreadyRegistered,
+  isValidRealEmailFormat,
+  normalizeRealEmail,
   sendSignupVerificationCode,
   verifySignupPhoneToken,
 } from "@/lib/hq/hqSignupVerification";
@@ -38,7 +42,7 @@ import {
   scopedHqStoragePath,
 } from "@/lib/hq/tenantScopeServer";
 import type { HqRankCode, HqWorkStatus } from "@/lib/hq/types";
-import { buildHqVirtualEmail } from "@/lib/virtualEmail";
+import { isVirtualEmail } from "@/lib/virtualEmail";
 
 export const runtime = "nodejs";
 
@@ -261,15 +265,28 @@ export async function POST(req: NextRequest) {
     const name = String(body?.name || "").trim();
     const rawPhone = String(body?.phone || "").trim();
     const cleanPhone = rawPhone.replace(/[^0-9]/g, "");
+    const normalizedEmail = normalizeRealEmail(body?.email);
     const password = String(body?.password || "").trim();
     const passwordConfirm = String(body?.password_confirm ?? "").trim();
     const department = String(body?.department || "").trim();
 
-    if (!name || !cleanPhone || !password || !department) {
-      return apiFail("이름, 연락처, 비밀번호, 소속 부서를 모두 입력해주세요.");
+    if (!name || !cleanPhone || !normalizedEmail || !password || !department) {
+      return apiFail(
+        "이름, 연락처, 이메일 주소, 비밀번호, 소속 부서를 모두 입력해주세요."
+      );
     }
     if (!/^010\d{8}$/.test(cleanPhone)) {
       return apiFail("올바른 휴대폰 번호 11자리(010-XXXX-XXXX)를 입력해주세요.");
+    }
+    if (isVirtualEmail(normalizedEmail)) {
+      return apiFail(
+        "시스템 내부 가상 도메인(@1000math.com 등)은 사용할 수 없습니다. 실제 이메일 주소를 입력해주세요."
+      );
+    }
+    if (!isValidRealEmailFormat(normalizedEmail)) {
+      return apiFail(
+        "올바른 이메일 주소 형식(예: name@company.com)으로 입력해주세요."
+      );
     }
     if (
       password.length < 6 ||
@@ -297,6 +314,19 @@ export async function POST(req: NextRequest) {
     }
 
     const supabaseAdmin = getSupabaseAdmin();
+
+    // 휴대폰 번호 중복 및 이메일 주소 중복을 각각 사전 검증하여 정확한 안내 반환
+    if (await isPhoneAlreadyRegistered(supabaseAdmin, cleanPhone)) {
+      return apiFail(
+        "이미 가입되었거나 가입 승인 대기 중인 휴대폰 번호입니다. 로그인 페이지에서 로그인해주세요."
+      );
+    }
+    if (await isEmailAlreadyRegistered(supabaseAdmin, normalizedEmail)) {
+      return apiFail(
+        "이미 다른 계정에서 사용 중인 이메일 주소입니다. 다른 이메일 주소를 입력해주세요."
+      );
+    }
+
     const { hqTenantId, companyName, isExternalHq, hasTopAdmin } =
       await resolveSignupHqTenant(
         supabaseAdmin,
@@ -328,11 +358,12 @@ export async function POST(req: NextRequest) {
       3,
       7
     )}-${cleanPhone.slice(7, 11)}`;
-    const authEmail = buildHqVirtualEmail(cleanPhone);
 
+    // 별도 이메일 인증 없이 휴대폰 SMS 인증만으로 즉시 Auth 이메일을 확정(email_confirm: true) 생성
+    // 전화번호 로그인은 instructor.login_id / phone -> auth.admin.getUserById 역추적 구조로 그대로 유지됨
     const { data: createdAuth, error: authErr } =
       await supabaseAdmin.auth.admin.createUser({
-        email: authEmail,
+        email: normalizedEmail,
         password,
         email_confirm: true,
       });
@@ -341,7 +372,7 @@ export async function POST(req: NextRequest) {
       const msg = authErr?.message || "";
       if (/already|registered|exists/i.test(msg)) {
         return apiFail(
-          "이미 가입된 연락처입니다. 로그인 페이지에서 로그인해주세요."
+          "이미 등록된 이메일 주소입니다. 다른 이메일 주소를 입력하거나 로그인 페이지에서 로그인해주세요."
         );
       }
       if (/password|weak/i.test(msg)) {
@@ -440,7 +471,7 @@ export async function POST(req: NextRequest) {
       instructor_id: newUid,
       login_id: cleanPhone,
       name,
-      email: authEmail,
+      email: normalizedEmail,
       phone: formattedPhone,
       position: "본사 임직원",
       chat_position: jobTitle,
@@ -495,6 +526,7 @@ export async function POST(req: NextRequest) {
         signup_request: {
           requested_at: new Date().toISOString(),
           phone_verified_at: phoneVerifiedAt,
+          requested_email: normalizedEmail,
           requested_department: department,
           requested_job_title: jobTitle,
           ...(requiresApproval

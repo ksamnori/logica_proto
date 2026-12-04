@@ -6,6 +6,7 @@ import {
   notifySlackIfEnabled,
   syncApprovalDocToGoogleCalendar,
 } from "@/lib/hq/integrationServer";
+import { sendWorkflowResultEmail } from "@/lib/hq/emailNotificationServer";
 import { sendHqPushToMembers } from "@/lib/hq/pushNotificationServer";
 import {
   isNonPositionSystemLabel,
@@ -603,6 +604,16 @@ export async function GET(req: NextRequest) {
             d,
             `${curStep.approver_name} (자동 진행)`
           );
+          void sendWorkflowResultEmail(supabaseAdmin, {
+            outcome: "APPROVED",
+            doc: d,
+            steps: docSteps,
+            docMeta: docMeta || null,
+            actorName: `${curStep.approver_name} (자동 진행)`,
+            actorTitle: curStep.approver_title || "",
+            comment: autoComment,
+            tenantId: caller.workspaceTenantId,
+          });
           break;
         } else {
           const nextOrder = curOrder + 1;
@@ -1064,6 +1075,18 @@ export async function POST(req: NextRequest) {
         )
         .map((r) => r.memberId);
 
+      void sendWorkflowResultEmail(supabaseAdmin, {
+        outcome: "APPROVED",
+        doc: createdDoc,
+        steps: stepRows,
+        docMeta: savedDocMeta,
+        actorName: caller.name,
+        actorTitle: caller.jobTitle,
+        comment: "승인 단계 없음 (작성 즉시 완료)",
+        ccRecipientIds: ccCompletedIds,
+        tenantId: caller.workspaceTenantId,
+      });
+
       ccCompletedIds.forEach((uid) => {
         newNotifs.push({
           id: makeNotifId(),
@@ -1360,6 +1383,31 @@ export async function PATCH(req: NextRequest) {
         })
         .eq("approval_id", approvalId);
 
+      const rejectedStepsSnapshot = steps.map((s: any) => {
+        if (Number(s.step_order) === Number(doc.current_step_order)) {
+          return {
+            ...s,
+            status: "REJECTED",
+            comment: noteWithProxy,
+            acted_at: nowIso,
+          };
+        }
+        if (Number(s.step_order) > Number(doc.current_step_order)) {
+          return { ...s, status: "SKIPPED" };
+        }
+        return s;
+      });
+
+      void sendWorkflowResultEmail(supabaseAdmin, {
+        outcome: "REJECTED",
+        doc: { ...doc, status: "REJECTED", completed_at: nowIso, updated_at: nowIso },
+        steps: rejectedStepsSnapshot,
+        actorName: caller.name,
+        actorTitle: caller.jobTitle,
+        comment: noteWithProxy || comment,
+        tenantId: caller.workspaceTenantId,
+      });
+
       if (doc.drafter_id && String(doc.drafter_id) !== caller.userId) {
         await appendWorkflowNotificationsServer(supabaseAdmin, [
           {
@@ -1445,10 +1493,13 @@ export async function PATCH(req: NextRequest) {
         });
       }
 
-      // 플렉스 참조 알림 규칙: 'BOTH'(승인 요청·완료 시 알림) 또는 'COMPLETE_ONLY'(승인 완료 시 알림)인 참조인에게 완료 알림 발송
+      // 플렉스 참조 알림 규칙 + 기안자(및 설정 시 참조자)에게 최종 승인 이메일 발송
+      let finalDocMeta: HqWorkflowDocMeta | null = null;
+      let ccCompleteTargetsForEmail: string[] = [];
       try {
         const metaStore = await readWorkflowMetaPayload(supabaseAdmin);
         const docMeta = metaStore.docMetaById?.[approvalId] || null;
+        finalDocMeta = docMeta;
         const resolvedCc = await resolveCcRecipientsWithModes(
           supabaseAdmin,
           caller.hqTenantIds,
@@ -1462,6 +1513,7 @@ export async function PATCH(req: NextRequest) {
               (r.mode === "BOTH" || r.mode === "COMPLETE_ONLY")
           )
           .map((r) => r.memberId);
+        ccCompleteTargetsForEmail = ccCompleteTargets;
 
         ccCompleteTargets.forEach((uid) => {
           completionNotifs.push({
@@ -1501,6 +1553,29 @@ export async function PATCH(req: NextRequest) {
           completionNotifs
         ).catch(() => {});
       }
+
+      const approvedStepsSnapshot = steps.map((s: any) =>
+        Number(s.step_order) === Number(doc.current_step_order)
+          ? {
+              ...s,
+              status: "APPROVED",
+              comment: noteWithProxy,
+              acted_at: nowIso,
+            }
+          : s
+      );
+
+      void sendWorkflowResultEmail(supabaseAdmin, {
+        outcome: "APPROVED",
+        doc: { ...doc, status: "APPROVED", completed_at: nowIso, updated_at: nowIso },
+        steps: approvedStepsSnapshot,
+        docMeta: finalDocMeta,
+        actorName: caller.name,
+        actorTitle: caller.jobTitle,
+        comment: noteWithProxy,
+        ccRecipientIds: ccCompleteTargetsForEmail,
+        tenantId: caller.workspaceTenantId,
+      });
 
       return NextResponse.json({ success: true, data: { status: "APPROVED" } });
     }
