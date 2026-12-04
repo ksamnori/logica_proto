@@ -43,18 +43,36 @@ export default function HqSignupPage() {
     ? Math.max(0, Math.ceil((codeExpireAt - nowTick) / 1000))
     : 0;
 
+  const resolveActiveCompanyCode = () => {
+    if (companyCode.trim()) return companyCode.trim();
+    if (typeof window !== "undefined") {
+      return (
+        new URLSearchParams(window.location.search).get("company") || ""
+      ).trim();
+    }
+    return "";
+  };
+
   const handleSendCode = async () => {
     const clean = phone.replace(/[^0-9]/g, "");
     if (!/^010\d{8}$/.test(clean)) {
       alert("올바른 휴대폰 번호 11자리(010-XXXX-XXXX)를 입력해 주세요.");
       return;
     }
+    const activeCode = resolveActiveCompanyCode();
+    const qs = activeCode
+      ? `?company=${encodeURIComponent(activeCode)}`
+      : "";
     setCodeBusy(true);
     try {
-      const res = await fetch("/api/hq/auth/signup", {
+      const res = await fetch(`/api/hq/auth/signup${qs}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "SEND_CODE", phone: clean }),
+        body: JSON.stringify({
+          action: "SEND_CODE",
+          phone: clean,
+          company_code: activeCode || undefined,
+        }),
       });
       const json = await res.json();
       if (!res.ok || !json.success) {
@@ -190,8 +208,12 @@ export default function HqSignupPage() {
       alert("휴대폰 본인인증(인증번호 확인)을 먼저 완료해 주세요.");
       return;
     }
-    if (password.length < 6) {
-      alert("비밀번호는 6자리 이상으로 입력해 주세요.");
+    if (
+      password.length < 6 ||
+      !/[A-Z]/.test(password) ||
+      !/[0-9]/.test(password)
+    ) {
+      alert("비밀번호는 6자리 이상(영어 대문자, 숫자 포함)으로 입력해 주세요.");
       return;
     }
     if (password !== passwordConfirm) {
@@ -383,9 +405,35 @@ export default function HqSignupPage() {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 autoComplete="new-password"
-                className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-brand font-bold text-slate-900"
-                placeholder="6자리 이상"
+                className={`w-full px-3.5 py-2.5 bg-slate-50 border rounded-xl focus:outline-none focus:ring-2 focus:ring-brand font-bold text-slate-900 ${
+                  password &&
+                  (password.length < 6 ||
+                    !/[A-Z]/.test(password) ||
+                    !/[0-9]/.test(password))
+                    ? "border-amber-300"
+                    : "border-slate-200"
+                }`}
+                placeholder="6자리 이상(영어 대문자, 숫자 포함)"
               />
+              <p
+                className={`mt-1 text-[11px] font-bold ${
+                  !password
+                    ? "text-slate-400 font-medium"
+                    : password.length >= 6 &&
+                        /[A-Z]/.test(password) &&
+                        /[0-9]/.test(password)
+                      ? "text-emerald-600"
+                      : "text-amber-600"
+                }`}
+              >
+                {!password
+                  ? "6자리 이상(영어 대문자, 숫자 포함)"
+                  : password.length >= 6 &&
+                      /[A-Z]/.test(password) &&
+                      /[0-9]/.test(password)
+                    ? "✓ 사용 가능한 비밀번호 형식입니다."
+                    : "6자리 이상(영어 대문자, 숫자 포함)으로 입력해 주세요."}
+              </p>
             </div>
 
             <div>
@@ -487,8 +535,8 @@ export default function HqSignupPage() {
               : !isPhoneVerified
                 ? "휴대폰 본인인증 후 가입 신청"
                 : hasTopAdmin
-                  ? "본부 임직원 가입 신청 (관리자 승인 필요)"
-                  : "본부 구성원 계정 생성 완료"}
+                  ? `${isExternalHq ? "" : "본부 "}임직원 가입 신청 (관리자 승인 필요)`
+                  : `${isExternalHq ? "" : "본부 "}구성원 계정 생성 완료`}
           </button>
         </form>
 
@@ -497,7 +545,16 @@ export default function HqSignupPage() {
             이미 계정이 있으신가요?{" "}
             <button
               type="button"
-              onClick={() => router.push(hqHref("/hq/login"))}
+              onClick={() => {
+                const activeCode = resolveActiveCompanyCode();
+                router.push(
+                  hqHref(
+                    activeCode
+                      ? `/hq/login?company=${encodeURIComponent(activeCode)}`
+                      : "/hq/login"
+                  )
+                );
+              }}
               className="text-brand font-bold hover:underline ml-1"
             >
               로그인하기

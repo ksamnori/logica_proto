@@ -23,6 +23,7 @@ import {
   DEFAULT_ANNUAL_LEAVE_SETTINGS,
   DEFAULT_CUSTOM_LEAVES,
 } from "@/lib/hq/defaultLeaveSettings";
+import { isAnnualDeductibleLeaveType } from "@/lib/hq/leaveBalanceEngine";
 import {
   DEFAULT_WORKFLOW_FORMS,
   isAutoLinkedMemberField,
@@ -668,8 +669,19 @@ export default function ApprovalCreateModal({
     });
   };
 
+  const isAnnualLeaveUnconfirmed =
+    docType === "LEAVE" &&
+    isAnnualDeductibleLeaveType(leaveType) &&
+    me?.annual_leave_confirmed === false;
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isAnnualLeaveUnconfirmed) {
+      alert(
+        "아직 인사관리자의 연차 정보 확정이 완료되지 않아 연차를 신청할 수 없습니다. 입사일 기준 기존 사용 연차 반영 및 확정 후 신청해 주세요."
+      );
+      return;
+    }
     if (!title.trim()) {
       alert("문서 제목을 입력해 주세요.");
       return;
@@ -1142,6 +1154,17 @@ export default function ApprovalCreateModal({
                   </span>
                 </div>
 
+                {isAnnualLeaveUnconfirmed && (
+                  <div className="px-3.5 py-2.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                    <div className="font-extrabold">
+                      🔒 관리자 연차 정보 확정 대기 중입니다
+                    </div>
+                    <div className="text-[11px] text-amber-800 mt-0.5 font-medium">
+                      입사일 기준 기존 사용 연차가 확정되기 전에는 연차·반차·시간차를 신청할 수 없습니다. 인사담당자에게 연차 확정을 요청해 주세요.
+                    </div>
+                  </div>
+                )}
+
                 <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -1527,10 +1550,14 @@ export default function ApprovalCreateModal({
             </button>
             <button
               type="submit"
-              disabled={submitting || uploadingFile}
-              className="px-6 py-2.5 rounded-xl bg-[#00c458] hover:bg-[#00b04f] text-white text-xs font-extrabold shadow-sm transition-colors"
+              disabled={submitting || uploadingFile || isAnnualLeaveUnconfirmed}
+              className="px-6 py-2.5 rounded-xl bg-[#00c458] hover:bg-[#00b04f] text-white text-xs font-extrabold shadow-sm transition-colors disabled:opacity-40"
             >
-              {submitting ? "작성 요청 중..." : "문서 작성 완료 (승인 요청)"}
+              {isAnnualLeaveUnconfirmed
+                ? "🔒 관리자 연차 확정 대기 중"
+                : submitting
+                  ? "작성 요청 중..."
+                  : "문서 작성 완료 (승인 요청)"}
             </button>
           </div>
         </form>

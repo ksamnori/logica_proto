@@ -8,6 +8,7 @@ import {
 import {
   apiFail,
   getSupabaseAdmin,
+  isMissingHqColumnError,
   isMissingHqTableError,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
@@ -25,6 +26,87 @@ import type {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+async function setMembersAnnualLeaveConfirmed(
+  supabaseAdmin: ReturnType<typeof getSupabaseAdmin>,
+  hqTenantIds: Set<string>,
+  workspaceTenantId: string,
+  memberIds: string[],
+  confirmed: boolean,
+  actorName: string,
+  nowIso: string
+): Promise<number> {
+  const uniqueIds = Array.from(
+    new Set(memberIds.map((id) => String(id || "").trim()).filter(Boolean))
+  );
+  if (uniqueIds.length === 0) return 0;
+
+  const { data: instRows } = await supabaseAdmin
+    .from("instructor")
+    .select("instructor_id, tenant_id")
+    .in("instructor_id", uniqueIds);
+
+  const allowedIds = (instRows || [])
+    .filter((r: any) => hqTenantIds.has(String(r.tenant_id || "")))
+    .map((r: any) => String(r.instructor_id));
+
+  if (allowedIds.length === 0) return 0;
+
+  const { data: profRows } = await supabaseAdmin
+    .from("hq_member_profile")
+    .select("instructor_id, profile_extra")
+    .in("instructor_id", allowedIds);
+
+  const profMap = new Map<string, any>();
+  (profRows || []).forEach((p: any) => {
+    profMap.set(String(p.instructor_id), p.profile_extra);
+  });
+
+  let updatedCount = 0;
+  for (const id of allowedIds) {
+    const prevExtra =
+      profMap.get(id) &&
+      typeof profMap.get(id) === "object" &&
+      !Array.isArray(profMap.get(id))
+        ? { ...profMap.get(id) }
+        : {};
+
+    const nextExtra = {
+      ...prevExtra,
+      annual_leave_confirmed: confirmed,
+      annual_leave_confirmed_at: confirmed ? nowIso : null,
+      annual_leave_confirmed_by: confirmed ? actorName : null,
+    };
+
+    if (profMap.has(id)) {
+      const { error } = await supabaseAdmin
+        .from("hq_member_profile")
+        .update({ profile_extra: nextExtra, updated_at: nowIso })
+        .eq("instructor_id", id);
+      if (!error) updatedCount += 1;
+    } else {
+      const payload: Record<string, any> = {
+        instructor_id: id,
+        tenant_id: workspaceTenantId,
+        profile_extra: nextExtra,
+        updated_at: nowIso,
+      };
+      let res = await supabaseAdmin
+        .from("hq_member_profile")
+        .upsert(payload, { onConflict: "instructor_id" });
+      if (res.error && isMissingHqColumnError(res.error)) {
+        const { tenant_id: _omit, ...legacy } = payload;
+        void _omit;
+        res = await supabaseAdmin
+          .from("hq_member_profile")
+          .upsert(legacy, { onConflict: "instructor_id" });
+      }
+      if (!res.error) updatedCount += 1;
+    }
+  }
+
+  return updatedCount;
+}
 
 export async function GET(req: NextRequest) {
   try {
@@ -184,6 +266,54 @@ export async function POST(req: NextRequest) {
     const ledger = await readLeavesLedgerServer(supabaseAdmin);
     const nowIso = new Date().toISOString();
 
+    if (action === "SET_ANNUAL_LEAVE_CONFIRMATION") {
+      if (!canManage) {
+        return apiFail(
+          "연차 확정 및 신청 잠금 제어는 인사관리자·최고관리자만 가능합니다.",
+          403
+        );
+      }
+      const memberIds: string[] = Array.isArray(body?.member_ids)
+        ? body.member_ids.map((id: any) => String(id || "").trim()).filter(Boolean)
+        : body?.member_id
+          ? [String(body.member_id).trim()]
+          : [];
+
+      if (memberIds.length === 0) {
+        return apiFail("대상 구성원을 선택해 주세요.", 400);
+      }
+
+      const confirmed = Boolean(body?.confirmed);
+      const updatedCount = await setMembersAnnualLeaveConfirmed(
+        supabaseAdmin,
+        caller.hqTenantIds,
+        caller.workspaceTenantId,
+        memberIds,
+        confirmed,
+        caller.name,
+        nowIso
+      );
+
+      await appendHqAuditLog(supabaseAdmin, req, {
+        activity_type: "권한 변경",
+        user_id: caller.userId,
+        user_name: caller.name,
+        user_email: caller.email,
+        department: caller.department,
+        event_type: "수정",
+        info_type: "휴가정보",
+        description: confirmed
+          ? `구성원 연차 정보 확정 및 신청 잠금 해제 (${updatedCount}명)`
+          : `구성원 연차 신청 잠금(미확정 전환) (${updatedCount}명)`,
+        delegated: caller.isDelegatedHrAdmin,
+      }).catch(() => {});
+
+      return NextResponse.json({
+        success: true,
+        data: { updatedCount, confirmed },
+      });
+    }
+
     if (action === "ADD_ADJUSTMENT" || action === "BATCH_ADJUSTMENT") {
       if (!canManage) {
         return apiFail("연차 조정은 인사담당자·최고관리자만 가능합니다.", 403);
@@ -269,6 +399,18 @@ export async function POST(req: NextRequest) {
           cur.adjustments = [...newItems, ...cur.adjustments];
         }
       );
+
+      if (body?.confirm_annual_leave === true) {
+        await setMembersAnnualLeaveConfirmed(
+          supabaseAdmin,
+          caller.hqTenantIds,
+          caller.workspaceTenantId,
+          validTargets.map((t) => String(t.member_id)),
+          true,
+          caller.name,
+          nowIso
+        ).catch(() => {});
+      }
 
       await appendHqAuditLog(supabaseAdmin, req, {
         activity_type: "개인정보 접근",
@@ -376,6 +518,23 @@ export async function POST(req: NextRequest) {
           cur.adjustments = [...newOverrides, ...filtered];
         }
       );
+
+      if (body?.confirm_annual_leave !== false) {
+        const setIds = entries
+          .filter((e) => e.mode !== "RESET" && e.member_id)
+          .map((e) => String(e.member_id).trim());
+        if (setIds.length > 0) {
+          await setMembersAnnualLeaveConfirmed(
+            supabaseAdmin,
+            caller.hqTenantIds,
+            caller.workspaceTenantId,
+            setIds,
+            true,
+            caller.name,
+            nowIso
+          ).catch(() => {});
+        }
+      }
 
       await appendHqAuditLog(supabaseAdmin, req, {
         activity_type: "개인정보 접근",
@@ -529,6 +688,19 @@ export async function POST(req: NextRequest) {
           });
         }
       );
+
+      if (body?.confirm_annual_leave !== false) {
+        await setMembersAnnualLeaveConfirmed(
+          supabaseAdmin,
+          caller.hqTenantIds,
+          caller.workspaceTenantId,
+          rows.map((r) => String(r.member_id || "")),
+          true,
+          caller.name,
+          nowIso
+        ).catch(() => {});
+      }
+
       return NextResponse.json({
         success: true,
         data: {

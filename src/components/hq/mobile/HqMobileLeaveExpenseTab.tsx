@@ -293,9 +293,18 @@ export default function HqMobileLeaveExpenseTab({
     [me?.instructor_id, members]
   );
 
+  const isMobileAnnualLocked =
+    selectedLeaveMeta.deductAnnual && me?.annual_leave_confirmed === false;
+
   const handleSubmitLeave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!me) return;
+    if (isMobileAnnualLocked) {
+      alert(
+        "아직 인사관리자의 연차 정보 확정이 완료되지 않아 연차를 신청할 수 없습니다. 입사일 기준 기존 사용 연차 반영 및 확정 후 신청해 주세요."
+      );
+      return;
+    }
     const effectiveEnd = selectedLeaveMeta.isSingleDayOnly
       ? leaveStart
       : leaveEnd >= leaveStart
@@ -560,6 +569,16 @@ export default function HqMobileLeaveExpenseTab({
 
       {subMode === "LEAVE" ? (
         <div className="flex-1 overflow-y-auto px-4 py-4 space-y-4">
+          {me?.annual_leave_confirmed === false && (
+            <div className="rounded-2xl bg-amber-50 border border-amber-200 px-3.5 py-3 text-[12.5px] text-amber-900 leading-relaxed">
+              <div className="font-extrabold">
+                🔒 인사관리자의 연차 정보 확정 대기 중
+              </div>
+              <div className="text-[11.5px] text-amber-800 mt-0.5 font-medium">
+                입사일 기준 기존 사용 연차가 확정된 후 연차·반차·시간차를 신청할 수 있습니다.
+              </div>
+            </div>
+          )}
           <section className="rounded-3xl bg-gradient-to-br from-emerald-600 to-teal-700 text-white p-5 shadow-md space-y-4">
             <div className="flex items-start justify-between">
               <div>
@@ -1086,15 +1105,22 @@ export default function HqMobileLeaveExpenseTab({
               )}
             </div>
 
-            <div className="border-t border-slate-200 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] shrink-0">
+            <div className="border-t border-slate-200 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] space-y-2 shrink-0">
+              {isMobileAnnualLocked && (
+                <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[12px] font-bold text-amber-900">
+                  🔒 인사관리자의 연차 정보 확정 후 연차 신청이 활성화됩니다.
+                </div>
+              )}
               <button
                 type="submit"
-                disabled={submittingLeave}
+                disabled={submittingLeave || isMobileAnnualLocked}
                 className="w-full py-3.5 rounded-xl bg-emerald-600 text-white font-extrabold text-[15px] shadow-md disabled:opacity-50"
               >
-                {submittingLeave
-                  ? "상신 중..."
-                  : `🌴 ${computedLeaveDays}일 휴가 신청하기`}
+                {isMobileAnnualLocked
+                  ? "🔒 관리자 연차 확정 대기 중"
+                  : submittingLeave
+                    ? "상신 중..."
+                    : `🌴 ${computedLeaveDays}일 휴가 신청하기`}
               </button>
             </div>
           </form>

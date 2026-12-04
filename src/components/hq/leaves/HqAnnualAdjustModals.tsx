@@ -48,6 +48,7 @@ export function HqManualAnnualAdjustModal({
   const [targetIds, setTargetIds] = useState<string[]>([]);
   const [ym, setYm] = useState(defaultYm);
   const [reason, setReason] = useState("");
+  const [confirmLeaveOnSave, setConfirmLeaveOnSave] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -60,6 +61,7 @@ export function HqManualAnnualAdjustModal({
     );
     setYm(initialYm || defaultYm);
     setReason("");
+    setConfirmLeaveOnSave(true);
   }, [isOpen, initialTargetIds, initialYm, defaultYm]);
 
   if (!isOpen) return null;
@@ -94,6 +96,7 @@ export function HqManualAnnualAdjustModal({
           unit_mode: unitMode,
           raw_input_amount: rawNum,
           adjustment_category: "MANUAL",
+          confirm_annual_leave: confirmLeaveOnSave,
           reason:
             reason.trim() ||
             (direction === "ADD" ? "연차 수동 부여" : "연차 수동 차감"),
@@ -247,6 +250,16 @@ export function HqManualAnnualAdjustModal({
             />
           </div>
 
+          <label className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 text-[11.5px] font-bold text-emerald-900 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={confirmLeaveOnSave}
+              onChange={(e) => setConfirmLeaveOnSave(e.target.checked)}
+              className="w-4 h-4 accent-[#00a84b]"
+            />
+            <span>조정 반영과 함께 대상 구성원의 연차 확정(신청 허용) 처리</span>
+          </label>
+
           <button
             type="submit"
             disabled={submitting}
@@ -303,6 +316,7 @@ export function HqSettlementAnnualAdjustModal({
     `${currentYear}-${String(currentMonth).padStart(2, "0")}`
   );
   const [reason, setReason] = useState("");
+  const [confirmSettlementLeave, setConfirmSettlementLeave] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
   const retiredOnly = useMemo(
@@ -540,6 +554,8 @@ export function HqSettlementAnnualAdjustModal({
           year_month: ym,
           delta_days: targetsPayload[0].delta_days,
           adjustment_category: mode,
+          confirm_annual_leave:
+            mode === "ACTIVE_SETTLEMENT" && confirmSettlementLeave,
           reason:
             reason.trim() ||
             (mode === "ACTIVE_SETTLEMENT"
@@ -795,6 +811,18 @@ export function HqSettlementAnnualAdjustModal({
               />
             </div>
           </div>
+
+          {mode === "ACTIVE_SETTLEMENT" && (
+            <label className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200 text-[11.5px] font-bold text-emerald-900 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={confirmSettlementLeave}
+                onChange={(e) => setConfirmSettlementLeave(e.target.checked)}
+                className="w-4 h-4 accent-[#00a84b]"
+              />
+              <span>정산 조정과 함께 선택한 재직자의 연차 확정(신청 허용) 처리</span>
+            </label>
+          )}
 
           <button
             type="submit"

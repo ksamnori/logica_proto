@@ -283,12 +283,28 @@ export async function POST(req: NextRequest) {
         "025558875"
       ).replace(/[^0-9]/g, "");
 
+      let smsBrandHeader = "천종현수학연구소 HQ";
+      if (matchedInst.tenant_id) {
+        const { data: tRow } = await supabaseAdmin
+          .from("academy_tenant")
+          .select("name, tenant_type")
+          .eq("tenant_id", matchedInst.tenant_id)
+          .maybeSingle();
+        const tType = String(tRow?.tenant_type || "").toUpperCase();
+        const tName = String(tRow?.name || "").trim();
+        if (tType === "EXTERNAL_HQ" && tName) {
+          smsBrandHeader = tName;
+        } else if (tName && !tName.includes("천종현")) {
+          smsBrandHeader = tName;
+        }
+      }
+
       const messageService = new SolapiMessageService(apiKey, apiSecret);
       await messageService.send([
         {
           to: cleanPhone,
           from: senderPhone,
-          text: `[천종현수학연구소 HQ]\n비밀번호 재설정 인증번호는 [${code}] 입니다.\n5분 이내에 입력해 주세요.`,
+          text: `[${smsBrandHeader}]\n비밀번호 재설정 인증번호는 [${code}] 입니다.\n5분 이내에 입력해 주세요.`,
         },
       ]);
 

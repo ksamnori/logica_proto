@@ -242,6 +242,7 @@ export default function HqSettingsModal({
   const {
     members,
     companySettings,
+    isExternalHq,
     isHrManager,
     isHqAdmin,
     refreshCompanySettings,
@@ -1574,85 +1575,108 @@ export default function HqSettingsModal({
                       />
                     </div>
 
-                    <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
-                      <div>
-                        <div className="text-xs font-extrabold text-slate-800">
-                          🧩 업종 특화 모듈 활성 설정 (사이드바 메뉴 노출 제어)
-                        </div>
-                        <p className="text-[11px] text-slate-500 mt-0.5">
-                          인사 · 근태 · 휴가 · 전자결재 · 경비 · 급여 · 공지 · 미팅 · 메신저는 기본 제공되며, 출판·교육 특화 메뉴는 회사 성격에 맞춰 켜거나 끌 수 있습니다.
-                        </p>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        {(
-                          [
-                            {
-                              key: "publishing",
-                              icon: "📚",
-                              label: "출판 공정 · ISBN 보드",
-                            },
-                            {
-                              key: "editorial",
-                              icon: "🧭",
-                              label: "집필 · 문항 분류 스튜디오",
-                            },
-                            {
-                              key: "analytics",
-                              icon: "📊",
-                              label: "진단평가 분석",
-                            },
-                            {
-                              key: "contest_db",
-                              icon: "📐",
-                              label: "사고력 · 문장제 문제 DB",
-                            },
-                          ] as const
-                        ).map((mod) => {
-                          const curMods =
-                            settings.extra_settings?.enabled_modules || {};
-                          const enabled = curMods[mod.key] !== false;
-                          return (
-                            <label
-                              key={mod.key}
-                              className={`flex items-center justify-between px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors ${
-                                enabled
-                                  ? "bg-white border-blue-200 text-slate-800"
-                                  : "bg-slate-100/70 border-slate-200 text-slate-400"
-                              } ${canEdit ? "cursor-pointer" : "opacity-60"}`}
-                            >
-                              <span className="flex items-center gap-2">
-                                <span>{mod.icon}</span>
-                                <span>{mod.label}</span>
-                              </span>
-                              <input
-                                type="checkbox"
-                                disabled={!canEdit || saving}
-                                checked={enabled}
-                                onChange={(e) => {
-                                  const nextVal = e.target.checked;
-                                  void savePartialSettings(
-                                    {
-                                      extra_settings: {
-                                        ...settings.extra_settings,
-                                        enabled_modules: {
-                                          ...(settings.extra_settings
-                                            ?.enabled_modules || {}),
-                                          [mod.key]: nextVal,
+                    {(() => {
+                      const platformMods =
+                        settings.extra_settings?.platform_enabled_modules ||
+                        (isExternalHq
+                          ? {
+                              publishing: false,
+                              editorial: false,
+                              analytics: false,
+                              contest_db: false,
+                            }
+                          : {
+                              publishing: true,
+                              editorial: true,
+                              analytics: true,
+                              contest_db: true,
+                            });
+                      const visibleSpecialModules = (
+                        [
+                          {
+                            key: "publishing",
+                            icon: "📚",
+                            label: "출판 공정 · ISBN 보드",
+                          },
+                          {
+                            key: "editorial",
+                            icon: "🧭",
+                            label: "집필 · 문항 분류 스튜디오",
+                          },
+                          {
+                            key: "analytics",
+                            icon: "📊",
+                            label: "진단평가 분석",
+                          },
+                          {
+                            key: "contest_db",
+                            icon: "📐",
+                            label: "사고력 · 문장제 문제 DB",
+                          },
+                        ] as const
+                      ).filter((mod) => platformMods[mod.key] !== false);
+
+                      if (visibleSpecialModules.length === 0) return null;
+
+                      return (
+                        <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
+                          <div>
+                            <div className="text-xs font-extrabold text-slate-800">
+                              🧩 업종 특화 모듈 활성 설정 (사이드바 메뉴 노출 제어)
+                            </div>
+                            <p className="text-[11px] text-slate-500 mt-0.5">
+                              인사 · 근태 · 휴가 · 전자결재 · 경비 · 급여 · 공지 · 미팅 · 메신저는 기본 제공되며, 본사 분양 관리에서 허용된 특화 메뉴만 켜거나 끌 수 있습니다.
+                            </p>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {visibleSpecialModules.map((mod) => {
+                              const curMods =
+                                settings.extra_settings?.enabled_modules || {};
+                              const enabled = curMods[mod.key] !== false;
+                              return (
+                                <label
+                                  key={mod.key}
+                                  className={`flex items-center justify-between px-3 py-2.5 rounded-xl border text-xs font-bold transition-colors ${
+                                    enabled
+                                      ? "bg-white border-blue-200 text-slate-800"
+                                      : "bg-slate-100/70 border-slate-200 text-slate-400"
+                                  } ${canEdit ? "cursor-pointer" : "opacity-60"}`}
+                                >
+                                  <span className="flex items-center gap-2">
+                                    <span>{mod.icon}</span>
+                                    <span>{mod.label}</span>
+                                  </span>
+                                  <input
+                                    type="checkbox"
+                                    disabled={!canEdit || saving}
+                                    checked={enabled}
+                                    onChange={(e) => {
+                                      const nextVal = e.target.checked;
+                                      void savePartialSettings(
+                                        {
+                                          extra_settings: {
+                                            ...settings.extra_settings,
+                                            enabled_modules: {
+                                              ...(settings.extra_settings
+                                                ?.enabled_modules || {}),
+                                              [mod.key]: nextVal,
+                                            },
+                                          },
                                         },
-                                      },
-                                    },
-                                    `${mod.label} 모듈이 ${
-                                      nextVal ? "활성화" : "비활성화"
-                                    }되었습니다.`
-                                  );
-                                }}
-                                className="w-4 h-4 accent-brand"
-                              />
-                            </label>
-                          );
-                        })}
-                      </div>
-                    </div>
+                                        `${mod.label} 모듈이 ${
+                                          nextVal ? "활성화" : "비활성화"
+                                        }되었습니다.`
+                                      );
+                                    }}
+                                    className="w-4 h-4 accent-brand"
+                                  />
+                                </label>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {canEdit && (

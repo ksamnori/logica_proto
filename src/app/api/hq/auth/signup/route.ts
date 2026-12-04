@@ -212,7 +212,27 @@ export async function POST(req: NextRequest) {
       const supabaseAdmin = getSupabaseAdmin();
       const cleanPhone = cleanPhoneDigits(body?.phone);
       try {
-        const r = await sendSignupVerificationCode(supabaseAdmin, cleanPhone);
+        const target = await resolveSignupHqTenant(
+          supabaseAdmin,
+          req,
+          body?.company_code ? String(body.company_code) : undefined
+        );
+        let resolvedCompanyName = target.companyName;
+        try {
+          const { settings } = await readCompanySettingsServer(supabaseAdmin, {
+            tenantId: target.hqTenantId,
+            isExternalHq: target.isExternalHq,
+          });
+          if (settings.company_name?.trim()) {
+            resolvedCompanyName = settings.company_name.trim();
+          }
+        } catch {
+          // fallback to tenant row name
+        }
+        const r = await sendSignupVerificationCode(supabaseAdmin, cleanPhone, {
+          companyName: resolvedCompanyName,
+          isExternalHq: target.isExternalHq,
+        });
         return NextResponse.json({ success: true, data: r });
       } catch (err) {
         if (err instanceof HqSignupVerifyError)
@@ -251,8 +271,14 @@ export async function POST(req: NextRequest) {
     if (!/^010\d{8}$/.test(cleanPhone)) {
       return apiFail("올바른 휴대폰 번호 11자리(010-XXXX-XXXX)를 입력해주세요.");
     }
-    if (password.length < 6) {
-      return apiFail("비밀번호는 최소 6자리 이상이어야 합니다.");
+    if (
+      password.length < 6 ||
+      !/[A-Z]/.test(password) ||
+      !/[0-9]/.test(password)
+    ) {
+      return apiFail(
+        "비밀번호는 6자리 이상(영어 대문자, 숫자 포함)으로 입력해주세요."
+      );
     }
     if (password !== passwordConfirm) {
       return apiFail("비밀번호와 비밀번호 확인이 일치하지 않습니다.");
@@ -316,6 +342,12 @@ export async function POST(req: NextRequest) {
       if (/already|registered|exists/i.test(msg)) {
         return apiFail(
           "이미 가입된 연락처입니다. 로그인 페이지에서 로그인해주세요."
+        );
+      }
+      if (/password|weak/i.test(msg)) {
+        return apiFail(
+          "비밀번호 보안 조건을 충족하지 않습니다. 6자리 이상(영어 대문자·소문자, 숫자 포함 권장)으로 다시 설정해 주세요.",
+          400
         );
       }
       return apiFail(`계정 생성 실패: ${msg}`, 400);
@@ -450,6 +482,16 @@ export async function POST(req: NextRequest) {
       profile_extra: {
         hr_effective_date: today,
         hr_position: jobTitle,
+        annual_leave_confirmed:
+          !requiresApproval && (rankCode === "CEO" || rankCode === "DIRECTOR"),
+        annual_leave_confirmed_at:
+          !requiresApproval && (rankCode === "CEO" || rankCode === "DIRECTOR")
+            ? new Date().toISOString()
+            : null,
+        annual_leave_confirmed_by:
+          !requiresApproval && (rankCode === "CEO" || rankCode === "DIRECTOR")
+            ? "최초 최고관리자 자동 확정"
+            : null,
         signup_request: {
           requested_at: new Date().toISOString(),
           phone_verified_at: phoneVerifiedAt,

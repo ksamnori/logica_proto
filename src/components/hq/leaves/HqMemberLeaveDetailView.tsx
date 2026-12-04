@@ -175,6 +175,35 @@ export default function HqMemberLeaveDetailView({
   >("FULL");
   const [reason, setReason] = useState("");
   const [savingReg, setSavingReg] = useState(false);
+  const [togglingConfirm, setTogglingConfirm] = useState(false);
+
+  const handleToggleMemberConfirm = async (nextConfirmed: boolean) => {
+    if (!canManage) return;
+    if (
+      !nextConfirmed &&
+      !confirm(
+        `'${member.name}' 님의 연차를 미확정(연차 신청 잠금) 상태로 전환하시겠습니까?`
+      )
+    ) {
+      return;
+    }
+    setTogglingConfirm(true);
+    try {
+      await hqFetch("/api/hq/leaves", {
+        method: "POST",
+        body: {
+          action: "SET_ANNUAL_LEAVE_CONFIRMATION",
+          member_ids: [member.instructor_id],
+          confirmed: nextConfirmed,
+        },
+      });
+      await onMutated();
+    } catch (e: any) {
+      alert(e?.message || "연차 확정 상태 변경 실패");
+    } finally {
+      setTogglingConfirm(false);
+    }
+  };
 
   const memberGender = member.profile_extra?.gender || "";
 
@@ -605,22 +634,58 @@ export default function HqMemberLeaveDetailView({
     >
       {/* 상단 헤더: < {이름} 님의 휴가 */}
       <div className="px-5 sm:px-7 xl:px-9 pt-7 border-b border-slate-200">
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onBack}
-            className="w-8 h-8 rounded-xl hover:bg-slate-100 text-slate-600 flex items-center justify-center text-lg font-bold"
-            title="휴가 관리 목록으로 돌아가기"
-          >
-            ‹
-          </button>
-          <h1 className="text-[22px] font-extrabold text-slate-900 tracking-tight">
-            {member.name} 님의 휴가
-          </h1>
-          {member.department && member.department !== "미지정" && (
-            <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 text-xs font-bold">
-              {member.department}
-            </span>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onBack}
+              className="w-8 h-8 rounded-xl hover:bg-slate-100 text-slate-600 flex items-center justify-center text-lg font-bold"
+              title="휴가 관리 목록으로 돌아가기"
+            >
+              ‹
+            </button>
+            <h1 className="text-[22px] font-extrabold text-slate-900 tracking-tight">
+              {member.name} 님의 휴가
+            </h1>
+            {member.department && member.department !== "미지정" && (
+              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-500 text-xs font-bold">
+                {member.department}
+              </span>
+            )}
+          </div>
+
+          {canManage && (
+            <div className="flex items-center gap-2 text-xs">
+              {member.annual_leave_confirmed !== false ? (
+                <>
+                  <span className="px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[#00a84b] font-extrabold">
+                    ✓ 연차 확정됨 (본인 신청 가능)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={togglingConfirm}
+                    onClick={() => void handleToggleMemberConfirm(false)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 font-bold disabled:opacity-50"
+                  >
+                    🔒 신청 잠금으로 전환
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 font-extrabold">
+                    🔒 연차 미확정 (본인 신청 제한 중)
+                  </span>
+                  <button
+                    type="button"
+                    disabled={togglingConfirm}
+                    onClick={() => void handleToggleMemberConfirm(true)}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#16a34a] hover:bg-[#15803d] text-white font-extrabold shadow-2xs disabled:opacity-50"
+                  >
+                    ✓ 연차 정보 확정하기
+                  </button>
+                </>
+              )}
+            </div>
           )}
         </div>
 

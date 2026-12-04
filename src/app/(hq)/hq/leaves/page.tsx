@@ -843,6 +843,7 @@ export default function HqLeavesPage() {
           member_name: detailMember.name,
           year_month: adjMonth,
           delta_days: delta,
+          confirm_annual_leave: true,
           reason: adjReason.trim() || "인사담당자 연차 조정",
         },
       });
@@ -979,6 +980,49 @@ export default function HqLeavesPage() {
          ===================================================================== */}
       {subTab === "OVERVIEW" && (
         <div className="px-5 sm:px-8 xl:px-10 py-8 w-full space-y-10">
+          {me && me.annual_leave_confirmed === false && (
+            <div className="px-4 py-3.5 rounded-2xl bg-amber-50/85 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="space-y-0.5">
+                <div className="font-extrabold text-amber-950 flex items-center gap-1.5">
+                  <span>🔒</span>
+                  <span>
+                    인사관리자의 연차 정보 확인 · 확정 대기 중입니다
+                  </span>
+                </div>
+                <div className="text-[11.5px] text-amber-800 font-medium">
+                  입사일 지정 후 기존 사용 연차가 아직 확정되지 않아 일시적으로 연차(반차·시간차 포함) 신청이 제한되어 있습니다. 인사담당자의 연차 확정 완료 후 바로 신청하실 수 있습니다.
+                </div>
+              </div>
+              {canManage && (
+                <button
+                  type="button"
+                  disabled={submitting}
+                  onClick={async () => {
+                    try {
+                      setSubmitting(true);
+                      await hqFetch("/api/hq/leaves", {
+                        method: "POST",
+                        body: {
+                          action: "SET_ANNUAL_LEAVE_CONFIRMATION",
+                          member_ids: [me.instructor_id],
+                          confirmed: true,
+                        },
+                      });
+                      await refreshMembers();
+                    } catch (err: any) {
+                      alert(err?.message || "연차 확정 처리에 실패했습니다.");
+                    } finally {
+                      setSubmitting(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-[#16a34a] hover:bg-[#15803d] text-white font-extrabold whitespace-nowrap transition-colors disabled:opacity-50"
+                >
+                  ✓ 내 연차 바로 확정하기
+                </button>
+              )}
+            </div>
+          )}
+
           {me && !me.profile_extra?.gender && (
             <div className="px-4 py-3 rounded-2xl bg-amber-50/70 border border-amber-200/80 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2 text-amber-900 font-semibold">
@@ -1019,11 +1063,22 @@ export default function HqLeavesPage() {
               <button
                 type="button"
                 onClick={() => openLeaveRegistration({ type: "ANNUAL" })}
-                className="h-[132px] p-4 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-100/80 text-left flex flex-col justify-between transition-all group"
+                className={`h-[132px] p-4 rounded-xl border text-left flex flex-col justify-between transition-all group ${
+                  me?.annual_leave_confirmed === false
+                    ? "border-amber-200 bg-amber-50/50 hover:bg-amber-50"
+                    : "border-slate-200 bg-slate-50/70 hover:bg-slate-100/80"
+                }`}
               >
-                <span className="text-xl opacity-75 group-hover:opacity-100 transition-opacity">
-                  🏖️
-                </span>
+                <div className="flex items-center justify-between gap-1.5">
+                  <span className="text-xl opacity-75 group-hover:opacity-100 transition-opacity">
+                    🏖️
+                  </span>
+                  {me?.annual_leave_confirmed === false && (
+                    <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-extrabold">
+                      🔒 확정 대기
+                    </span>
+                  )}
+                </div>
                 <div>
                   <div className="text-xs font-bold text-slate-800">연차</div>
                   <div className="text-[14px] font-extrabold text-slate-900 mt-0.5">

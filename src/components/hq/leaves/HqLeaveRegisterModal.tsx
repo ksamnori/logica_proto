@@ -1015,8 +1015,17 @@ export default function HqLeaveRegisterModal({
     }에게 참조를 요청해요.`;
   })();
 
+  const isAnnualLeaveLocked =
+    leaveKind.type === "ANNUAL" && me?.annual_leave_confirmed === false;
+
   // 최종 휴가 등록 / 승인 요청 제출
   const handleSubmit = async () => {
+    if (isAnnualLeaveLocked) {
+      alert(
+        "아직 인사관리자의 연차 정보 확정이 완료되지 않아 연차를 신청할 수 없습니다. 입사일 기준 기존 사용 연차 반영 및 확정 후 신청해 주세요."
+      );
+      return;
+    }
     if (!pickStart || workingDates.length === 0 || usageSummary.totalDays <= 0) {
       alert("휴가를 사용할 근무일을 선택해 주세요.");
       return;
@@ -1585,6 +1594,17 @@ export default function HqLeaveRegisterModal({
 
           {/* 하단 버튼 영역 */}
           <div className="pt-6 space-y-3.5">
+            {isAnnualLeaveLocked && (
+              <div className="px-3.5 py-3 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                <div className="font-extrabold flex items-center gap-1.5">
+                  <span>🔒</span>
+                  <span>관리자 연차 정보 확정 전에는 연차를 신청할 수 없습니다</span>
+                </div>
+                <div className="text-[11px] text-amber-800 mt-0.5 font-medium">
+                  입사일 기준 기존 사용 연차 정산·확정이 완료되면 연차 신청이 활성화됩니다. 인사담당자에게 연차 확정을 요청해 주세요.
+                </div>
+              </div>
+            )}
             {stepView === "CALENDAR" ? (
               <>
                 {workingDates.length > 0 && leaveKind.type === "ANNUAL" && (
@@ -1602,11 +1622,11 @@ export default function HqLeaveRegisterModal({
 
                 <button
                   type="button"
-                  disabled={workingDates.length === 0}
+                  disabled={workingDates.length === 0 || isAnnualLeaveLocked}
                   onClick={() => setStepView("CONFIRM")}
                   className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#00c73c] to-[#00bfa5] hover:brightness-95 text-white text-[13px] font-extrabold shadow-md disabled:opacity-35 transition-all"
                 >
-                  다음
+                  {isAnnualLeaveLocked ? "🔒 관리자 연차 확정 대기 중" : "다음"}
                 </button>
               </>
             ) : (
@@ -1629,11 +1649,15 @@ export default function HqLeaveRegisterModal({
 
                 <button
                   type="button"
-                  disabled={submitting}
+                  disabled={submitting || isAnnualLeaveLocked}
                   onClick={handleSubmit}
                   className="w-full py-3.5 rounded-xl bg-gradient-to-r from-[#00c73c] to-[#00bfa5] hover:brightness-95 text-white text-[13px] font-extrabold shadow-md disabled:opacity-50 transition-all"
                 >
-                  {submitting ? "요청 처리 중..." : "승인 요청하기"}
+                  {isAnnualLeaveLocked
+                    ? "🔒 관리자 연차 확정 대기 중"
+                    : submitting
+                      ? "요청 처리 중..."
+                      : "승인 요청하기"}
                 </button>
               </>
             )}

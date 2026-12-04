@@ -356,6 +356,10 @@ export interface HqProfileExtra {
   change_logs?: HqProfileChangeLog[];
   /** 셀프 회원가입 신청 정보 (최고 관리자 승인 전 '가입대기') */
   signup_request?: HqSignupRequestInfo;
+  /** 관리자 연차 정보(기사용분·잔여일수) 확인·확정 여부 — true가 되기 전까지 구성원 연차 신청 제한 */
+  annual_leave_confirmed?: boolean;
+  annual_leave_confirmed_at?: string | null;
+  annual_leave_confirmed_by?: string | null;
 }
 
 export interface HqSignupRequestInfo {
@@ -397,6 +401,10 @@ export interface HqMember {
   annual_leave_total: number;
   annual_leave_used: number;
   annual_leave_remain: number;
+  /** 인사관리자·최고관리자가 해당 구성원의 연차 잔여일수를 확인·확정했는지 여부 */
+  annual_leave_confirmed?: boolean;
+  annual_leave_confirmed_at?: string | null;
+  annual_leave_confirmed_by?: string | null;
   bank_name: string;
   bank_account: string;
   account_holder: string;
@@ -1874,6 +1882,8 @@ export interface HqCompanyExtraSettings {
   hr_lifecycle_state?: HqHrLifecycleState;
   workspace_subtitle?: string;
   enabled_modules?: HqEnabledModules;
+  /** 본사 플랫폼 분양 관리(/hq/tenants)에서 허용한 업종 특화 모듈 상한 */
+  platform_enabled_modules?: HqEnabledModules;
 }
 
 export interface HqEnabledModules {

@@ -54,7 +54,48 @@ export function normalizeCompanySettings(
     ? buildExternalDefaultCompanySettings(options?.externalSeed)
     : DEFAULT_HQ_COMPANY_SETTINGS;
 
-  if (!raw || typeof raw !== "object") return def;
+  const defaultModules = isExternal
+    ? DEFAULT_EXTERNAL_ENABLED_MODULES
+    : DEFAULT_PRIMARY_ENABLED_MODULES;
+
+  const seedModules = options?.externalSeed?.enabledModules;
+  const platformCeiling = isExternal
+    ? {
+        publishing: Boolean(seedModules?.publishing),
+        editorial: Boolean(seedModules?.editorial),
+        analytics: Boolean(seedModules?.analytics),
+        contest_db: Boolean(seedModules?.contest_db),
+      }
+    : {
+        publishing: seedModules?.publishing !== false,
+        editorial: seedModules?.editorial !== false,
+        analytics: seedModules?.analytics !== false,
+        contest_db: seedModules?.contest_db !== false,
+      };
+
+  if (!raw || typeof raw !== "object") {
+    return {
+      ...def,
+      extra_settings: {
+        ...def.extra_settings,
+        enabled_modules: {
+          publishing: platformCeiling.publishing
+            ? (def.extra_settings.enabled_modules?.publishing ?? defaultModules.publishing) !== false
+            : false,
+          editorial: platformCeiling.editorial
+            ? (def.extra_settings.enabled_modules?.editorial ?? defaultModules.editorial) !== false
+            : false,
+          analytics: platformCeiling.analytics
+            ? (def.extra_settings.enabled_modules?.analytics ?? defaultModules.analytics) !== false
+            : false,
+          contest_db: platformCeiling.contest_db
+            ? (def.extra_settings.enabled_modules?.contest_db ?? defaultModules.contest_db) !== false
+            : false,
+        },
+        platform_enabled_modules: platformCeiling,
+      },
+    };
+  }
 
   const rawHolidays = raw.holidays_json || raw.holidays_by_year || {};
   const mergedHolidays: HqCompanySettings["holidays_by_year"] = {
@@ -78,10 +119,6 @@ export function normalizeCompanySettings(
     raw.extra_settings && typeof raw.extra_settings === "object"
       ? raw.extra_settings
       : {};
-
-  const defaultModules = isExternal
-    ? DEFAULT_EXTERNAL_ENABLED_MODULES
-    : DEFAULT_PRIMARY_ENABLED_MODULES;
 
   const rawModules =
     incomingExtra.enabled_modules &&
@@ -127,19 +164,21 @@ export function normalizeCompanySettings(
         incomingExtra.workspace_subtitle.trim()
           ? incomingExtra.workspace_subtitle.trim()
           : def.extra_settings.workspace_subtitle,
-      enabled_modules: isExternal
-        ? {
-            ...defaultModules,
-            ...(def.extra_settings.enabled_modules || {}),
-            ...rawModules,
-            // 플랫폼 분양 관리(academy_tenant.enabled_modules)에 명시된 ON/OFF 값을 최우선 강제 적용
-            ...(options?.externalSeed?.enabledModules || {}),
-          }
-        : {
-            ...defaultModules,
-            ...(def.extra_settings.enabled_modules || {}),
-            ...rawModules,
-          },
+      enabled_modules: {
+        publishing: platformCeiling.publishing
+          ? rawModules.publishing !== false
+          : false,
+        editorial: platformCeiling.editorial
+          ? rawModules.editorial !== false
+          : false,
+        analytics: platformCeiling.analytics
+          ? rawModules.analytics !== false
+          : false,
+        contest_db: platformCeiling.contest_db
+          ? rawModules.contest_db !== false
+          : false,
+      },
+      platform_enabled_modules: platformCeiling,
       doc_folders: Array.isArray(incomingExtra.doc_folders)
         ? incomingExtra.doc_folders
         : def.extra_settings.doc_folders,
@@ -511,7 +550,7 @@ export async function readCompanySettingsServer(
     .maybeSingle();
 
   let externalSeed = options?.externalSeed;
-  if (isExternal && !externalSeed) {
+  if (!externalSeed) {
     externalSeed = await fetchExternalSeedFromTenantTable(
       supabaseAdmin,
       effectiveTenantId
@@ -531,9 +570,7 @@ export async function readCompanySettingsServer(
       };
     }
     return {
-      settings: isExternal
-        ? buildExternalDefaultCompanySettings(externalSeed)
-        : DEFAULT_HQ_COMPANY_SETTINGS,
+      settings: normalizeCompanySettings(null, normOpts),
       usingFallback: false,
     };
   }
@@ -554,17 +591,13 @@ export async function readCompanySettingsServer(
       // ignore missing fallback file
     }
     return {
-      settings: isExternal
-        ? buildExternalDefaultCompanySettings(externalSeed)
-        : DEFAULT_HQ_COMPANY_SETTINGS,
+      settings: normalizeCompanySettings(null, normOpts),
       usingFallback: true,
     };
   }
 
   return {
-    settings: isExternal
-      ? buildExternalDefaultCompanySettings(externalSeed)
-      : DEFAULT_HQ_COMPANY_SETTINGS,
+    settings: normalizeCompanySettings(null, normOpts),
     usingFallback: true,
   };
 }

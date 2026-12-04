@@ -225,6 +225,8 @@ export default function HqLeaveManagementPage() {
   const [viewPlanTarget, setViewPlanTarget] =
     useState<HqAnnualLeavePlanItem | null>(null);
   const [simModalOpen, setSimModalOpen] = useState(false);
+  const [unconfirmedOnly, setUnconfirmedOnly] = useState(false);
+  const [confirmingBusy, setConfirmingBusy] = useState(false);
 
   const canManage = Boolean(isHrManager || isHqAdmin);
 
@@ -297,8 +299,39 @@ export default function HqLeaveManagementPage() {
     loadLeavesAll();
   }, [loadLeavesAll]);
 
+  const unconfirmedMembers = useMemo(
+    () => activeMembers.filter((m) => m.annual_leave_confirmed === false),
+    [activeMembers]
+  );
+
+  const handleSetLeaveConfirmation = async (
+    memberIds: string[],
+    confirmed: boolean,
+    confirmPromptText?: string
+  ) => {
+    if (!canManage || memberIds.length === 0) return;
+    if (confirmPromptText && !confirm(confirmPromptText)) return;
+    setConfirmingBusy(true);
+    try {
+      await hqFetch("/api/hq/leaves", {
+        method: "POST",
+        body: {
+          action: "SET_ANNUAL_LEAVE_CONFIRMATION",
+          member_ids: memberIds,
+          confirmed,
+        },
+      });
+      await refreshMembers();
+    } catch (err: any) {
+      alert(err?.message || "연차 확정 상태 변경에 실패했습니다.");
+    } finally {
+      setConfirmingBusy(false);
+    }
+  };
+
   const filteredMembers = useMemo(() => {
     return activeMembers.filter((m) => {
+      if (unconfirmedOnly && m.annual_leave_confirmed !== false) return false;
       if (deptFilter !== "ALL" && m.department !== deptFilter) return false;
       if (keyword.trim()) {
         const q = keyword.trim().toLowerCase();
@@ -312,7 +345,7 @@ export default function HqLeaveManagementPage() {
       }
       return true;
     });
-  }, [activeMembers, deptFilter, keyword]);
+  }, [activeMembers, unconfirmedOnly, deptFilter, keyword]);
 
   // ============================================================================
   // 구성원별 당해연도(연말 12.31 기준) 및 조회연도 연차 원장 일괄 계산
@@ -1537,6 +1570,52 @@ export default function HqLeaveManagementPage() {
          ===================================================================== */}
       {tab === "BALANCE" && (
         <div className="flex-1 flex flex-col bg-white">
+          {canManage && unconfirmedMembers.length > 0 && (
+            <div className="mx-5 sm:mx-7 xl:mx-9 mt-3.5 px-4 py-3 rounded-2xl bg-amber-50/85 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="space-y-0.5">
+                <div className="font-extrabold text-amber-950 flex items-center gap-1.5">
+                  <span>🔒</span>
+                  <span>
+                    연차 정보 미확정 구성원 {unconfirmedMembers.length}명 (연차 신청 잠금 중)
+                  </span>
+                </div>
+                <div className="text-[11px] text-amber-800 font-medium">
+                  입사일 지정 후 기존 사용 연차가 아직 확정되지 않아 연차 신청이 제한되어 있습니다. 잔여 연차를 확인·조정한 뒤 <b>[연차 확정]</b>을 누르면 신청이 허용됩니다.
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setUnconfirmedOnly((v) => !v)}
+                  className={`px-3 py-1.5 rounded-xl border font-bold transition-colors ${
+                    unconfirmedOnly
+                      ? "bg-amber-900 border-amber-900 text-white"
+                      : "bg-white border-amber-300 text-amber-900 hover:bg-amber-100"
+                  }`}
+                >
+                  {unconfirmedOnly
+                    ? `미확정 ${unconfirmedMembers.length}명 필터 해제`
+                    : `미확정 ${unconfirmedMembers.length}명만 보기`}
+                </button>
+                <button
+                  type="button"
+                  disabled={confirmingBusy}
+                  onClick={() =>
+                    void handleSetLeaveConfirmation(
+                      unconfirmedMembers.map((m) => m.instructor_id),
+                      true,
+                      `미확정 구성원 ${unconfirmedMembers.length}명의 현재 잔여 연차를 확정하고 연차 신청 잠금을 일괄 해제하시겠습니까?`
+                    )
+                  }
+                  className="px-3.5 py-1.5 rounded-xl bg-[#16a34a] hover:bg-[#15803d] text-white font-extrabold shadow-2xs disabled:opacity-50"
+                >
+                  ✓ 미확정 {unconfirmedMembers.length}명 일괄 확정
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="px-5 sm:px-7 xl:px-9 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs bg-white">
             <div className="flex flex-wrap items-center gap-2">
               <select
@@ -1563,6 +1642,26 @@ export default function HqLeaveManagementPage() {
               >
                 {showEmpNo ? "# 사번 표시 중 ✕" : "+ 사번 표시"}
               </button>
+
+              {canManage && (
+                <button
+                  type="button"
+                  onClick={() => setUnconfirmedOnly((v) => !v)}
+                  className={`px-3 py-1.5 rounded-lg border font-bold transition-colors whitespace-nowrap ${
+                    unconfirmedOnly
+                      ? "bg-amber-900 border-amber-900 text-white"
+                      : unconfirmedMembers.length > 0
+                        ? "border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                        : "border-emerald-200 bg-emerald-50/70 text-[#00a84b] hover:bg-emerald-50"
+                  }`}
+                >
+                  {unconfirmedOnly
+                    ? `🔒 미확정 필터 중 (${unconfirmedMembers.length}명) ✕`
+                    : unconfirmedMembers.length > 0
+                      ? `🔒 연차 미확정 ${unconfirmedMembers.length}명`
+                      : "✅ 전원 연차 확정됨"}
+                </button>
+              )}
 
               {canManage && missingRrnMembers.length > 0 && (
                 <div
@@ -1657,6 +1756,9 @@ export default function HqLeaveManagementPage() {
                   <th className="py-3 px-4 min-w-[80px] whitespace-nowrap font-bold text-slate-700 text-right border-r border-slate-100 bg-white">
                     연차
                   </th>
+                  <th className="py-3 px-4 min-w-[140px] whitespace-nowrap font-bold text-slate-700 text-center border-r border-slate-100 bg-white">
+                    연차 신청 상태
+                  </th>
                   {customLeaves.map((c) => {
                     const subDesc =
                       c.id === "cl-miscarriage" ||
@@ -1702,7 +1804,7 @@ export default function HqLeaveManagementPage() {
                 {loading ? (
                   <tr className="bg-white">
                     <td
-                      colSpan={(showEmpNo ? 3 : 2) + customLeaves.length}
+                      colSpan={(showEmpNo ? 4 : 3) + customLeaves.length}
                       className="py-20 text-center text-slate-400 font-semibold bg-white"
                     >
                       구성원 휴가 보유 현황을 계산하는 중입니다...
@@ -1763,6 +1865,61 @@ export default function HqLeaveManagementPage() {
                           {Number.isInteger(annualRem)
                             ? annualRem
                             : formatLeaveDaysWithHours(annualRem)}
+                        </td>
+                        <td
+                          onClick={(e) => e.stopPropagation()}
+                          className="py-3 px-4 min-w-[140px] whitespace-nowrap text-center border-r border-slate-100"
+                        >
+                          {m.annual_leave_confirmed !== false ? (
+                            canManage ? (
+                              <button
+                                type="button"
+                                disabled={confirmingBusy}
+                                onClick={() =>
+                                  void handleSetLeaveConfirmation(
+                                    [m.instructor_id],
+                                    false,
+                                    `'${m.name}' 님의 연차를 미확정(연차 신청 잠금) 상태로 되돌리시겠습니까?`
+                                  )
+                                }
+                                title={
+                                  m.annual_leave_confirmed_by
+                                    ? `${m.annual_leave_confirmed_by} 확정 · 클릭 시 잠금 전환`
+                                    : "확정됨 · 클릭 시 잠금 전환"
+                                }
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[#00a84b] text-[11px] font-extrabold transition-colors disabled:opacity-50"
+                              >
+                                <span>✓ 확정됨</span>
+                              </button>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[#00a84b] text-[11px] font-extrabold">
+                                ✓ 신청 가능
+                              </span>
+                            )
+                          ) : canManage ? (
+                            <div className="inline-flex items-center gap-1.5">
+                              <span className="px-2 py-0.5 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10.5px] font-extrabold">
+                                🔒 미확정
+                              </span>
+                              <button
+                                type="button"
+                                disabled={confirmingBusy}
+                                onClick={() =>
+                                  void handleSetLeaveConfirmation(
+                                    [m.instructor_id],
+                                    true
+                                  )
+                                }
+                                className="px-2.5 py-1 rounded-lg bg-[#16a34a] hover:bg-[#15803d] text-white text-[11px] font-extrabold shadow-2xs transition-colors disabled:opacity-50"
+                              >
+                                확정 ✓
+                              </button>
+                            </div>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-extrabold">
+                              🔒 확정 대기
+                            </span>
+                          )}
                         </td>
                         {customLeaves.map((c) => (
                           <td

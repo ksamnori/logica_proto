@@ -12,7 +12,12 @@ import {
   resolveMemberDisplayPosition,
 } from "@/lib/hq/orgTreeHelper";
 import {
+  isAnnualDeductibleLeaveType,
+  resolveAnnualLeaveConfirmedState,
+} from "@/lib/hq/leaveBalanceEngine";
+import {
   patchRecognizedWorkSchedulesAtomic,
+  readLeavesLedgerServer,
 } from "@/lib/hq/leavesLedgerServer";
 import {
   buildDeletedScheduleMarker,
@@ -703,6 +708,42 @@ export async function POST(req: NextRequest) {
     }
 
     const supabaseAdmin = getSupabaseAdmin();
+
+    // 연차 차감형 휴가(연차·반차·반반차·시간차) 신청 시 인사관리자의 연차 확정 여부 서버 검증
+    if (docType === "LEAVE" && isAnnualDeductibleLeaveType(body?.leave_type)) {
+      const [{ data: drafterProf }, leavesLedger] = await Promise.all([
+        supabaseAdmin
+          .from("hq_member_profile")
+          .select("rank_code, profile_extra")
+          .eq("instructor_id", caller.userId)
+          .maybeSingle(),
+        readLeavesLedgerServer(supabaseAdmin),
+      ]);
+      const hasLedgerAdjustment =
+        (leavesLedger.adjustments || []).some(
+          (a) => String(a.member_id) === caller.userId
+        ) ||
+        (leavesLedger.uploadedMonthly || []).some(
+          (u) => String(u.member_id) === caller.userId
+        );
+      const isLeaveConfirmed = resolveAnnualLeaveConfirmedState({
+        profileExtra:
+          drafterProf?.profile_extra &&
+          typeof drafterProf.profile_extra === "object"
+            ? drafterProf.profile_extra
+            : null,
+        rankCode: drafterProf?.rank_code || caller.rankCode,
+        hasLedgerAdjustment,
+      });
+
+      if (!isLeaveConfirmed) {
+        return apiFail(
+          "아직 인사관리자의 연차 정보 확정이 완료되지 않아 연차를 신청할 수 없습니다. 입사일 기준 기존 사용 연차 반영 및 확정이 완료된 후 신청해 주세요.",
+          403
+        );
+      }
+    }
+
     const nowIso = new Date().toISOString();
     const docNo = generateDocNo("APR");
 

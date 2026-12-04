@@ -59,8 +59,46 @@ export default function HqSuperAdminLeaveSetupView({
   const [reason, setReason] = useState(
     "이전 Flex 잔여 연차 이관 수동 설정"
   );
+  const [confirmOnSave, setConfirmOnSave] = useState(true);
   const [drafts, setDrafts] = useState<Record<string, RowDraft>>({});
   const [saving, setSaving] = useState(false);
+
+  const unconfirmedMemberIds = useMemo(
+    () =>
+      activeMembers
+        .filter((m) => m.annual_leave_confirmed === false)
+        .map((m) => m.instructor_id),
+    [activeMembers]
+  );
+
+  const handleSetConfirmationForIds = async (
+    ids: string[],
+    confirmed: boolean,
+    promptMsg?: string
+  ) => {
+    if (ids.length === 0) return;
+    if (promptMsg && !confirm(promptMsg)) return;
+    setSaving(true);
+    try {
+      await hqFetch("/api/hq/leaves", {
+        method: "POST",
+        body: {
+          action: "SET_ANNUAL_LEAVE_CONFIRMATION",
+          member_ids: ids,
+          confirmed,
+        },
+      });
+      await onSaved();
+    } catch (err: unknown) {
+      alert(
+        err instanceof Error
+          ? err.message
+          : "연차 확정 상태 변경에 실패했습니다."
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const departments = useMemo(() => {
     const set = new Set<string>();
@@ -293,6 +331,7 @@ export default function HqSuperAdminLeaveSetupView({
           year: targetYear,
           year_month: ym,
           reason: reason.trim() || "이전 Flex 잔여 연차 이관 수동 설정",
+          confirm_annual_leave: confirmOnSave,
           entries,
         },
       });
@@ -383,7 +422,32 @@ export default function HqSuperAdminLeaveSetupView({
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50/70 border border-emerald-200 text-xs font-bold text-emerald-900 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={confirmOnSave}
+                onChange={(e) => setConfirmOnSave(e.target.checked)}
+                className="w-3.5 h-3.5 accent-[#16a34a]"
+              />
+              <span>저장 시 연차 확정(신청 허용) 함께 처리</span>
+            </label>
+            {unconfirmedMemberIds.length > 0 && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() =>
+                  void handleSetConfirmationForIds(
+                    unconfirmedMemberIds,
+                    true,
+                    `미확정 구성원 ${unconfirmedMemberIds.length}명을 현재 잔여 연차 기준으로 일괄 확정(신청 잠금 해제)하시겠습니까?`
+                  )
+                }
+                className="px-3.5 py-2.5 rounded-xl border border-emerald-300 bg-white hover:bg-emerald-50 text-xs font-extrabold text-[#00a84b] disabled:opacity-40"
+              >
+                ✓ 미확정 {unconfirmedMemberIds.length}명 일괄 확정
+              </button>
+            )}
             {dirtyMemberIds.length > 0 && (
               <button
                 type="button"
@@ -514,7 +578,7 @@ export default function HqSuperAdminLeaveSetupView({
               </th>
               <th className="py-3 px-4">환산 · 변동 미리보기</th>
               <th className="py-3 pl-4 pr-5 sm:pr-7 xl:pr-9 text-right">
-                수동설정 상태
+                수동설정 · 연차 확정 상태
               </th>
             </tr>
           </thead>
@@ -689,25 +753,60 @@ export default function HqSuperAdminLeaveSetupView({
                   </td>
 
                   <td className="py-3 pl-4 pr-5 sm:pr-7 xl:pr-9 text-right">
-                    {comp?.existingOverride ? (
-                      <div className="inline-flex items-center gap-1.5">
-                        <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-extrabold">
-                          수동설정됨
+                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                      {comp?.existingOverride ? (
+                        <>
+                          <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-extrabold">
+                            수동설정됨
+                          </span>
+                          <button
+                            type="button"
+                            disabled={saving}
+                            onClick={() => void handleResetMemberOverride(m)}
+                            className="px-2 py-1 rounded-lg border border-slate-200 hover:border-rose-200 hover:bg-rose-50 text-[10.5px] font-bold text-rose-600"
+                          >
+                            해제
+                          </button>
+                        </>
+                      ) : (
+                        <span className="text-[11px] text-slate-400 font-medium">
+                          자동 계산
                         </span>
+                      )}
+
+                      {m.annual_leave_confirmed !== false ? (
                         <button
                           type="button"
                           disabled={saving}
-                          onClick={() => void handleResetMemberOverride(m)}
-                          className="px-2 py-1 rounded-lg border border-slate-200 hover:border-rose-200 hover:bg-rose-50 text-[10.5px] font-bold text-rose-600"
+                          onClick={() =>
+                            void handleSetConfirmationForIds(
+                              [m.instructor_id],
+                              false,
+                              `'${m.name}' 님의 연차 신청을 잠금(미확정) 상태로 전환하시겠습니까?`
+                            )
+                          }
+                          title="확정됨 · 클릭 시 신청 잠금 전환"
+                          className="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-extrabold"
                         >
-                          해제
+                          ✓ 확정됨
                         </button>
-                      </div>
-                    ) : (
-                      <span className="text-[11px] text-slate-400 font-medium">
-                        자동 계산
-                      </span>
-                    )}
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={saving}
+                          onClick={() =>
+                            void handleSetConfirmationForIds(
+                              [m.instructor_id],
+                              true
+                            )
+                          }
+                          title="현재 잔여 연차로 확정하여 신청 잠금 해제"
+                          className="px-2.5 py-1 rounded-lg bg-[#16a34a] hover:bg-[#15803d] text-white text-[10.5px] font-extrabold"
+                        >
+                          🔒 확정하기 ✓
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               );

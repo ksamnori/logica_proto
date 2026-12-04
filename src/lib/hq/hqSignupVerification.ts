@@ -110,7 +110,11 @@ export async function isPhoneAlreadyRegistered(
 
 export async function sendSignupVerificationCode(
   supabaseAdmin: SupabaseClient,
-  cleanPhone: string
+  cleanPhone: string,
+  options?: {
+    companyName?: string | null;
+    isExternalHq?: boolean;
+  }
 ): Promise<{ expiresInSeconds: number }> {
   if (!/^010\d{8}$/.test(cleanPhone)) {
     throw new HqSignupVerifyError(
@@ -141,10 +145,20 @@ export async function sendSignupVerificationCode(
     );
   }
 
+  const rawBrand = String(options?.companyName || "").trim();
+  const isExt = Boolean(options?.isExternalHq);
+  const smsBrandHeader = isExt
+    ? rawBrand || "기업 워크스페이스"
+    : rawBrand
+      ? rawBrand.includes("HQ")
+        ? rawBrand
+        : `${rawBrand.replace(/^\(주\)\s*/, "")} HQ`
+      : "천종현수학연구소 HQ";
+
   const code = String(crypto.randomInt(100000, 1000000));
   await sendHqSms(
     cleanPhone,
-    `[천종현수학연구소 HQ]\n본부 임직원 가입 인증번호는 [${code}] 입니다.\n5분 이내에 입력해 주세요.`
+    `[${smsBrandHeader}]\n${isExt ? "임직원" : "본부 임직원"} 가입 인증번호는 [${code}] 입니다.\n5분 이내에 입력해 주세요.`
   );
 
   store[cleanPhone] = {

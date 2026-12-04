@@ -152,21 +152,56 @@ export async function PATCH(req: NextRequest) {
         : current.affiliates,
       extra_settings:
         body.extra_settings && typeof body.extra_settings === "object"
-          ? {
-              ...current.extra_settings,
-              ...body.extra_settings,
-              info_approval_policy: {
-                ...current.extra_settings.info_approval_policy,
-                ...(body.extra_settings.info_approval_policy || {}),
-              },
-              enabled_modules:
-                caller.isDevSuperAdmin && body.extra_settings.enabled_modules
+          ? (() => {
+              const platformCeiling =
+                current.extra_settings.platform_enabled_modules ||
+                (caller.isExternalHq
                   ? {
-                      ...(current.extra_settings.enabled_modules || {}),
-                      ...body.extra_settings.enabled_modules,
+                      publishing: false,
+                      editorial: false,
+                      analytics: false,
+                      contest_db: false,
                     }
-                  : current.extra_settings.enabled_modules,
-            }
+                  : {
+                      publishing: true,
+                      editorial: true,
+                      analytics: true,
+                      contest_db: true,
+                    });
+              const reqMods =
+                body.extra_settings.enabled_modules &&
+                typeof body.extra_settings.enabled_modules === "object"
+                  ? body.extra_settings.enabled_modules
+                  : null;
+              const curMods = current.extra_settings.enabled_modules || {};
+              const nextEnabledModules = reqMods
+                ? {
+                    publishing: platformCeiling.publishing
+                      ? Boolean(reqMods.publishing ?? curMods.publishing)
+                      : false,
+                    editorial: platformCeiling.editorial
+                      ? Boolean(reqMods.editorial ?? curMods.editorial)
+                      : false,
+                    analytics: platformCeiling.analytics
+                      ? Boolean(reqMods.analytics ?? curMods.analytics)
+                      : false,
+                    contest_db: platformCeiling.contest_db
+                      ? Boolean(reqMods.contest_db ?? curMods.contest_db)
+                      : false,
+                  }
+                : current.extra_settings.enabled_modules;
+
+              return {
+                ...current.extra_settings,
+                ...body.extra_settings,
+                info_approval_policy: {
+                  ...current.extra_settings.info_approval_policy,
+                  ...(body.extra_settings.info_approval_policy || {}),
+                },
+                enabled_modules: nextEnabledModules,
+                platform_enabled_modules: platformCeiling,
+              };
+            })()
           : current.extra_settings,
       updated_by: actorLabel,
       updated_at: nowIso,

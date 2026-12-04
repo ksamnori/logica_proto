@@ -23,6 +23,7 @@ import {
 import { DEFAULT_ANNUAL_LEAVE_POLICY } from "@/lib/hq/defaultLeaveSettings";
 import {
   computeMemberAnnualLeaveLedgerForYear,
+  resolveAnnualLeaveConfirmedState,
   roundLeave4,
   type LeaveLedgerDocLite,
 } from "@/lib/hq/leaveBalanceEngine";
@@ -84,6 +85,9 @@ function sanitizeExtraForViewer(
       work_schedule_type: src.work_schedule_type || "기본 9시",
       work_schedule_mode: src.work_schedule_mode || "고정",
       weekly_work_hours: Number(src.weekly_work_hours ?? 40),
+      annual_leave_confirmed: src.annual_leave_confirmed,
+      annual_leave_confirmed_at: src.annual_leave_confirmed_at || null,
+      annual_leave_confirmed_by: src.annual_leave_confirmed_by || null,
     };
   }
 
@@ -169,6 +173,9 @@ function sanitizeExtraForViewer(
     trainings: Array.isArray(src.trainings) ? src.trainings : [],
     change_logs: Array.isArray(src.change_logs) ? src.change_logs : [],
     signup_request: src.signup_request,
+    annual_leave_confirmed: src.annual_leave_confirmed,
+    annual_leave_confirmed_at: src.annual_leave_confirmed_at || null,
+    annual_leave_confirmed_by: src.annual_leave_confirmed_by || null,
   };
 }
 
@@ -321,6 +328,14 @@ export async function GET(req: NextRequest) {
       leave_days: Number(r.leave_days || 0),
     }));
 
+    const adjustedMemberIds = new Set<string>();
+    (leavesLedger.adjustments || []).forEach((a) => {
+      if (a?.member_id) adjustedMemberIds.add(String(a.member_id));
+    });
+    (leavesLedger.uploadedMonthly || []).forEach((u) => {
+      if (u?.member_id) adjustedMemberIds.add(String(u.member_id));
+    });
+
     const allMembers: HqMember[] = hqInstructors.map((inst: any, idx: number) => {
       const id = String(inst.instructor_id);
       const prof = profileMap.get(id);
@@ -380,6 +395,12 @@ export async function GET(req: NextRequest) {
           ? rawProfileExtra.is_ghost
           : !isHqTenant;
 
+      const isLeaveConfirmed = resolveAnnualLeaveConfirmedState({
+        profileExtra: rawProfileExtra,
+        rankCode,
+        hasLedgerAdjustment: adjustedMemberIds.has(id),
+      });
+
       return {
         instructor_id: id,
         name: inst.name || "이름 미등록",
@@ -420,6 +441,11 @@ export async function GET(req: NextRequest) {
         annual_leave_total: totalLeave,
         annual_leave_used: usedLeave,
         annual_leave_remain: remainLeave,
+        annual_leave_confirmed: isLeaveConfirmed,
+        annual_leave_confirmed_at:
+          rawProfileExtra.annual_leave_confirmed_at || null,
+        annual_leave_confirmed_by:
+          rawProfileExtra.annual_leave_confirmed_by || null,
         bank_name: canSeePrivate ? prof?.bank_name || "" : "",
         bank_account: canSeePrivate ? prof?.bank_account || "" : "",
         account_holder: canSeePrivate ? prof?.account_holder || "" : "",
@@ -475,6 +501,9 @@ export async function GET(req: NextRequest) {
           annual_leave_total: 0,
           annual_leave_used: 0,
           annual_leave_remain: 0,
+          annual_leave_confirmed: true,
+          annual_leave_confirmed_at: null,
+          annual_leave_confirmed_by: null,
           bank_name: "",
           bank_account: "",
           account_holder: "",
@@ -649,6 +678,10 @@ export async function POST(req: NextRequest) {
     }
 
     const nowIso = new Date().toISOString();
+    const initialLeaveConfirmed =
+      body?.annual_leave_confirmed === true ||
+      rankCode === "CEO" ||
+      rankCode === "SUPER_ADMIN";
     const newProfPayload: Record<string, any> = {
       instructor_id: newUid,
       tenant_id: hqTenantId,
@@ -671,6 +704,9 @@ export async function POST(req: NextRequest) {
       job_description: body?.job_description || null,
       hr_memo: body?.hr_memo || null,
       profile_extra: {
+        annual_leave_confirmed: initialLeaveConfirmed,
+        annual_leave_confirmed_at: initialLeaveConfirmed ? nowIso : null,
+        annual_leave_confirmed_by: initialLeaveConfirmed ? caller.name : null,
         change_logs: [
           {
             at: nowIso,
@@ -1069,6 +1105,9 @@ export async function PATCH(req: NextRequest) {
           "leave_histories",
           "disciplines",
           "is_ghost",
+          "annual_leave_confirmed",
+          "annual_leave_confirmed_at",
+          "annual_leave_confirmed_by",
         ];
         for (const key of hrOnlyKeys) {
           if (incomingExtra[key] !== undefined) {
@@ -1084,7 +1123,33 @@ export async function PATCH(req: NextRequest) {
       }
     }
 
-    if (shouldTouchExtra) {
+    // 입사일(또는 그룹 입사일)이 변경된 경우, 같은 요청에서 확정값을 명시하지 않았다면
+    // 부풀려진 연차로 오신청하지 못하도록 연차 확정 상태를 미확정(잠금)으로 전환 (CEO·SUPER_ADMIN 제외)
+    const effectiveTargetRank = String(
+      profilePatch.rank_code || existingProf?.rank_code || "STAFF"
+    ).toUpperCase();
+    const hireDateChanged =
+      profilePatch.hire_date !== undefined &&
+      String(profilePatch.hire_date || "") !==
+        String(existingProf?.hire_date || "");
+    const groupHireDateChanged =
+      incomingExtra?.group_hire_date !== undefined &&
+      normVal(prevExtra.group_hire_date) !== hrExtraBefore.get("group_hire_date");
+    if (
+      (hireDateChanged || groupHireDateChanged) &&
+      incomingExtra?.annual_leave_confirmed === undefined &&
+      effectiveTargetRank !== "CEO" &&
+      effectiveTargetRank !== "SUPER_ADMIN"
+    ) {
+      prevExtra.annual_leave_confirmed = false;
+      prevExtra.annual_leave_confirmed_at = null;
+      prevExtra.annual_leave_confirmed_by = null;
+    }
+
+    const shouldPersistExtra =
+      shouldTouchExtra || hireDateChanged || groupHireDateChanged;
+
+    if (shouldPersistExtra) {
       const summaryText =
         String(body.change_summary || "").trim() ||
         (changedLabels.length > 0

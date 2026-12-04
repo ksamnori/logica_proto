@@ -66,6 +66,29 @@ export function isAnnualDeductibleLeaveType(leaveType?: string | null): boolean 
   return false;
 }
 
+/**
+ * 구성원의 연차 정보(입사일 대비 기사용 연차·잔여분) 관리자 확정 여부 판별
+ * - profile_extra.annual_leave_confirmed 가 명시된 경우 해당 boolean 값을 그대로 신뢰
+ * - 미지정 레거시 데이터의 경우: 대표(CEO)·수퍼어드민(SUPER_ADMIN) 또는 이미 관리자가 연차 원장 조정(수동설정/차감/부여)을 기록한 구성원만 확정으로 간주하고, 그 외 구성원은 미확정(false)으로 제한
+ */
+export function resolveAnnualLeaveConfirmedState(params: {
+  profileExtra?: { annual_leave_confirmed?: boolean } | null;
+  rankCode?: string | null;
+  hasLedgerAdjustment?: boolean;
+}): boolean {
+  if (typeof params.profileExtra?.annual_leave_confirmed === "boolean") {
+    return params.profileExtra.annual_leave_confirmed;
+  }
+  const rank = String(params.rankCode || "").toUpperCase();
+  if (rank === "SUPER_ADMIN" || rank === "CEO") {
+    return true;
+  }
+  if (params.hasLedgerAdjustment) {
+    return true;
+  }
+  return false;
+}
+
 export function roundProRataNumber(
   raw: number,
   mode: HqAnnualLeavePolicyItem["decimal_rounding"]
