@@ -203,7 +203,7 @@ export const DEFAULT_WORKFLOW_FORMS: HqWorkflowFormDef[] = [
         type: "TEXT",
         label: "참석 인원 및 명단",
         required: true,
-        placeholder: "예: 집필팀 4명 (김문수, 백시연, 민세리, 원호준)",
+        placeholder: "예: 마케팅팀 4명 (홍길동, 김철수, 이영희, 박민준)",
       },
     ],
     body_template: "식사 일시 및 참석자 내역을 기재해 주세요.",
@@ -500,7 +500,46 @@ export function mergeFormsWithPolicies(
     }
   });
 
-  return Array.from(byId.values()).map(ensureSeedFieldOptions);
+  return Array.from(byId.values())
+    .map(ensureSeedFieldOptions)
+    .map(sanitizeLegacyFormPlaceholders);
+}
+
+export const MEAL_ATTENDEES_PLACEHOLDER =
+  "예: 마케팅팀 4명 (홍길동, 김철수, 이영희, 박민준)";
+
+const LEGACY_MEAL_REAL_NAMES = ["김문수", "백시연", "민세리", "원호준"];
+
+/**
+ * 기존 KV/DB에 저장된 식비 사용 내역 양식의 실명 예시 플레이스홀더를
+ * 마케팅팀 가명 예시로 자동 치환합니다.
+ */
+export function sanitizeLegacyFormPlaceholders(
+  form: HqWorkflowFormDef
+): HqWorkflowFormDef {
+  if (!form || !Array.isArray(form.fields)) return form;
+  let modified = false;
+  const nextFields = form.fields.map((fld) => {
+    const ph = String(fld?.placeholder || "");
+    if (!ph) return fld;
+    const isMealAttendeeField =
+      fld.id === "fld-attendees" ||
+      String(fld.label || "").includes("참석 인원") ||
+      form.id === "wf-meal" ||
+      String(form.title || "").includes("식비 사용 내역");
+    const hasLegacyRealNames =
+      ph.includes("집필팀 4명") ||
+      LEGACY_MEAL_REAL_NAMES.some((nm) => ph.includes(nm));
+    if (isMealAttendeeField && hasLegacyRealNames) {
+      modified = true;
+      return {
+        ...fld,
+        placeholder: MEAL_ATTENDEES_PLACEHOLDER,
+      };
+    }
+    return fld;
+  });
+  return modified ? { ...form, fields: nextFields } : form;
 }
 
 /**

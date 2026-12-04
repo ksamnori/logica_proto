@@ -6,6 +6,7 @@ import React, {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -75,12 +76,14 @@ function HqApprovalsContent() {
     me,
     members,
     companySettings,
+    isDevSuperAdmin,
     isHqAdmin,
     refreshApprovalBadge,
     refreshMembers,
     refreshCompanySettings,
     markWorkflowNotificationsRead,
   } = useHqShell();
+  const didAutoPickArchiveRef = useRef(false);
 
   const [docs, setDocs] = useState<HqApprovalDoc[]>([]);
   const [loading, setLoading] = useState(true);
@@ -187,8 +190,12 @@ function HqApprovalsContent() {
 
       const docList = appRes.data?.docs || [];
       setDocs(docList);
-      setCanViewCompanyArchive(Boolean(appRes.data?.canViewCompanyArchive));
-      setCanDeleteCompanyDoc(Boolean(appRes.data?.canDeleteCompanyDoc));
+      const canCompany =
+        Boolean(appRes.data?.canViewCompanyArchive) || isDevSuperAdmin;
+      setCanViewCompanyArchive(canCompany);
+      setCanDeleteCompanyDoc(
+        Boolean(appRes.data?.canDeleteCompanyDoc) || isDevSuperAdmin
+      );
 
       if (wfRes?.data) {
         setCategories(wfRes.data.categories || DEFAULT_WORKFLOW_CATEGORIES);
@@ -227,6 +234,17 @@ function HqApprovalsContent() {
           d.workflow_meta?.cc_member_ids?.includes(me.instructor_id) ||
           d.workflow_meta?.cc_member_names?.includes(me.name)
       );
+      // Lv.6 최고관리자 또는 유령 관리자 계정이 내 문서함이 비어있는 경우 즉시 [회사 문서함 > 전체]를 기본 노출
+      if (
+        !didAutoPickArchiveRef.current &&
+        (isDevSuperAdmin || (me.is_ghost && isHqAdmin)) &&
+        (me.is_ghost || myDocs.length === 0)
+      ) {
+        didAutoPickArchiveRef.current = true;
+        setScope("COMPANY");
+        setSubTab("ALL");
+        return;
+      }
       const hasInProgress = myDocs.some(
         (d) => d.status === "PENDING" || d.status === "IN_PROGRESS"
       );
@@ -236,7 +254,7 @@ function HqApprovalsContent() {
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [me?.instructor_id]);
+  }, [me?.instructor_id, isDevSuperAdmin, isHqAdmin]);
 
   // URL 쿼리 (?new=1&type=...&policy=... 또는 ?doc=<approval_id>) 진입 지원
   useEffect(() => {
@@ -679,7 +697,7 @@ function HqApprovalsContent() {
   return (
     <>
       <div
-        className="min-h-[calc(100vh-64px)] bg-white print:hidden"
+        className="w-full min-h-full flex-1 shrink-0 bg-white print:hidden"
         onClick={() => setOpenPopover(null)}
       >
         <div className="max-w-[1440px] mx-auto px-6 sm:px-8 pt-7 pb-12 space-y-4">
@@ -1783,7 +1801,7 @@ export default function HqApprovalsPage() {
   return (
     <Suspense
       fallback={
-        <div className="p-8 text-sm text-slate-400">
+        <div className="w-full min-h-full flex-1 shrink-0 bg-white p-8 text-sm text-slate-400">
           워크플로우 데이터를 불러오는 중...
         </div>
       }

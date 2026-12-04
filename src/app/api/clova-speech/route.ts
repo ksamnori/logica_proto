@@ -1,9 +1,18 @@
 // src/app/api/clova-speech/route.ts
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
+import {
+  ASYNC_ARTIFACTS_BUCKET,
+  authenticateStaffRequest,
+  getAsyncQueueSupabaseAdmin,
+} from "@/lib/asyncJobQueueServer";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
+
+const ALLOWED_AUDIO_BUCKETS = new Set([
+  "meeting_audio_temp",
+  ASYNC_ARTIFACTS_BUCKET,
+]);
 
 interface ClovaSpeakerInfo {
   name?: string;
@@ -39,61 +48,112 @@ function isHqClovaRequest(req: NextRequest, formScope: string): boolean {
   return false;
 }
 
+function resolveUploadFileName(rawName?: string | null, mime?: string | null): string {
+  const cleaned = String(rawName || "").trim();
+  if (/\.(webm|m4a|mp4|mp3|wav|ogg|aac|flac)$/i.test(cleaned)) {
+    return cleaned;
+  }
+  const m = String(mime || "").toLowerCase();
+  if (m.includes("mp4") || m.includes("m4a") || m.includes("aac")) {
+    return "meeting_record.m4a";
+  }
+  if (m.includes("wav")) return "meeting_record.wav";
+  if (m.includes("ogg")) return "meeting_record.ogg";
+  if (m.includes("mpeg") || m.includes("mp3")) return "meeting_record.mp3";
+  return "meeting_record.webm";
+}
+
 export async function POST(req: NextRequest) {
+  let cleanupBucket: string | null = null;
+  let cleanupPath: string | null = null;
+
   try {
-    // 보안 검증: Supabase 세션 토큰 확인
-    let token = req.headers.get("authorization")?.replace("Bearer ", "");
-    if (!token) token = req.cookies.get("sb-access-token")?.value;
-    if (!token) {
-      const allCookies = req.cookies.getAll();
-      const authCookie = allCookies.find(
-        (c) => c.name.startsWith("sb-") && c.name.endsWith("-auth-token")
+    const caller = await authenticateStaffRequest(req);
+    if (!caller) {
+      return NextResponse.json(
+        {
+          success: false,
+          error: "인증 세션이 만료되었습니다. 다시 로그인해 주세요.",
+        },
+        { status: 401 }
       );
-      if (authCookie) {
-        try {
-          token = JSON.parse(authCookie.value)[0];
-        } catch {
-          // ignore cookie parse error
-        }
+    }
+
+    const contentTypeHeader = (req.headers.get("content-type") || "").toLowerCase();
+
+    let fileBlob: Blob | null = null;
+    let fileName = "meeting_record.webm";
+    let formScope = "";
+
+    // 모드 1: Supabase Storage에 직행 업로드된 대용량 음성 경로(JSON)를 받아 서버에서 직접 다운로드
+    // -> Vercel 4.5MB 요청 본문 한도("Request Entity Too Large") 완전 해소
+    if (contentTypeHeader.includes("application/json")) {
+      const jsonBody = await req.json().catch(() => ({}));
+      const storagePath = String(jsonBody?.storagePath || "").trim();
+      const rawBucket = String(jsonBody?.bucket || "meeting_audio_temp").trim();
+      formScope = String(jsonBody?.scope || "").trim();
+
+      if (!ALLOWED_AUDIO_BUCKETS.has(rawBucket)) {
+        return NextResponse.json(
+          { success: false, error: "허용되지 않은 스토리지 버킷입니다." },
+          { status: 400 }
+        );
+      }
+
+      const expectedPrefix = `async_jobs/temp_stt_audio/${caller.userId}_`;
+      if (!storagePath.startsWith(expectedPrefix) || storagePath.includes("..")) {
+        return NextResponse.json(
+          { success: false, error: "유효하지 않은 음성 파일 경로입니다." },
+          { status: 403 }
+        );
+      }
+
+      cleanupBucket = rawBucket;
+      cleanupPath = storagePath;
+
+      const supabaseAdmin = getAsyncQueueSupabaseAdmin();
+      const { data: downloaded, error: dlErr } = await supabaseAdmin.storage
+        .from(rawBucket)
+        .download(storagePath);
+
+      if (dlErr || !downloaded) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: `업로드된 녹음 파일을 불러오지 못했습니다: ${dlErr?.message || "파일 없음"}`,
+          },
+          { status: 500 }
+        );
+      }
+
+      fileBlob = downloaded;
+      fileName = resolveUploadFileName(
+        jsonBody?.fileName || storagePath.split("/").pop(),
+        downloaded.type
+      );
+    } else {
+      // 모드 2: 단문/분할 녹음용 multipart/form-data 직접 수신
+      const formData = await req.formData();
+      const rawMedia = formData.get("media");
+      formScope = String(formData.get("scope") || "").trim();
+
+      if (rawMedia instanceof Blob) {
+        fileBlob = rawMedia;
+        const rawFileName =
+          typeof (rawMedia as File).name === "string"
+            ? (rawMedia as File).name
+            : "";
+        fileName = resolveUploadFileName(rawFileName, rawMedia.type);
       }
     }
 
-    if (!token) {
+    if (!fileBlob || fileBlob.size === 0) {
       return NextResponse.json(
-        { success: false, error: "Unauthorized: 접근 권한이 없습니다." },
-        { status: 401 }
-      );
-    }
-
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-    );
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser(token);
-
-    if (authError || !user) {
-      return NextResponse.json(
-        { success: false, error: "Unauthorized: 유효하지 않은 세션입니다." },
-        { status: 401 }
-      );
-    }
-
-    const formData = await req.formData();
-    const file = formData.get("media") as Blob | null;
-    const formScope = String(formData.get("scope") || "").trim();
-
-    if (!file) {
-      return NextResponse.json(
-        { success: false, error: "음성 파일이 없습니다." },
+        { success: false, error: "음성 파일이 비어 있거나 전달되지 않았습니다." },
         { status: 400 }
       );
     }
 
-    // 본부(HQ) 요청이면 HQ_CLOVA_SPEECH_* 전용 키를 최우선 사용 (미설정 시에만 기존 키 폴백)
-    // 학원(Academy) 요청이면 기존 CLOVA_SPEECH_* 키를 그대로 사용
     const useHqKey = isHqClovaRequest(req, formScope);
     const rawInvokeUrl = (
       useHqKey
@@ -135,7 +195,7 @@ export async function POST(req: NextRequest) {
     });
 
     const clovaFormData = new FormData();
-    clovaFormData.append("media", file);
+    clovaFormData.append("media", fileBlob, fileName);
     clovaFormData.append("params", params);
 
     const invokeUrl = `${rawInvokeUrl}/recognizer/upload`;
@@ -148,14 +208,33 @@ export async function POST(req: NextRequest) {
       body: clovaFormData,
     });
 
-    const data = await response.json();
-
-    if (data.result !== "COMPLETED") {
-      console.error(`[Clova Speech Error (${useHqKey ? "HQ" : "ACADEMY"})]:`, data);
+    const rawText = await response.text();
+    let data: any = null;
+    try {
+      data = JSON.parse(rawText);
+    } catch {
+      console.error(
+        `[Clova Speech Non-JSON Response (${response.status})]:`,
+        rawText.slice(0, 300)
+      );
       return NextResponse.json(
         {
           success: false,
-          error: data.message || "음성 인식 중 오류가 발생했습니다.",
+          error: `클로바 음성 인식 서버 응답 오류 (HTTP ${response.status})`,
+        },
+        { status: 502 }
+      );
+    }
+
+    if (data?.result !== "COMPLETED") {
+      console.error(
+        `[Clova Speech Error (${useHqKey ? "HQ" : "ACADEMY"})]:`,
+        data
+      );
+      return NextResponse.json(
+        {
+          success: false,
+          error: data?.message || "음성 인식 중 오류가 발생했습니다.",
         },
         { status: 500 }
       );
@@ -173,7 +252,10 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       success: true,
-      keyScope: useHqKey && Boolean(process.env.HQ_CLOVA_SPEECH_SECRET_KEY) ? "hq" : "default",
+      keyScope:
+        useHqKey && Boolean(process.env.HQ_CLOVA_SPEECH_SECRET_KEY)
+          ? "hq"
+          : "default",
       segments,
     });
   } catch (error: unknown) {
@@ -181,5 +263,13 @@ export async function POST(req: NextRequest) {
     const message =
       error instanceof Error ? error.message : "음성 인식 요청에 실패했습니다.";
     return NextResponse.json({ success: false, error: message }, { status: 500 });
+  } finally {
+    if (cleanupBucket && cleanupPath) {
+      const supabaseAdmin = getAsyncQueueSupabaseAdmin();
+      await supabaseAdmin.storage
+        .from(cleanupBucket)
+        .remove([cleanupPath])
+        .catch(() => {});
+    }
   }
 }

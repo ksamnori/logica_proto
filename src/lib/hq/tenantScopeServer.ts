@@ -309,6 +309,18 @@ export async function loadWorkspaceMemberIds(
  * - DB에 tenant_id 컬럼이 있으면 SQL 레벨에서 즉시 .eq("tenant_id", workspaceTenantId) 인덱스 필터링
  * - DB 마이그레이션 실행 전이면 자동으로 해당 워크스페이스 구성원 집합 기준 인메모리 격리 폴백
  */
+/**
+ * 기본 본사(Primary HQ)에서는 마이그레이션 이전 생성되어 tenant_id가 NULL인 기존 레코드도
+ * 누락 없이 조회되도록 OR 조건을 적용하고, 외부 분양 테넌트는 정확히 일치하는 행만 격리 조회합니다.
+ */
+export function applyHqTenantFilter<Q = any>(query: Q, workspaceTenantId: string): Q {
+  const cleanTid = String(workspaceTenantId || PRIMARY_HQ_TENANT_ID).trim();
+  if (isPrimaryHqTenant(cleanTid)) {
+    return (query as any).or(`tenant_id.eq.${cleanTid},tenant_id.is.null`);
+  }
+  return (query as any).eq("tenant_id", cleanTid);
+}
+
 export async function selectHqRowsByTenant<T = any>(
   supabaseAdmin: SupabaseClient,
   workspaceTenantId: string,
@@ -364,6 +376,9 @@ export async function belongsToHqWorkspace(
   const cleanTid = String(workspaceTenantId || PRIMARY_HQ_TENANT_ID).trim();
   if (row.tenant_id) {
     return String(row.tenant_id).toLowerCase() === cleanTid.toLowerCase();
+  }
+  if (isPrimaryHqTenant(cleanTid) && !row.tenant_id) {
+    return true;
   }
   if (fallbackOwnerCols.length > 0) {
     const memberIds = await loadWorkspaceMemberIds(supabaseAdmin, cleanTid);

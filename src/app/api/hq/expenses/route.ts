@@ -8,6 +8,7 @@ import {
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
 import {
+  applyHqTenantFilter,
   belongsToHqWorkspace,
   selectHqRowsByTenant,
 } from "@/lib/hq/tenantScopeServer";
@@ -55,7 +56,7 @@ export async function GET(req: NextRequest) {
           .limit(1000);
 
         if (withTid) {
-          query = query.eq("tenant_id", tid);
+          query = applyHqTenantFilter(query, tid);
         }
         if (/^\d{4}-\d{2}$/.test(monthParam)) {
           const [y, m] = monthParam.split("-").map(Number);

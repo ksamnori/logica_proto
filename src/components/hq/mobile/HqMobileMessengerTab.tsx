@@ -25,11 +25,17 @@ export default function HqMobileMessengerTab({
     instId,
     me,
     members: hqMembers,
+    ghostMembers,
     companySettings,
     isHqAdmin,
     isDevSuperAdmin,
     refreshChatUnread,
   } = useHqShell();
+
+  const mergedHqMembers = React.useMemo(
+    () => (isDevSuperAdmin ? [...hqMembers, ...ghostMembers] : hqMembers),
+    [ghostMembers, hqMembers, isDevSuperAdmin]
+  );
 
   const instName = me?.name || "본부 구성원";
   const lastHandledSeqRef = useRef<number>(-1);
@@ -38,7 +44,7 @@ export default function HqMobileMessengerTab({
     instId,
     instName,
     myMember: me,
-    externalHqMembers: hqMembers,
+    externalHqMembers: mergedHqMembers,
     externalOrgNodes: companySettings?.extra_settings?.org_chart_nodes || null,
     externalCanPromoteTeamHub:
       isHqAdmin || isDevSuperAdmin || (me?.rank_level ?? 0) >= 4,

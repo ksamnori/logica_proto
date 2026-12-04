@@ -16,12 +16,18 @@ function HqMessengerInner() {
     instId,
     me,
     members: hqMembers,
+    ghostMembers,
     companySettings,
     isHqAdmin,
     isDevSuperAdmin,
     canAccessMenu,
     refreshChatUnread,
   } = useHqShell();
+
+  const mergedHqMembers = React.useMemo(
+    () => (isDevSuperAdmin ? [...hqMembers, ...ghostMembers] : hqMembers),
+    [ghostMembers, hqMembers, isDevSuperAdmin]
+  );
 
   const instName = me?.name || "본부 구성원";
   const externalCanPromote =
@@ -31,7 +37,7 @@ function HqMessengerInner() {
     instId,
     instName,
     myMember: me,
-    externalHqMembers: hqMembers,
+    externalHqMembers: mergedHqMembers,
     externalOrgNodes: companySettings?.extra_settings?.org_chart_nodes || null,
     externalCanPromoteTeamHub: externalCanPromote,
     isSurfaceOpen: true,

@@ -199,6 +199,7 @@ export default function HqWorkManagementPage() {
 
   const canManage = Boolean(
     isHqAdmin ||
+      me?.rank_code === "SUPER_ADMIN" ||
       hasHqPerm("work.overtime_comp_manage") ||
       hasHqPerm("work.comp_leave_manage") ||
       hasHqPerm("work.holiday_sub_manage") ||
@@ -211,14 +212,17 @@ export default function HqWorkManagementPage() {
       members
         .filter(
           (m) =>
-            m.work_status === "재직" &&
-            (m.instructor_id === me?.instructor_id ||
+            (isHqAdmin
+              ? m.work_status !== "퇴직" && m.work_status !== "가입대기"
+              : m.work_status === "재직") &&
+            (isHqAdmin ||
+              m.instructor_id === me?.instructor_id ||
               canAccessTargetPerm("work.record_view", m) ||
               canAccessTargetPerm("work.stats_view", m) ||
               canAccessTargetPerm("work.realtime_view", m))
         )
         .sort((a, b) => a.name.localeCompare(b.name, "ko")),
-    [canAccessTargetPerm, me?.instructor_id, members]
+    [canAccessTargetPerm, isHqAdmin, me?.instructor_id, members]
   );
 
   const workRules: HqWorkRuleItem[] = useMemo(() => {

@@ -35,6 +35,7 @@ import {
   getActiveHqWorkspaceTenantId,
   isMissingTenantIdColumnError,
   PRIMARY_HQ_TENANT_ID,
+  applyHqTenantFilter,
   selectHqRowsByTenant,
 } from "@/lib/hq/tenantScopeServer";
 import type {
@@ -457,8 +458,8 @@ export async function GET(req: NextRequest) {
                 .from("hq_approval_doc")
                 .select("*")
                 .order("submitted_at", { ascending: false })
-                .limit(500);
-          if (withTid) q = q.eq("tenant_id", tid);
+                .limit(1000);
+          if (withTid) q = applyHqTenantFilter(q, tid);
           return q;
         },
         ["drafter_id"]
@@ -695,12 +696,18 @@ export async function GET(req: NextRequest) {
     });
 
     const canViewFullCompanyArchive =
-      caller.isHqAdmin || caller.isHrManager || caller.rankLevel >= 4;
+      caller.isDevSuperAdmin ||
+      caller.isHqAdmin ||
+      caller.isHrManager ||
+      caller.rankLevel >= 4;
     const canViewDeptCompanyArchive = caller.rankLevel === 3;
     const canViewCompanyArchive =
       canViewFullCompanyArchive || canViewDeptCompanyArchive;
     const canDeleteCompanyDoc =
-      caller.isHqAdmin || caller.isHrManager || caller.rankLevel >= 5;
+      caller.isDevSuperAdmin ||
+      caller.isHqAdmin ||
+      caller.isHrManager ||
+      caller.rankLevel >= 5;
 
     const visibleDocs = allDocs.filter((doc) => {
       if (canViewFullCompanyArchive) return true;

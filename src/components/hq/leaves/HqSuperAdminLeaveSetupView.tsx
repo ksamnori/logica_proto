@@ -392,7 +392,7 @@ export default function HqSuperAdminLeaveSetupView({
   };
 
   return (
-    <div className="w-full flex-1 flex flex-col bg-white min-h-full">
+    <div className="w-full min-h-full flex-1 shrink-0 flex flex-col bg-white">
       {/* 상단 헤더 */}
       <div className="px-5 sm:px-7 xl:px-9 pt-7 pb-5 border-b border-slate-200 bg-white space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">

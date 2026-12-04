@@ -17,6 +17,7 @@ import {
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
 import {
+  applyHqTenantFilter,
   belongsToHqWorkspace,
   isMissingTenantIdColumnError,
   selectHqRowsByTenant,
@@ -120,7 +121,7 @@ export async function GET(req: NextRequest) {
           .from("hq_contract")
           .select("*")
           .order("created_at", { ascending: false });
-        if (withTid) q = q.eq("tenant_id", tid);
+        if (withTid) q = applyHqTenantFilter(q, tid);
         return q;
       },
       ["target_member_id", "created_by"]

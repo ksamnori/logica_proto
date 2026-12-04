@@ -1,5 +1,6 @@
 // src/app/api/async-jobs/meeting-audio/route.ts
 import { NextRequest, NextResponse } from "next/server";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import OpenAI from "openai";
 import {
   ASYNC_ARTIFACTS_BUCKET,
@@ -10,6 +11,8 @@ import {
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
+
+export const MEETING_AUDIO_TEMP_BUCKET = "meeting_audio_temp";
 
 interface ClovaSpeakerInfo {
   name?: string;
@@ -22,7 +25,7 @@ interface ClovaSegmentRaw {
   end?: number;
 }
 
-const BASE_MINUTES_SYSTEM_PROMPT = `너는 학원(Academy) 운영 및 학습 관리 시스템(LMS) 'Logica'의 최고 수준 AI 회의록 분석 비서야.
+const ACADEMY_MINUTES_SYSTEM_PROMPT = `너는 학원(Academy) 운영 및 학습 관리 시스템(LMS) 'Logica'의 최고 수준 AI 회의록 분석 비서야.
 제공되는 텍스트는 [주간 강사 회의]의 음성 인식(STT) 기록이야.
 아래의 JSON 포맷 규칙에 맞춰서 회의 내용을 분석하고 구조화해 줘. 텍스트 외의 다른 말은 절대 덧붙이지 마.
 
@@ -50,6 +53,63 @@ const BASE_MINUTES_SYSTEM_PROMPT = `너는 학원(Academy) 운영 및 학습 관
     }
   ]
 }`;
+
+const HQ_MINUTES_SYSTEM_PROMPT = `너는 기업 본부(HQ) 통합 그룹웨어의 전문 AI 회의록 분석 비서야.
+제공되는 텍스트는 본부 임직원 회의의 화자 분리 음성 인식(STT) 기록이야.
+아래 JSON 포맷 규칙에 맞춰 회의 내용을 정확하고 간결하게 구조화해 줘. JSON 외의 다른 설명은 절대 덧붙이지 마.
+
+[분석 지침]
+1. summary: 회의 전체의 핵심 논의 배경과 결론을 3~5문장으로 명확하게 요약해.
+2. decisions: 회의에서 최종 합의·결정된 사항을 개조식 문장 배열로 정리해. (없으면 빈 배열 [])
+3. tasks: 회의 중 특정 담당자나 부서에 배정된 후속 실행 과제(Action Item)를 모두 추출해. (없으면 빈 배열 [])
+   - assignee: 담당자 이름 또는 부서명 (명확하지 않으면 '미정')
+   - role: "general"
+   - task_type: "general"
+   - description: 구체적인 후속 업무 내용
+   - deadline: 언급된 기한이 있으면 기재 (없으면 null)
+
+[출력 포맷 (반드시 유효한 JSON 형식일 것)]
+{
+  "summary": "...",
+  "decisions": ["...", "..."],
+  "tasks": [
+    {
+      "assignee": "...",
+      "role": "general",
+      "task_type": "general",
+      "description": "...",
+      "deadline": "..."
+    }
+  ]
+}`;
+
+let audioBucketVerified = false;
+
+async function ensureMeetingAudioBucket(
+  supabaseAdmin: SupabaseClient
+): Promise<string> {
+  if (audioBucketVerified) return MEETING_AUDIO_TEMP_BUCKET;
+  try {
+    const { data: existing, error: getErr } = await supabaseAdmin.storage.getBucket(
+      MEETING_AUDIO_TEMP_BUCKET
+    );
+    if (existing && !getErr) {
+      audioBucketVerified = true;
+      return MEETING_AUDIO_TEMP_BUCKET;
+    }
+    const { error: createErr } = await supabaseAdmin.storage.createBucket(
+      MEETING_AUDIO_TEMP_BUCKET,
+      { public: false }
+    );
+    if (!createErr || /already exists|duplicate/i.test(createErr.message || "")) {
+      audioBucketVerified = true;
+      return MEETING_AUDIO_TEMP_BUCKET;
+    }
+  } catch {
+    // fallback to default bucket
+  }
+  return ASYNC_ARTIFACTS_BUCKET;
+}
 
 function resolveClovaCredentials(isHqScope: boolean): {
   invokeUrl: string;
@@ -81,7 +141,10 @@ export async function POST(req: NextRequest) {
     const caller = await authenticateStaffRequest(req);
     if (!caller) {
       return NextResponse.json(
-        { success: false, error: "인증 세션이 만료되었습니다. 다시 로그인해 주세요." },
+        {
+          success: false,
+          error: "인증 세션이 만료되었습니다. 다시 로그인해 주세요.",
+        },
         { status: 401 }
       );
     }
@@ -92,35 +155,52 @@ export async function POST(req: NextRequest) {
 
     // 1) 대용량 장시간 녹음 파일 직행 업로드용 일회성 Signed Upload URL 발급 (4.5MB 서버리스 제한 우회)
     if (action === "CREATE_UPLOAD_URL") {
-      const ext = String(body?.ext || "webm")
-        .replace(/[^a-z0-9]/gi, "")
-        .slice(0, 8) || "webm";
+      const ext =
+        String(body?.ext || "webm")
+          .replace(/[^a-z0-9]/gi, "")
+          .toLowerCase()
+          .slice(0, 8) || "webm";
       const rand = Math.random().toString(36).slice(2, 8);
       const storagePath = `async_jobs/temp_stt_audio/${caller.userId}_${Date.now()}_${rand}.${ext}`;
 
-      const { data, error } = await supabaseAdmin.storage
-        .from(ASYNC_ARTIFACTS_BUCKET)
+      const preferredBucket = await ensureMeetingAudioBucket(supabaseAdmin);
+      let activeBucket = preferredBucket;
+      let signedRes = await supabaseAdmin.storage
+        .from(activeBucket)
         .createSignedUploadUrl(storagePath);
 
-      if (error || !data?.token) {
+      if ((signedRes.error || !signedRes.data?.token) && activeBucket !== ASYNC_ARTIFACTS_BUCKET) {
+        activeBucket = ASYNC_ARTIFACTS_BUCKET;
+        signedRes = await supabaseAdmin.storage
+          .from(activeBucket)
+          .createSignedUploadUrl(storagePath);
+      }
+
+      if (signedRes.error || !signedRes.data?.token) {
         return NextResponse.json({
           success: true,
           fallbackSync: true,
-          reason: error?.message || "Signed Upload URL 발급 불가",
+          reason: signedRes.error?.message || "Signed Upload URL 발급 불가",
         });
       }
 
       return NextResponse.json({
         success: true,
+        bucket: activeBucket,
         storagePath,
-        uploadToken: data.token,
-        signedUrl: data.signedUrl,
+        uploadToken: signedRes.data.token,
+        signedUrl: signedRes.data.signedUrl,
       });
     }
 
     // 2) 업로드된 음성에 대해 백그라운드 [Clova 화자분리 STT -> OpenAI 회의록 요약] 통합 작업 시작
     if (action === "START_JOB") {
       const storagePath = String(body?.storagePath || "").trim();
+      const rawBucket = String(body?.bucket || "").trim();
+      const targetBucket =
+        rawBucket === MEETING_AUDIO_TEMP_BUCKET || rawBucket === ASYNC_ARTIFACTS_BUCKET
+          ? rawBucket
+          : ASYNC_ARTIFACTS_BUCKET;
       const attendees = String(body?.attendees || "").trim();
       const scope = String(body?.scope || "").toLowerCase();
       const isHqScope =
@@ -137,10 +217,16 @@ export async function POST(req: NextRequest) {
         );
       }
 
+      const pathExtMatch = storagePath.match(/\.([a-z0-9]{2,6})$/i);
+      const fileExt = (pathExtMatch ? pathExtMatch[1] : String(body?.ext || "webm"))
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, "") || "webm";
+      const clovaFileName = `meeting_record.${fileExt}`;
+
       const { invokeUrl, secretKey } = resolveClovaCredentials(isHqScope);
       if (!invokeUrl || !secretKey) {
         await supabaseAdmin.storage
-          .from(ASYNC_ARTIFACTS_BUCKET)
+          .from(targetBucket)
           .remove([storagePath])
           .catch(() => {});
         return NextResponse.json(
@@ -157,7 +243,7 @@ export async function POST(req: NextRequest) {
         : process.env.OPENAI_API_KEY;
       if (!openAiKey) {
         await supabaseAdmin.storage
-          .from(ASYNC_ARTIFACTS_BUCKET)
+          .from(targetBucket)
           .remove([storagePath])
           .catch(() => {});
         return NextResponse.json(
@@ -174,7 +260,7 @@ export async function POST(req: NextRequest) {
         createdBy: caller.userId,
         initialStageLabel: "회의 녹음 파일 로드 및 화자 분리(STT) 준비 중...",
         ttlHours: 4,
-        inputMeta: { scope: isHqScope ? "hq" : "academy" },
+        inputMeta: { scope: isHqScope ? "hq" : "academy", bucket: targetBucket },
         worker: async (helpers) => {
           try {
             await helpers.updateProgress(
@@ -184,7 +270,7 @@ export async function POST(req: NextRequest) {
 
             const { data: audioBlob, error: dlErr } =
               await helpers.supabaseAdmin.storage
-                .from(ASYNC_ARTIFACTS_BUCKET)
+                .from(targetBucket)
                 .download(storagePath);
 
             if (dlErr || !audioBlob) {
@@ -199,7 +285,7 @@ export async function POST(req: NextRequest) {
               diarization: { enable: true },
             });
             const clovaForm = new FormData();
-            clovaForm.append("media", audioBlob, "meeting_record.webm");
+            clovaForm.append("media", audioBlob, clovaFileName);
             clovaForm.append("params", clovaParams);
 
             const clovaRes = await fetch(`${invokeUrl}/recognizer/upload`, {
@@ -209,7 +295,15 @@ export async function POST(req: NextRequest) {
               },
               body: clovaForm,
             });
-            const clovaJson = await clovaRes.json();
+            const clovaRaw = await clovaRes.text();
+            let clovaJson: any = null;
+            try {
+              clovaJson = JSON.parse(clovaRaw);
+            } catch {
+              throw new Error(
+                `클로바 음성 인식 서버 응답 오류 (HTTP ${clovaRes.status})`
+              );
+            }
 
             if (clovaJson?.result !== "COMPLETED") {
               throw new Error(
@@ -245,7 +339,6 @@ export async function POST(req: NextRequest) {
               };
             }
 
-            // 중간 진행 상태에 변환된 대본(segments)을 먼저 실어 보내 화면에 즉시 표시 가능하게 함
             await helpers.updateProgress(
               70,
               "AI 회의록 핵심 요약 및 업무 추출 중...",
@@ -253,7 +346,12 @@ export async function POST(req: NextRequest) {
             );
 
             const openai = new OpenAI({ apiKey: openAiKey });
-            const dynamicPrompt = `이 회의의 실제 참석자는 [ ${attendees || "미정"} ] 입니다. 대화의 문맥과 화자들의 호칭을 파악하여, 화자 A, 화자 B 등의 식별자를 이 참석자들의 실제 이름으로 자동 매핑해서 요약해 주세요.\n\n${BASE_MINUTES_SYSTEM_PROMPT}`;
+            const basePrompt = isHqScope
+              ? HQ_MINUTES_SYSTEM_PROMPT
+              : ACADEMY_MINUTES_SYSTEM_PROMPT;
+            const dynamicPrompt = `이 회의의 실제 참석자는 [ ${
+              attendees || "미정"
+            } ] 입니다. 대화의 문맥과 화자들의 호칭을 파악하여, 화자 1/화자 2 또는 화자 A/화자 B 등의 식별자를 참석자들의 실제 이름으로 자연스럽게 매핑해서 요약해 주세요.\n\n${basePrompt}`;
 
             const completion = await openai.chat.completions.create({
               model: "gpt-4o-mini",
@@ -277,23 +375,23 @@ export async function POST(req: NextRequest) {
               finalStageLabel: "회의록 분석이 완료되었습니다!",
             };
           } finally {
-            // 임시 녹음 파일은 성공·실패 여부와 관계없이 즉시 삭제하여 용량 및 보안 유지
             await helpers.supabaseAdmin.storage
-              .from(ASYNC_ARTIFACTS_BUCKET)
+              .from(targetBucket)
               .remove([storagePath])
               .catch(() => {});
           }
         },
       });
 
+      // DB에 async_job_queue 테이블이 아직 없더라도 이미 업로드된 음성 파일은 유지하여
+      // /api/clova-speech 가 스토리지 경로(JSON 150B)로 직접 읽어 전사할 수 있게 함!
       if (!outcome.available) {
-        await supabaseAdmin.storage
-          .from(ASYNC_ARTIFACTS_BUCKET)
-          .remove([storagePath])
-          .catch(() => {});
         return NextResponse.json({
           success: true,
           fallbackSync: true,
+          keepStorageObject: true,
+          bucket: targetBucket,
+          storagePath,
         });
       }
 

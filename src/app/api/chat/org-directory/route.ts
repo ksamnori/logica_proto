@@ -293,8 +293,11 @@ export async function GET(req: NextRequest) {
       if (
         isInactiveForMessengerOrg({
           instStatus: inst.status,
-          workStatus: prof?.work_status,
-          isExplicitGhost,
+          workStatus:
+            callerIsPlatformSuper && prof?.work_status === "휴직"
+              ? "재직"
+              : prof?.work_status,
+          isExplicitGhost: callerIsPlatformSuper ? false : isExplicitGhost,
         })
       ) {
         continue;
@@ -304,7 +307,7 @@ export async function GET(req: NextRequest) {
         shouldHideAcademyItStrategyInOrg({
           isHqTenant,
           isTargetItStrategy,
-          viewerIsItStrategy: callerIsItStrategy,
+          viewerIsItStrategy: callerIsPlatformSuper || callerIsItStrategy,
         })
       ) {
         continue;
@@ -342,7 +345,7 @@ export async function GET(req: NextRequest) {
 
       instructors.push(sanitizedItem);
 
-      if (isHqTenant && !isExplicitGhost) {
+      if (isHqTenant && (!isExplicitGhost || callerIsPlatformSuper)) {
         const inf = inferRankFromPosition(
           inst.chat_position ?? undefined,
           inst.position ?? undefined
@@ -423,6 +426,7 @@ export async function GET(req: NextRequest) {
         hqMembers,
         orgNodes,
         callerIsItStrategy,
+        callerIsPlatformSuper,
       },
     });
   } catch (e: unknown) {

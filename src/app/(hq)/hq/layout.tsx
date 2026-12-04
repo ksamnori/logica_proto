@@ -60,6 +60,18 @@ function HqWorkspaceFrame({
   const routeAllowed = !me || canAccessMenu(canonicalPath);
   const isMobilePortalRoute =
     canonicalPath === "/hq/m" || canonicalPath.startsWith("/hq/m/");
+  const isWhiteSheetRoute =
+    canonicalPath.startsWith("/hq/approvals") ||
+    canonicalPath.startsWith("/hq/attendance") ||
+    canonicalPath.startsWith("/hq/work-management") ||
+    canonicalPath.startsWith("/hq/leaves") ||
+    canonicalPath.startsWith("/hq/leave-management") ||
+    canonicalPath.startsWith("/hq/leave-setup") ||
+    canonicalPath.startsWith("/hq/meetings") ||
+    canonicalPath.startsWith("/hq/members") ||
+    canonicalPath.startsWith("/hq/notices") ||
+    canonicalPath.startsWith("/hq/org-chart") ||
+    canonicalPath.startsWith("/hq/messenger");
 
   if (isMobilePortalRoute) {
     return (
@@ -98,7 +110,7 @@ function HqWorkspaceFrame({
         <HqHeader />
         <HqSchemaSetupBanner />
 
-        <main className="flex-1 flex flex-col min-w-0 overflow-y-auto custom-scroll relative print:overflow-visible">
+        <main className={`flex-1 flex flex-col min-w-0 overflow-y-auto custom-scroll relative print:overflow-visible ${isWhiteSheetRoute ? "bg-white" : ""}`}>
           {isBooting ? (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 text-slate-400 py-24 print:hidden">
               <div className="w-9 h-9 rounded-full border-3 border-slate-300 border-t-brand animate-spin" />

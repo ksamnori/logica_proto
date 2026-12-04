@@ -12,6 +12,10 @@ import {
   isMissingHqTableError,
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
+import {
+  applyHqTenantFilter,
+  selectHqRowsByTenant,
+} from "@/lib/hq/tenantScopeServer";
 import type {
   HqAnnualLeavePlanItem,
   HqApprovalDoc,
@@ -116,7 +120,10 @@ export async function GET(req: NextRequest) {
     const supabaseAdmin = getSupabaseAdmin();
     const ledger = await readLeavesLedgerServer(supabaseAdmin);
     const canManage =
-      caller.isHrManager || caller.isHqAdmin || caller.rankLevel >= 3;
+      caller.isDevSuperAdmin ||
+      caller.isHrManager ||
+      caller.isHqAdmin ||
+      caller.rankLevel >= 3;
 
     // 기한 지난 촉진 요청 상태 실시간 판정 (GET 요청 시 부작용 쓰기 방지로 동시성 경합 차단)
     const todayYmd = new Date(Date.now() + 9 * 60 * 60 * 1000)
@@ -130,18 +137,27 @@ export async function GET(req: NextRequest) {
 
     let leaveDocs: HqApprovalDoc[] = [];
     if (!caller.schemaMissing) {
-      let query = supabaseAdmin
-        .from("hq_approval_doc")
-        .select("*")
-        .eq("doc_type", "LEAVE")
-        .order("effective_date", { ascending: false })
-        .limit(800);
-
-      if (!canManage) {
-        query = query.eq("drafter_id", caller.userId);
-      }
-
-      const { data: rows, error } = await query;
+      const tid = caller.workspaceTenantId;
+      const { data: rows, error } = await selectHqRowsByTenant(
+        supabaseAdmin,
+        tid,
+        (withTid) => {
+          let query = supabaseAdmin
+            .from("hq_approval_doc")
+            .select("*")
+            .eq("doc_type", "LEAVE")
+            .order("effective_date", { ascending: false })
+            .limit(1000);
+          if (withTid) {
+            query = applyHqTenantFilter(query, tid);
+          }
+          if (!canManage) {
+            query = query.eq("drafter_id", caller.userId);
+          }
+          return query;
+        },
+        ["drafter_id"]
+      );
       if (!error && rows && rows.length > 0) {
         const ids = rows.map((r: any) => r.approval_id);
         const { data: stepRows } = await supabaseAdmin

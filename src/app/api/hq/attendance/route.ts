@@ -37,6 +37,7 @@ import {
 import {
   belongsToHqWorkspace,
   isMissingTenantIdColumnError,
+  applyHqTenantFilter,
   selectHqRowsByTenant,
 } from "@/lib/hq/tenantScopeServer";
 import type {
@@ -345,14 +346,20 @@ async function buildWorkPermissionGuard(
     });
   });
 
-  const callerSubject: MemberPermissionSubject = subjectById.get(
-    caller.userId
-  ) || {
-    instructor_id: caller.userId,
-    name: caller.name,
-    department: caller.department,
-    rank_code: caller.rankCode,
-  };
+  const baseCallerSubject = subjectById.get(caller.userId);
+  const callerSubject: MemberPermissionSubject = baseCallerSubject
+    ? {
+        ...baseCallerSubject,
+        rank_code: caller.isDevSuperAdmin
+          ? "SUPER_ADMIN"
+          : baseCallerSubject.rank_code || caller.rankCode,
+      }
+    : {
+        instructor_id: caller.userId,
+        name: caller.name,
+        department: caller.department,
+        rank_code: caller.rankCode,
+      };
 
   const resolved = resolveMemberPermissions({
     member: callerSubject,
@@ -369,8 +376,10 @@ async function buildWorkPermissionGuard(
   // 1) 인정 근무(굵은 막대) 조회: 본인은 항상 조회 가능, 타인은 [근무 조회] 또는 [근무 편집] 범위 적용
   const canViewRecognizedWork = (targetId: string): boolean => {
     if (!targetId) return false;
+    if (caller.isDevSuperAdmin || caller.isHqAdmin || resolved.isSuperAdmin) {
+      return true;
+    }
     if (targetId === caller.userId) return true;
-    if (resolved.isSuperAdmin) return true;
     const target = getTargetSubject(targetId);
     if (!target) return false;
     return (
@@ -382,7 +391,9 @@ async function buildWorkPermissionGuard(
   // 2) 지나간 실시간 근무 기록(얇은 줄) 조회: 본인 포함 [구성원 실시간 근무 기록 조회/편집] 범위 적용 (Flex e97c4fe6 규칙 동일)
   const canViewPastRealtimeWork = (targetId: string): boolean => {
     if (!targetId) return false;
-    if (resolved.isSuperAdmin) return true;
+    if (caller.isDevSuperAdmin || caller.isHqAdmin || resolved.isSuperAdmin) {
+      return true;
+    }
     const target = getTargetSubject(targetId);
     if (!target) return false;
     return (
@@ -486,7 +497,7 @@ export async function GET(req: NextRequest) {
             .lte("work_date", maxDate)
             .order("work_date", { ascending: false })
             .order("check_in_at", { ascending: true });
-          if (withTid) q = q.eq("tenant_id", tid);
+          if (withTid) q = applyHqTenantFilter(q, tid);
           return q;
         },
         ["instructor_id"]
@@ -550,7 +561,7 @@ export async function GET(req: NextRequest) {
             .in("status", ["APPROVED", "PENDING", "IN_PROGRESS"])
             .lte("effective_date", maxDate)
             .order("effective_date", { ascending: true });
-          if (withTid) q = q.eq("tenant_id", tid);
+          if (withTid) q = applyHqTenantFilter(q, tid);
           return q;
         },
         ["drafter_id"]

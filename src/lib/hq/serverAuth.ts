@@ -441,14 +441,15 @@ async function resolveHqCallerBaseUncached(
     // 외부 분양 기업 계정은 최대 CEO(Lv.5)까지만 허용 (플랫폼 Lv.6 권한 원천 차단)
     const candidate = (prof?.rank_code as HqRankCode) || inferred.rankCode;
     rankCode = candidate === "SUPER_ADMIN" ? "CEO" : candidate;
+  } else if (
+    prof?.rank_code === "SUPER_ADMIN" ||
+    inferred.rankCode === "SUPER_ADMIN" ||
+    isSuperRole
+  ) {
+    // Lv.6 최고관리자(유령 계정 포함)는 자동 생성된 하위 프로필 직급으로 강등되지 않고 항상 SUPER_ADMIN 유지
+    rankCode = "SUPER_ADMIN";
   } else {
-    rankCode =
-      (prof?.rank_code as HqRankCode) ||
-      (inferred.rankCode === "SUPER_ADMIN"
-        ? "SUPER_ADMIN"
-        : isSuperRole
-          ? "CEO"
-          : inferred.rankCode);
+    rankCode = (prof?.rank_code as HqRankCode) || inferred.rankCode;
   }
 
   const rankLevel = getRankLevel(rankCode);

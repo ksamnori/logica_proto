@@ -298,7 +298,9 @@ export default function HqAttendancePage() {
   const {
     me,
     members,
+    ghostMembers,
     companySettings,
+    isDevSuperAdmin,
     isHqAdmin,
     hasHqPerm,
     canAccessTargetPerm,
@@ -306,6 +308,7 @@ export default function HqAttendancePage() {
   } = useHqShell();
 
   const [mainTab, setMainTab] = useState<MainTab>("MY");
+  const didAutoSwitchGhostTabRef = useRef(false);
   const [nowClock, setNowClock] = useState(() => new Date());
 
   // 내 근무 뷰 상태
@@ -574,14 +577,27 @@ export default function HqAttendancePage() {
   const canViewAnyOtherMember = useMemo(
     () =>
       Boolean(
-        isHqAdmin ||
+        isDevSuperAdmin ||
+          isHqAdmin ||
           hasHqPerm("work.record_view") ||
           hasHqPerm("work.record_edit") ||
           hasHqPerm("work.realtime_view") ||
           hasHqPerm("work.realtime_edit")
       ),
-    [hasHqPerm, isHqAdmin]
+    [hasHqPerm, isDevSuperAdmin, isHqAdmin]
   );
+
+  // 유령 계정(Lv.6 최고관리자 등)은 '내 근무'가 비어 있으므로 진입 시 자동으로 '구성원 근무' 전체 뷰로 전환
+  useEffect(() => {
+    if (
+      !didAutoSwitchGhostTabRef.current &&
+      me?.is_ghost &&
+      canViewAnyOtherMember
+    ) {
+      didAutoSwitchGhostTabRef.current = true;
+      setMainTab("TEAM");
+    }
+  }, [me?.is_ghost, canViewAnyOtherMember]);
 
   const canDownloadStats = useMemo(
     () => Boolean(isHqAdmin || hasHqPerm("work.stats_view")),
@@ -589,9 +605,20 @@ export default function HqAttendancePage() {
   );
 
   const activeMembers = useMemo(() => {
+    if (isDevSuperAdmin) {
+      const seen = new Set<string>();
+      const merged: HqMember[] = [];
+      [...members, ...ghostMembers].forEach((m) => {
+        if (m.work_status === "퇴직" || m.work_status === "가입대기") return;
+        if (seen.has(m.instructor_id)) return;
+        seen.add(m.instructor_id);
+        merged.push(m);
+      });
+      return merged.sort((a, b) => a.name.localeCompare(b.name, "ko"));
+    }
     const filtered = members.filter((m) => m.work_status === "재직");
     return [...filtered].sort((a, b) => a.name.localeCompare(b.name, "ko"));
-  }, [members]);
+  }, [ghostMembers, isDevSuperAdmin, members]);
 
   // 구성원 근무 탭에 노출할 허용 범위 구성원 목록
   const viewableTeamMembers = useMemo(() => {
@@ -3389,7 +3416,7 @@ export default function HqAttendancePage() {
   return (
     <div
       ref={headerAreaRef}
-      className="min-h-full bg-white flex flex-col select-none"
+      className="w-full min-h-full flex-1 shrink-0 bg-white flex flex-col select-none"
     >
       {/* =====================================================================
           상단 메인 탭 헤더 (내 근무 | 구성원 근무 + 우측 주기/추가하기 or 근무 기록 관리)

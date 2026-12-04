@@ -109,8 +109,10 @@ function HqOrgChartWorkspace() {
     instId,
     me,
     members,
+    ghostMembers,
     companySettings,
     isBooting,
+    isDevSuperAdmin,
     isHrManager,
     isHqAdmin,
     canAccessAnalytics,
@@ -129,6 +131,17 @@ function HqOrgChartWorkspace() {
   const [datePickerOpen, setDatePickerOpen] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   const [includeOnLeave, setIncludeOnLeave] = useState(true);
+  const [includeHiddenOrgs, setIncludeHiddenOrgs] = useState(false);
+  const [includeGhostInOrg, setIncludeGhostInOrg] = useState(false);
+  const didAutoInitSuperOrgRef = useRef(false);
+
+  useEffect(() => {
+    if (isDevSuperAdmin && !didAutoInitSuperOrgRef.current) {
+      didAutoInitSuperOrgRef.current = true;
+      setIncludeHiddenOrgs(true);
+      setIncludeGhostInOrg(true);
+    }
+  }, [isDevSuperAdmin]);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [zoomPct, setZoomPct] = useState<number>(100);
@@ -211,9 +224,9 @@ function HqOrgChartWorkspace() {
   const visibleNodes = useMemo(
     () =>
       orgNodes
-        .filter((n) => !n.is_hidden)
+        .filter((n) => (isDevSuperAdmin && includeHiddenOrgs ? true : !n.is_hidden))
         .sort((a, b) => a.order - b.order),
-    [orgNodes]
+    [includeHiddenOrgs, isDevSuperAdmin, orgNodes]
   );
 
   const nodeById = useMemo(() => {
@@ -252,10 +265,18 @@ function HqOrgChartWorkspace() {
         ];
   }, [childrenByParent]);
 
-  // 기준일 기준 재직 구성원 필터링 (개발자 유령 계정 제외)
+  const orgSourceMembers = useMemo(() => {
+    if (!(isDevSuperAdmin && includeGhostInOrg)) return members;
+    const seen = new Set(members.map((m) => m.instructor_id));
+    const extras = ghostMembers.filter((g) => !seen.has(g.instructor_id));
+    return [...members, ...extras];
+  }, [ghostMembers, includeGhostInOrg, isDevSuperAdmin, members]);
+
+  // 기준일 기준 재직 구성원 필터링 (Lv.6 최고관리자는 유령 계정 포함 옵션 지원)
   const snapshotMembers = useMemo(() => {
-    return members.filter((m) => {
-      if (m.is_ghost) return false;
+    const allowGhost = isDevSuperAdmin && includeGhostInOrg;
+    return orgSourceMembers.filter((m) => {
+      if (m.is_ghost && !allowGhost) return false;
       if (m.work_status === "가입대기") return false;
       if (m.hire_date && m.hire_date > asOfDate) return false;
       if (m.work_status === "퇴직") {
@@ -264,7 +285,7 @@ function HqOrgChartWorkspace() {
       if (!includeOnLeave && m.work_status === "휴직") return false;
       return true;
     });
-  }, [members, asOfDate, includeOnLeave]);
+  }, [orgSourceMembers, asOfDate, includeOnLeave, isDevSuperAdmin, includeGhostInOrg]);
 
   const ceoNamesFromSettings = useMemo(
     () => companySettings?.ceo_names || [],
@@ -460,8 +481,11 @@ function HqOrgChartWorkspace() {
     }, 0);
 
     const activeCnt = targetMembers.length;
-    const allEverInScope = members.filter((m) => {
-      if (m.is_ghost || m.rank_code === "SUPER_ADMIN") return false;
+    const allowGhost = isDevSuperAdmin && includeGhostInOrg;
+    const allEverInScope = orgSourceMembers.filter((m) => {
+      if (!allowGhost && (m.is_ghost || m.rank_code === "SUPER_ADMIN")) {
+        return false;
+      }
       if (m.hire_date && m.hire_date > asOfDate) return false;
       const primaryDept =
         m.rank_code === "CEO" && !m.department
@@ -1002,13 +1026,18 @@ function HqOrgChartWorkspace() {
                 : "border-slate-200 hover:border-blue-400"
             }`}
           >
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-1.5">
               <span
                 className={`${
                   depth === 0 ? "text-sm" : "text-[13px]"
-                } font-extrabold text-slate-900 truncate`}
+                } font-extrabold text-slate-900 truncate flex items-center gap-1`}
               >
-                {node.name}
+                <span className="truncate">{node.name}</span>
+                {node.is_hidden && (
+                  <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200 text-[9px] font-extrabold shrink-0">
+                    숨김
+                  </span>
+                )}
               </span>
               <span className="text-slate-300 text-xs font-bold">›</span>
             </div>
@@ -1261,9 +1290,12 @@ function HqOrgChartWorkspace() {
       selectedDirectMembers.map((m) => m.instructor_id)
     );
 
-    const eligiblePool = members.filter((m) => {
-      if (m.is_ghost || m.work_status === "가입대기") return false;
+    const allowGhost = isDevSuperAdmin && includeGhostInOrg;
+    const eligiblePool = orgSourceMembers.filter((m) => {
+      if (m.work_status === "가입대기") return false;
+      if (!allowGhost && m.is_ghost) return false;
       if (
+        !allowGhost &&
         m.rank_code === "SUPER_ADMIN" &&
         !ceoNamesFromSettings.includes((m.name || "").trim())
       ) {
@@ -1351,8 +1383,9 @@ function HqOrgChartWorkspace() {
   }, [snapshotMembers, leaderSearch]);
 
   const activeProfileMember = useMemo(
-    () => members.find((m) => m.instructor_id === profileTargetId) || null,
-    [members, profileTargetId]
+    () =>
+      orgSourceMembers.find((m) => m.instructor_id === profileTargetId) || null,
+    [orgSourceMembers, profileTargetId]
   );
 
   const rightFloatingOffset = selectedNode
@@ -1501,7 +1534,7 @@ function HqOrgChartWorkspace() {
               </button>
 
               {filterOpen && (
-                <div className="absolute left-0 top-full mt-1.5 w-[180px] p-3 bg-white rounded-2xl shadow-xl border border-slate-200 z-30 text-xs space-y-2">
+                <div className="absolute left-0 top-full mt-1.5 w-[210px] p-3 bg-white rounded-2xl shadow-xl border border-slate-200 z-30 text-xs space-y-2">
                   <label className="flex items-center justify-between cursor-pointer">
                     <span className="font-semibold text-slate-700">
                       휴직자 포함 표시
@@ -1513,6 +1546,36 @@ function HqOrgChartWorkspace() {
                       className="rounded border-slate-300"
                     />
                   </label>
+                  {isDevSuperAdmin && (
+                    <>
+                      <label className="flex items-center justify-between cursor-pointer pt-1 border-t border-slate-100">
+                        <span className="font-semibold text-purple-700">
+                          숨김 조직 포함 표시
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={includeHiddenOrgs}
+                          onChange={(e) =>
+                            setIncludeHiddenOrgs(e.target.checked)
+                          }
+                          className="rounded border-slate-300"
+                        />
+                      </label>
+                      <label className="flex items-center justify-between cursor-pointer">
+                        <span className="font-semibold text-purple-700">
+                          숨김(유령) 계정 포함
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={includeGhostInOrg}
+                          onChange={(e) =>
+                            setIncludeGhostInOrg(e.target.checked)
+                          }
+                          className="rounded border-slate-300"
+                        />
+                      </label>
+                    </>
+                  )}
                 </div>
               )}
             </div>

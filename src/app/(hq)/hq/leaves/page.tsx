@@ -166,7 +166,9 @@ export default function HqLeavesPage() {
   const {
     me,
     members,
+    ghostMembers,
     companySettings,
+    isDevSuperAdmin,
     isHrManager,
     isHqAdmin,
     refreshMembers,
@@ -185,6 +187,8 @@ export default function HqLeavesPage() {
   const [detailYear, setDetailYear] = useState<number>(currentYear);
   const [planYear, setPlanYear] = useState<number>(currentYear);
   const [detailTargetId, setDetailTargetId] = useState<string>("");
+  const [historyScopeId, setHistoryScopeId] = useState<string>("ME");
+  const didAutoInitGhostLeavesRef = useRef(false);
 
   // 사용한 기록 상태 필터 드롭다운
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
@@ -263,12 +267,39 @@ export default function HqLeavesPage() {
     return () => document.removeEventListener("mousedown", onDocClick);
   }, []);
 
-  const canManage = Boolean(isHrManager || isHqAdmin);
+  const canManage = Boolean(isDevSuperAdmin || isHrManager || isHqAdmin);
 
-  const activeMembers = useMemo(
-    () => members.filter((m) => m.work_status === "재직"),
-    [members]
-  );
+  const activeMembers = useMemo(() => {
+    if (isDevSuperAdmin) {
+      const seen = new Set<string>();
+      const merged: HqMember[] = [];
+      [...members, ...ghostMembers].forEach((m) => {
+        if (m.work_status === "가입대기") return;
+        if (seen.has(m.instructor_id)) return;
+        seen.add(m.instructor_id);
+        merged.push(m);
+      });
+      return merged;
+    }
+    return members.filter((m) => m.work_status === "재직");
+  }, [ghostMembers, isDevSuperAdmin, members]);
+
+  useEffect(() => {
+    if (
+      !didAutoInitGhostLeavesRef.current &&
+      canManage &&
+      (isDevSuperAdmin || me?.is_ghost)
+    ) {
+      didAutoInitGhostLeavesRef.current = true;
+      setHistoryScopeId("ALL");
+      if (me?.is_ghost) {
+        const firstReal = members.find((m) => m.work_status === "재직");
+        if (firstReal) {
+          setDetailTargetId(firstReal.instructor_id);
+        }
+      }
+    }
+  }, [canManage, isDevSuperAdmin, me?.is_ghost, members]);
 
   const customLeaves = useMemo(() => {
     const list = companySettings?.extra_settings?.custom_leaves;
@@ -345,11 +376,13 @@ export default function HqLeavesPage() {
   const detailMember = useMemo(() => {
     if (canManage && detailTargetId) {
       return (
-        members.find((m) => m.instructor_id === detailTargetId) || me
+        activeMembers.find((m) => m.instructor_id === detailTargetId) ||
+        members.find((m) => m.instructor_id === detailTargetId) ||
+        me
       );
     }
     return me;
-  }, [canManage, detailTargetId, members, me]);
+  }, [activeMembers, canManage, detailTargetId, members, me]);
 
   // 내 휴가 신청 내역
   const myLeaveDocs = useMemo(() => {
@@ -614,9 +647,15 @@ export default function HqLeavesPage() {
     return "CANCELLED";
   };
 
+  const historySourceDocs = useMemo(() => {
+    if (!canManage || historyScopeId === "ME") return myLeaveDocs;
+    if (historyScopeId === "ALL") return leaveDocs;
+    return leaveDocs.filter((d) => d.drafter_id === historyScopeId);
+  }, [canManage, historyScopeId, leaveDocs, myLeaveDocs]);
+
   const filteredHistoryDocs = useMemo(() => {
     const yearPrefix = `${historyYear}-`;
-    return myLeaveDocs.filter((d) => {
+    return historySourceDocs.filter((d) => {
       const dateStr = d.effective_date || d.submitted_at || "";
       if (!dateStr.startsWith(yearPrefix)) return false;
       if (selectedStatuses.length > 0) {
@@ -625,7 +664,7 @@ export default function HqLeavesPage() {
       }
       return true;
     });
-  }, [myLeaveDocs, historyYear, selectedStatuses]);
+  }, [historySourceDocs, historyYear, selectedStatuses]);
 
   const toggleStatusFilter = (st: LeaveFilterStatus) => {
     setSelectedStatuses((prev) =>
@@ -1006,7 +1045,7 @@ export default function HqLeavesPage() {
          ===================================================================== */}
       {subTab === "OVERVIEW" && (
         <div className="px-5 sm:px-8 xl:px-10 py-8 w-full space-y-10">
-          {me && me.annual_leave_confirmed === false && (
+          {me && !me.is_ghost && me.annual_leave_confirmed === false && (
             <div className="px-4 py-3.5 rounded-2xl bg-amber-50/85 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="space-y-0.5">
                 <div className="font-extrabold text-amber-950 flex items-center gap-1.5">
@@ -1049,7 +1088,7 @@ export default function HqLeavesPage() {
             </div>
           )}
 
-          {me && !me.profile_extra?.gender && (
+          {me && !me.is_ghost && !me.profile_extra?.gender && (
             <div className="px-4 py-3 rounded-2xl bg-amber-50/70 border border-amber-200/80 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex items-center gap-2 text-amber-900 font-semibold">
                 <span>🪪</span>
@@ -1169,7 +1208,22 @@ export default function HqLeavesPage() {
                 사용한 기록
               </h2>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {canManage && (
+                  <select
+                    value={historyScopeId}
+                    onChange={(e) => setHistoryScopeId(e.target.value)}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-bold text-slate-700 focus:outline-none"
+                  >
+                    <option value="ALL">전체 구성원 휴가 기록</option>
+                    <option value="ME">내 휴가 기록</option>
+                    {activeMembers.map((m) => (
+                      <option key={m.instructor_id} value={m.instructor_id}>
+                        {m.name} ({m.department || "미지정"})
+                      </option>
+                    ))}
+                  </select>
+                )}
                 {/* [휴가 상태 ▾] 멀티 체크박스 드롭다운 (스크린샷 3) */}
                 <div ref={statusDropdownRef} className="relative">
                   <button
@@ -1300,6 +1354,12 @@ export default function HqLeavesPage() {
                         </span>
                         <div>
                           <div className="flex items-center gap-2">
+                            {canManage && historyScopeId !== "ME" && (
+                              <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[11px] font-extrabold">
+                                {doc.drafter_name}
+                                {doc.drafter_dept ? ` · ${doc.drafter_dept}` : ""}
+                              </span>
+                            )}
                             <span className="text-xs font-extrabold text-slate-900">
                               {doc.leave_type || "연차"}
                             </span>

@@ -903,7 +903,9 @@ export function HqShellProvider({
   );
 
   const effectiveIsDevSuperAdmin =
-    isDevSuperAdmin || me?.rank_code === "SUPER_ADMIN";
+    isDevSuperAdmin ||
+    me?.rank_code === "SUPER_ADMIN" ||
+    (me?.rank_level ?? 0) >= 6;
   const effectiveIsHqAdmin =
     effectiveIsDevSuperAdmin || isHqAdmin || myPermissions.isSuperAdmin;
   const effectiveIsHrManager =
@@ -920,6 +922,10 @@ export function HqShellProvider({
 
   const canAccessMenu = useCallback(
     (canonicalPath: string) => {
+      // Lv.6 최고관리자(유령 계정 포함)는 비활성 모듈·세부 권한 제약 없이 모든 메뉴 열람 허용
+      if (effectiveIsDevSuperAdmin) {
+        return true;
+      }
       if (
         canonicalPath.startsWith("/hq/publishing") &&
         enabledModules?.publishing === false
@@ -1042,7 +1048,8 @@ export function HqShellProvider({
         members,
         ghostMembers,
         pendingMembers,
-        canApproveSignup: canApproveSignup && effectiveIsHqAdmin,
+        canApproveSignup:
+          effectiveIsDevSuperAdmin || (canApproveSignup && effectiveIsHqAdmin),
         companySettings,
         workspaceTenantId,
         workspaceTenantName,
@@ -1053,7 +1060,9 @@ export function HqShellProvider({
         isHrManager: effectiveIsHrManager,
         isHqAdmin: effectiveIsHqAdmin,
         canAccessAnalytics:
-          canAccessAnalytics || myPermissions.canAccessRoute("/hq/analytics"),
+          effectiveIsDevSuperAdmin ||
+          canAccessAnalytics ||
+          myPermissions.canAccessRoute("/hq/analytics"),
         contestAccess,
         myPermissions,
         canAccessMenu,

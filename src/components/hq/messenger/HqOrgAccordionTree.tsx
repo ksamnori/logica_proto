@@ -130,9 +130,19 @@ export default function HqOrgAccordionTree({
     [disabledInstIds]
   );
 
+  const viewerIsSuperAdmin = Boolean(
+    myMember?.rank_code === "SUPER_ADMIN" || (myMember?.rank_level ?? 0) >= 6
+  );
+
   const hqMemberById = useMemo(() => {
     const map = new Map<string, HqMember>();
     hqMembers.forEach((m) => {
+      if (viewerIsSuperAdmin) {
+        if (m.work_status !== "퇴직" && m.work_status !== "가입대기") {
+          map.set(String(m.instructor_id), m);
+        }
+        return;
+      }
       if (
         !isInactiveForMessengerOrg({
           workStatus: m.work_status,
@@ -143,7 +153,7 @@ export default function HqOrgAccordionTree({
       }
     });
     return map;
-  }, [hqMembers]);
+  }, [hqMembers, viewerIsSuperAdmin]);
 
   const meInst = useMemo(
     () =>
@@ -209,12 +219,14 @@ export default function HqOrgAccordionTree({
         : !isTargetItStrategy &&
           Boolean(rawInst?.is_explicit_ghost || rawInst?.is_ghost);
 
+      const rawWorkSt = hm?.work_status || rawInst?.work_status;
       if (
         isInactiveForMessengerOrg({
           instStatus: rawInst?.status,
-          workStatus: hm?.work_status || rawInst?.work_status,
-          isGhost: hm?.is_ghost,
-          isExplicitGhost,
+          workStatus:
+            viewerIsSuperAdmin && rawWorkSt === "휴직" ? "재직" : rawWorkSt,
+          isGhost: viewerIsSuperAdmin ? false : hm?.is_ghost,
+          isExplicitGhost: viewerIsSuperAdmin ? false : isExplicitGhost,
         })
       ) {
         return;
@@ -224,7 +236,7 @@ export default function HqOrgAccordionTree({
         shouldHideAcademyItStrategyInOrg({
           isHqTenant: isInstHq,
           isTargetItStrategy,
-          viewerIsItStrategy: resolvedViewerIsItStrategy,
+          viewerIsItStrategy: viewerIsSuperAdmin || resolvedViewerIsItStrategy,
         })
       ) {
         return;
@@ -251,7 +263,14 @@ export default function HqOrgAccordionTree({
       byTenant.set(tName, arr);
     });
 
-    const { visibleNodes, hiddenOrgNames } = resolveHiddenOrgNodeInfo(orgNodes);
+    const { visibleNodes, hiddenOrgNames } = viewerIsSuperAdmin
+      ? {
+          visibleNodes: [...(orgNodes || [])].sort(
+            (a, b) => a.order - b.order
+          ),
+          hiddenOrgNames: new Set<string>(),
+        }
+      : resolveHiddenOrgNodeInfo(orgNodes);
     const validIds = new Set(visibleNodes.map((n) => n.id));
     const childrenByParent = new Map<string | null, HqOrgChartNode[]>();
     visibleNodes.forEach((n) => {

@@ -255,8 +255,26 @@ export async function checkStaffMessengerPermission(params: {
   };
 }
 
-function shouldHideDirectoryEntry(inst: any, callerIsIt: boolean): boolean {
+function shouldHideDirectoryEntry(
+  inst: any,
+  callerIsIt: boolean,
+  callerIsPlatformSuper = false
+): boolean {
   if (!inst) return true;
+  if (callerIsPlatformSuper) {
+    const rawSt = String(inst.status || "").trim();
+    const wkSt = String(inst.work_status || "").trim();
+    if (
+      rawSt === "퇴사" ||
+      rawSt === "퇴직" ||
+      rawSt === "가입대기" ||
+      wkSt === "퇴직" ||
+      wkSt === "가입대기"
+    ) {
+      return true;
+    }
+    return false;
+  }
   const tName = String(unwrap(inst.academy_tenant)?.name || "").trim();
   const isHqT = Boolean(inst.is_hq_tenant) || isHqTenantName(tName);
   const targetIsIt =
@@ -439,9 +457,16 @@ export function useInternalMessengerEngine({
     [externalOrgNodes, fetchedOrgNodes]
   );
 
+  const viewerIsSuperAdmin = Boolean(
+    myMember?.rank_code === "SUPER_ADMIN" || (myMember?.rank_level ?? 0) >= 6
+  );
+
   const hiddenOrgNames = useMemo(
-    () => resolveHiddenOrgNodeInfo(orgNodes).hiddenOrgNames,
-    [orgNodes]
+    () =>
+      viewerIsSuperAdmin
+        ? new Set<string>()
+        : resolveHiddenOrgNodeInfo(orgNodes).hiddenOrgNames,
+    [orgNodes, viewerIsSuperAdmin]
   );
 
   // 학원 메신저(플로팅 · 전체화면 · 모바일)가 열릴 때 숨김 부서 정보가 비어 있으면 즉시 동기화
@@ -712,10 +737,20 @@ export function useInternalMessengerEngine({
                 })
             );
 
+      const callerIsPlatformSuper = Boolean(
+        json.data.callerIsPlatformSuper ||
+          myMember?.rank_code === "SUPER_ADMIN" ||
+          (myMember?.rank_level ?? 0) >= 6
+      );
+
       const visibleInstructors = rawInstructors.filter(
-        (inst) => !shouldHideDirectoryEntry(inst, callerIsIt)
+        (inst) =>
+          !shouldHideDirectoryEntry(inst, callerIsIt, callerIsPlatformSuper)
       );
       const visibleHqMembers = rawHqMembers.filter((m) => {
+        if (callerIsPlatformSuper) {
+          return m.work_status !== "퇴직" && m.work_status !== "가입대기";
+        }
         if (
           isInactiveForMessengerOrg({
             workStatus: m.work_status,

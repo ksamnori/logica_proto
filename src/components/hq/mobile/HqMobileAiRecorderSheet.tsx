@@ -5,7 +5,12 @@ import React, { useEffect, useRef, useState } from "react";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import { hqFetch } from "@/lib/hq/clientApi";
 import type { HqMeetingItem } from "@/lib/hq/types";
-import { runMeetingAudioPipelineClient } from "@/lib/asyncJobClient";
+import {
+  acquireSpeechMicStream,
+  createOptimalSpeechRecorder,
+  requestRecordingWakeLock,
+  runMeetingAudioPipelineClient,
+} from "@/lib/asyncJobClient";
 import { supabase } from "@/lib/supabase";
 
 interface Props {
@@ -42,6 +47,9 @@ export default function HqMobileAiRecorderSheet({
   const [recordingTime, setRecordingTime] = useState(0);
   const [isRequestingMic, setIsRequestingMic] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [analyzeStage, setAnalyzeStage] = useState(
+    "화자 분리 및 회의 핵심 내용을 요약하고 있습니다..."
+  );
   const [saving, setSaving] = useState(false);
   const [uiError, setUiError] = useState("");
   const [newMeetingTitle, setNewMeetingTitle] = useState("");
@@ -51,26 +59,47 @@ export default function HqMobileAiRecorderSheet({
   const [aiResult, setAiResult] = useState<AiMinutesResult | null>(null);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const recordedMimeRef = useRef<string>("audio/webm");
   const audioChunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const releaseWakeLockRef = useRef<(() => void) | null>(null);
   const isRecordingRef = useRef(false);
+  const unmountedRef = useRef(false);
+
+  const releaseResources = () => {
+    if (releaseWakeLockRef.current) {
+      releaseWakeLockRef.current();
+      releaseWakeLockRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      });
+      streamRef.current = null;
+    }
+  };
 
   useEffect(() => {
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
+      isRecordingRef.current = false;
       if (
         mediaRecorderRef.current &&
         mediaRecorderRef.current.state !== "inactive"
       ) {
         try {
           mediaRecorderRef.current.stop();
-          mediaRecorderRef.current.stream
-            .getTracks()
-            .forEach((track) => track.stop());
         } catch {
           // ignore
         }
       }
-      isRecordingRef.current = false;
+      releaseResources();
     };
   }, []);
 
@@ -106,6 +135,7 @@ export default function HqMobileAiRecorderSheet({
 
   const processAudio = async (audioBlob: Blob) => {
     setIsAnalyzing(true);
+    setAnalyzeStage("녹음 파일 업로드 및 음성 인식 준비 중...");
     setUiError("");
     try {
       const {
@@ -126,9 +156,14 @@ export default function HqMobileAiRecorderSheet({
         scope: "hq",
         accessToken: session?.access_token || null,
         onSegmentsReady: (segs) => {
-          setSttTranscript(segs);
+          if (!unmountedRef.current) setSttTranscript(segs);
+        },
+        onStage: (label) => {
+          if (!unmountedRef.current && label) setAnalyzeStage(label);
         },
       });
+
+      if (unmountedRef.current) return;
 
       if (outcome.emptyAudio) {
         setUiError(
@@ -141,9 +176,13 @@ export default function HqMobileAiRecorderSheet({
         setAiResult(outcome.aiResult);
       }
     } catch (err: unknown) {
-      setUiError(getErrMsg(err, "녹음 분석 중 오류가 발생했습니다."));
+      if (!unmountedRef.current) {
+        setUiError(getErrMsg(err, "녹음 분석 중 오류가 발생했습니다."));
+      }
     } finally {
-      setIsAnalyzing(false);
+      if (!unmountedRef.current) {
+        setIsAnalyzing(false);
+      }
     }
   };
 
@@ -151,42 +190,58 @@ export default function HqMobileAiRecorderSheet({
     setUiError("");
     setIsRequestingMic(true);
     try {
-      const stream = await Promise.race([
-        navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-          },
-        }),
-        new Promise<MediaStream>((_, reject) =>
-          setTimeout(() => reject(new Error("TIMEOUT")), 8000)
-        ),
-      ]);
+      const stream = await acquireSpeechMicStream(10_000);
+      streamRef.current = stream;
 
-      const recorder = new MediaRecorder(stream);
+      const { recorder, mimeType } = createOptimalSpeechRecorder(stream);
       mediaRecorderRef.current = recorder;
+      recordedMimeRef.current = mimeType;
       audioChunksRef.current = [];
 
       recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
-      };
-
-      recorder.onstop = async () => {
-        const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
-        if (blob.size > 0) {
-          await processAudio(blob);
+        if (ev.data && ev.data.size > 0) {
+          audioChunksRef.current.push(ev.data);
         }
       };
 
-      recorder.start();
+      recorder.onstop = async () => {
+        releaseResources();
+        if (unmountedRef.current) return;
+        const blob = new Blob(audioChunksRef.current, {
+          type: recordedMimeRef.current || "audio/webm",
+        });
+        if (blob.size > 0) {
+          await processAudio(blob);
+        } else {
+          setUiError(
+            "녹음된 오디오 데이터가 비어 있습니다. 잠시 더 녹음한 뒤 종료해 주세요."
+          );
+        }
+      };
+
+      // 1초 단위 청크 플러시로 모바일 장시간 녹음 안정성 보장
+      recorder.start(1000);
+      releaseWakeLockRef.current = await requestRecordingWakeLock();
+
       isRecordingRef.current = true;
       setIsRecording(true);
       setRecordingTime(0);
       setAiResult(null);
       setSttTranscript([]);
-    } catch {
-      setUiError("마이크 권한이 거부되었거나 오디오 장치를 찾을 수 없습니다.");
+    } catch (err: unknown) {
+      releaseResources();
+      const msg = err instanceof Error ? err.message : "";
+      if (msg === "MIC_TIMEOUT") {
+        setUiError(
+          "마이크 연결 시간이 초과되었습니다. 브라우저·앱의 마이크 권한 허용 여부를 확인해 주세요."
+        );
+      } else if (msg.includes("지원하지 않습니다")) {
+        setUiError(msg);
+      } else {
+        setUiError(
+          "마이크 권한이 거부되었거나 오디오 장치를 찾을 수 없습니다. 기기 설정에서 마이크 권한을 허용해 주세요."
+        );
+      }
     } finally {
       setIsRequestingMic(false);
     }
@@ -194,11 +249,18 @@ export default function HqMobileAiRecorderSheet({
 
   const stopRecording = () => {
     isRecordingRef.current = false;
-    if (mediaRecorderRef.current && isRecording) {
-      mediaRecorderRef.current.stop();
-      mediaRecorderRef.current.stream
-        .getTracks()
-        .forEach((track) => track.stop());
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== "inactive") {
+      try {
+        if (rec.state === "recording") {
+          rec.requestData();
+        }
+        rec.stop();
+      } catch {
+        releaseResources();
+      }
+    } else {
+      releaseResources();
     }
     setIsRecording(false);
   };
@@ -416,7 +478,7 @@ export default function HqMobileAiRecorderSheet({
             <div className="rounded-2xl bg-blue-50 border border-blue-200 p-6 text-center space-y-2">
               <div className="w-7 h-7 mx-auto rounded-full border-3 border-blue-200 border-t-brand animate-spin" />
               <p className="text-[13.5px] font-extrabold text-brand">
-                화자 분리 및 회의 핵심 내용을 요약하고 있습니다...
+                {analyzeStage}
               </p>
             </div>
           )}

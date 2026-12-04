@@ -1,7 +1,7 @@
 // src/app/hq/members/page.tsx
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import CertificatePrintModal from "@/components/hq/members/CertificatePrintModal";
@@ -135,7 +135,7 @@ export default function HqMembersPage() {
     refreshCompanySettings,
   } = useHqShell();
 
-  const canManage = isHrManager || isHqAdmin;
+  const canManage = isDevSuperAdmin || isHrManager || isHqAdmin;
   const companyName = companySettings?.company_name || "(주)천종현수학연구소";
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), []);
 
@@ -151,6 +151,18 @@ export default function HqMembersPage() {
   const [dirDeptFilter, setDirDeptFilter] = useState("ALL");
   const [dirSort, setDirSort] = useState<"NAME" | "HIRE" | "DEPT">("NAME");
   const [dirFilterPopover, setDirFilterPopover] = useState(false);
+  const [dirIncludeGhosts, setDirIncludeGhosts] = useState(false);
+  const [dirIncludeRetired, setDirIncludeRetired] = useState(false);
+  const didAutoInitSuperFiltersRef = React.useRef(false);
+
+  useEffect(() => {
+    if (isDevSuperAdmin && !didAutoInitSuperFiltersRef.current) {
+      didAutoInitSuperFiltersRef.current = true;
+      setDirIncludeGhosts(true);
+      setShowGhostMembers(true);
+      setSelectedStatuses(["재직", "휴직", "퇴직"]);
+    }
+  }, [isDevSuperAdmin]);
 
   // 2) 구성원 관리 탭 상태 (스크린샷 203626 ~ 203655)
   const [manageSubTab, setManageSubTab] = useState<
@@ -264,11 +276,25 @@ export default function HqMembersPage() {
     await refreshCompanySettings();
   };
 
-  // 조직도 설정(org_chart_nodes)에 등록된 조직만 단일 기준으로 노출
-  const existingDepartments = useMemo(
-    () => getRegisteredOrgNames(companySettings?.extra_settings?.org_chart_nodes),
-    [companySettings?.extra_settings?.org_chart_nodes]
-  );
+  // 조직도 설정(org_chart_nodes)에 등록된 조직만 단일 기준으로 노출 (Lv.6 최고관리자는 숨김 조직 및 구성원 실제 부서까지 누락 없이 포함)
+  const existingDepartments = useMemo(() => {
+    const base = getRegisteredOrgNames(
+      companySettings?.extra_settings?.org_chart_nodes,
+      { includeHidden: isDevSuperAdmin }
+    );
+    if (!isDevSuperAdmin) return base;
+    const set = new Set<string>(base);
+    [...members, ...ghostMembers].forEach((m) => {
+      const d = (m.department || "").trim();
+      if (d && d !== "퇴직") set.add(d);
+    });
+    return Array.from(set);
+  }, [
+    companySettings?.extra_settings?.org_chart_nodes,
+    ghostMembers,
+    isDevSuperAdmin,
+    members,
+  ]);
 
   const allAdminMembers = useMemo(
     () => [...members, ...ghostMembers],
@@ -281,10 +307,18 @@ export default function HqMembersPage() {
   );
 
   // 1) 디렉토리 목록 필터·정렬
+  const directorySourceMembers = useMemo(
+    () =>
+      (isDevSuperAdmin || isHrManager) && dirIncludeGhosts
+        ? allAdminMembers
+        : members,
+    [allAdminMembers, dirIncludeGhosts, isDevSuperAdmin, isHrManager, members]
+  );
+
   const directoryList = useMemo(() => {
     const kw = dirKeyword.trim().toLowerCase();
-    const list = members.filter((m) => {
-      if (m.work_status === "퇴직") return false;
+    const list = directorySourceMembers.filter((m) => {
+      if (!dirIncludeRetired && m.work_status === "퇴직") return false;
       if (dirDeptFilter !== "ALL" && m.department !== dirDeptFilter) {
         return false;
       }
@@ -311,7 +345,13 @@ export default function HqMembersPage() {
       }
       return a.name.localeCompare(b.name, "ko");
     });
-  }, [members, dirDeptFilter, dirKeyword, dirSort]);
+  }, [
+    directorySourceMembers,
+    dirIncludeRetired,
+    dirDeptFilter,
+    dirKeyword,
+    dirSort,
+  ]);
 
   const manageSourceMembers = useMemo(
     () => (showGhostMembers ? allAdminMembers : members),
@@ -366,10 +406,15 @@ export default function HqMembersPage() {
     manageKeyword,
   ]);
 
+  const lifecycleTargetMembers = useMemo(
+    () => (isDevSuperAdmin && showGhostMembers ? allAdminMembers : members),
+    [allAdminMembers, isDevSuperAdmin, members, showGhostMembers]
+  );
+
   // 온보딩 중 vs 온보딩 완료 분류 (최근 120일 이내 입사 & 미완료 체크항목 존재 시 온보딩 중)
   const onboardingSplit = useMemo(() => {
     const totalTasks = lifecycle.onboarding_templates.length;
-    const active = members
+    const active = lifecycleTargetMembers
       .filter((m) => m.work_status !== "퇴직")
       .sort((a, b) =>
         String(b.hire_date || "").localeCompare(String(a.hire_date || ""))
@@ -395,12 +440,12 @@ export default function HqMembersPage() {
     });
 
     return { inProgress, completed, totalTasks };
-  }, [members, lifecycle]);
+  }, [lifecycleTargetMembers, lifecycle]);
 
   // 오프보딩 중 vs 오프보딩 완료 분류
   const offboardingSplit = useMemo(() => {
     const totalTasks = lifecycle.offboarding_templates.length;
-    const resigned = members
+    const resigned = lifecycleTargetMembers
       .filter((m) => m.work_status === "퇴직")
       .sort((a, b) =>
         String(b.resign_date || "").localeCompare(String(a.resign_date || ""))
@@ -420,7 +465,7 @@ export default function HqMembersPage() {
     });
 
     return { inProgress, completed, totalTasks };
-  }, [members, lifecycle]);
+  }, [lifecycleTargetMembers, lifecycle]);
 
   // 3) 인사 발령 통합 타임라인 (저장된 발령 기록 + 구성원 입사 생성 이력 자동 결합)
   const mergedAppointments: HqPersonnelAppointmentItem[] = useMemo(() => {
@@ -1021,6 +1066,34 @@ export default function HqMembersPage() {
                 >
                   🔍
                 </button>
+                {(isDevSuperAdmin || isHrManager) && ghostMembers.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setDirIncludeGhosts((v) => !v)}
+                    className={`px-2 py-0.5 rounded-md border text-[11px] font-bold transition-colors ${
+                      dirIncludeGhosts
+                        ? "border-purple-200 bg-purple-50 text-purple-700"
+                        : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
+                    }`}
+                    title="숨김(유령) 계정 디렉토리 표시 전환"
+                  >
+                    👻 숨김 {ghostMembers.length}
+                  </button>
+                )}
+                {(isDevSuperAdmin || isHrManager) && (
+                  <button
+                    type="button"
+                    onClick={() => setDirIncludeRetired((v) => !v)}
+                    className={`px-2 py-0.5 rounded-md border text-[11px] font-bold transition-colors ${
+                      dirIncludeRetired
+                        ? "border-slate-800 bg-slate-800 text-white"
+                        : "border-slate-200 bg-white text-slate-500 hover:bg-slate-50"
+                    }`}
+                    title="퇴직 구성원 디렉토리 표시 전환"
+                  >
+                    퇴직 포함
+                  </button>
+                )}
                 {canManage && (
                   <button
                     type="button"

@@ -229,7 +229,9 @@ export default function HqLeaveManagementPage() {
   const [unconfirmedOnly, setUnconfirmedOnly] = useState(false);
   const [confirmingBusy, setConfirmingBusy] = useState(false);
 
-  const canManage = Boolean(isHrManager || isHqAdmin);
+  const canManage = Boolean(
+    me?.rank_code === "SUPER_ADMIN" || isHrManager || isHqAdmin
+  );
 
   const annualSettings = useMemo(
     () =>

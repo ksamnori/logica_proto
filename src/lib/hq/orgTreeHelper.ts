@@ -120,10 +120,10 @@ export function buildFlatOrgTreeOptions(
  */
 export function getRegisteredOrgNames(
   rawNodes?: HqOrgChartNode[] | null,
-  options?: { excludeCeoRoot?: boolean }
+  options?: { excludeCeoRoot?: boolean; includeHidden?: boolean }
 ): string[] {
   const flat = buildFlatOrgTreeOptions(rawNodes, [], {
-    includeHiddenSystemNodes: false,
+    includeHiddenSystemNodes: Boolean(options?.includeHidden),
     excludeRetired: true,
   });
   const list = flat

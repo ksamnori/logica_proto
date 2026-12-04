@@ -205,6 +205,18 @@ export async function GET(req: NextRequest) {
       if (!caller.isWorkspaceSwitched && String(row.instructor_id) === caller.userId) {
         return true;
       }
+      // Lv.6 최고관리자에게는 동일 법인 그룹 소속 유령/최고관리자 계정도 누락 없이 포함
+      if (caller.isDevSuperAdmin && caller.groupTenantIds.has(tId)) {
+        const roleUpper = String(row.role || "").toUpperCase();
+        const posStr = String(row.position || "");
+        if (
+          roleUpper === "SUPER_ADMIN" ||
+          posStr.includes("최고관리자") ||
+          posStr.includes("대장")
+        ) {
+          return true;
+        }
+      }
       return false;
     });
 
@@ -345,12 +357,24 @@ export async function GET(req: NextRequest) {
       const id = String(inst.instructor_id);
       const prof = profileMap.get(id);
       const inf = inferRankFromPosition(inst.chat_position, inst.position);
-      const rankCode: HqRankCode =
-        prof?.rank_code && prof.rank_code in HQ_RANKS
+      const posCombined = String(inst.position || "");
+      const isMemberSuperRole =
+        !caller.isExternalHq &&
+        (String(inst.role || "").toUpperCase() === "SUPER_ADMIN" ||
+          posCombined.includes("최고관리자") ||
+          posCombined.includes("대장") ||
+          (id === caller.userId && caller.isDevSuperAdmin));
+      const rankCode: HqRankCode = isMemberSuperRole
+        ? "SUPER_ADMIN"
+        : prof?.rank_code && prof.rank_code in HQ_RANKS
           ? (prof.rank_code as HqRankCode)
           : inf.rankCode;
       const rankMeta = getRankMeta(rankCode);
-      const canSeePrivate = caller.isHrManager || id === caller.userId;
+      const canSeePrivate =
+        caller.isDevSuperAdmin ||
+        caller.isHrManager ||
+        caller.isHqAdmin ||
+        id === caller.userId;
 
       const resolvedHireDate =
         prof?.hire_date ||
@@ -460,11 +484,14 @@ export async function GET(req: NextRequest) {
         emergency_contact: canSeePrivate ? prof?.emergency_contact || "" : "",
         address: canSeePrivate ? prof?.address || "" : "",
         job_description: prof?.job_description || "",
-        hr_memo: caller.isHrManager ? prof?.hr_memo || "" : "",
+        hr_memo:
+          caller.isDevSuperAdmin || caller.isHrManager
+            ? prof?.hr_memo || ""
+            : "",
         profile_extra: sanitizeExtraForViewer(
           prof?.profile_extra,
           canSeePrivate,
-          caller.isHrManager
+          caller.isDevSuperAdmin || caller.isHrManager
         ),
         can_view_private: canSeePrivate,
         has_profile_row: Boolean(prof),
@@ -540,8 +567,9 @@ export async function GET(req: NextRequest) {
     // 유령 구성원(is_ghost)은 일반 구성원 디렉토리·조직도·대시보드·메신저 명단에서 완전 제외하되,
     // 최고관리자·인사관리자의 '구성원 관리' 탭에서는 상태 확인 및 숨김 해제가 가능하도록 별도 전달
     const visibleMembers = activeAllMembers.filter((m) => !m.is_ghost);
-    const ghostMembers =
-      caller.isDevSuperAdmin || caller.isHrManager
+    const ghostMembers = caller.isDevSuperAdmin
+      ? activeAllMembers.filter((m) => m.is_ghost)
+      : caller.isHrManager
         ? activeAllMembers.filter((m) => m.is_ghost && m.is_hq_tenant)
         : [];
 

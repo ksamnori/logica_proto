@@ -446,7 +446,7 @@ export default function HqMeetingsPage() {
   };
 
   return (
-    <div className="min-h-full bg-white flex flex-col">
+    <div className="w-full min-h-full flex-1 shrink-0 bg-white flex flex-col">
       {/* 상단 타이틀 & 액션 바 */}
       <div className="px-7 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">

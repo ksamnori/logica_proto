@@ -9,6 +9,7 @@ import {
   DEFAULT_WORKFLOW_CATEGORIES,
   DEFAULT_WORKFLOW_FORMS,
   mergeFormsWithPolicies,
+  sanitizeLegacyFormPlaceholders,
 } from "./defaultWorkflowForms";
 import {
   mutateHqKvPayload,
@@ -85,7 +86,7 @@ export async function readWorkflowFormsPayload(
           })
         : DEFAULT_WORKFLOW_FORMS;
       const merged = mergeFormsWithPolicies(
-        savedForms,
+        savedForms.map(sanitizeLegacyFormPlaceholders),
         workflowPolicies.filter((p) => !deletedSet.has(p.id))
       ).filter((f) => !deletedSet.has(f.id));
 

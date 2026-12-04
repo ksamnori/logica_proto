@@ -8,6 +8,7 @@ import {
   requireHqCaller,
 } from "@/lib/hq/serverAuth";
 import {
+  applyHqTenantFilter,
   belongsToHqWorkspace,
   isMissingTenantIdColumnError,
   selectHqRowsByTenant,
@@ -51,7 +52,7 @@ export async function GET(req: NextRequest) {
           .order("created_at", { ascending: false });
 
         if (withTid) {
-          query = query.eq("tenant_id", tid);
+          query = applyHqTenantFilter(query, tid);
         }
         if (month !== "ALL") {
           query = query.eq("pay_month", month);
@@ -113,7 +114,7 @@ export async function GET(req: NextRequest) {
                   )
                   .gte("work_date", startDate)
                   .lte("work_date", endDate);
-                if (withTid) q = q.eq("tenant_id", tid);
+                if (withTid) q = applyHqTenantFilter(q, tid);
                 return q;
               },
               ["instructor_id"]
@@ -138,7 +139,7 @@ export async function GET(req: NextRequest) {
                   .lte("effective_date", endDate)
                   .order("effective_date", { ascending: false })
                   .limit(300);
-                if (withTid) q = q.eq("tenant_id", tid);
+                if (withTid) q = applyHqTenantFilter(q, tid);
                 return q;
               },
               ["drafter_id"]
@@ -165,7 +166,7 @@ export async function GET(req: NextRequest) {
                 )
                 .order("updated_at", { ascending: false })
                 .limit(100);
-              if (withTid) q = q.eq("tenant_id", tid);
+              if (withTid) q = applyHqTenantFilter(q, tid);
               return q;
             },
             ["editor_id"]
@@ -187,7 +188,7 @@ export async function GET(req: NextRequest) {
                 .eq("status", "SIGNED")
                 .order("created_at", { ascending: false })
                 .limit(150);
-              if (withTid) q = q.eq("tenant_id", tid);
+              if (withTid) q = applyHqTenantFilter(q, tid);
               return q;
             },
             ["created_by"]
@@ -262,7 +263,7 @@ export async function POST(req: NextRequest) {
             .select("*")
             .eq("pay_month", payMonth)
             .eq("pay_type", "EMPLOYEE");
-          if (withTid) q = q.eq("tenant_id", tid);
+          if (withTid) q = applyHqTenantFilter(q, tid);
           return q;
         },
         ["member_id"]
@@ -502,7 +503,7 @@ export async function POST(req: NextRequest) {
             .select("member_id")
             .eq("pay_month", payMonth)
             .eq("pay_type", "EMPLOYEE");
-          if (withTid) q = q.eq("tenant_id", tid);
+          if (withTid) q = applyHqTenantFilter(q, tid);
           return q;
         },
         ["member_id"]
@@ -535,7 +536,7 @@ export async function POST(req: NextRequest) {
             .select("*")
             .eq("pay_month", prevMonth)
             .eq("pay_type", "EMPLOYEE");
-          if (withTid) q = q.eq("tenant_id", tid);
+          if (withTid) q = applyHqTenantFilter(q, tid);
           return q;
         },
         ["member_id"]
@@ -857,7 +858,7 @@ export async function PATCH(req: NextRequest) {
             .select("payroll_id, member_id")
             .eq("pay_month", payMonth)
             .eq("status", "DRAFT");
-          if (withTid) q = q.eq("tenant_id", caller.workspaceTenantId);
+          if (withTid) q = applyHqTenantFilter(q, caller.workspaceTenantId);
           return q;
         },
         ["member_id"]
