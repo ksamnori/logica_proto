@@ -205,8 +205,10 @@ export default function ProgressDetailModal({ data, onClose }: ProgressDetailMod
   const getBlockStyle = (code: string) => {
     if (!code) return "bg-slate-50 border-slate-200 text-transparent"; 
     if (code === 'O') return "bg-blue-50 border-blue-400 text-blue-600 shadow-sm"; 
+    if (code === 'RO') return "bg-sky-50 border-sky-400 text-sky-600 shadow-sm"; 
     if (code === 'X') return "bg-red-50 border-red-400 text-red-600 shadow-sm"; 
     if (code === 'TO') return "bg-emerald-50 border-emerald-400 text-emerald-600 shadow-sm"; 
+    if (code === 'TC') return "bg-violet-50 border-violet-400 text-violet-600 shadow-sm"; 
     if (code === 'TX') return "bg-rose-50 border-rose-400 text-rose-600 shadow-sm"; 
     if (code === '☆') return "bg-amber-50 border-amber-400 text-amber-600 shadow-sm"; 
     if (code === 'B') return "bg-slate-100 border-slate-400 text-slate-600 shadow-sm"; 
@@ -251,8 +253,10 @@ export default function ProgressDetailModal({ data, onClose }: ProgressDetailMod
              
              <div className="flex items-center gap-2 bg-white px-2.5 py-1 rounded-md border border-slate-200 shadow-sm flex-wrap mt-2">
                  <span className="text-xs font-bold text-slate-600 flex items-center gap-1"><span className="w-2.5 h-3.5 rounded-sm bg-blue-50 border border-blue-400 inline-block shadow-sm"></span>O</span>
-                 <span className="text-xs font-bold text-slate-600 flex items-center gap-1"><span className="w-2.5 h-3.5 rounded-sm bg-red-50 border border-red-400 inline-block shadow-sm"></span>X</span>
+                 <span className="text-xs font-bold text-slate-600 flex items-center gap-1"><span className="w-2.5 h-3.5 rounded-sm bg-sky-50 border border-sky-400 inline-block shadow-sm"></span>RO</span>
                  <span className="text-xs font-bold text-slate-600 flex items-center gap-1"><span className="w-2.5 h-3.5 rounded-sm bg-emerald-50 border border-emerald-400 inline-block shadow-sm"></span>TO</span>
+                 <span className="text-xs font-bold text-slate-600 flex items-center gap-1"><span className="w-2.5 h-3.5 rounded-sm bg-violet-50 border border-violet-400 inline-block shadow-sm"></span>TC</span>
+                 <span className="text-xs font-bold text-slate-600 flex items-center gap-1"><span className="w-2.5 h-3.5 rounded-sm bg-red-50 border border-red-400 inline-block shadow-sm"></span>X</span>
                  <span className="text-xs font-bold text-slate-600 flex items-center gap-1"><span className="w-2.5 h-3.5 rounded-sm bg-rose-50 border border-rose-400 inline-block shadow-sm"></span>TX</span>
                  <span className="text-xs font-bold text-slate-600 flex items-center gap-1"><span className="w-2.5 h-3.5 rounded-sm bg-amber-50 border border-amber-400 inline-block shadow-sm"></span>☆</span>
                  <span className="text-xs font-bold text-slate-600 flex items-center gap-1"><span className="w-2.5 h-3.5 rounded-sm bg-slate-100 border border-slate-400 inline-block shadow-sm"></span>B</span>

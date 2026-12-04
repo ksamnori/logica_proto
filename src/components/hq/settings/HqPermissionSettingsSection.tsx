@@ -21,6 +21,7 @@ import { useHqHref } from "@/lib/hq/hqRoutes";
 import type {
   HqCompanyExtraSettings,
   HqCompanySettings,
+  HqEnabledModules,
   HqMember,
   HqPermissionGroupItem,
   HqPermissionScope,
@@ -29,6 +30,26 @@ import type {
 } from "@/lib/hq/types";
 import { useOptionalHqShell } from "../HqShellContext";
 import type { HqSettingsTab } from "./HqSettingsModal";
+
+function isMenuModuleEnabledForTenant(
+  permKey: string,
+  enabledModules?: HqEnabledModules | null
+): boolean {
+  if (!enabledModules) return true;
+  if (permKey === "menu.publishing" && enabledModules.publishing === false) {
+    return false;
+  }
+  if (permKey === "menu.editorial" && enabledModules.editorial === false) {
+    return false;
+  }
+  if (permKey === "menu.analytics" && enabledModules.analytics === false) {
+    return false;
+  }
+  if (permKey === "menu.contest_db" && enabledModules.contest_db === false) {
+    return false;
+  }
+  return true;
+}
 
 function uid(): string {
   return `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -68,22 +89,6 @@ interface DirectoryPerson {
   isDeptHead: boolean;
   rank_code: HqRankCode;
 }
-
-const FALLBACK_MEMBER_ROSTER: DirectoryPerson[] = [
-  { key: "fb-김근식", name: "김근식", jobOrDept: "관리팀", isDeptHead: true, rank_code: "DIRECTOR" },
-  { key: "fb-김동현", name: "김동현", jobOrDept: "집필팀", isDeptHead: false, rank_code: "STAFF" },
-  { key: "fb-김문수", name: "김문수", jobOrDept: "편집", isDeptHead: true, rank_code: "TEAM_LEAD" },
-  { key: "fb-민세리", name: "민세리", jobOrDept: "집필팀", isDeptHead: false, rank_code: "STAFF" },
-  { key: "fb-박주원", name: "박주원", jobOrDept: "집필팀", isDeptHead: false, rank_code: "STAFF" },
-  { key: "fb-백시연", name: "백시연", jobOrDept: "교재 집필", isDeptHead: false, rank_code: "STAFF" },
-  { key: "fb-심혜영", name: "심혜영", jobOrDept: "디자인", isDeptHead: false, rank_code: "STAFF" },
-  { key: "fb-원종준", name: "원종준", jobOrDept: "교재 집필", isDeptHead: false, rank_code: "STAFF" },
-  { key: "fb-이웅행", name: "이웅행", jobOrDept: "경영", isDeptHead: true, rank_code: "DIRECTOR" },
-  { key: "fb-조원형", name: "조원형", jobOrDept: "마케팅", isDeptHead: true, rank_code: "TEAM_LEAD" },
-  { key: "fb-천종현", name: "천종현", jobOrDept: "대표", isDeptHead: true, rank_code: "CEO" },
-  { key: "fb-최수연", name: "최수연", jobOrDept: "디자인", isDeptHead: false, rank_code: "STAFF" },
-  { key: "fb-한민서", name: "한민서", jobOrDept: "마케팅", isDeptHead: false, rank_code: "STAFF" },
-];
 
 interface Props {
   settings: HqCompanySettings;
@@ -134,6 +139,32 @@ export default function HqPermissionSettingsSection({
     () =>
       normalizeHqPermissionSettings(settings.extra_settings?.permission_settings),
     [settings.extra_settings?.permission_settings]
+  );
+
+  const enabledModules = settings.extra_settings?.enabled_modules;
+
+  // 플랫폼 최고관리자(Lv.6)가 분양·가맹 관리에서 OFF한 모듈 메뉴는 권한 설정 UI에서도 완전히 제외
+  const visibleSidebarMenuItems = useMemo(
+    () =>
+      HQ_SIDEBAR_MENU_PERM_ITEMS.filter((item) =>
+        isMenuModuleEnabledForTenant(item.permKey, enabledModules)
+      ),
+    [enabledModules]
+  );
+
+  const visiblePermissionCategories = useMemo(
+    () =>
+      PERMISSION_CATEGORIES.map((cat) =>
+        cat.id === "cat-sidebar-menu"
+          ? {
+              ...cat,
+              items: cat.items.filter((it) =>
+                isMenuModuleEnabledForTenant(it.key, enabledModules)
+              ),
+            }
+          : cat
+      ),
+    [enabledModules]
   );
 
   // 상단 탭: 권한 그룹 | 구성원 권한
@@ -209,7 +240,7 @@ export default function HqPermissionSettingsSection({
       });
       return list.sort((a, b) => a.name.localeCompare(b.name, "ko"));
     }
-    return FALLBACK_MEMBER_ROSTER;
+    return [];
   }, [members]);
 
   const patchPermSettings = async (
@@ -666,7 +697,7 @@ export default function HqPermissionSettingsSection({
 
   const setAllSidebarMenusInMatrix = (mode: "ALL_ON" | "BASIC_ONLY" | "ALL_OFF") => {
     const patch: Record<string, boolean> = {};
-    HQ_SIDEBAR_MENU_PERM_ITEMS.forEach((m) => {
+    visibleSidebarMenuItems.forEach((m) => {
       patch[m.permKey] =
         mode === "ALL_ON"
           ? true
@@ -853,14 +884,15 @@ export default function HqPermissionSettingsSection({
                       조직장
                     </div>
                     <p className="text-xs text-slate-400 mt-0.5">
-                      부서장·팀장에게 자동 부여되는 좌측 메뉴(구성원·근무관리·휴가관리·출판공정 등) 및 권한을 설정해요.
+                      부서장·팀장에게 자동 부여되는 좌측 메뉴(구성원·근무관리·휴가관리
+                      {enabledModules?.publishing !== false ? "·출판공정" : ""} 등) 및 권한을 설정해요.
                     </p>
                   </div>
                 </div>
                 <span className="text-[11px] font-bold text-blue-600 shrink-0">
                   메뉴{" "}
                   {
-                    HQ_SIDEBAR_MENU_PERM_ITEMS.filter(
+                    visibleSidebarMenuItems.filter(
                       (m) => permSettings.org_head_permissions[m.permKey]
                     ).length
                   }
@@ -896,11 +928,11 @@ export default function HqPermissionSettingsSection({
                 <span className="text-[11px] font-bold text-slate-600 shrink-0">
                   기본 메뉴{" "}
                   {
-                    HQ_SIDEBAR_MENU_PERM_ITEMS.filter(
+                    visibleSidebarMenuItems.filter(
                       (m) => permSettings.default_member_permissions[m.permKey]
                     ).length
                   }
-                  /{HQ_SIDEBAR_MENU_PERM_ITEMS.length} ON
+                  /{visibleSidebarMenuItems.length} ON
                 </span>
               </div>
 
@@ -1061,13 +1093,17 @@ export default function HqPermissionSettingsSection({
                       rawSettings: permSettings,
                     });
 
-                    const enabledMenuCount = HQ_SIDEBAR_MENU_PERM_ITEMS.filter(
+                    const enabledMenuCount = visibleSidebarMenuItems.filter(
                       (m) => resolved.effectivePermissions[m.permKey]
                     ).length;
 
                     const overrideEntries = Object.entries(
                       resolved.personalOverrides
-                    ).filter(([k]) => k.startsWith("menu."));
+                    ).filter(
+                      ([k]) =>
+                        k.startsWith("menu.") &&
+                        isMenuModuleEnabledForTenant(k, enabledModules)
+                    );
 
                     return (
                       <div
@@ -1128,7 +1164,7 @@ export default function HqPermissionSettingsSection({
 
                         <div className="col-span-2 text-right">
                           <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-bold">
-                            {enabledMenuCount}/{HQ_SIDEBAR_MENU_PERM_ITEMS.length} ON
+                            {enabledMenuCount}/{visibleSidebarMenuItems.length} ON
                           </span>
                         </div>
                       </div>
@@ -1371,7 +1407,7 @@ export default function HqPermissionSettingsSection({
                         ref={catTabsScrollRef}
                         className="flex-1 flex items-center gap-5 overflow-x-auto no-scrollbar"
                       >
-                        {PERMISSION_CATEGORIES.map((cat) => {
+                        {visiblePermissionCategories.map((cat) => {
                           const isActive = activeCatId === cat.id;
                           return (
                             <button
@@ -1408,7 +1444,7 @@ export default function HqPermissionSettingsSection({
 
                   {/* 카테고리별 권한 체크리스트 */}
                   <div className="space-y-9 pb-48">
-                    {PERMISSION_CATEGORIES.map((cat) => {
+                    {visiblePermissionCategories.map((cat) => {
                       const kw = permKeyword.trim();
                       const visibleItems = cat.items.filter(
                         (it) =>
@@ -2289,7 +2325,7 @@ export default function HqPermissionSettingsSection({
                   )}
 
                   <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-                    {HQ_SIDEBAR_MENU_PERM_ITEMS.map((item) => {
+                    {visibleSidebarMenuItems.map((item) => {
                       const inherited = Boolean(
                         draftMemberInherited[item.permKey]
                       );

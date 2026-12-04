@@ -102,9 +102,15 @@ export default function GradingModal({ isOpen, examId, title, onClose, onUpdate 
 
     const extraParams = `&from=exam_list&exam_id=${encodeURIComponent(examId || "")}&exam_title=${encodeURIComponent(title || "")}`;
 
-    // 🌟 [핵심 수정] 분기평가, 분기테스트는 철저하게 exam/review 로 라우팅
-    if (['분기테스트', '분기평가'].includes(examType)) {
-      window.location.href = `/exam/review?assignment_id=${assignmentId}&student_id=${studentId}${extraParams}`;
+    // 🌟 진단평가(입학테스트) 및 분기평가(분기테스트)는 모두 /admission/review 채점 페이지로 라우팅
+    const isAdmissionOrQuarterly =
+      examType.includes('입학테스트') ||
+      examType.includes('진단평가') ||
+      examType.includes('분기테스트') ||
+      examType.includes('분기평가');
+
+    if (isAdmissionOrQuarterly) {
+      window.location.href = `/admission/review?assignment_id=${assignmentId}&student_id=${studentId}${extraParams}`;
     } else {
       window.location.href = `/homework/review?assignment_id=${assignmentId}&student_id=${studentId}&is_exam_hw=true${extraParams}`;
     }

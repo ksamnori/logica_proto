@@ -755,7 +755,7 @@ export default function LearningPage() {
                   <div className="flex flex-col gap-1">
                      <h3 className="text-amber-800 font-bold text-[13px] flex items-center gap-1.5"><span>📦</span> 영구 보존 오답 아카이브</h3>
                      <p className="text-amber-700/90 font-bold text-xs pl-5 leading-relaxed">
-                        학생이 과거에 틀렸던 문제 중 클리닉을 통해 완벽히 극복(O, RO, TO)하여 <strong className="text-amber-800 font-bold">'해결됨'</strong> 처리된 문항들입니다.<br/>
+                        학생이 과거에 틀렸던 문제 중 클리닉을 통해 완벽히 극복(O, RO, TO, TC)하여 <strong className="text-amber-800 font-bold">'해결됨'</strong> 처리된 문항들입니다.<br/>
                         이곳의 데이터는 더 초과로 오답 클리닉 문제지로 출제되지 않습니다.
                      </p>
                   </div>
@@ -875,7 +875,9 @@ export default function LearningPage() {
 
           const isSelectedItemWaiting = typeKey === 'exam' && examStatus === '제출완료';
           const isSelectedItemFixing = typeKey === 'exam' && examStatus === '채점확정';
-          const isSelectedItem100 = isSelectedItemFixing && initialScore === 100;
+          const isSelectedItem100 =
+            isSelectedItemFixing &&
+            (initialScore === 100 || (selectedItem.remain !== undefined && selectedItem.remain <= 0));
 
           const exType = selectedItem.exType || clsProg.examType || '';
 
@@ -1089,7 +1091,7 @@ export default function LearningPage() {
                     : theme.label.replace(/[^가-힣 ]/g, '').trim() + ' 클리닉'}
                   {isSelectedItemWaiting ? '채점 결과 확인 중' : ''}
                   {isSelectedItemFixing && !isSelectedItem100 ? '시험지 오답 고치기' : ''}
-                  {isSelectedItem100 ? '모든 문제를 맞췄습니다!' : ''}
+                  {isSelectedItem100 ? (initialScore === 100 ? '모든 문제를 맞췄습니다!' : '모든 오답 정정을 마쳤습니다!') : ''}
                 </h3>
 
                 <p
@@ -1147,7 +1149,7 @@ export default function LearningPage() {
                       disabled
                       className="bg-white/70 text-slate-500 font-bold px-6 py-3 text-base md:text-lg rounded-2xl shadow-sm opacity-90 cursor-not-allowed"
                     >
-                      💯 정답 완료
+                      {initialScore === 100 ? '💯 정답 완료' : '✅ 정정 완료'}
                     </button>
                   ) : isSelectedItemWaiting ? (
                     <button
@@ -1494,7 +1496,7 @@ export default function LearningPage() {
 
                         if (
                           clsProg.examStatus === '채점확정' &&
-                          clsProg.examInitialScore === 100
+                          (clsProg.examInitialScore === 100 || (clsProg.examQCount || 0) <= 0)
                         ) {
                           totalPending = Math.max(0, totalPending - 1);
                         }

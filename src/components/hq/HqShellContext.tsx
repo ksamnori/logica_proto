@@ -17,7 +17,10 @@ import {
   clearServerSessionCookies,
   syncServerSessionCookies,
 } from "@/lib/clientSessionSync";
-import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
+import {
+  purgeAllSharedRealtimeChannels,
+  subscribePostgresChanges,
+} from "@/lib/postgresRealtimeHub";
 import {
   formatShortMeetingSchedule,
   selectUpcoming7DayMeetingsForMe,
@@ -206,9 +209,10 @@ export function HqShellProvider({
   }, []);
 
   const logout = useCallback(async () => {
+    purgeAllSharedRealtimeChannels({ defaultClientOnly: true });
+    await supabase.auth.signOut({ scope: "local" }).catch(() => {});
     localStorage.clear();
     sessionStorage.clear();
-    await supabase.auth.signOut({ scope: "local" }).catch(() => {});
     await clearServerSessionCookies();
     router.replace(hqHref("/hq/login"));
   }, [hqHref, router]);

@@ -15,7 +15,7 @@ import {
 } from '@/app/exam/step2/examUtils';
 
 type ModalTabType = 'TAXONOMY' | 'PERIOD' | 'SELECTED' | 'TEXTBOOK';
-type TextbookGradeSymbol = 'X' | 'TO' | 'TX' | 'RO' | '☆' | 'B';
+type TextbookGradeSymbol = 'X' | 'TO' | 'TX' | 'TC' | 'RO' | '☆' | 'B';
 
 interface TextbookWrongQuestionItem {
   tqId: number;
@@ -47,9 +47,10 @@ const TEXTBOOK_GRADE_OPTIONS: {
   { code: 'X', label: 'X', desc: '오답', activeCls: 'border-rose-300 bg-rose-50 text-rose-700', badgeCls: 'bg-rose-100 text-rose-700 border-rose-200' },
   { code: 'TO', label: 'TO', desc: '도움정답', activeCls: 'border-emerald-300 bg-emerald-50 text-emerald-700', badgeCls: 'bg-emerald-100 text-emerald-700 border-emerald-200' },
   { code: 'TX', label: 'TX', desc: '도움오답', activeCls: 'border-orange-300 bg-orange-50 text-orange-700', badgeCls: 'bg-orange-100 text-orange-700 border-orange-200' },
+  { code: 'TC', label: 'TC', desc: '선생님고침', activeCls: 'border-violet-300 bg-violet-50 text-violet-700', badgeCls: 'bg-violet-100 text-violet-700 border-violet-200' },
   { code: 'RO', label: 'RO', desc: '고침정답', activeCls: 'border-sky-300 bg-sky-50 text-sky-700', badgeCls: 'bg-sky-100 text-sky-700 border-sky-200' },
   { code: '☆', label: '별', desc: '☆ 별표', activeCls: 'border-amber-300 bg-amber-50 text-amber-700', badgeCls: 'bg-amber-100 text-amber-700 border-amber-200' },
-  { code: 'B', label: '빈칸', desc: '미입력', activeCls: 'border-violet-300 bg-violet-50 text-violet-700', badgeCls: 'bg-violet-100 text-violet-700 border-violet-200' },
+  { code: 'B', label: '빈칸', desc: '미입력', activeCls: 'border-slate-300 bg-slate-100 text-slate-700', badgeCls: 'bg-slate-100 text-slate-700 border-slate-300' },
 ];
 
 const ENDED_ENROLLMENT_STATUSES = ['수강종료', '종료', '퇴원', '취소'];
@@ -76,6 +77,7 @@ const normalizeTextbookGradeCode = (rawCode: any, rawInput?: any): TextbookGrade
   if (upper === 'X') return 'X';
   if (upper === 'TO') return 'TO';
   if (upper === 'TX') return 'TX';
+  if (upper === 'TC') return 'TC';
   if (upper === 'RO') return 'RO';
   if (raw === '☆' || raw === '★' || upper === 'STAR' || raw === '별') return '☆';
   if (upper === 'B' || upper === 'BLANK' || raw === '빈칸') return 'B';
@@ -261,6 +263,7 @@ export default function StudentTimeline({
     X: true,
     TO: true,
     TX: true,
+    TC: false,
     RO: true,
     '☆': true,
     B: true,
@@ -647,7 +650,7 @@ export default function StudentTimeline({
         const assignId = Number(sa.exam_assignment_id);
         const norm = normalizeTextbookGradeCode(sa.grading_code, sa.student_input);
         if (printAssignIds.has(assignId)) {
-          if (norm === 'O' || norm === 'RO') {
+          if (norm === 'O' || norm === 'RO' || norm === 'TO' || norm === 'TC') {
             clinicResolvedQids.add(qid);
           }
           return;
@@ -661,10 +664,13 @@ export default function StudentTimeline({
       const incGradeByQid = new Map<string, TextbookGradeSymbol | 'O'>();
       (incRows || []).forEach((r: any) => {
         if (isConfidentialExamText(r.source_type)) return;
-        const resolved = Boolean(r.resolved_at) || String(r.status || '').trim().toUpperCase() === 'RO';
-        const norm = resolved
-          ? 'RO'
-          : normalizeTextbookGradeCode(r.status) || 'X';
+        const upperSt = String(r.status || '').trim().toUpperCase();
+        const resolved = Boolean(r.resolved_at) || upperSt === 'RO' || upperSt === 'TC';
+        const norm = upperSt === 'TC'
+          ? 'TC'
+          : resolved
+            ? 'RO'
+            : normalizeTextbookGradeCode(r.status) || 'X';
         if (r.tq_id && !isNaN(Number(r.tq_id))) {
           const tqNum = Number(r.tq_id);
           incGradeByTq.set(tqNum, norm);
@@ -688,6 +694,7 @@ export default function StudentTimeline({
           X: 0,
           TO: 0,
           TX: 0,
+          TC: 0,
           RO: 0,
           '☆': 0,
           B: 0,
@@ -1423,6 +1430,7 @@ export default function StudentTimeline({
       X: 0,
       TO: 0,
       TX: 0,
+      TC: 0,
       RO: 0,
       '☆': 0,
       B: 0,
@@ -1444,6 +1452,7 @@ export default function StudentTimeline({
         X: nextVal,
         TO: nextVal,
         TX: nextVal,
+        TC: nextVal,
         RO: nextVal,
         '☆': nextVal,
         B: nextVal,
@@ -2087,8 +2096,9 @@ export default function StudentTimeline({
 
               const displayTitle = (item.title || '제목 없음').replace(/^\[시스템\]\s*/, '');
               
-              const finalOCount = item.rawAnswers ? item.rawAnswers.filter((a: any) => ['O', 'RO', 'TO'].includes(a.grading_code)).length : (item.oCount || 0);
-              const finalXCount = item.rawAnswers ? item.rawAnswers.filter((a: any) => ['X', 'TX', '☆', 'B'].includes(a.grading_code)).length : (item.xCount || 0);
+              const finalOCount = item.rawAnswers ? item.rawAnswers.filter((a: any) => ['O', 'RO', 'TO', 'a', 'b', 'c'].includes(a.grading_code)).length : (item.oCount || 0);
+              const finalTcCount = item.rawAnswers ? item.rawAnswers.filter((a: any) => a.grading_code === 'TC').length : (item.tcCount || 0);
+              const finalXCount = item.rawAnswers ? item.rawAnswers.filter((a: any) => ['X', 'TX', '☆', 'B', 'x', 'y', 'z', 'p', 'q'].includes(a.grading_code)).length : (item.xCount || 0);
 
               // 타임라인은 종류가 섞이므로 종류 배지를 항상 표시 (구분용 파스텔 색)
               const TYPE_META: Record<string, { label: string; cls: string }> = {
@@ -2108,9 +2118,20 @@ export default function StudentTimeline({
               const statusText = item.status || '미제출';
               const goDetail = () => {
                 let detailHref = '';
-                if (item.type === 'hw') detailHref = `/homework/review?homework_id=${item.realId}&student_id=${currentView.studentId}`;
-                else if (item.type === 'quarterly') detailHref = `/exam/review?assignment_id=${item.realId}&student_id=${currentView.studentId}`;
-                else detailHref = `/homework/review?assignment_id=${item.realId}&student_id=${currentView.studentId}&is_exam_hw=true`;
+                const eTypeStr = String(item.examType || '');
+                if (item.type === 'hw') {
+                  detailHref = `/homework/review?homework_id=${item.realId}&student_id=${currentView.studentId}`;
+                } else if (
+                  item.type === 'quarterly' ||
+                  eTypeStr.includes('분기평가') ||
+                  eTypeStr.includes('분기테스트') ||
+                  eTypeStr.includes('진단평가') ||
+                  eTypeStr.includes('입학테스트')
+                ) {
+                  detailHref = `/admission/review?assignment_id=${item.realId}&student_id=${currentView.studentId}`;
+                } else {
+                  detailHref = `/homework/review?assignment_id=${item.realId}&student_id=${currentView.studentId}&is_exam_hw=true`;
+                }
                 window.location.href = detailHref;
               };
               const doDelete = () => {
@@ -2133,6 +2154,7 @@ export default function StudentTimeline({
                   date={item.created_at || item.date}
                   totalQ={item.total || 0}
                   oCount={finalOCount}
+                  tcCount={finalTcCount}
                   xCount={finalXCount}
                   status={statusText}
                   statusTone={statusToneOf(statusText, !!isCompleted, item.type === 'overdue')}

@@ -170,7 +170,7 @@ function renderGeneratedSealDataUrl(
   ctx.fillStyle = red;
 
   const clean =
-    sealText.replace(/\(주\)|주식회사|\s+/g, "").trim() || "천종현수학연구소인";
+    sealText.replace(/\(주\)|주식회사|\s+/g, "").trim() || "법인대표직인";
   const withIn = clean.endsWith("인") ? clean : `${clean}인`;
 
   if (shape === "CIRCLE") {
@@ -309,7 +309,13 @@ export default function HqSettingsModal({
   const [autoTransparent, setAutoTransparent] = useState(true);
   const [sealUploadFile, setSealUploadFile] = useState<File | null>(null);
   const [sealPreviewUrl, setSealPreviewUrl] = useState<string | null>(null);
-  const [genText, setGenText] = useState("천종현수학연구소인");
+  const [genText, setGenText] = useState(
+    () =>
+      `${(companySettings.company_name || "회사").replace(
+        /\(주\)|주식회사|\s+/g,
+        ""
+      )}인`
+  );
   const [genShape, setGenShape] = useState<"CIRCLE" | "SQUARE">("CIRCLE");
   const [genPreviewUrl, setGenPreviewUrl] = useState<string>("");
 
@@ -756,7 +762,7 @@ export default function HqSettingsModal({
     setAffiliateForm({
       name: "",
       relation_type: "계열사",
-      ceo_name: settings.ceo_names[0] || "천종현",
+      ceo_name: settings.ceo_names[0] || "",
       founded_date: new Date().toISOString().slice(0, 10),
       business_reg_no: "",
       company_code: "",

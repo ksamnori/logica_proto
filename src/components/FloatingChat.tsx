@@ -10,6 +10,7 @@ import {
   useInternalMessengerEngine,
 } from "@/lib/messenger/useInternalMessengerEngine";
 import { useParentCounselingEngine } from "@/lib/messenger/useParentCounselingEngine";
+import { supabase } from "@/lib/supabase";
 
 export default function FloatingChat({
   instId: propInstId,
@@ -45,8 +46,22 @@ export default function FloatingChat({
   }, [propInstId, instId]);
 
   useEffect(() => {
-    if (!instId) return;
+    if (!instId) {
+      setCanUseInternal(false);
+      setCanUseParent(false);
+      return;
+    }
+    let cancelled = false;
     const initPerm = async () => {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (cancelled || !session?.user?.id) {
+        setCanUseInternal(false);
+        setCanUseParent(false);
+        return;
+      }
+
       const localName =
         (typeof window !== "undefined"
           ? localStorage.getItem("logica_instructor_name")
@@ -74,12 +89,16 @@ export default function FloatingChat({
         tenantId: localTenant,
       });
 
+      if (cancelled) return;
       setCanUseInternal(perm.canUseInternalChat);
       setCanUseParent(perm.canUseParentChat);
       if (perm.effectiveTenantId) setTenantId(perm.effectiveTenantId);
       if (!perm.canUseParentChat) setActiveTab("staff");
     };
     void initPerm();
+    return () => {
+      cancelled = true;
+    };
   }, [instId]);
 
   // 브라우저 탭 제목 점멸 알림

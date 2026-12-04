@@ -168,14 +168,21 @@ export default function GlobalList({
               let detailHref = '';
               if (activeTab === 'HOMEWORK' && !res.is_exam_hw) {
                 detailHref = `/homework/review?homework_id=${hw.homework_id}&student_id=${res.student_id}`;
-              } else if (activeTab === 'QUARTERLY' || ['분기테스트', '분기평가'].includes(eType)) {
-                detailHref = `/exam/review?assignment_id=${res.assignment_id}&student_id=${res.student_id}`;
+              } else if (
+                activeTab === 'QUARTERLY' ||
+                eType.includes('분기테스트') ||
+                eType.includes('분기평가') ||
+                eType.includes('입학테스트') ||
+                eType.includes('진단평가')
+              ) {
+                detailHref = `/admission/review?assignment_id=${res.assignment_id}&student_id=${res.student_id}`;
               } else {
                 detailHref = `/homework/review?assignment_id=${res.assignment_id}&student_id=${res.student_id}&is_exam_hw=true`;
               }
 
-              const finalOCount = res.oCount ?? (res.rawAnswers ? res.rawAnswers.filter((a: any) => ['O', 'RO', 'TO'].includes(a.grading_code)).length : 0);
-              const finalXCount = res.xCount ?? (res.rawAnswers ? res.rawAnswers.filter((a: any) => ['X', 'TX'].includes(a.grading_code)).length : 0);
+              const finalOCount = res.oCount ?? (res.rawAnswers ? res.rawAnswers.filter((a: any) => ['O', 'RO', 'TO', 'a', 'b', 'c'].includes(a.grading_code)).length : 0);
+              const finalTcCount = res.tcCount ?? (res.rawAnswers ? res.rawAnswers.filter((a: any) => a.grading_code === 'TC').length : 0);
+              const finalXCount = res.xCount ?? (res.rawAnswers ? res.rawAnswers.filter((a: any) => ['X', 'TX', '☆', 'B', 'x', 'y', 'z', 'p', 'q'].includes(a.grading_code)).length : 0);
 
               let inferredType = res.type || (activeTab === 'EXAM' || activeTab === 'QUARTERLY' ? 'exam' : activeTab === 'HOMEWORK' && !res.is_exam_hw ? 'hw' : activeTab === 'INCORRECT' ? 'print' : activeTab === 'SIMILAR' ? 'similar' : 'overdue');
               const rId = inferredType === 'hw' ? hw.homework_id : res.assignment_id;
@@ -204,6 +211,7 @@ export default function GlobalList({
                   date={createdDate}
                   totalQ={totalQ || 0}
                   oCount={finalOCount}
+                  tcCount={finalTcCount}
                   xCount={finalXCount}
                   status={statusStr}
                   statusTone={statusToneOf(statusStr, isCompleted, activeTab === 'OVERDUE')}

@@ -159,12 +159,13 @@ export async function PATCH(req: NextRequest) {
                 ...current.extra_settings.info_approval_policy,
                 ...(body.extra_settings.info_approval_policy || {}),
               },
-              enabled_modules: body.extra_settings.enabled_modules
-                ? {
-                    ...(current.extra_settings.enabled_modules || {}),
-                    ...body.extra_settings.enabled_modules,
-                  }
-                : current.extra_settings.enabled_modules,
+              enabled_modules:
+                caller.isDevSuperAdmin && body.extra_settings.enabled_modules
+                  ? {
+                      ...(current.extra_settings.enabled_modules || {}),
+                      ...body.extra_settings.enabled_modules,
+                    }
+                  : current.extra_settings.enabled_modules,
             }
           : current.extra_settings,
       updated_by: actorLabel,

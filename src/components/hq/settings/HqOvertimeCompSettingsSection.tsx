@@ -147,12 +147,19 @@ export default function HqOvertimeCompSettingsSection({
       ? ex.work_rules
       : DEFAULT_WORK_RULES;
 
-  // 전사 포괄 계약 기본 정책은 DB의 실제 재직 구성원도 누락 없이 자동 병합해서 표시
+  // 전사 포괄 계약 기본 정책은 DB의 실제 재직 구성원만 자동 병합하고 구형 시드 더미 명단은 제외
   const resolvedPolicies = useMemo(() => {
     const activeDbMembers = members.filter((m) => m.work_status === "재직");
     return otSettings.policies.map((pol) => {
-      if (!pol.apply_all_inclusive_default) return pol;
-      const existingNames = new Set(pol.assigned_members.map((m) => m.name));
+      const cleanBase = (pol.assigned_members || []).filter(
+        (m) => m && !/^otm-[a-z]+$/i.test(String(m.id || ""))
+      );
+      if (!pol.apply_all_inclusive_default) {
+        return cleanBase.length !== (pol.assigned_members || []).length
+          ? { ...pol, assigned_members: cleanBase }
+          : pol;
+      }
+      const existingNames = new Set(cleanBase.map((m) => m.name));
       const extraFromDb: HqOvertimeAssignedMember[] = [];
       activeDbMembers.forEach((dbm, idx) => {
         if (!existingNames.has(dbm.name)) {
@@ -169,9 +176,10 @@ export default function HqOvertimeCompSettingsSection({
           });
         }
       });
-      return extraFromDb.length > 0
-        ? { ...pol, assigned_members: [...pol.assigned_members, ...extraFromDb] }
-        : pol;
+      return {
+        ...pol,
+        assigned_members: [...cleanBase, ...extraFromDb],
+      };
     });
   }, [otSettings.policies, members]);
 

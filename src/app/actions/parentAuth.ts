@@ -12,6 +12,10 @@ import {
   extractMergedQuestionGroups,
   roundScore,
 } from "@/lib/examScore";
+import {
+  isIncompleteGradeCode,
+  shouldPreferAnswerCandidate,
+} from "@/lib/gradingCodes";
 import { THINKING_CATEGORIES, type ThinkingCategoryItem } from "@/app/(dashboard)/pdf-parser/thinkingcategories";
 
 type ParentPwCol = "password_hash" | "password_hash_2" | "password_hash_3";
@@ -1177,7 +1181,7 @@ export async function getStudentPortalExamDataAction({
       if (!ans.grading_code && ans.is_correct == null) return;
       const k = `${ans.exam_assignment_id}_${ans.question_id}`;
       const ex = dedupAnsMap.get(k);
-      if (!ex || Number(ans.earned_score || 0) >= Number(ex.earned_score || 0)) {
+      if (shouldPreferAnswerCandidate(ex, ans, gcMeta)) {
         dedupAnsMap.set(k, ans);
       }
     });
@@ -1196,6 +1200,7 @@ export async function getStudentPortalExamDataAction({
         o: number;
         ro: number;
         to: number;
+        tc: number;
         totalAns: number;
         x: number;
         initScore: number;
@@ -1211,7 +1216,7 @@ export async function getStudentPortalExamDataAction({
 
       if (!ans.grading_code) return;
       if (!assignCounts[aId]) {
-        assignCounts[aId] = { o: 0, ro: 0, to: 0, totalAns: 0, x: 0, initScore: 0, finScore: 0 };
+        assignCounts[aId] = { o: 0, ro: 0, to: 0, tc: 0, totalAns: 0, x: 0, initScore: 0, finScore: 0 };
       }
       const c = assignCounts[aId];
       c.totalAns++;
@@ -1219,14 +1224,16 @@ export async function getStudentPortalExamDataAction({
       const cfg = examScoreConfigMap.get(exId);
       const qScore = cfg?.scoreByQuestionId.get(String(ans.question_id)) ?? cfg?.defaultScore ?? 5;
 
-      if (ans.grading_code === "O") {
+      if (ans.grading_code === "O" || ["a", "b", "c"].includes(ans.grading_code)) {
         c.o++;
         c.initScore += qScore;
       } else if (ans.grading_code === "RO") {
         c.ro++;
       } else if (ans.grading_code === "TO") {
         c.to++;
-      } else if (["X", "TX"].includes(ans.grading_code)) {
+      } else if (ans.grading_code === "TC") {
+        c.tc++;
+      } else if (isIncompleteGradeCode(ans.grading_code, gcMeta)) {
         c.x++;
       }
       c.finScore += calcScoreRatio(ans.grading_code, qScore, gcMeta, false).newEarned;
@@ -1263,6 +1270,7 @@ export async function getStudentPortalExamDataAction({
         o: 0,
         ro: 0,
         to: 0,
+        tc: 0,
         totalAns: 0,
         x: 0,
         initScore: 0,
@@ -1319,10 +1327,17 @@ export async function getStudentPortalExamDataAction({
         total_item_count: cfg?.totalItems || master?.total_questions || 0,
         original_score: originalScore,
         final_score: finalScore,
+        status: assign.status || "",
         oCount: counts.o,
         roCount: counts.ro,
         toCount: counts.to,
+        tcCount: counts.tc,
         xCount: counts.x,
+        isAllResolved:
+          counts.x === 0 &&
+          ((counts.o + counts.ro + counts.to + counts.tc > 0 &&
+            counts.o + counts.ro + counts.to + counts.tc >= (cfg?.totalItems || master?.total_questions || counts.totalAns)) ||
+            ["채점완료", "제출완료", "완료", "최종완료"].includes(String(assign.status || "").trim())),
         class_init_avg: classInitAvg,
         class_fin_avg: classFinAvg,
         exam_date: master?.exam_date || null,

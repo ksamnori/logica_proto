@@ -196,6 +196,12 @@ export function useParentCounselingEngine({
   const loadRooms = useCallback(async () => {
     if (!actorId || !enabled) return;
     if (actor === "parent" && !parentAuthToken) return;
+    if (actor === "instructor") {
+      const {
+        data: { session },
+      } = await client.auth.getSession();
+      if (!session?.access_token) return;
+    }
     setLoadingRooms(true);
     try {
       if (actor === "instructor") {

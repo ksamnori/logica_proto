@@ -349,7 +349,18 @@ export default function PublishPanel({ examId, layoutType, initialTargetGrade, o
                                                 <span className={`px-1.5 py-0.5 border rounded text-xs font-bold ${statusColor}`}>{statusText}</span>
                                             </div>
                                             <div className="flex justify-end gap-1.5">
-                                                <button onClick={() => router.push(`/exam/review?assignment_id=${a.assignment_id}`)} className="px-2 py-1 bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 rounded text-xs font-bold transition-colors">리뷰/채점</button>
+                                                <button onClick={() => {
+                                                    const isAdmOrQuarterly =
+                                                      layoutType.includes('입학테스트') ||
+                                                      layoutType.includes('진단평가') ||
+                                                      layoutType.includes('분기평가') ||
+                                                      layoutType.includes('분기테스트');
+                                                    router.push(
+                                                      isAdmOrQuarterly
+                                                        ? `/admission/review?assignment_id=${a.assignment_id}&student_id=${a.student_id}`
+                                                        : `/homework/review?assignment_id=${a.assignment_id}&student_id=${a.student_id}&is_exam_hw=true`
+                                                    );
+                                                }} className="px-2 py-1 bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 rounded text-xs font-bold transition-colors">리뷰/채점</button>
                                                 <button onClick={() => cancelAssignment(a.assignment_id)} className="px-2 py-1 bg-white hover:bg-rose-50 border border-slate-300 hover:border-rose-300 text-slate-500 hover:text-rose-500 rounded text-xs font-bold transition-colors">출제 취소</button>
                                             </div>
                                         </div>

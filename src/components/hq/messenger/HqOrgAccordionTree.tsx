@@ -7,12 +7,11 @@ import {
   isHqTenantName,
   isInactiveForMessengerOrg,
   isItStrategyMember,
+  resolveHiddenOrgNodeInfo,
+  sanitizeVisibleDeptName,
   shouldHideAcademyItStrategyInOrg,
 } from "@/lib/hq/messengerOrgFilter";
-import {
-  normalizeOrgNodes,
-  resolveMemberDisplayPosition,
-} from "@/lib/hq/orgTreeHelper";
+import { resolveMemberDisplayPosition } from "@/lib/hq/orgTreeHelper";
 import type { HqMember, HqOrgChartNode } from "@/lib/hq/types";
 
 interface OrgTreeBranch {
@@ -252,9 +251,7 @@ export default function HqOrgAccordionTree({
       byTenant.set(tName, arr);
     });
 
-    const visibleNodes = normalizeOrgNodes(orgNodes).filter(
-      (n) => !n.is_hidden && n.name.trim() !== "퇴직"
-    );
+    const { visibleNodes, hiddenOrgNames } = resolveHiddenOrgNodeInfo(orgNodes);
     const validIds = new Set(visibleNodes.map((n) => n.id));
     const childrenByParent = new Map<string | null, HqOrgChartNode[]>();
     visibleNodes.forEach((n) => {
@@ -264,13 +261,12 @@ export default function HqOrgAccordionTree({
 
     const matchesSearch = (inst: any, orgName: string, tName: string) => {
       if (!q) return true;
+      const safeDept = sanitizeVisibleDeptName(inst._displayDept, hiddenOrgNames);
       return (
         String(inst.name || "")
           .toLowerCase()
           .includes(q) ||
-        String(inst._displayDept || "")
-          .toLowerCase()
-          .includes(q) ||
+        safeDept.toLowerCase().includes(q) ||
         String(inst._displayPos || "")
           .toLowerCase()
           .includes(q) ||
@@ -432,12 +428,21 @@ export default function HqOrgAccordionTree({
           }
         });
 
-        // 조직도에 아직 등록되지 않은 부서명을 가진 구성원도 누락 없이 표시
+        // 조직도에 아직 등록되지 않은 부서명을 가진 구성원 표시 (단, 숨김 처리된 부서는 절대 재생성하지 않음)
         const unplacedByDept = new Map<string, any[]>();
         tMembers.forEach((inst) => {
           if (placedInstIds.has(String(inst.instructor_id))) return;
-          if (!matchesSearch(inst, inst._displayDept, tName)) return;
-          const dName = inst._displayDept || "부서 미지정";
+          const dName = (inst._displayDept || "부서 미지정").trim();
+          if (hiddenOrgNames.has(dName)) return;
+          // 구성원의 모든 겸직 배정도 숨김 부서로만 구성되어 있다면 비노출
+          const asgList: any[] = inst._hqMember?.profile_extra?.org_assignments || [];
+          if (
+            asgList.length > 0 &&
+            asgList.every((a) => hiddenOrgNames.has(String(a?.org_name || "").trim()))
+          ) {
+            return;
+          }
+          if (!matchesSearch(inst, dName, tName)) return;
           const arr = unplacedByDept.get(dName) || [];
           arr.push(inst);
           unplacedByDept.set(dName, arr);
@@ -498,10 +503,11 @@ export default function HqOrgAccordionTree({
           defaultOpenKeys,
         });
       } else {
-        // 2) 일반 가맹점/지점 테넌트: 부서별 깔끔한 1단계 아코디언
+        // 2) 일반 가맹점/지점 테넌트: 부서별 깔끔한 1단계 아코디언 (숨김 부서 제외)
         const deptMap = new Map<string, any[]>();
         tMembers.forEach((inst) => {
-          const dName = inst._displayDept || "부서 미지정";
+          const dName = (inst._displayDept || "부서 미지정").trim();
+          if (hiddenOrgNames.has(dName)) return;
           if (!matchesSearch(inst, dName, tName)) return;
           const arr = deptMap.get(dName) || [];
           arr.push(inst);

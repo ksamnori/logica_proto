@@ -1104,7 +1104,7 @@ export default function ClinicViewer() {
 
   const submitSingleAnswer = async () => {
     const currentStatus = qBoxStatus.current[currentQIndex];
-    const isAlreadyCorrect = currentStatus === 'correct_blue' || currentStatus === 'correct_yellow' || currentStatus === 'retry_yellow' || currentStatus === 'O' || currentStatus === 'TO' || currentStatus === 'RO';
+    const isAlreadyCorrect = currentStatus === 'correct_blue' || currentStatus === 'correct_yellow' || currentStatus === 'retry_yellow' || currentStatus === 'O' || currentStatus === 'TO' || currentStatus === 'RO' || currentStatus === 'TC';
     
     if (isSubmitting || timeIsUp || callState.current[currentQIndex] || recheckState.current[currentQIndex] === 'pending' || isAlreadyCorrect) return;
     
@@ -1248,43 +1248,55 @@ export default function ClinicViewer() {
   const findNextUnresolvedIndex = (fromIdx: number) => {
     const isResolved = (i: number) => {
         const st = qBoxStatus.current[i];
-        return st === 'correct_blue' || st === 'correct_yellow' || st === 'retry_yellow' || st === 'O' || st === 'TO' || st === 'RO';
+        return st === 'correct_blue' || st === 'correct_yellow' || st === 'retry_yellow' || st === 'O' || st === 'TO' || st === 'RO' || st === 'TC';
     };
     const n = questions.length;
     for (let step = 1; step <= n; step++) { const i = (fromIdx + step) % n; if (!isResolved(i)) return i; }
     return null;
   };
 
-  const processCorrectAnswer = async (qItem: any, idx: number, fromRecheck: boolean) => {
+  const processCorrectAnswer = async (qItem: any, idx: number, fromRecheck: boolean, explicitTaCode?: string) => {
     const currentStatus = qBoxStatus.current[idx];
-    const isAlreadyCorrect = currentStatus === 'correct_blue' || currentStatus === 'correct_yellow' || currentStatus === 'retry_yellow' || currentStatus === 'O' || currentStatus === 'TO' || currentStatus === 'RO';
+    const isAlreadyCorrect = currentStatus === 'correct_blue' || currentStatus === 'correct_yellow' || currentStatus === 'retry_yellow' || currentStatus === 'O' || currentStatus === 'TO' || currentStatus === 'RO' || currentStatus === 'TC';
     if (isAlreadyCorrect) return; 
 
     const usedHint = hintState.current[idx] && hintState.current[idx].revealed;
     const helped = taHintState.current[idx] || usedHint;
     const wasWrongBefore = currentStatus === 'wrong_red' || currentStatus === 'X' || currentStatus === 'TX' || currentStatus === 'B';
-    const newStatus = helped ? 'TO' : (wasWrongBefore || params.retry ? 'RO' : 'O');
+    const newStatus = explicitTaCode || (helped ? 'TO' : (wasWrongBefore || params.retry ? 'RO' : 'O'));
     
-    const resolved = !helped;
+    // O, RO, TO, TC 모두 문항 마무리 완료 처리 (resolved_at 기록)
+    const resolved = true;
 
     correctSolvedCountRef.current++;
-    qBoxStatus.current[idx] = wasWrongBefore ? 'retry_yellow' : (helped ? 'correct_yellow' : 'correct_blue');
+    qBoxStatus.current[idx] =
+      explicitTaCode === 'TC'
+        ? 'correct_yellow'
+        : wasWrongBefore
+          ? 'retry_yellow'
+          : helped
+            ? 'correct_yellow'
+            : 'correct_blue';
     forceUpdate();
 
-    if (fromRecheck && wasWrongBefore && !helped) {
-      if (qItem.record_id) {
-        await supabaseClient.from('student_incorrect_record').delete().eq('record_id', qItem.record_id); qItem.record_id = null;
+    // 조교/강사가 실시간으로 이미 DB(student_answer / student_homework_answer / student_incorrect_record)에 반영한 경우
+    // 패드가 RO/TO(점수 인정)로 덮어쓰지 않도록 답안 덮어쓰기를 건너뛰고 완료 상태만 동기화합니다.
+    if (!explicitTaCode) {
+      if (fromRecheck && wasWrongBefore && !helped) {
+        if (qItem.record_id) {
+          await supabaseClient.from('student_incorrect_record').delete().eq('record_id', qItem.record_id); qItem.record_id = null;
+        } else {
+          const filterCol = qItem.tq_id ? 'tq_id' : 'question_id'; const filterVal = qItem.tq_id ?? qItem.question_id;
+          if (filterVal) { await supabaseClient.from('student_incorrect_record').delete().eq('student_id', studentInfo.id).eq(filterCol, filterVal); }
+        }
       } else {
-        const filterCol = qItem.tq_id ? 'tq_id' : 'question_id'; const filterVal = qItem.tq_id ?? qItem.question_id;
-        if (filterVal) { await supabaseClient.from('student_incorrect_record').delete().eq('student_id', studentInfo.id).eq(filterCol, filterVal); }
-      }
-    } else {
-      if (qItem.record_id) { await bumpIncorrectRecord(qItem.record_id, newStatus, resolved); }
-      else {
-        const filterCol = qItem.tq_id ? 'tq_id' : 'question_id'; const filterVal = qItem.tq_id ?? qItem.question_id;
-        if (filterVal) {
-          const { data: matches } = await supabaseClient.from('student_incorrect_record').select('record_id').eq('student_id', studentInfo.id).eq(filterCol, filterVal).is('resolved_at', null);
-          for (const m of (matches || [])) await bumpIncorrectRecord(m.record_id, newStatus, resolved);
+        if (qItem.record_id) { await bumpIncorrectRecord(qItem.record_id, newStatus, resolved); }
+        else {
+          const filterCol = qItem.tq_id ? 'tq_id' : 'question_id'; const filterVal = qItem.tq_id ?? qItem.question_id;
+          if (filterVal) {
+            const { data: matches } = await supabaseClient.from('student_incorrect_record').select('record_id').eq('student_id', studentInfo.id).eq(filterCol, filterVal).is('resolved_at', null);
+            for (const m of (matches || [])) await bumpIncorrectRecord(m.record_id, newStatus, resolved);
+          }
         }
       }
     }
@@ -1294,26 +1306,28 @@ export default function ClinicViewer() {
         const assignId = rawAssignId ? await resolveValidExamAssignmentId(rawAssignId) : null;
         
         if (assignId) {
-            const gradingCode = helped ? 'TO' : (params.retry || wasWrongBefore ? 'RO' : 'O');
-            const { data: existingAns } = await supabaseClient.from('student_answer').select('answer_id, earned_score').eq('exam_assignment_id', assignId).eq('student_id', studentInfo.id).eq('question_id', qItem.question_id).maybeSingle();
-            
-            const ansPayload: any = { 
-                exam_assignment_id: assignId, 
-                student_id: studentInfo.id, 
-                question_id: qItem.question_id, 
-                student_input: studentAnswers.current[idx], 
-                is_correct: true, 
-                grading_code: gradingCode, 
-                grading_status: '완료' 
-            };
-            
-            if (params.retry) {
-                ansPayload.earned_score = existingAns?.earned_score || 0; 
+            if (!explicitTaCode) {
+                const gradingCode = helped ? 'TO' : (params.retry || wasWrongBefore ? 'RO' : 'O');
+                const { data: existingAns } = await supabaseClient.from('student_answer').select('answer_id, earned_score').eq('exam_assignment_id', assignId).eq('student_id', studentInfo.id).eq('question_id', qItem.question_id).maybeSingle();
+                
+                const ansPayload: any = { 
+                    exam_assignment_id: assignId, 
+                    student_id: studentInfo.id, 
+                    question_id: qItem.question_id, 
+                    student_input: studentAnswers.current[idx], 
+                    is_correct: true, 
+                    grading_code: gradingCode, 
+                    grading_status: '완료' 
+                };
+                
+                if (params.retry) {
+                    ansPayload.earned_score = existingAns?.earned_score || 0; 
+                }
+                
+                if (existingAns) await supabaseClient.from('student_answer').update(ansPayload).eq('answer_id', existingAns.answer_id);
+                else await supabaseClient.from('student_answer').insert(ansPayload);
+                triggerRealtimeQuestionCalibration({ questionIds: [qItem.question_id], studentIds: [studentInfo.id] });
             }
-            
-            if (existingAns) await supabaseClient.from('student_answer').update(ansPayload).eq('answer_id', existingAns.answer_id);
-            else await supabaseClient.from('student_answer').insert(ansPayload);
-            triggerRealtimeQuestionCalibration({ questionIds: [qItem.question_id], studentIds: [studentInfo.id] });
             
             if (!params.retry) {
                 const remaining = (examAssignmentTotalsRef.current[assignId] || 1) - 1;
@@ -1321,12 +1335,14 @@ export default function ClinicViewer() {
                 if (remaining <= 0) await supabaseClient.from('exam_assignment').update({ status: '제출완료' }).eq('assignment_id', assignId);
             }
         } else if (qItem.homework_id) {
-            const gradingCode = helped ? 'TO' : (wasWrongBefore ? 'RO' : 'O');
-            const { data: existing } = await supabaseClient.from('student_homework_answer').select('hw_answer_id').eq('homework_id', qItem.homework_id).eq('student_id', studentInfo.id).eq('tq_id', qItem.tq_id).maybeSingle();
-            const payload = { homework_id: qItem.homework_id, student_id: studentInfo.id, tq_id: qItem.tq_id, student_input: studentAnswers.current[idx], is_correct: true, grading_code: gradingCode, earned_score: 1 };
-            if (existing) await supabaseClient.from('student_homework_answer').update(payload).eq('hw_answer_id', existing.hw_answer_id);
-            else await supabaseClient.from('student_homework_answer').insert(payload);
-            triggerRealtimeQuestionCalibration({ questionIds: [qItem.question_id], tqIds: [qItem.tq_id], studentIds: [studentInfo.id] });
+            if (!explicitTaCode) {
+                const gradingCode = helped ? 'TO' : (wasWrongBefore ? 'RO' : 'O');
+                const { data: existing } = await supabaseClient.from('student_homework_answer').select('hw_answer_id').eq('homework_id', qItem.homework_id).eq('student_id', studentInfo.id).eq('tq_id', qItem.tq_id).maybeSingle();
+                const payload = { homework_id: qItem.homework_id, student_id: studentInfo.id, tq_id: qItem.tq_id, student_input: studentAnswers.current[idx], is_correct: true, grading_code: gradingCode, earned_score: 1 };
+                if (existing) await supabaseClient.from('student_homework_answer').update(payload).eq('hw_answer_id', existing.hw_answer_id);
+                else await supabaseClient.from('student_homework_answer').insert(payload);
+                triggerRealtimeQuestionCalibration({ questionIds: [qItem.question_id], tqIds: [qItem.tq_id], studentIds: [studentInfo.id] });
+            }
             const { data: hwRes } = await supabaseClient.from('student_homework_result').select('hw_result_id, completed_tq_ids, homework_assignment(target_questions)').eq('homework_id', qItem.homework_id).eq('student_id', studentInfo.id).maybeSingle();
             if (hwRes) {
                 let comp = typeof hwRes.completed_tq_ids === 'string' ? JSON.parse(hwRes.completed_tq_ids) : hwRes.completed_tq_ids;

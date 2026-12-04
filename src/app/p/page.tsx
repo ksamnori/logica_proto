@@ -798,6 +798,7 @@ export default function ParentPortalPage() {
                       "채점완료",
                       "제출완료",
                       "완료",
+                      "최종완료",
                     ].includes(res.status);
                     let completedQs = parsedCompleted;
                     if (isFullyCompleted && targetQs.length > 0)
@@ -859,6 +860,7 @@ export default function ParentPortalPage() {
                     "채점완료",
                     "제출완료",
                     "완료",
+                    "최종완료",
                   ].includes(assign.status);
                   qIdsInExam.forEach((qId) => {
                     const tqId = qIdToTqId.get(qId);
@@ -891,7 +893,7 @@ export default function ParentPortalPage() {
               }
               hwAns.forEach((ans) => {
                 if (
-                  ["O", "TO", "RO"].includes(ans.grading_code) ||
+                  ["O", "TO", "RO", "TC", "a", "b", "c"].includes(ans.grading_code) ||
                   ans.is_correct
                 )
                   globalStatusMap[ans.tq_id] = "done";
@@ -914,7 +916,7 @@ export default function ParentPortalPage() {
                 const tqId = qIdToTqId.get(ans.question_id);
                 if (
                   tqId &&
-                  (["O", "TO", "RO"].includes(ans.grading_code) ||
+                  (["O", "TO", "RO", "TC", "a", "b", "c"].includes(ans.grading_code) ||
                     ans.is_correct)
                 )
                   globalStatusMap[tqId] = "done";

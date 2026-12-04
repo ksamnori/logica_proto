@@ -541,7 +541,7 @@ export default function HqIntegrationSettingsSection({
       "0"
     )}-${String(now.getDate()).padStart(2, "0")}`;
     const otherMember =
-      activeMembers.find((m) => m.name !== "테스트51")?.name || "천종현";
+      activeMembers.find((m) => m.name !== "테스트51")?.name || "홍길동";
     const csv =
       "\uFEFF발생일자,출입시각,카드번호,성명,출입모드\r\n" +
       `${today},08:52:10,HQ-2026-C2FD,테스트51,출근\r\n` +

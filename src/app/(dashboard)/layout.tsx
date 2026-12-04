@@ -8,6 +8,7 @@ import {
   clearServerSessionCookies,
   syncServerSessionCookies,
 } from "@/lib/clientSessionSync";
+import { purgeAllSharedRealtimeChannels } from "@/lib/postgresRealtimeHub";
 import FloatingChat from "@/components/FloatingChat";
 import AcademyUpcomingMeetingsBanner from "@/components/common/AcademyUpcomingMeetingsBanner";
 import { DesktopPushManager } from "@/components/common/DesktopPushManager";
@@ -27,18 +28,31 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
   const router = useRouter();
   
   const [layoutData, setLayoutData] = useState<LayoutData>({ instId: "", name: "", profileImgUrl: "", isSuperAdmin: false });
+  const [isSessionVerified, setIsSessionVerified] = useState(false);
   const [isProfileOpen, setIsProfileOpen] = useState(false);
 
   useEffect(() => {
+    let isMounted = true;
     const fetchLayoutData = async () => {
       // 1. 수파베이스 로그인 세션 확인 (getSession 우선 사용하여 불필요한 /user 중복 네트워크 호출 및 context canceled 방지)
       const { data: { session }, error: sessionError } = await supabase.auth.getSession();
       const user = session?.user ?? null;
       
       if (sessionError || !user) {
-        router.push("/"); // 수파베이스 세션이 없으면 쫓아냄
+        purgeAllSharedRealtimeChannels({ defaultClientOnly: true });
+        if (isMounted) setIsSessionVerified(false);
+        router.replace("/"); // 수파베이스 세션이 없으면 쫓아냄
         return; 
       }
+
+      if (session?.access_token) {
+        try {
+          supabase.realtime.setAuth(session.access_token);
+        } catch {
+          // ignore
+        }
+      }
+      if (isMounted) setIsSessionVerified(true);
 
       // 🌟 [핵심 해결] 이메일 자르기 꼼수를 버리고, 정확한 고유 UID(user.id)로 강사를 검색합니다!
       if (user.id) {
@@ -49,7 +63,7 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
           .eq('instructor_id', user.id) // 👈 login_id 대신 instructor_id 로 완벽 매칭!
           .single();
 
-        if (instructor) {
+        if (instructor && isMounted) {
           localStorage.setItem("logica_instructor_id", instructor.instructor_id);
           if (instructor.name) localStorage.setItem("logica_instructor_name", instructor.name);
           if (instructor.role) localStorage.setItem("logica_instructor_role", instructor.role);
@@ -85,17 +99,28 @@ export default function DashboardLayout({ children }: { children: React.ReactNod
     };
 
     fetchLayoutData();
+    return () => {
+      isMounted = false;
+    };
   }, [router]);
 
   const handleLogout = async () => {
     if (confirm("로그아웃 하시겠습니까?")) {
+      // signOut()이 토큰을 anon으로 바꾸기 전에 먼저 하위 컴포넌트와 Realtime 구독을 즉시 해제해 42501 오류 방지
+      setIsSessionVerified(false);
+      setLayoutData({ instId: "", name: "", profileImgUrl: "", isSuperAdmin: false });
+      purgeAllSharedRealtimeChannels({ defaultClientOnly: true });
+      await supabase.auth.signOut({ scope: "local" }).catch(() => {});
       localStorage.clear();
       sessionStorage.clear();
-      await supabase.auth.signOut({ scope: "local" }).catch(() => {});
       await clearServerSessionCookies();
-      router.push("/");
+      router.replace("/");
     }
   };
+
+  if (!isSessionVerified) {
+    return <div className="h-screen w-full bg-slate-50" />;
+  }
 
   return (
     <div className="h-screen flex overflow-hidden text-slate-800 bg-slate-50 relative">

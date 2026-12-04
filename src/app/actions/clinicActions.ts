@@ -187,7 +187,7 @@ export async function processIncompleteHomeworks(studentId: string, pendingHwIds
             .select('homework_id, tq_id')
             .eq('student_id', studentId)
             .in('homework_id', pendingHwIds)
-            .in('grading_code', ['O', 'TO', 'RO']);
+            .in('grading_code', ['O', 'TO', 'RO', 'TC', 'a', 'b', 'c']);
 
         const hwResolvedMap = new Map<number, Set<number>>();
         hwAnsData?.forEach((a: any) => {

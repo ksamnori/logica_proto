@@ -680,11 +680,11 @@ export default function StudentPortal() {
             supabaseClient.from('student_homework_answer')
                 .select('homework_id, tq_id, grading_code')
                 .eq('student_id', sid)
-                .in('grading_code', ['O', 'TO', 'RO']),
+                .in('grading_code', ['O', 'TO', 'RO', 'TC', 'a', 'b', 'c']),
             supabaseClient.from('student_answer')
                 .select('exam_assignment_id, question_id, grading_code')
                 .eq('student_id', sid)
-                .in('grading_code', ['O', 'TO', 'RO']),
+                .in('grading_code', ['O', 'TO', 'RO', 'TC', 'a', 'b', 'c']),
             supabaseClient.from('exam_assignment')
                 .select('assignment_id, status, total_score, class_id, created_at, exam_master!inner(exam_type, title, sub_title, total_questions)')
                 .eq('student_id', sid)
@@ -698,7 +698,7 @@ export default function StudentPortal() {
 
         const fullyResolvedQids = new Set<any>();
         examAnsData?.forEach((a: any) => {
-            if (printExamIds.has(a.exam_assignment_id) && ['O', 'RO'].includes(a.grading_code)) {
+            if (printExamIds.has(a.exam_assignment_id) && ['O', 'RO', 'TO', 'TC'].includes(a.grading_code)) {
                 fullyResolvedQids.add(a.question_id);
             }
         });
@@ -847,7 +847,7 @@ export default function StudentPortal() {
                 
                 const resObj = hwResMap.get(hw.homework_id);
                 const status = resObj?.status || '미제출';
-                if (['제출완료', '채점완료', '완료'].includes(status)) return;
+                if (['제출완료', '채점완료', '완료', '최종완료'].includes(status)) return;
                 
                 let tqLen = 0;
                 try { tqLen = typeof hw.target_questions === 'string' ? JSON.parse(hw.target_questions).length : (hw.target_questions?.length || 0); } catch(e){}
@@ -1175,7 +1175,7 @@ export default function StudentPortal() {
 
         const isSelectedItemWaiting = typeKey === 'exam' && examStatus === '제출완료'; 
         const isSelectedItemFixing = typeKey === 'exam' && examStatus === '채점확정'; 
-        const isSelectedItem100 = isSelectedItemFixing && initialScore === 100;
+        const isSelectedItem100 = isSelectedItemFixing && (initialScore === 100 || (selectedItem.remain !== undefined && selectedItem.remain <= 0));
 
         const exType = selectedItem.exType || prog.examType || '';
 
@@ -1272,7 +1272,7 @@ export default function StudentPortal() {
                         {isSelectedItemWaiting || isSelectedItemFixing ? '' : theme.label.replace(/[^가-힣 ]/g, '').trim() + ' 클리닉'}
                         {isSelectedItemWaiting ? '채점 결과 확인 중' : ''}
                         {isSelectedItemFixing && !isSelectedItem100 ? '시험지 오답 고치기' : ''}
-                        {isSelectedItem100 ? '모든 문제를 맞췄습니다!' : ''}
+                        {isSelectedItem100 ? (initialScore === 100 ? '모든 문제를 맞췄습니다!' : '모든 오답 정정을 마쳤습니다!') : ''}
                     </h3>
                     
                     <p className={`text-sm md:text-base font-medium mt-0 mb-1.5 leading-snug ${isLocked ? 'text-slate-400' : theme.textColor} pr-[60px] md:pr-[10px]`}>
@@ -1305,7 +1305,7 @@ export default function StudentPortal() {
                             </button> 
                         : isSelectedItem100 ?
                             <button disabled className={`bg-white/70 text-slate-500 font-bold px-8 py-3.5 md:py-4 text-lg md:text-xl rounded-2xl shadow-sm opacity-90 cursor-not-allowed`}>
-                                💯 정답 완료
+                                {initialScore === 100 ? '💯 정답 완료' : '✅ 정정 완료'}
                             </button>
                         : isSelectedItemWaiting ?
                             <button disabled className="bg-white/60 text-slate-500 font-bold px-8 py-3.5 md:py-4 text-lg md:text-xl rounded-2xl shadow-sm cursor-not-allowed flex items-center gap-2">
@@ -1535,7 +1535,7 @@ export default function StudentPortal() {
                                 const prog = hwProgress[cls] || {};
                                 let totalPending = (prog.examPendingCount || 0) + (prog.hwPendingCount || 0) + (prog.printPendingCount || 0) + (prog.overduePendingCount || 0);
                                 
-                                if (prog.examStatus === '채점확정' && prog.examInitialScore === 100) {
+                                if (prog.examStatus === '채점확정' && (prog.examInitialScore === 100 || (prog.examQCount || 0) <= 0)) {
                                     totalPending = Math.max(0, totalPending - 1);
                                 }
 

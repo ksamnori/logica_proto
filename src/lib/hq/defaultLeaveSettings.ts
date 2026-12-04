@@ -1,29 +1,10 @@
 // src/lib/hq/defaultLeaveSettings.ts
-import { DEFAULT_OVERTIME_COMP_SETTINGS } from "./defaultWorkRules";
 import type {
   HqAnnualLeaveGlobalSettings,
   HqAnnualLeavePolicyItem,
   HqCustomLeaveGrantItem,
   HqCustomLeaveItem,
-  HqOvertimeAssignedMember,
 } from "./types";
-
-function buildDefaultLeaveMembers(): HqOvertimeAssignedMember[] {
-  // 스크린샷(145137.png) 상단 아바타 순서: [근식][동현][문수] + 전체 구성원
-  const topOrder = ["김근식", "김동현", "김문수"];
-  const pool = DEFAULT_OVERTIME_COMP_SETTINGS.policies[0]?.assigned_members || [];
-  const prioritized: HqOvertimeAssignedMember[] = [];
-  topOrder.forEach((nm) => {
-    const found = pool.find((m) => m.name === nm);
-    if (found) prioritized.push({ ...found, id: `lvm-${found.id}` });
-  });
-  pool.forEach((m) => {
-    if (!topOrder.includes(m.name)) {
-      prioritized.push({ ...m, id: `lvm-${m.id}` });
-    }
-  });
-  return prioritized;
-}
 
 export const GRACE_PERIOD_OPTIONS: string[] = [
   "유예기간 없음",
@@ -76,7 +57,7 @@ export const DEFAULT_ANNUAL_LEAVE_POLICY: HqAnnualLeavePolicyItem = {
   annual_grace_period: "유예기간 없음",
   smart_promotion_enabled: true,
   apply_all_default: true,
-  assigned_members: buildDefaultLeaveMembers(),
+  assigned_members: [],
 };
 
 export const DEFAULT_ANNUAL_LEAVE_SETTINGS: HqAnnualLeaveGlobalSettings = {

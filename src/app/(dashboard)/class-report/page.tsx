@@ -673,6 +673,7 @@ export default function ClassReportPage() {
       if (code === 'O') { bgClass = "bg-emerald-100 border border-emerald-200 shadow-sm"; textClass = "text-emerald-600"; }
       else if (code === 'TO') { bgClass = "bg-teal-100 border border-teal-200 shadow-sm"; textClass = "text-teal-600"; }
       else if (code === 'RO') { bgClass = "bg-blue-100 border border-blue-200 shadow-sm"; textClass = "text-blue-600"; }
+      else if (code === 'TC') { bgClass = "bg-violet-100 border border-violet-200 shadow-sm"; textClass = "text-violet-600"; }
       else if (code === 'X') { bgClass = "bg-rose-100 border border-rose-200 shadow-sm"; textClass = "text-rose-500"; }
       else if (code === 'TX') { bgClass = "bg-orange-100 border border-orange-200 shadow-sm"; textClass = "text-orange-500"; }
       else if (code === '☆') { bgClass = "bg-amber-100 border border-amber-200 shadow-sm"; textClass = "text-amber-500"; }
@@ -861,6 +862,7 @@ export default function ClassReportPage() {
             <div className="flex items-center gap-1"><span className="text-xs font-bold text-emerald-500">O</span><span className="text-xs font-bold text-slate-600">정답</span></div>
             <div className="flex items-center gap-1 ml-1"><span className="text-xs font-bold text-teal-500">TO</span><span className="text-xs font-bold text-slate-600">힌트정답</span></div>
             <div className="flex items-center gap-1 ml-1"><span className="text-xs font-bold text-blue-500">RO</span><span className="text-xs font-bold text-slate-600">재시도정답</span></div>
+            <div className="flex items-center gap-1 ml-1"><span className="text-xs font-bold text-violet-600">TC</span><span className="text-xs font-bold text-slate-600">선생님고침</span></div>
             <div className="flex items-center gap-1 ml-1 border-l border-slate-200 pl-2"><span className="text-xs font-bold text-rose-500">X</span><span className="text-xs font-bold text-slate-600">오답</span></div>
             <div className="flex items-center gap-1 ml-1"><span className="text-xs font-bold text-orange-500">TX</span><span className="text-xs font-bold text-slate-600">힌트오답</span></div>
             <div className="flex items-center gap-1 ml-1"><span className="text-xs font-bold text-orange-500">☆</span><span className="text-xs font-bold text-slate-600">질문</span></div>

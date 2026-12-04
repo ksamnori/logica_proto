@@ -35,6 +35,11 @@ function getSupabaseSingleton(): SupabaseClient {
           (event === 'INITIAL_SESSION' || event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') &&
           session?.access_token
         ) {
+          try {
+            g._supabaseInstance.realtime.setAuth(session.access_token);
+          } catch {
+            // ignore
+          }
           let preferredTenant: string | null = null;
           try {
             const cachedInstId = localStorage.getItem('logica_instructor_id');

@@ -42,6 +42,8 @@ import {
   isInactiveForMessengerOrg,
   isItStrategyDept,
   isItStrategyMember,
+  resolveHiddenOrgNodeInfo,
+  sanitizeVisibleDeptName,
   shouldHideAcademyItStrategyInOrg,
 } from "@/lib/hq/messengerOrgFilter";
 import type { HqMember, HqOrgChartNode } from "@/lib/hq/types";
@@ -436,6 +438,25 @@ export function useInternalMessengerEngine({
         : fetchedOrgNodes,
     [externalOrgNodes, fetchedOrgNodes]
   );
+
+  const hiddenOrgNames = useMemo(
+    () => resolveHiddenOrgNodeInfo(orgNodes).hiddenOrgNames,
+    [orgNodes]
+  );
+
+  // 학원 메신저(플로팅 · 전체화면 · 모바일)가 열릴 때 숨김 부서 정보가 비어 있으면 즉시 동기화
+  useEffect(() => {
+    if (
+      enabled &&
+      isSurfaceOpen &&
+      instId &&
+      (!externalOrgNodes || externalOrgNodes.length === 0) &&
+      !fetchedOrgNodes
+    ) {
+      void loadDirectory();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [enabled, isSurfaceOpen, instId]);
 
   const canPromoteTeamHub =
     serverCanPromote ||
@@ -2151,7 +2172,8 @@ export function useInternalMessengerEngine({
         instInfo?.chat_position ||
         instInfo?.position ||
         "구성원";
-      const dept = hm?.department || instInfo?.department || "";
+      const rawDept = hm?.department || instInfo?.department || "";
+      const dept = sanitizeVisibleDeptName(rawDept, hiddenOrgNames);
       const avatar = resolveStoragePublicUrl(
         hm?.profile_image_url || instInfo?.profile_image_url
       );
@@ -2176,7 +2198,7 @@ export function useInternalMessengerEngine({
           : undefined,
       };
     });
-  }, [activeRoomMembers, instId, hqMembers]);
+  }, [activeRoomMembers, instId, hqMembers, hiddenOrgNames]);
 
   const mentionCandidates = useMemo<MentionCandidateItem[]>(() => {
     if (!mentionState.open) return [];
@@ -2199,10 +2221,14 @@ export function useInternalMessengerEngine({
       );
       const name = String(hm?.name || inst?.name || "").trim();
       if (!name) return;
-      const sub = [
+      const visibleDept = sanitizeVisibleDeptName(
         hm?.department && hm.department !== "미지정"
           ? hm.department
           : inst?.department || "",
+        hiddenOrgNames
+      );
+      const sub = [
+        visibleDept,
         hm?.job_title || inst?.chat_position || inst?.position || "",
       ]
         .filter(Boolean)
@@ -2227,7 +2253,14 @@ export function useInternalMessengerEngine({
         )
       : list;
     return filtered.slice(0, 8);
-  }, [mentionState.open, mentionState.query, isActiveTeamHub, activeRoomMembers, hqMembers]);
+  }, [
+    mentionState.open,
+    mentionState.query,
+    isActiveTeamHub,
+    activeRoomMembers,
+    hqMembers,
+    hiddenOrgNames,
+  ]);
 
   const msgMatchIds = useMemo(() => {
     const q = msgSearchQuery.trim().toLowerCase();

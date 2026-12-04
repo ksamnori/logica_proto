@@ -107,7 +107,7 @@ export default function TopHeader({
 
   const [currentUid, setCurrentUid] = useState(instId);
   useEffect(() => {
-    if (instId && instId !== currentUid) setCurrentUid(instId);
+    setCurrentUid(instId || "");
   }, [instId]);
 
   const [currentName, setCurrentName] = useState(instructorName);
@@ -251,6 +251,11 @@ export default function TopHeader({
    */
   const loadBoardTodoCounts = useCallback(async () => {
     if (!currentUid) return;
+
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+    if (!session?.access_token) return;
 
     const role = localStorage.getItem("logica_instructor_role") || "";
     const pos = localStorage.getItem("logica_instructor_position") || "";

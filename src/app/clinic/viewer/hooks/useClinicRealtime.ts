@@ -35,7 +35,7 @@ interface UseClinicRealtimeProps {
   setPoints: React.Dispatch<React.SetStateAction<number | null>>;
   setCanvasClearTrigger: React.Dispatch<React.SetStateAction<number>>;
   forceUpdate: () => void;
-  processCorrectAnswer: (qItem: any, idx: number, fromRecheck: boolean) => Promise<void>;
+  processCorrectAnswer: (qItem: any, idx: number, fromRecheck: boolean, explicitTaCode?: string) => Promise<void>;
   handleTimeUp: (forceAction?: string, sessionExpired?: boolean) => Promise<void>;
   persistExamAnswersToDB: () => Promise<number>;
   onForceReset: () => void;
@@ -401,17 +401,21 @@ export function useClinicRealtime({
       if (idx === -1) return;
 
       const newCode = newData.grading_code;
-      const isCorrect = ['O', 'TO', 'RO'].includes(newCode);
+      const isCorrect = ['O', 'TO', 'RO', 'TC', 'a', 'b', 'c'].includes(newCode);
       const currentStatus = qBoxStatus.current[idx];
-      const wasCorrect = ['correct_blue', 'correct_yellow', 'retry_yellow', 'O', 'TO', 'RO'].includes(currentStatus || '');
+      const wasCorrect = ['correct_blue', 'correct_yellow', 'retry_yellow', 'O', 'TO', 'RO', 'TC'].includes(currentStatus || '');
 
       const { setRecheckToast, processCorrectAnswer, forceUpdate, setCanvasClearTrigger } = callbacksRef.current;
 
       if (isCorrect && !wasCorrect) {
-        setRecheckToast(`🎉 조교님이 ${idx + 1}번을 정답(${newCode}) 처리했어요!`);
+        setRecheckToast(
+          newCode === 'TC'
+            ? `🎉 선생님과 ${idx + 1}번 문제를 함께 고쳐 완료(TC)했어요!`
+            : `🎉 조교님이 ${idx + 1}번을 정답(${newCode}) 처리했어요!`
+        );
         setTimeout(() => setRecheckToast(""), 4000);
         if (recheckState.current[idx] === 'pending') recheckState.current[idx] = null;
-        processCorrectAnswer(currentQuestions[idx], idx, true);
+        processCorrectAnswer(currentQuestions[idx], idx, true, newCode);
       } else if (!isCorrect && wasCorrect) {
         qBoxStatus.current[idx] = 'wrong_red';
         correctSolvedCountRef.current = Math.max(0, correctSolvedCountRef.current - 1);
@@ -484,8 +488,8 @@ export function useClinicRealtime({
               String(q.question_id) === String(row.question_id)
           );
           if (idx === -1) continue;
-          const isCorrect = ['O', 'TO', 'RO'].includes(row.grading_code);
-          const wasCorrect = ['correct_blue', 'correct_yellow', 'retry_yellow', 'O', 'TO', 'RO'].includes(
+          const isCorrect = ['O', 'TO', 'RO', 'TC', 'a', 'b', 'c'].includes(row.grading_code);
+          const wasCorrect = ['correct_blue', 'correct_yellow', 'retry_yellow', 'O', 'TO', 'RO', 'TC'].includes(
             qBoxStatus.current[idx] || ''
           );
           if ((isCorrect && !wasCorrect) || (!isCorrect && wasCorrect)) {
@@ -500,8 +504,8 @@ export function useClinicRealtime({
               String(q.tq_id) === String(row.tq_id)
           );
           if (idx === -1) continue;
-          const isCorrect = ['O', 'TO', 'RO'].includes(row.grading_code);
-          const wasCorrect = ['correct_blue', 'correct_yellow', 'retry_yellow', 'O', 'TO', 'RO'].includes(
+          const isCorrect = ['O', 'TO', 'RO', 'TC', 'a', 'b', 'c'].includes(row.grading_code);
+          const wasCorrect = ['correct_blue', 'correct_yellow', 'retry_yellow', 'O', 'TO', 'RO', 'TC'].includes(
             qBoxStatus.current[idx] || ''
           );
           if ((isCorrect && !wasCorrect) || (!isCorrect && wasCorrect)) {

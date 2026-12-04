@@ -10,6 +10,7 @@ import {
   resolveQuestionOrPlaceholder,
 } from '@/lib/examItemIntegrity';
 import { formatMathTextForWeb, getCleanUrl, safeParseOptions, combineDbHints, textbookHintFields, hydrateHintState } from '../utils';
+import { shouldPreferAnswerCandidate } from '@/lib/gradingCodes';
 
 // 대문항(그룹) 기준 균등 배점 + 서브문항((1),(2) 등) 분할 배점 및 TO/RO 부분점수(score_ratio) 계산 유틸리티
 
@@ -271,8 +272,8 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
     const hwIds = [...new Set(qs.map(q => q.homework_id).filter(Boolean))];
 
     const [examAnsRes, hwAnsRes] = await Promise.all([
-      examAssignIds.length > 0 ? supabaseClient.from('student_answer').select('question_id, exam_assignment_id, student_input, grading_code').in('exam_assignment_id', examAssignIds).eq('student_id', sId) : Promise.resolve({ data: [] }),
-      hwIds.length > 0 ? supabaseClient.from('student_homework_answer').select('tq_id, homework_id, student_input, grading_code').in('homework_id', hwIds).eq('student_id', sId) : Promise.resolve({ data: [] })
+      examAssignIds.length > 0 ? supabaseClient.from('student_answer').select('question_id, exam_assignment_id, student_input, grading_code, earned_score, is_correct, attempt_number, updated_at').in('exam_assignment_id', examAssignIds).eq('student_id', sId) : Promise.resolve({ data: [] }),
+      hwIds.length > 0 ? supabaseClient.from('student_homework_answer').select('tq_id, homework_id, student_input, grading_code, earned_score, is_correct, updated_at').in('homework_id', hwIds).eq('student_id', sId) : Promise.resolve({ data: [] })
     ]);
 
     const examAns = examAnsRes.data || [];
@@ -281,11 +282,19 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
     let attemptedCount = 0; 
 
     qs.forEach((qItem, i) => {
-      let existing = null;
+      let existing: any = null;
       if (qItem.examAssignmentId && qItem.question_id) {
-        existing = examAns.find((a: any) => String(a.exam_assignment_id) === String(qItem.examAssignmentId) && String(a.question_id) === String(qItem.question_id));
+        for (const a of examAns) {
+          if (String(a.exam_assignment_id) === String(qItem.examAssignmentId) && String(a.question_id) === String(qItem.question_id)) {
+            if (shouldPreferAnswerCandidate(existing, a)) existing = a;
+          }
+        }
       } else if (qItem.homework_id && qItem.tq_id) {
-        existing = hwAns.find((a: any) => String(a.homework_id) === String(qItem.homework_id) && String(a.tq_id) === String(qItem.tq_id));
+        for (const a of hwAns) {
+          if (String(a.homework_id) === String(qItem.homework_id) && String(a.tq_id) === String(qItem.tq_id)) {
+            if (shouldPreferAnswerCandidate(existing, a)) existing = a;
+          }
+        }
       }
 
       if (existing) {
@@ -303,7 +312,7 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
 
         const code = existing.grading_code;
         if (code) {
-          if (['O', 'X', 'TO', 'RO', 'TX', 'T', '☆'].includes(code)) {
+          if (['O', 'X', 'TO', 'RO', 'TC', 'TX', 'T', '☆'].includes(code)) {
               attemptedCount++;
           }
           if (code === 'O') {
@@ -312,7 +321,7 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
             if (qItem.examAssignmentId && refs.examAssignmentTotalsRef.current[qItem.examAssignmentId] !== undefined) {
               refs.examAssignmentTotalsRef.current[qItem.examAssignmentId] = Math.max(0, refs.examAssignmentTotalsRef.current[qItem.examAssignmentId] - 1);
             }
-          } else if (code === 'TO' || code === 'RO') {
+          } else if (code === 'TO' || code === 'RO' || code === 'TC') {
             refs.qBoxStatus.current[i] = 'correct_yellow'; 
             correctCount++;
             if (qItem.examAssignmentId && refs.examAssignmentTotalsRef.current[qItem.examAssignmentId] !== undefined) {
@@ -738,7 +747,7 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
     try {
       setIsTimedRound(false);
       const [{ data: records }, { data: studentExamAssigns }] = await Promise.all([
-        supabaseClient.from('student_incorrect_record').select('record_id, question_id, source_type, question_db(*)').eq('student_id', sId).is('resolved_at', null).in('status', ['X', 'TX', 'T', '☆', 'B', 'TO', 'RO']),
+        supabaseClient.from('student_incorrect_record').select('record_id, question_id, source_type, question_db(*)').eq('student_id', sId).is('resolved_at', null).in('status', ['X', 'TX', 'T', '☆', 'B', 'x', 'y', 'z', 'p', 'q']),
         supabaseClient.from('exam_assignment').select('exam_master(layout_settings)').eq('student_id', sId),
       ]);
       if (!records || records.length === 0) { setPendingQCount(`대기 중인 오답: 0문제`); setQuestions([]); return; }

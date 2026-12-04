@@ -11,8 +11,9 @@ export function roundScore(val: number): number {
 }
 
 /**
- * 채점 기호(O, TO, RO, X, TX 등)와 문항 배점(assignedScore), 마스터 채점 기준(metaMap)을 바탕으로
+ * 채점 기호(O, TO, RO, TC, X, TX 등)와 문항 배점(assignedScore), 마스터 채점 기준(metaMap)을 바탕으로
  * 획득 점수(newEarned), 정답 여부(isCorrectEq), 적용 비율(ratio)을 계산합니다.
+ * - TC(선생님과 고침): 기본 ratio 0.00, isCorrectEq false (마무리 완료이나 점수는 0점)
  */
 export function calcScoreRatio(
   code: string | null | undefined,
@@ -39,6 +40,10 @@ export function calcScoreRatio(
 
     if (isAdmission) {
       isCorrectEq = ratio > 0;
+    } else if (c === "TC") {
+      isCorrectEq =
+        meta.is_correct === true ||
+        String(meta.is_correct).toLowerCase() === "true";
     } else {
       isCorrectEq =
         meta.is_correct === true ||
@@ -49,9 +54,15 @@ export function calcScoreRatio(
     if (["O", "a", "b", "c"].includes(c)) {
       ratio = 1.0;
       isCorrectEq = true;
-    } else if (c === "TO" || c === "RO") {
-      ratio = isAdmission && c === "TO" ? 1.0 : 0.8;
-      isCorrectEq = isAdmission ? ratio > 0 : true;
+    } else if (c === "RO") {
+      ratio = 1.0;
+      isCorrectEq = true;
+    } else if (c === "TO") {
+      ratio = 0.8;
+      isCorrectEq = true;
+    } else if (c === "TC") {
+      ratio = 0.0;
+      isCorrectEq = false;
     } else if (c === "q") {
       ratio = isAdmission ? 0.0 : 0.5;
       isCorrectEq = false;

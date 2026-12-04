@@ -9,9 +9,10 @@ import { parseChatMessageContent } from "@/lib/hq/chatMessageHelper";
 import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import { useHqHref } from "@/lib/hq/hqRoutes";
 import {
-  normalizeOrgNodes,
-  resolveMemberDisplayPosition,
-} from "@/lib/hq/orgTreeHelper";
+  resolveHiddenOrgNodeInfo,
+  sanitizeVisibleDeptName,
+} from "@/lib/hq/messengerOrgFilter";
+import { resolveMemberDisplayPosition } from "@/lib/hq/orgTreeHelper";
 import type {
   HqAttendanceRecord,
   HqMember,
@@ -92,12 +93,12 @@ function buildOrgBreadcrumb(
   orgNodes?: HqOrgChartNode[] | null
 ): string {
   const clean = (deptName || "").trim();
-  if (!clean) return "부서 미지정";
-  const nodes = normalizeOrgNodes(orgNodes).filter(
-    (n) => !n.is_hidden && n.name !== "퇴직"
-  );
-  const byId = new Map(nodes.map((n) => [n.id, n]));
-  const target = nodes.find((n) => n.name.trim() === clean);
+  if (!clean || clean === "미지정" || clean === "퇴직") return "부서 미지정";
+  const { visibleNodes, hiddenOrgNames } = resolveHiddenOrgNodeInfo(orgNodes);
+  if (hiddenOrgNames.has(clean)) return "소속 구성원";
+
+  const byId = new Map(visibleNodes.map((n) => [n.id, n]));
+  const target = visibleNodes.find((n) => n.name.trim() === clean);
   if (!target) return clean;
 
   const chain: string[] = [];
@@ -796,7 +797,14 @@ export default function HqMessengerLeftHub({
                       </div>
                     </div>
 
-                    {myTeamPeers.length > 0 && (
+                      {/* 내 부서 동료 바로 대화 (내 부서가 숨김 부서인 경우는 비노출) */}
+                    {myTeamPeers.length > 0 &&
+                      Boolean(
+                        sanitizeVisibleDeptName(
+                          myMember?.department,
+                          resolveHiddenOrgNodeInfo(orgNodes).hiddenOrgNames
+                        )
+                      ) && (
                       <div className="space-y-1.5">
                         <div className="text-[11px] font-extrabold text-slate-500 flex items-center justify-between">
                           <span>
@@ -1046,7 +1054,7 @@ export default function HqMessengerLeftHub({
                       <button
                         type="button"
                         onClick={onToggleMsgSearch}
-                        className={`py-2 px-2 rounded-xl border text-[11px] font-bold transition-colors ${
+                        className={`py-2 px-1.5 rounded-xl border text-[11px] font-bold whitespace-nowrap truncate transition-colors ${
                           msgSearchOpen
                             ? "bg-brand text-white border-brand"
                             : "bg-slate-50 hover:bg-slate-100 border-slate-200 text-slate-700"
@@ -1058,7 +1066,7 @@ export default function HqMessengerLeftHub({
                         <button
                           type="button"
                           onClick={() => router.push(hqHref("/hq/meetings"))}
-                          className="py-2 px-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-700 transition-colors"
+                          className="py-2 px-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-700 whitespace-nowrap truncate transition-colors"
                         >
                           📅 미팅 잡기
                         </button>
@@ -1067,7 +1075,7 @@ export default function HqMessengerLeftHub({
                         <button
                           type="button"
                           onClick={() => router.push(hqHref("/hq/approvals"))}
-                          className="py-2 px-2 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-700 transition-colors"
+                          className="py-2 px-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 border border-slate-200 text-[11px] font-bold text-slate-700 whitespace-nowrap truncate transition-colors"
                         >
                           📋 전자결재
                         </button>

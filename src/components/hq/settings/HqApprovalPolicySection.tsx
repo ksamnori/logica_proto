@@ -2476,7 +2476,7 @@ export function HqSubstituteApprovalModal({
       .catch(() => setLiveAtt([]));
   }, [isOpen]);
 
-  // 선택 가능한 구성원 풀 (DB 재직 구성원 + Flex 본부 기본 구성원 명단 병합)
+  // 선택 가능한 구성원 풀 (현재 워크스페이스 실제 재직 구성원 명단)
   const memberPool = useMemo(() => {
     const names = new Set<string>();
     members
@@ -2484,21 +2484,6 @@ export function HqSubstituteApprovalModal({
       .forEach((m) => {
         if (m.name) names.add(m.name);
       });
-    [
-      "천종현",
-      "김근식",
-      "김동현",
-      "김문수",
-      "민세리",
-      "박주원",
-      "백시연",
-      "심혜영",
-      "원호준",
-      "이웅행",
-      "조원형",
-      "최수연",
-      "한민서",
-    ].forEach((n) => names.add(n));
     return Array.from(names).sort((a, b) => a.localeCompare(b, "ko"));
   }, [members]);
 

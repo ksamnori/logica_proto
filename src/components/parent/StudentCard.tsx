@@ -1387,7 +1387,7 @@ export default function StudentCard({
           .eq("student_id", student.student_id)
           .gte("homework_assignment.due_date", new Date().toISOString());
         if (error) throw error;
-        const DONE = ["제출완료", "채점완료", "완료"];
+        const DONE = ["제출완료", "채점완료", "완료", "최종완료"];
         const dues = (data || [])
           .map((r: any) => ({
             status: r.status,
@@ -3273,10 +3273,22 @@ export default function StudentCard({
                                         힌트 후 정답 {ex.toCount}
                                       </span>
                                     )}
-                                    {ex.xCount > 0 && (
+                                    {(ex.tcCount || 0) > 0 && (
+                                      <span className="rounded-full px-2 py-0.5 bg-[#F3E8FF] text-[#6D28D9]">
+                                        선생님과 고침 {ex.tcCount}
+                                      </span>
+                                    )}
+                                    {ex.xCount > 0 ? (
                                       <span className="rounded-full px-2 py-0.5 bg-[#FFE4E6] text-[#BE123C]">
                                         아직 오답 {ex.xCount}
                                       </span>
+                                    ) : (
+                                      ex.isAllResolved &&
+                                      (ex.roCount > 0 || ex.toCount > 0 || (ex.tcCount || 0) > 0 || (ex.final_score ?? 0) < 100) && (
+                                        <span className="rounded-full px-2 py-0.5 bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]">
+                                          ✓ 오답 마무리 완료
+                                        </span>
+                                      )
                                     )}
                                   </div>
                                 </div>

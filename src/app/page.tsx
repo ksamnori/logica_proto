@@ -8,6 +8,7 @@ import {
   clearServerSessionCookies,
   syncServerSessionCookies,
 } from "@/lib/clientSessionSync";
+import { purgeAllSharedRealtimeChannels } from "@/lib/postgresRealtimeHub";
 import { signInWithVirtualId } from "@/lib/virtualEmail";
 
 export default function LoginPage() {
@@ -28,6 +29,7 @@ export default function LoginPage() {
 
   useEffect(() => {
     const clearSession = async () => {
+      purgeAllSharedRealtimeChannels({ defaultClientOnly: true });
       await supabase.auth.signOut({ scope: "local" }).catch(() => {});
       localStorage.clear(); 
       sessionStorage.clear(); 
@@ -46,6 +48,7 @@ export default function LoginPage() {
     setIsLoading(true);
 
     try {
+      purgeAllSharedRealtimeChannels({ defaultClientOnly: true });
       await supabase.auth.signOut({ scope: "local" }).catch(() => {});
       localStorage.clear();
       sessionStorage.clear();
@@ -197,6 +200,7 @@ export default function LoginPage() {
     setIsLoading(true);
 
     try {
+      purgeAllSharedRealtimeChannels({ defaultClientOnly: true });
       await supabase.auth.signOut({ scope: "local" }).catch(() => {});
       localStorage.clear();
       sessionStorage.clear(); 

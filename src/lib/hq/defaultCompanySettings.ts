@@ -646,6 +646,32 @@ export function buildExternalDefaultCompanySettings(
     ...r,
     assigned_members: [],
   }));
+  const cleanApprovalPolicies = DEFAULT_APPROVAL_POLICIES.map((pol) => ({
+    ...pol,
+    cc_list: (pol.cc_list || []).filter((c) => c.kind === "ROLE"),
+    steps: (pol.steps || [])
+      .map((st) => ({
+        ...st,
+        assignees: (st.assignees || []).filter((a) => a.kind === "ROLE"),
+      }))
+      .filter((st) => st.assignees.length > 0)
+      .map((st, idx) => ({ ...st, step_order: idx + 1 })),
+    requester_rules: [],
+  }));
+  const cleanOvertimeSettings = {
+    ...DEFAULT_OVERTIME_COMP_SETTINGS,
+    policies: DEFAULT_OVERTIME_COMP_SETTINGS.policies.map((p) => ({
+      ...p,
+      assigned_members: [],
+    })),
+  };
+  const cleanAnnualLeaveSettings = {
+    ...DEFAULT_ANNUAL_LEAVE_SETTINGS,
+    policies: DEFAULT_ANNUAL_LEAVE_SETTINGS.policies.map((p) => ({
+      ...p,
+      assigned_members: [],
+    })),
+  };
   const cleanPermGroups = (DEFAULT_PERMISSION_SETTINGS.groups || []).map(
     (g) => ({
       ...g,
@@ -688,7 +714,10 @@ export function buildExternalDefaultCompanySettings(
         "디자인",
       ],
       org_chart_nodes: buildExternalOrgChartNodes(companyName),
+      approval_policies: cleanApprovalPolicies,
       work_rules: cleanWorkRules,
+      overtime_comp_settings: cleanOvertimeSettings,
+      annual_leave_settings: cleanAnnualLeaveSettings,
       workplaces: [],
       workplace_ips: [],
       permission_settings: {

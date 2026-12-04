@@ -209,12 +209,19 @@ export default function HqAnnualLeaveSettingsSection({
     [approvalPolicies]
   );
 
-  // 기본 연차 정책은 실제 DB 재직 구성원도 자동 병합
+  // 기본 연차 정책은 실제 DB 재직 구성원만 자동 병합하고 구형 시드 더미 명단은 제외
   const resolvedPolicies = useMemo(() => {
     const activeDb = members.filter((m) => m.work_status === "재직");
     return leaveSettings.policies.map((pol) => {
-      if (!pol.apply_all_default) return pol;
-      const names = new Set(pol.assigned_members.map((m) => m.name));
+      const cleanBase = (pol.assigned_members || []).filter(
+        (m) => m && !/^(?:lvm-)?otm-[a-z]+$/i.test(String(m.id || ""))
+      );
+      if (!pol.apply_all_default) {
+        return cleanBase.length !== (pol.assigned_members || []).length
+          ? { ...pol, assigned_members: cleanBase }
+          : pol;
+      }
+      const names = new Set(cleanBase.map((m) => m.name));
       const added: HqOvertimeAssignedMember[] = [];
       activeDb.forEach((dbm, idx) => {
         if (!names.has(dbm.name)) {
@@ -231,9 +238,10 @@ export default function HqAnnualLeaveSettingsSection({
           });
         }
       });
-      return added.length > 0
-        ? { ...pol, assigned_members: [...pol.assigned_members, ...added] }
-        : pol;
+      return {
+        ...pol,
+        assigned_members: [...cleanBase, ...added],
+      };
     });
   }, [leaveSettings.policies, members]);
 

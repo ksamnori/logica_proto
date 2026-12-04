@@ -1631,8 +1631,11 @@ export function HqAuditLogModal({
     setSelectedUserNames([]);
     setSelectedEvents([]);
     setSelectedInfoLabels([]);
-    setPeriodPreset("7D");
+    setPeriodPreset("ALL");
     setDelegatedFilter("ALL");
+    setUserSearch("");
+    setInfoSearch("");
+    setIncludeSubOrg(false);
     setOpenFilter(null);
   };
 

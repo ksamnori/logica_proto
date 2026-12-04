@@ -8,6 +8,7 @@
 // ============================================================================
 
 import { clearServerSessionCookies } from "@/lib/clientSessionSync";
+import { purgeAllSharedRealtimeChannels } from "@/lib/postgresRealtimeHub";
 
 const PRESERVED_DEVICE_KEYS = [
   '__kiosk_test_device_id',
@@ -39,6 +40,7 @@ export async function signOutLocalSession(
   supabaseClient: any,
   options?: { clearStorage?: boolean }
 ): Promise<void> {
+  purgeAllSharedRealtimeChannels({ defaultClientOnly: true });
   try {
     await supabaseClient?.auth?.signOut?.({ scope: 'local' });
   } catch {

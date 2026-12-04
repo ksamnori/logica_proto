@@ -30,6 +30,7 @@ type Props = {
   date?: string;              // ISO 또는 YYYY-MM-DD
   totalQ?: number;
   oCount?: number;
+  tcCount?: number;
   xCount?: number;
 
   status: string;
@@ -70,7 +71,7 @@ const TONE_CLASS: Record<RowTone, string> = {
 
 export default function LearningRow(p: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const scored = (p.oCount || 0) + (p.xCount || 0) > 0;
+  const scored = (p.oCount || 0) + (p.tcCount || 0) + (p.xCount || 0) > 0;
   const visibleMenu = p.menu.filter(m => !m.hidden);
   const normalItems = visibleMenu.filter(m => !m.danger);
   const dangerItems = visibleMenu.filter(m => m.danger);
@@ -112,6 +113,12 @@ export default function LearningRow(p: Props) {
           {scored && (
             <span className="tabular-nums">
               정답 <b className="font-semibold text-emerald-600">{p.oCount || 0}</b>
+              {(p.tcCount || 0) > 0 && (
+                <>
+                  <span className="mx-1 text-slate-300">/</span>
+                  선생님고침 <b className="font-semibold text-violet-600">{p.tcCount}</b>
+                </>
+              )}
               <span className="mx-1 text-slate-300">/</span>
               오답 <b className="font-semibold text-rose-600">{p.xCount || 0}</b>
             </span>

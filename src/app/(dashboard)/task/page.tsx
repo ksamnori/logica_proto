@@ -101,6 +101,9 @@ export default function TaskBoardPage() {
     const tenantId = localStorage.getItem("logica_tenant_id");
     
     try {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session?.access_token) return;
+
       let query = supabase.from("instructor_memo").select("*").order("created_at", { ascending: false }).limit(1000);
       
       if (tenantId && tenantId !== 'hq') {

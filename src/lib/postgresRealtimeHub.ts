@@ -86,11 +86,24 @@ interface GlobalPgHubState {
   joinDrainTimer: ReturnType<typeof setTimeout> | null;
   lastJoinDispatchedAt: number;
   lifecycleHookAttached?: boolean;
+  authHookAttached?: boolean;
 }
 
 const JOIN_MIN_INTERVAL_MS = 120; // 동시 phx_join 폭주 방지 간격
 const IDLE_TEARDOWN_MS = 15_000; // 페이지 전환 시 채널 재사용 및 인플라이트 취소(57014) 방지 유예 시간
 const JOINING_SAFE_GUARD_MS = 6_000; // JOINING 상태일 때 중도 취소 방지 최소 보호 시간
+
+// 학생 패드(/student/portal, /clinic/viewer)에서 Supabase Auth 없이(anon) 구독이 허용된 클리닉 전용 테이블 목록.
+// 그 외 교직원·학부모 전용 테이블(chat_room, instructor_memo, supply_request 등)은 반드시 인증 세션이 확인된 상태에서만 구독합니다.
+const ANON_ALLOWED_REALTIME_TABLES = new Set<string>([
+  'clinic_session_state',
+  'student_answer',
+  'student_homework_answer',
+  'exam_assignment',
+  'homework_assignment',
+  'clinic_reservation',
+  'student_incorrect_record',
+]);
 
 function getHubState(): GlobalPgHubState {
   const globalTarget = (typeof window !== 'undefined' ? window : globalThis) as unknown as {
@@ -188,6 +201,42 @@ function drainNextJoin(hub: GlobalPgHubState): void {
 }
 
 function mountAndSubscribeChannel(hub: GlobalPgHubState, entry: HubChannelEntry): void {
+  if (
+    entry.client === defaultSupabase &&
+    !ANON_ALLOWED_REALTIME_TABLES.has(entry.table)
+  ) {
+    entry.status = 'JOINING';
+    entry.joinStartedAt = Date.now();
+    void defaultSupabase.auth
+      .getSession()
+      .then(({ data: { session } }) => {
+        if (!hub.entries.has(entry.key) || entry.channel !== null) return;
+        if (!session?.access_token) {
+          // 비로그인(anon) 상태에서는 권한 회수된 교직원 테이블 구독을 보류하여 42501(permission denied) 원천 차단
+          entry.status = 'QUEUED';
+          entry.joinStartedAt = 0;
+          return;
+        }
+        try {
+          defaultSupabase.realtime.setAuth(session.access_token);
+        } catch {
+          // ignore
+        }
+        mountAndSubscribeChannelImmediate(hub, entry);
+      })
+      .catch(() => {
+        if (hub.entries.has(entry.key) && entry.channel === null) {
+          entry.status = 'QUEUED';
+          entry.joinStartedAt = 0;
+        }
+      });
+    return;
+  }
+
+  mountAndSubscribeChannelImmediate(hub, entry);
+}
+
+function mountAndSubscribeChannelImmediate(hub: GlobalPgHubState, entry: HubChannelEntry): void {
   const safeTableSlug = entry.table.replace(/[^a-zA-Z0-9_]/g, '');
   const topicName = `pg_shared_${safeTableSlug}_${hub.nextTopicSeq++}`;
   entry.topicName = topicName;
@@ -319,6 +368,49 @@ function scheduleEntryTeardown(hub: GlobalPgHubState, entry: HubChannelEntry): v
 }
 
 /**
+ * 로그아웃 직전/직후 유예 중인 교직원용 postgres_changes 채널을 즉시 해제하여,
+ * 토큰이 anon으로 전환된 뒤 15초 유예 채널이 재검증되며 발생하는 42501(permission denied)을 원천 차단합니다.
+ */
+export function purgeAllSharedRealtimeChannels(options?: {
+  defaultClientOnly?: boolean;
+}): void {
+  if (typeof window === 'undefined') return;
+  const hub = getHubState();
+  const defaultOnly = options?.defaultClientOnly ?? false;
+
+  for (const [key, entry] of Array.from(hub.entries.entries())) {
+    if (defaultOnly && entry.client !== defaultSupabase) continue;
+    if (defaultOnly && ANON_ALLOWED_REALTIME_TABLES.has(entry.table)) continue;
+
+    if (entry.teardownTimer !== null) {
+      clearTimeout(entry.teardownTimer);
+      entry.teardownTimer = null;
+    }
+    if (entry.retryTimer !== null) {
+      clearTimeout(entry.retryTimer);
+      entry.retryTimer = null;
+    }
+
+    const qIdx = hub.joinQueue.indexOf(entry);
+    if (qIdx >= 0) {
+      hub.joinQueue.splice(qIdx, 1);
+    }
+
+    const ch = entry.channel;
+    entry.channel = null;
+    entry.status = 'CLOSED';
+
+    if (entry.listeners.size === 0) {
+      hub.entries.delete(key);
+    }
+
+    if (ch) {
+      Promise.resolve(entry.client.removeChannel(ch)).catch(() => {});
+    }
+  }
+}
+
+/**
  * 테이블 단위 공유 postgres_changes 구독을 등록하고 해제 함수를 반환합니다.
  */
 export function subscribePostgresChanges<T = Record<string, any>>(
@@ -330,6 +422,43 @@ export function subscribePostgresChanges<T = Record<string, any>>(
   }
 
   const hub = getHubState();
+  if (!hub.authHookAttached && typeof window !== 'undefined') {
+    hub.authHookAttached = true;
+    defaultSupabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_OUT') {
+        purgeAllSharedRealtimeChannels({ defaultClientOnly: true });
+        return;
+      }
+      if (
+        (event === 'INITIAL_SESSION' ||
+          event === 'SIGNED_IN' ||
+          event === 'TOKEN_REFRESHED') &&
+        session?.access_token
+      ) {
+        try {
+          defaultSupabase.realtime.setAuth(session.access_token);
+        } catch {
+          // ignore
+        }
+        let queuedAny = false;
+        for (const item of hub.entries.values()) {
+          if (
+            item.client === defaultSupabase &&
+            item.channel === null &&
+            item.listeners.size > 0 &&
+            !hub.joinQueue.includes(item)
+          ) {
+            item.status = 'QUEUED';
+            hub.joinQueue.push(item);
+            queuedAny = true;
+          }
+        }
+        if (queuedAny) {
+          scheduleJoinDrain(hub);
+        }
+      }
+    });
+  }
   if (!hub.lifecycleHookAttached && typeof window !== 'undefined') {
     hub.lifecycleHookAttached = true;
     const recoverDeadEntries = () => {

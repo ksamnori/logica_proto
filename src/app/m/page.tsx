@@ -15,7 +15,10 @@ import {
   useInternalMessengerEngine,
 } from "@/lib/messenger/useInternalMessengerEngine";
 import { useParentCounselingEngine } from "@/lib/messenger/useParentCounselingEngine";
-import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
+import {
+  purgeAllSharedRealtimeChannels,
+  subscribePostgresChanges,
+} from "@/lib/postgresRealtimeHub";
 import { supabase } from "@/lib/supabase";
 
 type MobileBottomTab = "schedule" | "staff_chat" | "parent_chat";
@@ -378,10 +381,17 @@ export default function MobileInstructorPortalPage() {
 
   const logout = async () => {
     if (confirm("로그아웃 하시겠습니까?")) {
-      await supabase.auth.signOut({ scope: "local" }).catch(() => {});
+      setAuthState("login");
+      setCanUseInternalChat(false);
+      setCanUseParentChat(false);
+      purgeAllSharedRealtimeChannels({ defaultClientOnly: true });
       sessionStorage.clear();
+      localStorage.removeItem("logica_instructor_id");
       localStorage.removeItem("logica_instructor_name");
+      localStorage.removeItem("logica_instructor_role");
+      localStorage.removeItem("logica_instructor_position");
       localStorage.removeItem("logica_tenant_id");
+      await supabase.auth.signOut({ scope: "local" }).catch(() => {});
       await clearServerSessionCookies();
       window.location.reload();
     }

@@ -13,6 +13,12 @@ import {
   normalizeExamQuestionId,
   resolveQuestionOrPlaceholder,
 } from "@/lib/examItemIntegrity";
+import {
+  isCompletedGradeCode,
+  isIncompleteGradeCode,
+  isScoreCorrectGradeCode,
+  shouldPreferAnswerCandidate,
+} from "@/lib/gradingCodes";
 // 대문항(그룹) 기준 균등 배점 + 서브문항((1),(2) 등) 분할 배점 및 TO/RO 부분점수(score_ratio) 계산 유틸리티
 
 /**
@@ -53,6 +59,10 @@ function calcScoreRatio(
 
     if (isAdmission) {
       isCorrectEq = ratio > 0;
+    } else if (c === "TC") {
+      isCorrectEq =
+        meta.is_correct === true ||
+        String(meta.is_correct).toLowerCase() === "true";
     } else {
       isCorrectEq =
         meta.is_correct === true ||
@@ -63,9 +73,15 @@ function calcScoreRatio(
     if (["O", "a", "b", "c"].includes(c)) {
       ratio = 1.0;
       isCorrectEq = true;
-    } else if (c === "TO" || c === "RO") {
-      ratio = isAdmission && c === "TO" ? 1.0 : 0.8;
-      isCorrectEq = isAdmission ? ratio > 0 : true;
+    } else if (c === "RO") {
+      ratio = 1.0;
+      isCorrectEq = true;
+    } else if (c === "TO") {
+      ratio = 0.8;
+      isCorrectEq = true;
+    } else if (c === "TC") {
+      ratio = 0.0;
+      isCorrectEq = false;
     } else if (c === "q") {
       ratio = isAdmission ? 0.0 : 0.5;
       isCorrectEq = false;
@@ -444,7 +460,7 @@ const QuestionContent = memo(({ textToRender, imageUrl, image2Url, text2ToRender
 QuestionContent.displayName = "QuestionContent";
 
 
-type GradeCode = 'O' | 'X' | 'TX' | 'TO' | '☆' | 'B' | 'RO';
+type GradeCode = 'O' | 'X' | 'TX' | 'TO' | 'TC' | '☆' | 'B' | 'RO';
 
 function HomeworkReviewContent() {
   const router = useRouter();
@@ -666,10 +682,22 @@ function HomeworkReviewContent() {
 
         const initialGrading: Record<any, GradeCode | null> = {};
         const initialInputMap: Record<any, string | null> = {};
+        const bestAnsByQ = new Map<string, any>();
 
-        ansData?.forEach(a => { 
-          if(a.grading_code) initialGrading[a.question_id] = a.grading_code as GradeCode; 
-          if(a.student_input) initialInputMap[a.question_id] = a.student_input;
+        ansData?.forEach((a: any) => {
+          const qKey = String(a.question_id);
+          const prev = bestAnsByQ.get(qKey);
+          if (shouldPreferAnswerCandidate(prev, a, metaMap)) {
+            bestAnsByQ.set(qKey, a);
+          }
+          if (a.student_input && !initialInputMap[a.question_id]) {
+            initialInputMap[a.question_id] = a.student_input;
+          }
+        });
+
+        bestAnsByQ.forEach((a, qKey) => {
+          if (a.grading_code) initialGrading[qKey] = a.grading_code as GradeCode;
+          if (a.student_input) initialInputMap[qKey] = a.student_input;
         });
         
         setGradingMap(initialGrading);
@@ -828,16 +856,28 @@ function HomeworkReviewContent() {
           const initialInputMap: Record<any, string | null> = {};
 
           if (ansData && ansData.length > 0) {
-            ansData.forEach(a => { 
-              if (a.grading_code) initialGrading[a.tq_id] = a.grading_code as GradeCode; 
+            const bestHwAnsByTq = new Map<string, any>();
+            ansData.forEach((a: any) => {
+              const tqKey = String(a.tq_id);
+              const prev = bestHwAnsByTq.get(tqKey);
+              if (shouldPreferAnswerCandidate(prev, a, metaMap)) {
+                bestHwAnsByTq.set(tqKey, a);
+              }
+              if (a.student_input && !initialInputMap[a.tq_id]) {
+                initialInputMap[a.tq_id] = a.student_input;
+              }
+            });
+            bestHwAnsByTq.forEach((a) => {
+              if (a.grading_code) initialGrading[a.tq_id] = a.grading_code as GradeCode;
               if (a.student_input) initialInputMap[a.tq_id] = a.student_input;
             });
-          } else if (resData && resData.incorrect_questions) {
-            const inc = safeParseIds(resData.incorrect_questions);
-            tqIds.forEach(id => {
-              if (inc.includes(id)) initialGrading[id] = 'X';
-              else if (resData.status === '채점완료') initialGrading[id] = 'O';
-            });
+          } else if (resData && resData.completed_tq_ids) {
+            const comp = safeParseIds(resData.completed_tq_ids);
+            if (resData.status === '채점완료' && comp.length > 0) {
+              tqIds.forEach(id => {
+                if (comp.includes(id)) initialGrading[id] = 'O';
+              });
+            }
           }
           
           setGradingMap(initialGrading);
@@ -855,9 +895,10 @@ function HomeworkReviewContent() {
   const updateHomeworkResult = async (newMap: Record<any, GradeCode | null>) => {
     let correctCount = 0; 
     let gradedCount = 0;
+    let completedCount = 0;
     let totalScoreSum = 0;
     const incorrectIds: any[] = [];
-    const completedTqIds: number[] = [];
+    const completedTqIds: any[] = [];
     const flatQuestions = groups.reduce((acc, g) => acc.concat(g.items), []);
     const totalGroups = groups.length || 1;
     const defaultScore = 100 / (flatQuestions.length || 1);
@@ -867,26 +908,41 @@ function HomeworkReviewContent() {
       const m = newMap[q.tq_id];
       if (m) {
         gradedCount++;
-        const numTq = Number(q.tq_id);
-        if (!isNaN(numTq) && numTq > 0) completedTqIds.push(numTq);
         const assignedScore = q.assigned_score ?? (100 / totalGroups);
         const { newEarned, isCorrectEq } = calcScoreRatio(m, assignedScore || defaultScore, gradingCodeMetaRef.current, isAdm);
         totalScoreSum += newEarned;
-        if (['O', 'TO', 'RO'].includes(m as string) || isCorrectEq) correctCount++;
-        if (['X', 'TX', '☆', 'B'].includes(m as string)) incorrectIds.push(q.tq_id);
+        if (isScoreCorrectGradeCode(m, gradingCodeMetaRef.current) || isCorrectEq) correctCount++;
+        if (isCompletedGradeCode(m, gradingCodeMetaRef.current)) {
+          completedCount++;
+          const numTq = Number(q.tq_id);
+          completedTqIds.push(!isNaN(numTq) && numTq > 0 ? numTq : q.tq_id);
+        } else if (isIncompleteGradeCode(m, gradingCodeMetaRef.current)) {
+          incorrectIds.push(q.tq_id);
+        }
       }
     });
 
     let newStatus = '미제출';
     if (gradedCount > 0) newStatus = '진행중';
-    if (gradedCount === flatQuestions.length && flatQuestions.length > 0) newStatus = '채점완료';
+    if (gradedCount === flatQuestions.length && flatQuestions.length > 0) {
+      newStatus = '채점완료';
+    }
 
     if (isExamHw && assignmentId) {
       const calculatedScore = roundScore(totalScoreSum);
+      const prevStatus = String(hwResult?.status || '').trim();
+      const allResolved = flatQuestions.length > 0 && completedCount === flatQuestions.length && incorrectIds.length === 0;
+      let examNextStatus = newStatus;
+      if (allResolved) {
+        examNextStatus = (prevStatus === '채점확정' || prevStatus === '최종완료') ? '최종완료' : '채점완료';
+      } else if (gradedCount === flatQuestions.length && prevStatus === '채점확정') {
+        examNextStatus = '채점확정';
+      }
       await supabase.from('exam_assignment').update({ 
-        status: newStatus,
+        status: examNextStatus,
         total_score: calculatedScore 
       }).eq('assignment_id', assignmentId);
+      setHwResult((prev: any) => (prev ? { ...prev, status: examNextStatus } : prev));
       return;
     }
 
@@ -903,7 +959,6 @@ function HomeworkReviewContent() {
       await supabase.from('student_homework_result').update({
         status: newStatus,
         correct_count: correctCount,
-        incorrect_questions: incorrectIds,
         completed_tq_ids: uniqueCompletedTqIds,
         checked_at: new Date().toISOString()
       }).eq('hw_result_id', currentResultId);
@@ -913,7 +968,6 @@ function HomeworkReviewContent() {
         student_id: studentId,
         status: newStatus,
         correct_count: correctCount,
-        incorrect_questions: incorrectIds,
         completed_tq_ids: uniqueCompletedTqIds,
         checked_at: new Date().toISOString()
       }).select('hw_result_id').single();
@@ -945,24 +999,27 @@ function HomeworkReviewContent() {
         const isAdm = Boolean(homeworkInfo?.exam_type && (homeworkInfo.exam_type.includes('입학테스트') || homeworkInfo.exam_type.includes('진단평가')));
 
         const { newEarned: earnedScore, isCorrectEq } = calcScoreRatio(nextMark, assignedScore, gradingCodeMetaRef.current, isAdm);
-        const isCorrect = nextMark ? (['O', 'TO', 'RO'].includes(nextMark) || isCorrectEq) : false;
-        const isIncorrect = nextMark ? ['X', 'TX', '☆', 'B'].includes(nextMark) : false;
+        const isCorrect = nextMark ? (isScoreCorrectGradeCode(nextMark, gradingCodeMetaRef.current) || isCorrectEq) : false;
+        const isIncorrect = nextMark ? isIncompleteGradeCode(nextMark, gradingCodeMetaRef.current) : false;
+        const isTeacherDone = nextMark === 'TC';
+        const nowIso = new Date().toISOString();
 
         const dynamicSourceType = isExamHw ? (homeworkInfo?.exam_type || '시험지') : '교재과제';
 
         if (isExamHw && assignmentId) {
           const [ { data: existingAList }, { data: existingIList } ] = await Promise.all([
-            supabase.from('student_answer').select('answer_id').eq('exam_assignment_id', assignmentId).eq('question_id', tqId).order('answer_id', { ascending: true }).limit(1),
+            supabase.from('student_answer').select('answer_id').eq('exam_assignment_id', assignmentId).eq('question_id', tqId).order('answer_id', { ascending: false }),
             supabase.from('student_incorrect_record').select('record_id').eq('student_id', studentId).eq('question_id', tqId).order('record_id', { ascending: true }).limit(1)
           ]);
           const existingA = existingAList?.[0] || null;
           const existingI = existingIList?.[0] || null;
 
-          if (existingA) {
-            let upRes = await supabase.from('student_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).eq('answer_id', existingA.answer_id);
+          if (existingAList && existingAList.length > 0) {
+            const allAnsIds = existingAList.map((a: any) => a.answer_id);
+            let upRes = await supabase.from('student_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).in('answer_id', allAnsIds);
             if (upRes.error && isLockErr(upRes.error)) {
               await waitMs(450);
-              upRes = await supabase.from('student_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).eq('answer_id', existingA.answer_id);
+              upRes = await supabase.from('student_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).in('answer_id', allAnsIds);
             }
             if (upRes.error) throw upRes.error;
           } else if (nextMark) {
@@ -978,8 +1035,11 @@ function HomeworkReviewContent() {
             if (isIncorrect) {
               if (existingI) await supabase.from('student_incorrect_record').update({ status: nextMark, resolved_at: null, source_type: dynamicSourceType }).eq('record_id', existingI.record_id);
               else await supabase.from('student_incorrect_record').insert({ student_id: studentId, question_id: tqId, source_type: dynamicSourceType, status: nextMark });
+            } else if (isTeacherDone) {
+              if (existingI) await supabase.from('student_incorrect_record').update({ status: 'TC', resolved_at: nowIso, source_type: dynamicSourceType }).eq('record_id', existingI.record_id);
+              else await supabase.from('student_incorrect_record').insert({ student_id: studentId, question_id: tqId, source_type: dynamicSourceType, status: 'TC', resolved_at: nowIso });
             } else if (isCorrect && existingI) {
-              await supabase.from('student_incorrect_record').update({ status: nextMark, resolved_at: new Date().toISOString(), source_type: dynamicSourceType }).eq('record_id', existingI.record_id);
+              await supabase.from('student_incorrect_record').update({ status: nextMark, resolved_at: nowIso, source_type: dynamicSourceType }).eq('record_id', existingI.record_id);
             } else if (isCanceling && existingI) {
               await supabase.from('student_incorrect_record').delete().eq('record_id', existingI.record_id);
             }
@@ -987,19 +1047,19 @@ function HomeworkReviewContent() {
         } else {
           const resolvedQuestionId = targetQ?.question_id || null;
           const [ { data: existingAList }, { data: incList } ] = await Promise.all([
-            supabase.from('student_homework_answer').select('hw_answer_id').eq('homework_id', homeworkId).eq('student_id', studentId).eq('tq_id', tqId).order('hw_answer_id', { ascending: true }).limit(1),
+            supabase.from('student_homework_answer').select('hw_answer_id').eq('homework_id', homeworkId).eq('student_id', studentId).eq('tq_id', tqId).order('hw_answer_id', { ascending: false }),
             supabase.from('student_incorrect_record').select('record_id, tq_id, question_id').eq('student_id', studentId)
           ]);
-          const existingA = existingAList?.[0] || null;
           const existingI = (incList || []).find((r: any) =>
             String(r.tq_id) === String(tqId) || (resolvedQuestionId && r.question_id && String(r.question_id) === String(resolvedQuestionId))
           );
 
-          if (existingA) {
-            let upRes = await supabase.from('student_homework_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).eq('hw_answer_id', existingA.hw_answer_id);
+          if (existingAList && existingAList.length > 0) {
+            const allHwAnsIds = existingAList.map((a: any) => a.hw_answer_id);
+            let upRes = await supabase.from('student_homework_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).in('hw_answer_id', allHwAnsIds);
             if (upRes.error && isLockErr(upRes.error)) {
               await waitMs(450);
-              upRes = await supabase.from('student_homework_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).eq('hw_answer_id', existingA.hw_answer_id);
+              upRes = await supabase.from('student_homework_answer').update({ grading_code: nextMark, is_correct: isCorrect, earned_score: earnedScore }).in('hw_answer_id', allHwAnsIds);
             }
             if (upRes.error) throw upRes.error;
           } else if (nextMark) {
@@ -1014,8 +1074,11 @@ function HomeworkReviewContent() {
           if (isIncorrect) {
             if (existingI) await supabase.from('student_incorrect_record').update({ status: nextMark, resolved_at: null, source_type: dynamicSourceType, tq_id: tqId, question_id: resolvedQuestionId }).eq('record_id', existingI.record_id);
             else await supabase.from('student_incorrect_record').insert({ student_id: studentId, tq_id: tqId, question_id: resolvedQuestionId, source_type: dynamicSourceType, status: nextMark });
+          } else if (isTeacherDone) {
+            if (existingI) await supabase.from('student_incorrect_record').update({ status: 'TC', resolved_at: nowIso, source_type: dynamicSourceType, tq_id: tqId, question_id: resolvedQuestionId }).eq('record_id', existingI.record_id);
+            else await supabase.from('student_incorrect_record').insert({ student_id: studentId, tq_id: tqId, question_id: resolvedQuestionId, source_type: dynamicSourceType, status: 'TC', resolved_at: nowIso });
           } else if (isCorrect && existingI) {
-            await supabase.from('student_incorrect_record').update({ status: nextMark, resolved_at: new Date().toISOString(), source_type: dynamicSourceType }).eq('record_id', existingI.record_id);
+            await supabase.from('student_incorrect_record').update({ status: nextMark, resolved_at: nowIso, source_type: dynamicSourceType }).eq('record_id', existingI.record_id);
           } else if (isCanceling && existingI) {
             await supabase.from('student_incorrect_record').delete().eq('record_id', existingI.record_id);
           }
@@ -1056,8 +1119,10 @@ function HomeworkReviewContent() {
       targets.forEach((q: any) => newMap[q.tq_id] = mark);
       setGradingMap(newMap);
 
-      const isCorrect = ['O', 'TO', 'RO'].includes(mark);
-      const isIncorrect = ['X', 'TX', '☆', 'B'].includes(mark);
+      const isCorrect = isScoreCorrectGradeCode(mark, gradingCodeMetaRef.current);
+      const isIncorrect = isIncompleteGradeCode(mark, gradingCodeMetaRef.current);
+      const isTeacherDone = mark === 'TC';
+      const nowIso = new Date().toISOString();
       const isAdm = Boolean(homeworkInfo?.exam_type && (homeworkInfo.exam_type.includes('입학테스트') || homeworkInfo.exam_type.includes('진단평가')));
       
       const totalQ = flatQuestions.length || 1;
@@ -1086,8 +1151,11 @@ function HomeworkReviewContent() {
             if (isIncorrect) {
               if (exI) incUpdates.push({ record_id: exI.record_id, student_id: studentId, question_id: q.tq_id, status: mark, resolved_at: null, source_type: dynamicSourceType });
               else incInserts.push({ student_id: studentId, question_id: q.tq_id, source_type: dynamicSourceType, status: mark });
+            } else if (isTeacherDone) {
+              if (exI) incUpdates.push({ record_id: exI.record_id, student_id: studentId, question_id: q.tq_id, status: 'TC', resolved_at: nowIso, source_type: dynamicSourceType });
+              else incInserts.push({ student_id: studentId, question_id: q.tq_id, source_type: dynamicSourceType, status: 'TC', resolved_at: nowIso });
             } else if (itemCorrect && exI) {
-              incUpdates.push({ record_id: exI.record_id, student_id: studentId, question_id: q.tq_id, status: mark, resolved_at: new Date().toISOString(), source_type: dynamicSourceType });
+              incUpdates.push({ record_id: exI.record_id, student_id: studentId, question_id: q.tq_id, status: mark, resolved_at: nowIso, source_type: dynamicSourceType });
             }
           }
         });
@@ -1147,8 +1215,17 @@ function HomeworkReviewContent() {
                 incInserts.push({ student_id: studentId, tq_id: q.tq_id, question_id: resolvedQid, source_type: dynamicSourceType, status: mark });
               }
             }
+          } else if (isTeacherDone) {
+            if (exI) incUpdates.push({ record_id: exI.record_id, student_id: studentId, status: 'TC', resolved_at: nowIso, source_type: dynamicSourceType, tq_id: q.tq_id, question_id: resolvedQid });
+            else {
+              const dedupKey = `${q.tq_id}_${resolvedQid || ''}`;
+              if (!insertedIncKeys.has(dedupKey)) {
+                insertedIncKeys.add(dedupKey);
+                incInserts.push({ student_id: studentId, tq_id: q.tq_id, question_id: resolvedQid, source_type: dynamicSourceType, status: 'TC', resolved_at: nowIso });
+              }
+            }
           } else if (itemCorrect && exI) {
-            incUpdates.push({ record_id: exI.record_id, student_id: studentId, status: mark, resolved_at: new Date().toISOString(), source_type: dynamicSourceType });
+            incUpdates.push({ record_id: exI.record_id, student_id: studentId, status: mark, resolved_at: nowIso, source_type: dynamicSourceType });
           }
         });
 
@@ -1319,6 +1396,7 @@ function HomeworkReviewContent() {
                     if (mark === 'O') rowBg = "bg-[#10b981]/10";
                     else if (mark === 'X') rowBg = "bg-[#ef4444]/10";
                     else if (mark === 'TO') rowBg = "bg-[#14b8a6]/10";
+                    else if (mark === 'TC') rowBg = "bg-[#8b5cf6]/10";
                     else if (mark === 'TX') rowBg = "bg-[#f97316]/10";
                     else if (mark === '☆') rowBg = "bg-[#f59e0b]/10";
                     else if (mark === 'B') rowBg = "bg-slate-300/30";
@@ -1372,14 +1450,15 @@ function HomeworkReviewContent() {
                            </button>
                         </div>
 
-                        <div className="grid grid-cols-2 gap-1.5 shrink-0 w-[120px]">
-                          <button onClick={() => handleGrade(q.tq_id, 'O')} className={`h-8 rounded font-bold text-xs transition-all ${mark === 'O' ? 'bg-[#10b981] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-emerald-50 hover:text-[#10b981] border border-slate-200'}`}>O</button>
-                          <button onClick={() => handleGrade(q.tq_id, 'X')} className={`h-8 rounded font-bold text-xs transition-all ${mark === 'X' ? 'bg-[#ef4444] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-rose-50 hover:text-[#ef4444] border border-slate-200'}`}>X</button>
-                          <button onClick={() => handleGrade(q.tq_id, 'TO')} className={`h-8 rounded font-bold text-xs transition-all ${mark === 'TO' ? 'bg-[#14b8a6] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-teal-50 hover:text-[#14b8a6] border border-slate-200'}`}>TO</button>
-                          <button onClick={() => handleGrade(q.tq_id, 'TX')} className={`h-8 rounded font-bold text-xs transition-all ${mark === 'TX' ? 'bg-[#f97316] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-orange-50 hover:text-[#f97316] border border-slate-200'}`}>TX</button>
-                          <button onClick={() => handleGrade(q.tq_id, 'RO')} className={`h-8 rounded font-bold text-xs transition-all ${mark === 'RO' ? 'bg-[#3b82f6] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-blue-50 hover:text-[#3b82f6] border border-slate-200'}`}>RO</button>
-                          <button onClick={() => handleGrade(q.tq_id, '☆')} className={`h-8 rounded font-bold text-sm transition-all ${mark === '☆' ? 'bg-[#f59e0b] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-amber-50 hover:text-[#f59e0b] border border-slate-200'}`}>☆</button>
-                          <button onClick={() => handleGrade(q.tq_id, 'B')} className={`h-8 rounded font-bold text-xs transition-all col-span-2 ${mark === 'B' ? 'bg-[#64748b] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-slate-100 hover:text-[#64748b] border border-slate-200'}`}>B (빈칸)</button>
+                        <div className="grid grid-cols-2 gap-1.5 shrink-0 w-[124px]">
+                          <button onClick={() => handleGrade(q.tq_id, 'O')} title="정답 (완료)" className={`h-8 rounded font-bold text-xs transition-all ${mark === 'O' ? 'bg-[#10b981] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-emerald-50 hover:text-[#10b981] border border-slate-200'}`}>O</button>
+                          <button onClick={() => handleGrade(q.tq_id, 'X')} title="오답 (미완료)" className={`h-8 rounded font-bold text-xs transition-all ${mark === 'X' ? 'bg-[#ef4444] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-rose-50 hover:text-[#ef4444] border border-slate-200'}`}>X</button>
+                          <button onClick={() => handleGrade(q.tq_id, 'RO')} title="도움 없이 재도전 정답 (완료)" className={`h-8 rounded font-bold text-xs transition-all ${mark === 'RO' ? 'bg-[#3b82f6] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-blue-50 hover:text-[#3b82f6] border border-slate-200'}`}>RO</button>
+                          <button onClick={() => handleGrade(q.tq_id, 'TX')} title="힌트 후 오답 (미완료)" className={`h-8 rounded font-bold text-xs transition-all ${mark === 'TX' ? 'bg-[#f97316] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-orange-50 hover:text-[#f97316] border border-slate-200'}`}>TX</button>
+                          <button onClick={() => handleGrade(q.tq_id, 'TO')} title="힌트 후 정답 (완료)" className={`h-8 rounded font-bold text-xs transition-all ${mark === 'TO' ? 'bg-[#14b8a6] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-teal-50 hover:text-[#14b8a6] border border-slate-200'}`}>TO</button>
+                          <button onClick={() => handleGrade(q.tq_id, '☆')} title="별표 질문 (미완료)" className={`h-8 rounded font-bold text-sm transition-all ${mark === '☆' ? 'bg-[#f59e0b] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-amber-50 hover:text-[#f59e0b] border border-slate-200'}`}>☆</button>
+                          <button onClick={() => handleGrade(q.tq_id, 'TC')} title="선생님과 고침 (완료 · 0점)" className={`h-8 rounded font-bold text-xs transition-all ${mark === 'TC' ? 'bg-[#8b5cf6] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-violet-50 hover:text-[#8b5cf6] border border-slate-200'}`}>TC</button>
+                          <button onClick={() => handleGrade(q.tq_id, 'B')} title="빈칸 미응시 (미완료)" className={`h-8 rounded font-bold text-xs transition-all ${mark === 'B' ? 'bg-[#64748b] text-white shadow transform scale-105' : 'bg-white text-slate-400 hover:bg-slate-100 hover:text-[#64748b] border border-slate-200'}`}>B</button>
                         </div>
                       </div>
                     );

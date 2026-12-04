@@ -12,6 +12,7 @@ import { deleteStudentCompletely } from "@/app/actions/consultation";
 import { getParentProfileAction, getStudentPortalExtraDataAction } from "@/app/actions/parentAuth";
 import { getStudentMessageHistoryAction } from "@/app/actions/alimtalk";
 import { normalizeMasterCategoryRow } from "@/lib/normalize";
+import { isIncompleteGradeCode, shouldPreferAnswerCandidate } from "@/lib/gradingCodes";
 
 const DOUBLE_SURNAMES = ["남궁", "황보", "제갈", "선우", "독고", "사공", "서문", "소봉", "장곡", "강전"];
 
@@ -871,7 +872,7 @@ export default function StudentDetailPage() {
         if (!ans.grading_code && ans.is_correct == null) return;
         const k = `${ans.exam_assignment_id}_${ans.question_id}`;
         const ex = dedupAnsMap.get(k);
-        if (!ex || Number(ans.earned_score || 0) >= Number(ex.earned_score || 0)) {
+        if (shouldPreferAnswerCandidate(ex, ans, gcMeta)) {
           dedupAnsMap.set(k, ans);
         }
       });
@@ -890,6 +891,7 @@ export default function StudentDetailPage() {
           o: number;
           ro: number;
           to: number;
+          tc: number;
           totalAns: number;
           x: number;
           initScore: number;
@@ -908,7 +910,7 @@ export default function StudentDetailPage() {
 
         if (!ans.grading_code) return;
         if (!assignCounts[aId]) {
-          assignCounts[aId] = { o: 0, ro: 0, to: 0, totalAns: 0, x: 0, initScore: 0, finScore: 0 };
+          assignCounts[aId] = { o: 0, ro: 0, to: 0, tc: 0, totalAns: 0, x: 0, initScore: 0, finScore: 0 };
         }
         const c = assignCounts[aId];
         c.totalAns++;
@@ -923,7 +925,9 @@ export default function StudentDetailPage() {
           c.ro++;
         } else if (ans.grading_code === "TO") {
           c.to++;
-        } else if (["X", "TX"].includes(ans.grading_code)) {
+        } else if (ans.grading_code === "TC") {
+          c.tc++;
+        } else if (isIncompleteGradeCode(ans.grading_code)) {
           c.x++;
         }
         c.finScore += calcScoreRatio(ans.grading_code, qScore, gcMeta, false).newEarned;
@@ -965,6 +969,7 @@ export default function StudentDetailPage() {
           o: 0,
           ro: 0,
           to: 0,
+          tc: 0,
           totalAns: 0,
           x: 0,
           initScore: 0,
@@ -1004,12 +1009,21 @@ export default function StudentDetailPage() {
         const weekNum = extractExamWeekNumber(cleanTitle, master?.sub_title);
         const cfg = examScoreConfigMap.get(exKey);
         const effectiveDate = master?.exam_date || assign.created_at;
+        const totalItemCount = cfg?.totalItems || master?.total_questions || 0;
+        const assignStatusStr = String(assign.status || "").trim();
+        const isAllResolved =
+          ["완료", "채점완료", "최종완료"].includes(assignStatusStr) ||
+          (totalItemCount > 0 &&
+            counts.o + counts.ro + counts.to + counts.tc >= totalItemCount &&
+            counts.x === 0);
 
         groupedResults[subTab].push({
           assignment_id: assign.assignment_id,
           exam_id: assign.exam_id,
           class_id: assign.class_id || null,
           subTab,
+          status: assignStatusStr,
+          isAllResolved,
           exam_type: master?.exam_type || "",
           title: cleanTitle,
           raw_title: rawTitle,
@@ -1018,12 +1032,13 @@ export default function StudentDetailPage() {
             master?.major_grade && master.major_grade !== "공통 과정" ? master.major_grade : "",
           week_num: weekNum,
           main_question_count: cfg?.groupCount || master?.total_questions || 0,
-          total_item_count: cfg?.totalItems || master?.total_questions || 0,
+          total_item_count: totalItemCount,
           original_score: originalScore,
           final_score: finalScore,
           oCount: counts.o,
           roCount: counts.ro,
           toCount: counts.to,
+          tcCount: counts.tc,
           xCount: counts.x,
           takers: avgData?.count || 1,
           class_init_avg: classInitAvg,
@@ -2254,9 +2269,16 @@ function ExamTab({
       );
     } catch {}
     const returnQuery = `&from=student_exam&return_sub=${encodeURIComponent(ex.subTab)}`;
-    if (ex.subTab === "quarterly") {
+    const eTypeStr = String(ex.exam_type || "");
+    if (
+      ex.subTab === "quarterly" ||
+      eTypeStr.includes("분기평가") ||
+      eTypeStr.includes("분기테스트") ||
+      eTypeStr.includes("진단평가") ||
+      eTypeStr.includes("입학테스트")
+    ) {
       router.push(
-        `/exam/review?assignment_id=${ex.assignment_id}&student_id=${studentId}${returnQuery}`
+        `/admission/review?assignment_id=${ex.assignment_id}&student_id=${studentId}${returnQuery}`
       );
     } else {
       router.push(
@@ -2740,7 +2762,11 @@ function ExamTab({
             {ex.oCount > 0 && <span className="bg-emerald-50 text-emerald-600 border border-emerald-200 px-1.5 py-0.5 rounded text-xs font-bold">O 정답 ({ex.oCount})</span>}
             {!isPeriodicEval && ex.roCount > 0 && <span className="bg-blue-50 text-blue-600 border border-blue-200 px-1.5 py-0.5 rounded text-xs font-bold">RO 정정 ({ex.roCount})</span>}
             {!isPeriodicEval && ex.toCount > 0 && <span className="bg-teal-50 text-teal-600 border border-teal-200 px-1.5 py-0.5 rounded text-xs font-bold">TO 힌트 ({ex.toCount})</span>}
+            {!isPeriodicEval && (ex.tcCount || 0) > 0 && <span className="bg-violet-50 text-violet-600 border border-violet-200 px-1.5 py-0.5 rounded text-xs font-bold">TC 선생님고침 ({ex.tcCount})</span>}
             {ex.xCount > 0 && <span className="bg-rose-50 text-rose-500 border border-rose-200 px-1.5 py-0.5 rounded text-xs font-bold">X 오답 ({ex.xCount})</span>}
+            {!isPeriodicEval && ex.xCount === 0 && ex.isAllResolved && (ex.roCount > 0 || ex.toCount > 0 || (ex.tcCount || 0) > 0 || final < 100) && (
+              <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded text-xs font-bold">✓ 마무리 완료</span>
+            )}
           </div>
           <div className="flex items-center gap-2 ml-auto">
             {isPeriodicEval && (

@@ -1,7 +1,71 @@
 // src/lib/hq/messengerOrgFilter.ts
+import { normalizeOrgNodes } from "./orgTreeHelper";
+import type { HqOrgChartNode } from "./types";
 
 export interface OrgAssignmentLike {
   org_name?: string | null;
+}
+
+/**
+ * 조직도 노드 목록에서 숨김 처리된 부서(본인이 is_hidden이거나 상위 부서가 is_hidden인 하위 부서 포함)를
+ * 재귀적으로 판별하여 노출 가능한 노드 목록과 숨김 부서명 집합을 반환합니다.
+ */
+export function resolveHiddenOrgNodeInfo(
+  orgNodes?: HqOrgChartNode[] | null
+): {
+  visibleNodes: HqOrgChartNode[];
+  hiddenNodeIds: Set<string>;
+  hiddenOrgNames: Set<string>;
+} {
+  const normalized = normalizeOrgNodes(orgNodes);
+  const byId = new Map(normalized.map((n) => [n.id, n]));
+  const hiddenNodeIds = new Set<string>();
+  const hiddenOrgNames = new Set<string>(["퇴직"]);
+
+  const checkHidden = (node: HqOrgChartNode): boolean => {
+    const visited = new Set<string>();
+    let cur: HqOrgChartNode | undefined = node;
+    while (cur && !visited.has(cur.id)) {
+      visited.add(cur.id);
+      if (Boolean(cur.is_hidden) || cur.name.trim() === "퇴직") {
+        return true;
+      }
+      cur = cur.parent_id ? byId.get(cur.parent_id) : undefined;
+    }
+    return false;
+  };
+
+  const visibleNodes: HqOrgChartNode[] = [];
+  for (const node of normalized) {
+    if (checkHidden(node)) {
+      hiddenNodeIds.add(node.id);
+      const cleanName = node.name.trim();
+      if (cleanName) hiddenOrgNames.add(cleanName);
+    } else {
+      visibleNodes.push(node);
+    }
+  }
+
+  // 동일 명칭으로 노출 중인 부서가 따로 있다면 숨김 명칭 집합에서 제외
+  for (const vn of visibleNodes) {
+    hiddenOrgNames.delete(vn.name.trim());
+  }
+
+  return { visibleNodes, hiddenNodeIds, hiddenOrgNames };
+}
+
+/**
+ * 부서명이 숨김 부서에 해당하면 빈 문자열(또는 대체 문자열)로 마스킹합니다.
+ */
+export function sanitizeVisibleDeptName(
+  dept?: string | null,
+  hiddenOrgNames?: Set<string>,
+  fallback = ""
+): string {
+  const clean = String(dept || "").trim();
+  if (!clean || clean === "미지정" || clean === "퇴직") return fallback;
+  if (hiddenOrgNames && hiddenOrgNames.has(clean)) return fallback;
+  return clean;
 }
 
 /**

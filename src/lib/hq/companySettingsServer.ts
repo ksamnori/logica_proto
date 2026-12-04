@@ -33,6 +33,18 @@ export interface NormalizeCompanySettingsOptions {
   externalSeed?: ExternalCompanySeedMeta;
 }
 
+const LEGACY_SEED_OT_OR_LEAVE_ID_RE = /^(?:lvm-)?otm-[a-z]+$/i;
+const LEGACY_SEED_WORK_MEMBER_ID_RE = /^wm-[a-z]+$/i;
+
+function sanitizeAssignedPolicyMembers<T extends { id?: string }>(
+  list: T[] | undefined | null
+): T[] {
+  if (!Array.isArray(list)) return [];
+  return list.filter(
+    (m) => m && !LEGACY_SEED_OT_OR_LEAVE_ID_RE.test(String(m.id || ""))
+  );
+}
+
 export function normalizeCompanySettings(
   raw: any,
   options?: NormalizeCompanySettingsOptions
@@ -115,21 +127,71 @@ export function normalizeCompanySettings(
         incomingExtra.workspace_subtitle.trim()
           ? incomingExtra.workspace_subtitle.trim()
           : def.extra_settings.workspace_subtitle,
-      enabled_modules: {
-        ...defaultModules,
-        ...(def.extra_settings.enabled_modules || {}),
-        ...rawModules,
-      },
+      enabled_modules: isExternal
+        ? {
+            ...defaultModules,
+            ...(def.extra_settings.enabled_modules || {}),
+            ...rawModules,
+            // 플랫폼 분양 관리(academy_tenant.enabled_modules)에 명시된 ON/OFF 값을 최우선 강제 적용
+            ...(options?.externalSeed?.enabledModules || {}),
+          }
+        : {
+            ...defaultModules,
+            ...(def.extra_settings.enabled_modules || {}),
+            ...rawModules,
+          },
       doc_folders: Array.isArray(incomingExtra.doc_folders)
         ? incomingExtra.doc_folders
         : def.extra_settings.doc_folders,
       approval_policies: (() => {
         const baseList = def.extra_settings.approval_policies || [];
+        const stripExternalPreset = (pol: any) => {
+          if (!isExternal || !pol || typeof pol !== "object") return pol;
+          const cleanSteps = Array.isArray(pol.steps)
+            ? pol.steps
+                .map((st: any) => ({
+                  ...st,
+                  assignees: Array.isArray(st?.assignees)
+                    ? st.assignees.filter(
+                        (a: any) =>
+                          a &&
+                          !String(a.id || "")
+                            .toLowerCase()
+                            .startsWith("preset-")
+                      )
+                    : [],
+                }))
+                .filter((st: any) => st.assignees.length > 0)
+                .map((st: any, idx: number) => ({ ...st, step_order: idx + 1 }))
+            : [];
+          const cleanCc = Array.isArray(pol.cc_list)
+            ? pol.cc_list.filter(
+                (c: any) =>
+                  c &&
+                  !String(c.id || "")
+                    .toLowerCase()
+                    .startsWith("preset-")
+              )
+            : [];
+          const cleanReqRules = Array.isArray(pol.requester_rules)
+            ? pol.requester_rules.filter(
+                (r: any) =>
+                  r && !String(r.id || "").startsWith("rr-")
+              )
+            : [];
+          return {
+            ...pol,
+            cc_list: cleanCc,
+            steps: cleanSteps,
+            requester_rules: cleanReqRules,
+          };
+        };
+
         if (
           !Array.isArray(incomingExtra.approval_policies) ||
           incomingExtra.approval_policies.length === 0
         ) {
-          return baseList;
+          return baseList.map(stripExternalPreset);
         }
         const legacyRemoved = new Set(["mi-bank", "rd-withholding"]);
         const savedFiltered = incomingExtra.approval_policies.filter(
@@ -139,22 +201,36 @@ export function normalizeCompanySettings(
           savedFiltered.map((p: any) => [String(p.id), p])
         );
         const merged = baseList.map((defPol) =>
-          savedById.has(defPol.id) ? savedById.get(defPol.id) : defPol
+          stripExternalPreset(
+            savedById.has(defPol.id) ? savedById.get(defPol.id) : defPol
+          )
         );
         const defaultIds = new Set(baseList.map((p) => p.id));
-        const customAdded = savedFiltered.filter(
-          (p: any) => !defaultIds.has(String(p.id))
-        );
+        const customAdded = savedFiltered
+          .filter((p: any) => !defaultIds.has(String(p.id)))
+          .map(stripExternalPreset);
         return [...merged, ...customAdded];
       })(),
       approval_templates: Array.isArray(incomingExtra.approval_templates)
         ? incomingExtra.approval_templates
         : def.extra_settings.approval_templates,
-      work_rules:
-        Array.isArray(incomingExtra.work_rules) &&
-        incomingExtra.work_rules.length > 0
-          ? incomingExtra.work_rules
-          : def.extra_settings.work_rules,
+      work_rules: (() => {
+        const baseRules =
+          Array.isArray(incomingExtra.work_rules) &&
+          incomingExtra.work_rules.length > 0
+            ? incomingExtra.work_rules
+            : def.extra_settings.work_rules || [];
+        if (!isExternal) return baseRules;
+        return baseRules.map((r: any) => ({
+          ...r,
+          assigned_members: Array.isArray(r?.assigned_members)
+            ? r.assigned_members.filter(
+                (m: any) =>
+                  m && !LEGACY_SEED_WORK_MEMBER_ID_RE.test(String(m.id || ""))
+              )
+            : [],
+        }));
+      })(),
       work_condition_rules:
         Array.isArray(incomingExtra.work_condition_rules) &&
         incomingExtra.work_condition_rules.length > 0
@@ -165,17 +241,29 @@ export function normalizeCompanySettings(
         incomingExtra.work_form_policies.length > 0
           ? incomingExtra.work_form_policies
           : def.extra_settings.work_form_policies,
-      overtime_comp_settings: incomingExtra.overtime_comp_settings
-        ? {
-            ...def.extra_settings.overtime_comp_settings,
-            ...incomingExtra.overtime_comp_settings,
-            policies:
-              Array.isArray(incomingExtra.overtime_comp_settings.policies) &&
-              incomingExtra.overtime_comp_settings.policies.length > 0
-                ? incomingExtra.overtime_comp_settings.policies
-                : def.extra_settings.overtime_comp_settings?.policies || [],
-          }
-        : def.extra_settings.overtime_comp_settings,
+      overtime_comp_settings: (() => {
+        const baseOt = incomingExtra.overtime_comp_settings
+          ? {
+              ...def.extra_settings.overtime_comp_settings,
+              ...incomingExtra.overtime_comp_settings,
+              policies:
+                Array.isArray(incomingExtra.overtime_comp_settings.policies) &&
+                incomingExtra.overtime_comp_settings.policies.length > 0
+                  ? incomingExtra.overtime_comp_settings.policies
+                  : def.extra_settings.overtime_comp_settings?.policies || [],
+            }
+          : def.extra_settings.overtime_comp_settings;
+        if (!baseOt) return baseOt;
+        return {
+          ...baseOt,
+          policies: (baseOt.policies || []).map((pol: any) => ({
+            ...pol,
+            assigned_members: sanitizeAssignedPolicyMembers(
+              pol?.assigned_members
+            ),
+          })),
+        };
+      })(),
       workplaces:
         Array.isArray(incomingExtra.workplaces) &&
         incomingExtra.workplaces.length > 0
@@ -184,17 +272,29 @@ export function normalizeCompanySettings(
       workplace_ips: Array.isArray(incomingExtra.workplace_ips)
         ? incomingExtra.workplace_ips
         : def.extra_settings.workplace_ips,
-      annual_leave_settings: incomingExtra.annual_leave_settings
-        ? {
-            ...def.extra_settings.annual_leave_settings,
-            ...incomingExtra.annual_leave_settings,
-            policies:
-              Array.isArray(incomingExtra.annual_leave_settings.policies) &&
-              incomingExtra.annual_leave_settings.policies.length > 0
-                ? incomingExtra.annual_leave_settings.policies
-                : def.extra_settings.annual_leave_settings?.policies || [],
-          }
-        : def.extra_settings.annual_leave_settings,
+      annual_leave_settings: (() => {
+        const baseAl = incomingExtra.annual_leave_settings
+          ? {
+              ...def.extra_settings.annual_leave_settings,
+              ...incomingExtra.annual_leave_settings,
+              policies:
+                Array.isArray(incomingExtra.annual_leave_settings.policies) &&
+                incomingExtra.annual_leave_settings.policies.length > 0
+                  ? incomingExtra.annual_leave_settings.policies
+                  : def.extra_settings.annual_leave_settings?.policies || [],
+            }
+          : def.extra_settings.annual_leave_settings;
+        if (!baseAl) return baseAl;
+        return {
+          ...baseAl,
+          policies: (baseAl.policies || []).map((pol: any) => ({
+            ...pol,
+            assigned_members: sanitizeAssignedPolicyMembers(
+              pol?.assigned_members
+            ),
+          })),
+        };
+      })(),
       custom_leaves:
         Array.isArray(incomingExtra.custom_leaves) &&
         incomingExtra.custom_leaves.length > 0
@@ -411,7 +511,7 @@ export async function readCompanySettingsServer(
     .maybeSingle();
 
   let externalSeed = options?.externalSeed;
-  if (isExternal && !externalSeed && !data) {
+  if (isExternal && !externalSeed) {
     externalSeed = await fetchExternalSeedFromTenantTable(
       supabaseAdmin,
       effectiveTenantId

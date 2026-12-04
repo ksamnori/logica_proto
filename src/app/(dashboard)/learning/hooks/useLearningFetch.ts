@@ -6,6 +6,7 @@ import { supabase } from "@/lib/supabase";
 import { StudentInfo, ClassInfo, TabType } from "../types";
 import { getPointBalance } from "@/app/actions/shopPoints";
 import { isConfidentialExamText, isConfidentialIncorrectRecord } from "@/lib/confidentialExamGuard";
+import { shouldPreferAnswerCandidate } from "@/lib/gradingCodes";
 
 const ENDED_ENROLLMENT_STATUSES = ["수강종료", "종료", "퇴원", "취소"];
 const isEndedEnrollment = (e: any): boolean => {
@@ -33,12 +34,13 @@ async function fetchAllRows<T = any>(buildQuery: () => any, pageSize = 1000): Pr
   return all;
 }
 
-// O, RO, TO만 정답 카운트 / X, TX만 오답 카운트
-export const tallyGrading = (counts: Record<string, { o: number; x: number; helped: number }>, key: any, code: string) => {
-  if (!counts[key]) counts[key] = { o: 0, x: 0, helped: 0 };
-  if (['O', 'RO', 'TO'].includes(code)) counts[key].o++;
-  else if (['X', 'TX'].includes(code)) counts[key].x++;
-  if (code === 'TO' || code === 'TX') counts[key].helped++;
+// O, RO, TO, a, b, c 정답 카운트 / TC 선생님고침(완료) 카운트 / X, TX, ☆, B 등 오답 카운트
+export const tallyGrading = (counts: Record<string, { o: number; tc: number; x: number; helped: number }>, key: any, code: string) => {
+  if (!counts[key]) counts[key] = { o: 0, tc: 0, x: 0, helped: 0 };
+  if (['O', 'RO', 'TO', 'a', 'b', 'c'].includes(code)) counts[key].o++;
+  else if (code === 'TC') counts[key].tc++;
+  else if (['X', 'TX', '☆', 'B', 'x', 'y', 'z', 'p', 'q'].includes(code)) counts[key].x++;
+  if (code === 'TO' || code === 'TX' || code === 'TC') counts[key].helped++;
 };
 
 export function useLearningFetch() {
@@ -284,8 +286,8 @@ export function useLearningFetch() {
       const hwIds = hws?.map(h => h.homework_id) || [];
       
       const [{ data: examAns }, { data: hwAns }] = await Promise.all([
-        supabase.from('student_answer').select('exam_assignment_id, question_id, grading_code, earned_score').in('exam_assignment_id', examIds),
-        supabase.from('student_homework_answer').select('homework_id, tq_id, grading_code, student_id, earned_score').in('homework_id', hwIds).eq('student_id', studentId)
+        supabase.from('student_answer').select('exam_assignment_id, question_id, grading_code, earned_score, is_correct').in('exam_assignment_id', examIds),
+        supabase.from('student_homework_answer').select('homework_id, tq_id, grading_code, student_id, earned_score, is_correct').in('homework_id', hwIds).eq('student_id', studentId)
       ]);
 
       const validHwTqIds = new Set<string>();
@@ -309,7 +311,7 @@ export function useLearningFetch() {
         if (!validExamQIds.has(`${mId}_${a.question_id}`)) return; 
         const key = `${a.exam_assignment_id}_${a.question_id}`;
         const existing = dedupExamAns.get(key);
-        if (!existing || Number(a.earned_score || 0) > Number(existing.earned_score || 0) || (!existing.grading_code && a.grading_code)) dedupExamAns.set(key, a);
+        if (shouldPreferAnswerCandidate(existing, a)) dedupExamAns.set(key, a);
       });
 
       const dedupHwAns = new Map();
@@ -317,13 +319,13 @@ export function useLearningFetch() {
         if (!validHwTqIds.has(`${a.homework_id}_${a.tq_id}`)) return; 
         const key = `${a.homework_id}_${a.tq_id}`;
         const existing = dedupHwAns.get(key);
-        if (!existing || Number(a.earned_score || 0) > Number(existing.earned_score || 0) || (!existing.grading_code && a.grading_code)) dedupHwAns.set(key, a);
+        if (shouldPreferAnswerCandidate(existing, a)) dedupHwAns.set(key, a);
       });
 
-      const exCounts: Record<string, { o: number; x: number; helped: number }> = {};
+      const exCounts: Record<string, { o: number; tc: number; x: number; helped: number }> = {};
       dedupExamAns.forEach(a => tallyGrading(exCounts, a.exam_assignment_id, a.grading_code));
 
-      const hwCounts: Record<string, { o: number; x: number; helped: number }> = {};
+      const hwCounts: Record<string, { o: number; tc: number; x: number; helped: number }> = {};
       dedupHwAns.forEach(a => tallyGrading(hwCounts, a.homework_id, a.grading_code));
 
       let combined: any[] = [];
@@ -339,9 +341,10 @@ export function useLearningFetch() {
 
         const totalQ = m?.total_questions || 0;
         const oCnt = exCounts[ex.assignment_id]?.o || 0;
+        const tcCnt = exCounts[ex.assignment_id]?.tc || 0;
         const xCnt = exCounts[ex.assignment_id]?.x || 0;
         let finalExStatus = ex.status;
-        if (totalQ > 0 && oCnt >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(finalExStatus)) {
+        if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(finalExStatus)) {
           finalExStatus = '최종완료';
           supabase.from('exam_assignment').update({ status: '최종완료' }).eq('assignment_id', ex.assignment_id).then();
         }
@@ -349,9 +352,10 @@ export function useLearningFetch() {
         combined.push({
           id: `${type}_${ex.assignment_id}`,
           type: type,
+          examType: m?.exam_type || '',
           realId: ex.assignment_id, masterId: m?.exam_id, title: m?.title || '제목 없음', subTitle: m?.sub_title, 
           date: ex.created_at, status: finalExStatus, total: totalQ, score: ex.total_score || 0,
-          oCount: oCnt, xCount: xCnt, helpedCount: exCounts[ex.assignment_id]?.helped || 0,
+          oCount: oCnt, tcCount: tcCnt, xCount: xCnt, helpedCount: exCounts[ex.assignment_id]?.helped || 0,
           isCompleted: ['제출완료', '채점완료', '완료', '최종완료'].includes(finalExStatus)
         });
       });
@@ -365,9 +369,10 @@ export function useLearningFetch() {
         const tb = unwrap(hw.textbook);
         const totalHwQ = targetQs?.length || 0;
         const hwOCnt = hwCounts[hw.homework_id]?.o || 0;
+        const hwTcCnt = hwCounts[hw.homework_id]?.tc || 0;
         const hwXCnt = hwCounts[hw.homework_id]?.x || 0;
         let finalHwStatus = res?.status || '미제출';
-        if (totalHwQ > 0 && hwOCnt >= totalHwQ && hwXCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(finalHwStatus)) {
+        if (totalHwQ > 0 && (hwOCnt + hwTcCnt) >= totalHwQ && hwXCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(finalHwStatus)) {
           finalHwStatus = '채점완료';
           if (res?.hw_result_id) {
             supabase.from('student_homework_result').update({ status: '채점완료', checked_at: new Date().toISOString() }).eq('hw_result_id', res.hw_result_id).then();
@@ -379,7 +384,7 @@ export function useLearningFetch() {
           id: `hw_${hw.homework_id}`, type: 'hw', realId: hw.homework_id, masterId: hw.homework_id, 
           target_questions: targetQs, title: hw.homework_title, subTitle: tb?.title || '교재과제', source: tb?.title || '교재',
           date: hw.created_at || new Date().toISOString(), status: finalHwStatus, total: totalHwQ,
-          oCount: hwOCnt, xCount: hwXCnt, helpedCount: hwCounts[hw.homework_id]?.helped || 0,
+          oCount: hwOCnt, tcCount: hwTcCnt, xCount: hwXCnt, helpedCount: hwCounts[hw.homework_id]?.helped || 0,
           isCompleted: ['제출완료', '채점완료', '완료', '최종완료'].includes(finalHwStatus)
         });
       });
@@ -569,7 +574,7 @@ export function useLearningFetch() {
               const assignToMasterMap = new Map<string, string>();
               data.forEach((d: any) => assignToMasterMap.set(d.assignment_id, unwrap(d.exam_master)?.exam_id));
 
-              const { data: ans } = await supabase.from('student_answer').select('exam_assignment_id, question_id, grading_code, earned_score').in('exam_assignment_id', assignIds);
+              const { data: ans } = await supabase.from('student_answer').select('exam_assignment_id, question_id, grading_code, earned_score, is_correct').in('exam_assignment_id', assignIds);
               
               const dedupAns = new Map();
               ans?.forEach(a => {
@@ -577,17 +582,27 @@ export function useLearningFetch() {
                 if (!validExamQIds.has(`${mId}_${a.question_id}`)) return; 
                 const key = `${a.exam_assignment_id}_${a.question_id}`;
                 const existing = dedupAns.get(key);
-                if (!existing || Number(a.earned_score || 0) > Number(existing.earned_score || 0) || (!existing.grading_code && a.grading_code)) dedupAns.set(key, a);
+                if (shouldPreferAnswerCandidate(existing, a)) dedupAns.set(key, a);
               });
 
-              const counts: Record<string, { o: number; x: number; helped: number }> = {};
+              const counts: Record<string, { o: number; tc: number; x: number; helped: number }> = {};
               dedupAns.forEach(a => tallyGrading(counts, a.exam_assignment_id, a.grading_code));
               
               const enriched = data.map((d: any) => {
                  const em = unwrap(d.exam_master); const cls = unwrap(d.class); const stu = unwrap(d.student);
                  const stuFallback = students.find(s => s.id === d.student_id);
+                 const totalQ = em?.total_questions || 0;
+                 const oCnt = counts[d.assignment_id]?.o || 0;
+                 const tcCnt = counts[d.assignment_id]?.tc || 0;
+                 const xCnt = counts[d.assignment_id]?.x || 0;
+                 let resolvedStatus = d.status;
+                 if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(resolvedStatus)) {
+                   resolvedStatus = '최종완료';
+                   supabase.from('exam_assignment').update({ status: '최종완료' }).eq('assignment_id', d.assignment_id).then();
+                 }
                  return {
                    ...d, 
+                   status: resolvedStatus,
                    class_id: d.class_id || stuFallback?.classId, 
                    masterId: em?.exam_id, 
                    type: ['오답프린트', '오답'].includes(em?.exam_type) ? 'print' : 
@@ -596,8 +611,8 @@ export function useLearningFetch() {
                          (['분기테스트', '분기평가'].includes(em?.exam_type) ? 'quarterly' : 
                          (['과제', '과제프린트'].includes(em?.exam_type) ? 'hw_exam' : 'exam')))), 
                    is_exam_hw: false,
-                   oCount: counts[d.assignment_id]?.o || 0, xCount: counts[d.assignment_id]?.x || 0, helpedCount: counts[d.assignment_id]?.helped || 0,
-                   totalQ: em?.total_questions || 0, 
+                   oCount: oCnt, tcCount: tcCnt, xCount: xCnt, helpedCount: counts[d.assignment_id]?.helped || 0,
+                   totalQ, 
                    class_name: cls?.name || stuFallback?.className || '반 미지정', 
                    student: { name: stu?.name || stuFallback?.name || '알수없음' },
                    title: em?.title || '제목 없음', subTitle: em?.sub_title, sort_date: d.created_at
@@ -618,17 +633,17 @@ export function useLearningFetch() {
               tqs?.forEach((id: any) => validHwTqIds.add(`${hw.homework_id}_${id}`));
             });
 
-            const { data: hAns } = await supabase.from('student_homework_answer').select('homework_id, student_id, tq_id, grading_code, earned_score').in('homework_id', hwIds).in('student_id', chunk);
+            const { data: hAns } = await supabase.from('student_homework_answer').select('homework_id, student_id, tq_id, grading_code, earned_score, is_correct').in('homework_id', hwIds).in('student_id', chunk);
             
             const dedupHAns = new Map();
             hAns?.forEach(a => {
               if (!validHwTqIds.has(`${a.homework_id}_${a.tq_id}`)) return; 
               const key = `${a.homework_id}_${a.student_id}_${a.tq_id}`;
               const existing = dedupHAns.get(key);
-              if (!existing || Number(a.earned_score || 0) > Number(existing.earned_score || 0) || (!existing.grading_code && a.grading_code)) dedupHAns.set(key, a);
+              if (shouldPreferAnswerCandidate(existing, a)) dedupHAns.set(key, a);
             });
 
-            const hCounts: Record<string, { o: number; x: number; helped: number }> = {};
+            const hCounts: Record<string, { o: number; tc: number; x: number; helped: number }> = {};
             dedupHAns.forEach(a => tallyGrading(hCounts, `${a.homework_id}_${a.student_id}`, a.grading_code));
 
             const hwResultMap = new Map();
@@ -643,12 +658,20 @@ export function useLearningFetch() {
                 if (chunk.includes(hw.target_student_id)) {
                   const res = hwResultMap.get(`${hw.target_student_id}_${hw.homework_id}`);
                   const sFallback = students.find(st => st.id === hw.target_student_id);
+                  const hKey = `${hw.homework_id}_${hw.target_student_id}`;
+                  const oCnt = hCounts[hKey]?.o || 0;
+                  const tcCnt = hCounts[hKey]?.tc || 0;
+                  const xCnt = hCounts[hKey]?.x || 0;
+                  let resolvedStatus = res?.status || '미제출';
+                  if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(resolvedStatus)) {
+                    resolvedStatus = '채점완료';
+                  }
                   list.push({
                     type: 'hw', masterId: hw.homework_id, title: hw.homework_title, subTitle: unwrap(hw.textbook)?.title || '교재 과제', target_questions: targetQs,
                     is_exam_hw: false, homework_id: hw.homework_id, student_id: hw.target_student_id, class_id: hw.class_id, 
                     class_name: unwrap(hw.class)?.name || sFallback?.className || '반 미지정',
-                    student: { name: getStudentName(hw.target_student_id) }, homework_assignment: hw, status: res?.status || '미제출', sort_date: hw.due_date || hw.created_at,
-                    oCount: hCounts[`${hw.homework_id}_${hw.target_student_id}`]?.o || 0, xCount: hCounts[`${hw.homework_id}_${hw.target_student_id}`]?.x || 0, helpedCount: hCounts[`${hw.homework_id}_${hw.target_student_id}`]?.helped || 0, totalQ: totalQ
+                    student: { name: getStudentName(hw.target_student_id) }, homework_assignment: hw, status: resolvedStatus, sort_date: hw.due_date || hw.created_at,
+                    oCount: oCnt, tcCount: tcCnt, xCount: xCnt, helpedCount: hCounts[hKey]?.helped || 0, totalQ: totalQ
                   });
                 }
               } else {
@@ -656,12 +679,20 @@ export function useLearningFetch() {
                   const s = students.find(st => st.id === sId);
                   if (s && (s.allClassIds?.includes(hw.class_id) || s.classId === hw.class_id)) {
                     const res = hwResultMap.get(`${sId}_${hw.homework_id}`);
+                    const hKey = `${hw.homework_id}_${sId}`;
+                    const oCnt = hCounts[hKey]?.o || 0;
+                    const tcCnt = hCounts[hKey]?.tc || 0;
+                    const xCnt = hCounts[hKey]?.x || 0;
+                    let resolvedStatus = res?.status || '미제출';
+                    if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(resolvedStatus)) {
+                      resolvedStatus = '채점완료';
+                    }
                     list.push({
                       type: 'hw', masterId: hw.homework_id, title: hw.homework_title, subTitle: unwrap(hw.textbook)?.title || '교재 과제', target_questions: targetQs,
                       is_exam_hw: false, homework_id: hw.homework_id, student_id: sId, class_id: hw.class_id, 
                       class_name: unwrap(hw.class)?.name || s?.className || '반 미지정',
-                      student: { name: getStudentName(sId) }, homework_assignment: hw, status: res?.status || '미제출', sort_date: hw.due_date || hw.created_at,
-                      oCount: hCounts[`${hw.homework_id}_${sId}`]?.o || 0, xCount: hCounts[`${hw.homework_id}_${sId}`]?.x || 0, helpedCount: hCounts[`${hw.homework_id}_${sId}`]?.helped || 0, totalQ: totalQ
+                      student: { name: getStudentName(sId) }, homework_assignment: hw, status: resolvedStatus, sort_date: hw.due_date || hw.created_at,
+                      oCount: oCnt, tcCount: tcCnt, xCount: xCnt, helpedCount: hCounts[hKey]?.helped || 0, totalQ: totalQ
                     });
                   }
                 });
@@ -684,7 +715,7 @@ export function useLearningFetch() {
             const exAssignToMasterMap = new Map<string, string>();
             examData.forEach((e: any) => exAssignToMasterMap.set(e.assignment_id, unwrap(e.exam_master)?.exam_id));
 
-            const { data: eAns } = await supabase.from('student_answer').select('exam_assignment_id, question_id, grading_code, earned_score').in('exam_assignment_id', exIds);
+            const { data: eAns } = await supabase.from('student_answer').select('exam_assignment_id, question_id, grading_code, earned_score, is_correct').in('exam_assignment_id', exIds);
             
             const dedupEAns = new Map();
             eAns?.forEach(a => {
@@ -692,22 +723,32 @@ export function useLearningFetch() {
               if (!validExQIds.has(`${mId}_${a.question_id}`)) return; 
               const key = `${a.exam_assignment_id}_${a.question_id}`;
               const existing = dedupEAns.get(key);
-              if (!existing || Number(a.earned_score || 0) > Number(existing.earned_score || 0) || (!existing.grading_code && a.grading_code)) dedupEAns.set(key, a);
+              if (shouldPreferAnswerCandidate(existing, a)) dedupEAns.set(key, a);
             });
 
-            const eCounts: Record<string, { o: number; x: number; helped: number }> = {};
+            const eCounts: Record<string, { o: number; tc: number; x: number; helped: number }> = {};
             dedupEAns.forEach(a => tallyGrading(eCounts, a.exam_assignment_id, a.grading_code));
 
             const formattedExamHws = examData.map((e:any) => {
               const em = unwrap(e.exam_master);
               const stuFallback = students.find(s => s.id === e.student_id);
+              const totalQ = em?.total_questions || 0;
+              const oCnt = eCounts[e.assignment_id]?.o || 0;
+              const tcCnt = eCounts[e.assignment_id]?.tc || 0;
+              const xCnt = eCounts[e.assignment_id]?.x || 0;
+              let resolvedStatus = e.status;
+              if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(resolvedStatus)) {
+                resolvedStatus = '최종완료';
+                supabase.from('exam_assignment').update({ status: '최종완료' }).eq('assignment_id', e.assignment_id).then();
+              }
               return {
                 ...e, 
+                status: resolvedStatus,
                 class_id: e.class_id || stuFallback?.classId, 
                 masterId: em?.exam_id, type: 'hw_exam', is_exam_hw: true, sort_date: e.created_at, 
                 class_name: unwrap(e.class)?.name || stuFallback?.className || '반 미지정',
                 student: { name: unwrap(e.student)?.name || stuFallback?.name || '알수없음' },
-                oCount: eCounts[e.assignment_id]?.o || 0, xCount: eCounts[e.assignment_id]?.x || 0, helpedCount: eCounts[e.assignment_id]?.helped || 0, totalQ: em?.total_questions || 0,
+                oCount: oCnt, tcCount: tcCnt, xCount: xCnt, helpedCount: eCounts[e.assignment_id]?.helped || 0, totalQ,
                 title: em?.title || '제목 없음', subTitle: em?.sub_title
               };
             });
@@ -874,18 +915,18 @@ export function useLearningFetch() {
           .from('student_incorrect_record')
           .select('record_id, question_id, tq_id, status, source_type, question_db(source_book_name, book_name, pdf_source)')
           .eq('student_id', studentId)
-          .in('status', ['X', 'TX', 'TO', 'B'])
+          .in('status', ['X', 'TX', '☆', 'B', 'x', 'y', 'z', 'p', 'q'])
           .is('resolved_at', null),
         supabase
           .from('student_homework_answer')
           .select('homework_id, tq_id, grading_code')
           .eq('student_id', studentId)
-          .in('grading_code', ['O', 'TO', 'RO']),
+          .in('grading_code', ['O', 'TO', 'RO', 'TC', 'a', 'b', 'c']),
         supabase
           .from('student_answer')
           .select('exam_assignment_id, question_id, grading_code')
           .eq('student_id', studentId)
-          .in('grading_code', ['O', 'TO', 'RO']),
+          .in('grading_code', ['O', 'TO', 'RO', 'TC', 'a', 'b', 'c']),
         supabase
           .from('exam_assignment')
           .select(
@@ -947,7 +988,7 @@ export function useLearningFetch() {
       examAnsData?.forEach((a: any) => {
         if (
           printExamIds.has(a.exam_assignment_id) &&
-          ['O', 'RO'].includes(a.grading_code)
+          ['O', 'RO', 'TO', 'TC'].includes(a.grading_code)
         ) {
           fullyResolvedQids.add(a.question_id);
         }
@@ -1152,7 +1193,7 @@ export function useLearningFetch() {
 
           const resObj = hwResMap.get(hw.homework_id);
           const status = resObj?.status || '미제출';
-          if (['제출완료', '채점완료', '완료'].includes(status)) return;
+          if (['제출완료', '채점완료', '완료', '최종완료'].includes(status)) return;
 
           let tqLen = 0;
           try {

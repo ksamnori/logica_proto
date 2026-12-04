@@ -10,6 +10,7 @@ import {
   useInternalMessengerEngine,
 } from "@/lib/messenger/useInternalMessengerEngine";
 import { useParentCounselingEngine } from "@/lib/messenger/useParentCounselingEngine";
+import { supabase } from "@/lib/supabase";
 
 function AcademyMessengerWorkspace() {
   const searchParams = useSearchParams();
@@ -27,8 +28,17 @@ function AcademyMessengerWorkspace() {
 
   useEffect(() => {
     const init = async () => {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      if (!session?.user?.id) {
+        setCanUseInternal(false);
+        setCanUseParent(false);
+        return;
+      }
+
       const localId = (
-        localStorage.getItem("logica_instructor_id") || ""
+        localStorage.getItem("logica_instructor_id") || session.user.id
       ).trim();
       const localName = (
         localStorage.getItem("logica_instructor_name") || "선생님"

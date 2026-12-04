@@ -96,6 +96,11 @@ export default function InternalMessengerWorkspaceView({
   const isInsideRoom =
     engine.activeView === "room" && Boolean(engine.activeRoomId);
 
+  // 방이 바뀌거나 팀 허브가 아닌 일반 대화방으로 이동하면 컴팩트 팀 허브 오버레이 자동 닫기
+  useEffect(() => {
+    setHubDrawerOpen(false);
+  }, [engine.activeRoomId, engine.isActiveTeamHub]);
+
   useEffect(() => {
     onMobileRoomOpenChange?.(isInsideRoom);
   }, [isInsideRoom, onMobileRoomOpenChange]);
@@ -383,16 +388,27 @@ export default function InternalMessengerWorkspaceView({
                 ←
               </button>
             )}
-            {layout === "desktop" && showHqLeftHub && (
-              <button
-                type="button"
-                onClick={() => setLeftHubOpen((p) => !p)}
-                className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-[11px] font-bold text-slate-600 shrink-0"
-                title="좌측 팀 허브 패널 열기/닫기"
-              >
-                {leftHubOpen ? "◀ 허브" : "▶ 허브"}
-              </button>
-            )}
+            {layout === "desktop" &&
+              (showHqLeftHub || engine.isActiveTeamHub) && (
+                <button
+                  type="button"
+                  onClick={() => setLeftHubOpen((p) => !p)}
+                  className="px-2 py-1 rounded-lg border border-slate-200 hover:bg-slate-50 text-[11px] font-bold text-slate-600 shrink-0"
+                  title={
+                    engine.isActiveTeamHub
+                      ? "좌측 팀 허브 패널 열기/닫기"
+                      : "좌측 소통 컨텍스트 허브 열기/닫기"
+                  }
+                >
+                  {leftHubOpen
+                    ? engine.isActiveTeamHub
+                      ? "◀ 팀 허브"
+                      : "◀ 허브"
+                    : engine.isActiveTeamHub
+                      ? "▶ 팀 허브"
+                      : "▶ 허브"}
+                </button>
+              )}
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 {engine.isActiveTeamHub && (
@@ -467,33 +483,18 @@ export default function InternalMessengerWorkspaceView({
                   {engine.isActiveTeamHub ? "허브 해제" : "🏛️ 팀 허브 격상"}
                 </button>
               )}
-            {(!showHqLeftHub || isCompact) && (
+            {isCompact && engine.isActiveTeamHub && (
               <button
                 type="button"
                 onClick={() => setHubDrawerOpen((p) => !p)}
-                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-bold ${
+                className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-extrabold transition-colors ${
                   hubDrawerOpen
-                    ? "border-slate-900 bg-slate-900 text-white"
-                    : "border-slate-200 hover:bg-slate-50 text-slate-700"
+                    ? "border-indigo-600 bg-indigo-600 text-white"
+                    : "border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-700"
                 }`}
-                title="참여자 · 파일함 · 중요메시지 서랍"
+                title="팀 허브 멤버 · 파일함 · 중요 · 공지 · 멘션 열기"
               >
-                🗂️ 서랍
-              </button>
-            )}
-            {onExpandToFullPage && (
-              <button
-                type="button"
-                onClick={() =>
-                  onExpandToFullPage(
-                    engine.activeRoomId,
-                    engine.activeRoomName
-                  )
-                }
-                className="px-2 py-1.5 rounded-lg hover:bg-slate-100 text-xs font-bold text-slate-600"
-                title="전체화면으로 열기"
-              >
-                ⤢
+                🏛️ 팀 허브
               </button>
             )}
           </div>
@@ -779,15 +780,9 @@ export default function InternalMessengerWorkspaceView({
             )}
           </div>
 
-          {/* 우측 슬라이드/고정 팀허브 서랍 */}
-          {hubDrawerOpen && (
-            <div
-              className={`${
-                isCompact
-                  ? "absolute inset-0 z-20 bg-white"
-                  : "w-80 border-l border-slate-200 bg-white shrink-0"
-              } flex flex-col overflow-hidden`}
-            >
+          {/* 컴팩트(미니/모바일) 전용 팀 허브 오버레이 — 팀 허브 격상 방에서만 동작 */}
+          {isCompact && engine.isActiveTeamHub && hubDrawerOpen && (
+            <div className="absolute inset-0 z-20 bg-white flex flex-col overflow-hidden">
               <HqTeamHubPanel
                 activeRoomId={engine.activeRoomId}
                 activeRoomName={engine.activeRoomName}
@@ -971,58 +966,92 @@ export default function InternalMessengerWorkspaceView({
   }
 
   // 데스크톱 2~3단 스플릿 워크스페이스 (/hq/messenger & /messenger)
+  // - 본부(/hq/messenger): 좌측 소통 컨텍스트 허브 (팀 허브 방에서는 자동으로 팀 허브 6탭 전환) — 자체 w-[356px] xl:w-[372px] 사용
+  // - 학원(/messenger): 팀 허브(isActiveTeamHub) 방일 때만 좌측에 팀 허브 패널 배치 (일반 방은 심플 2단)
   return (
-    <div className="flex-1 flex min-h-0 overflow-hidden bg-white">
+    <div className="flex-1 flex min-w-0 min-h-0 overflow-hidden bg-white">
       {showHqLeftHub && leftHubOpen && (
-        <div className="w-80 border-r border-slate-200 bg-white shrink-0 hidden xl:flex flex-col overflow-hidden">
-          <HqMessengerLeftHub
-            activeRoomId={engine.activeRoomId}
+        <HqMessengerLeftHub
+          activeRoomId={engine.activeRoomId}
+          activeRoomName={engine.activeRoomName}
+          roomType={engine.activeRoomObj?.internal_chat_room?.room_type}
+          roomMembers={engine.activeRoomMembers}
+          messages={engine.messages}
+          allInstructors={engine.allInstructors}
+          myInstId={myInstId}
+          myMember={myMember}
+          hqMembers={engine.hqMembers}
+          orgNodes={engine.orgNodes}
+          canAccessMenu={canAccessHqMenu}
+          pinnedText={engine.currentRoomPin}
+          onSavePinnedText={(text, srcId) => {
+            if (engine.activeRoomId) {
+              void engine.saveRoomPin(engine.activeRoomId, text, srcId);
+            }
+          }}
+          msgSearchOpen={engine.msgSearchOpen}
+          msgSearchQuery={engine.msgSearchQuery}
+          msgMatchCount={engine.msgMatchIds.length}
+          onToggleMsgSearch={() => engine.setMsgSearchOpen((p) => !p)}
+          onChangeMsgSearch={engine.setMsgSearchQuery}
+          onQuickStartDirect={(inst) => void engine.startDirectWith(inst)}
+          isTeamHub={engine.isActiveTeamHub}
+          teamHubTab={engine.teamHubTab}
+          onChangeTeamHubTab={engine.setTeamHubTab}
+          noticeHistory={engine.currentNoticeHistory}
+          onDeleteNoticeHistory={(nid) => {
+            if (engine.activeRoomId) {
+              void engine.deleteNoticeHistory(engine.activeRoomId, nid);
+            }
+          }}
+          importantItems={engine.currentImportantItems}
+          onToggleImportant={(item) => {
+            if (engine.activeRoomId) {
+              void engine.toggleImportantMessage(engine.activeRoomId, item);
+            }
+          }}
+          onOpenNoticeHistoryModal={() => engine.setNoticeModalOpen(true)}
+          onInviteMembers={() => engine.setInviteModalOpen(true)}
+        />
+      )}
+
+      {!showHqLeftHub &&
+        engine.isActiveTeamHub &&
+        Boolean(engine.activeRoomId) &&
+        leftHubOpen && (
+          <HqTeamHubPanel
+            activeRoomId={engine.activeRoomId!}
             activeRoomName={engine.activeRoomName}
-            roomType={engine.activeRoomObj?.internal_chat_room?.room_type}
-            roomMembers={engine.activeRoomMembers}
             messages={engine.messages}
-            allInstructors={engine.allInstructors}
+            participants={engine.teamHubParticipants}
             myInstId={myInstId}
-            myMember={myMember}
-            hqMembers={engine.hqMembers}
-            orgNodes={engine.orgNodes}
-            canAccessMenu={canAccessHqMenu}
+            myName={myName}
             pinnedText={engine.currentRoomPin}
-            onSavePinnedText={(text, srcId) => {
-              if (engine.activeRoomId) {
-                void engine.saveRoomPin(engine.activeRoomId, text, srcId);
-              }
-            }}
-            msgSearchOpen={engine.msgSearchOpen}
-            msgSearchQuery={engine.msgSearchQuery}
-            msgMatchCount={engine.msgMatchIds.length}
-            onToggleMsgSearch={() => engine.setMsgSearchOpen((p) => !p)}
-            onChangeMsgSearch={engine.setMsgSearchQuery}
-            onQuickStartDirect={(inst) => void engine.startDirectWith(inst)}
-            isTeamHub={engine.isActiveTeamHub}
-            teamHubTab={engine.teamHubTab}
-            onChangeTeamHubTab={engine.setTeamHubTab}
             noticeHistory={engine.currentNoticeHistory}
-            onDeleteNoticeHistory={(nid) => {
-              if (engine.activeRoomId) {
-                void engine.deleteNoticeHistory(engine.activeRoomId, nid);
-              }
-            }}
             importantItems={engine.currentImportantItems}
-            onToggleImportant={(item) => {
-              if (engine.activeRoomId) {
-                void engine.toggleImportantMessage(engine.activeRoomId, item);
-              }
+            activeTab={engine.teamHubTab}
+            onChangeTab={engine.setTeamHubTab}
+            onSavePinnedText={(t, srcId) =>
+              void engine.saveRoomPin(engine.activeRoomId!, t, srcId)
+            }
+            onDeleteNoticeHistory={(nid) =>
+              void engine.deleteNoticeHistory(engine.activeRoomId!, nid)
+            }
+            onToggleImportant={(item) =>
+              void engine.toggleImportantMessage(engine.activeRoomId!, item)
+            }
+            onQuickStartDirect={(inst) => void engine.startDirectWith(inst)}
+            onCloseDrawer={() => setLeftHubOpen(false)}
+            onJumpToMessage={(mid) => {
+              setTimeout(() => scrollToChatMessageElement(mid), 60);
             }}
-            onOpenNoticeHistoryModal={() => engine.setNoticeModalOpen(true)}
             onInviteMembers={() => engine.setInviteModalOpen(true)}
           />
-        </div>
-      )}
+        )}
 
       {renderChatRoomView()}
 
-      <div className="w-80 sm:w-96 border-l border-slate-200 bg-slate-50 shrink-0 flex flex-col overflow-hidden">
+      <div className="w-80 xl:w-[340px] border-l border-slate-200 bg-slate-50 shrink-0 flex flex-col overflow-hidden">
         {renderDirectoryOrRoomList(rightTab, setRightTab)}
       </div>
     </div>

@@ -706,7 +706,8 @@ export default function ExamClinicPreviewPage() {
         st === "retry_yellow" ||
         st === "O" ||
         st === "TO" ||
-        st === "RO"
+        st === "RO" ||
+        st === "TC"
       ) {
         solved++;
       }
@@ -762,7 +763,8 @@ export default function ExamClinicPreviewPage() {
           st === "retry_yellow" ||
           st === "O" ||
           st === "TO" ||
-          st === "RO";
+          st === "RO" ||
+          st === "TC";
         if (!isCorrect) {
           studentAnswers.current[idx] = null;
           delete studentDrawings.current[idx];
@@ -894,7 +896,8 @@ export default function ExamClinicPreviewPage() {
         st === "retry_yellow" ||
         st === "O" ||
         st === "TO" ||
-        st === "RO"
+        st === "RO" ||
+        st === "TC"
       );
     };
     const n = questions.length;
@@ -915,7 +918,8 @@ export default function ExamClinicPreviewPage() {
         currentStatus === "retry_yellow" ||
         currentStatus === "O" ||
         currentStatus === "TO" ||
-        currentStatus === "RO";
+        currentStatus === "RO" ||
+        currentStatus === "TC";
       if (isAlreadyCorrect) return;
 
       const usedHint = hintState.current[idx]?.revealed;
@@ -995,7 +999,8 @@ export default function ExamClinicPreviewPage() {
       currentStatus === "retry_yellow" ||
       currentStatus === "O" ||
       currentStatus === "TO" ||
-      currentStatus === "RO";
+      currentStatus === "RO" ||
+      currentStatus === "TC";
 
     if (
       isSubmitting ||
@@ -1999,7 +2004,8 @@ export default function ExamClinicPreviewPage() {
     qBoxStatus.current[currentQIndex] === "retry_yellow" ||
     qBoxStatus.current[currentQIndex] === "O" ||
     qBoxStatus.current[currentQIndex] === "TO" ||
-    qBoxStatus.current[currentQIndex] === "RO";
+    qBoxStatus.current[currentQIndex] === "RO" ||
+    qBoxStatus.current[currentQIndex] === "TC";
 
   const activeRecheckItem =
     recheckModal.isOpen && recheckModal.uid
