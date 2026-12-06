@@ -1,13 +1,17 @@
 // src/app/api/async-jobs/meeting-audio/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import OpenAI from "openai";
 import {
   ASYNC_ARTIFACTS_BUCKET,
   authenticateStaffRequest,
   enqueueAndScheduleAsyncJob,
   getAsyncQueueSupabaseAdmin,
 } from "@/lib/asyncJobQueueServer";
+import {
+  hasAnyMinutesAiKey,
+  type MeetingSummaryJson,
+  summarizeMeetingTranscriptServer,
+} from "@/lib/meetingMinutesAiServer";
 import {
   isClovaUnsupportedFormatError,
   transcribeWithOpenAiWhisperFallback,
@@ -248,10 +252,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const openAiKey = isHqScope
-        ? process.env.HQ_OPENAI_API_KEY || process.env.OPENAI_API_KEY
-        : process.env.OPENAI_API_KEY;
-      if (!openAiKey) {
+      if (!hasAnyMinutesAiKey(isHqScope)) {
         await supabaseAdmin.storage
           .from(targetBucket)
           .remove([storagePath])
@@ -259,13 +260,23 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(
           {
             success: false,
-            error: "서버에 OPENAI_API_KEY 환경변수가 설정되지 않았습니다.",
+            error:
+              "서버에 유효한 AI 요약 환경변수(OPENAI_API_KEY 또는 GEMINI_API_KEY)가 설정되지 않았습니다.",
           },
           { status: 500 }
         );
       }
 
-      const outcome = await enqueueAndScheduleAsyncJob({
+      const outcome = await enqueueAndScheduleAsyncJob<{
+        emptyAudio: boolean;
+        segments: Array<{
+          speaker: string;
+          text: string;
+          start: number;
+          end: number;
+        }>;
+        aiResult: MeetingSummaryJson | null;
+      }>({
         jobType: "MEETING_STT_MINUTES",
         createdBy: caller.userId,
         initialStageLabel: "회의 녹음 파일 로드 및 화자 분리(STT) 준비 중...",
@@ -310,7 +321,7 @@ export async function POST(req: NextRequest) {
               segments = await transcribeWithOpenAiWhisperFallback({
                 audioBlob,
                 fileName: clovaFileName,
-                openAiKey,
+                isHqScope,
               });
             } else {
               const clovaParams = JSON.stringify({
@@ -350,7 +361,7 @@ export async function POST(req: NextRequest) {
                   segments = await transcribeWithOpenAiWhisperFallback({
                     audioBlob,
                     fileName: clovaFileName,
-                    openAiKey,
+                    isHqScope,
                   });
                 } else {
                   throw new Error(clovaErrMsg);
@@ -392,26 +403,11 @@ export async function POST(req: NextRequest) {
               { emptyAudio: false, segments, aiResult: null }
             );
 
-            const openai = new OpenAI({ apiKey: openAiKey });
-            const basePrompt = isHqScope
-              ? HQ_MINUTES_SYSTEM_PROMPT
-              : ACADEMY_MINUTES_SYSTEM_PROMPT;
-            const dynamicPrompt = `이 회의의 실제 참석자는 [ ${
-              attendees || "미정"
-            } ] 입니다. 대화의 문맥과 화자들의 호칭을 파악하여, 화자 1/화자 2 또는 화자 A/화자 B 등의 식별자를 참석자들의 실제 이름으로 자연스럽게 매핑해서 요약해 주세요.\n\n${basePrompt}`;
-
-            const completion = await openai.chat.completions.create({
-              model: "gpt-4o-mini",
-              messages: [
-                { role: "system", content: dynamicPrompt },
-                { role: "user", content: textForAi },
-              ],
-              response_format: { type: "json_object" },
-              temperature: 0.2,
+            const { data: aiResult } = await summarizeMeetingTranscriptServer({
+              transcript: textForAi,
+              attendees,
+              isHqScope,
             });
-
-            const rawContent = completion.choices[0]?.message?.content || "{}";
-            const aiResult = JSON.parse(rawContent);
 
             return {
               resultData: {

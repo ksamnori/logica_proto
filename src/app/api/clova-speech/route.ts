@@ -5,6 +5,7 @@ import {
   authenticateStaffRequest,
   getAsyncQueueSupabaseAdmin,
 } from "@/lib/asyncJobQueueServer";
+import { hasAnyMinutesAiKey } from "@/lib/meetingMinutesAiServer";
 import {
   isClovaUnsupportedFormatError,
   transcribeWithOpenAiWhisperFallback,
@@ -203,18 +204,14 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const openAiFallbackKey = (
-      useHqKey
-        ? process.env.HQ_OPENAI_API_KEY || process.env.OPENAI_API_KEY || ""
-        : process.env.OPENAI_API_KEY || ""
-    ).trim();
+    const canUseAiFallback = hasAnyMinutesAiKey(useHqKey);
 
-    // .webm 파일이 변환 없이 직접 도달한 경우 클로바 미지원 포맷이므로 즉시 Whisper 폴백 시도
-    if (/\.webm$/i.test(fileName) && openAiFallbackKey) {
+    // .webm 파일이 변환 없이 직접 도달한 경우 클로바 미지원 포맷이므로 즉시 보조 전사 폴백 시도
+    if (/\.webm$/i.test(fileName) && canUseAiFallback) {
       const whisperSegs = await transcribeWithOpenAiWhisperFallback({
         audioBlob: fileBlob,
         fileName,
-        openAiKey: openAiFallbackKey,
+        isHqScope: useHqKey,
       });
       return NextResponse.json({
         success: true,
@@ -269,12 +266,12 @@ export async function POST(req: NextRequest) {
         `[Clova Speech Error (${useHqKey ? "HQ" : "ACADEMY"})]:`,
         data
       );
-      if (isClovaUnsupportedFormatError(clovaErrMsg) && openAiFallbackKey) {
+      if (isClovaUnsupportedFormatError(clovaErrMsg) && canUseAiFallback) {
         try {
           const whisperSegs = await transcribeWithOpenAiWhisperFallback({
             audioBlob: fileBlob,
             fileName,
-            openAiKey: openAiFallbackKey,
+            isHqScope: useHqKey,
           });
           return NextResponse.json({
             success: true,
@@ -282,7 +279,7 @@ export async function POST(req: NextRequest) {
             segments: whisperSegs,
           });
         } catch (fallbackErr) {
-          console.error("[Clova -> Whisper Fallback Error]:", fallbackErr);
+          console.error("[Clova -> AI Fallback Error]:", fallbackErr);
         }
       }
       return NextResponse.json(

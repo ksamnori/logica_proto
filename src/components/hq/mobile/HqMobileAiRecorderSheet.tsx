@@ -410,7 +410,7 @@ export default function HqMobileAiRecorderSheet({
   };
 
   const handleSaveToHqMeeting = async (allowWithoutAi = false) => {
-    if (!aiResult && !allowWithoutAi) return;
+    if (!aiResult && sttTranscript.length === 0 && !allowWithoutAi) return;
 
     const now = new Date();
     const stamp = now.toLocaleString("ko-KR", {
@@ -443,7 +443,11 @@ export default function HqMobileAiRecorderSheet({
         ]
           .filter(Boolean)
           .join("\n")
-      : `[🎙️ 현장 음성 녹음 기록 · ${stamp}]\n- 음성 분석 전 임시 회의록으로 먼저 등록되었습니다. (녹음 원본은 기기 다운로드 파일 또는 백업 보관함에서 재분석 가능)`;
+      : sttTranscript.length > 0
+        ? `[🎙️ 화자 분리 회의 대화록 · ${stamp}]\n■ 화자 분리 대화록\n${sttTranscript
+            .map((t) => `${t.speaker}: ${t.text}`)
+            .join("\n")}`
+        : `[🎙️ 현장 음성 녹음 기록 · ${stamp}]\n- 음성 분석 전 임시 회의록으로 먼저 등록되었습니다. (녹음 원본은 기기 다운로드 파일 또는 백업 보관함에서 재분석 가능)`;
 
     setSaving(true);
     try {
@@ -829,8 +833,8 @@ export default function HqMobileAiRecorderSheet({
             </div>
           )}
 
-          {/* AI 분석 결과 */}
-          {aiResult && (
+          {/* AI 분석 결과 또는 화자 분리 대화록 */}
+          {(aiResult || sttTranscript.length > 0) && (
             <div className="space-y-3">
               {!targetMeeting && (
                 <div className="space-y-1">
@@ -847,26 +851,30 @@ export default function HqMobileAiRecorderSheet({
                 </div>
               )}
 
-              <div className="rounded-2xl bg-blue-50/70 border border-blue-200 p-3.5 space-y-1.5">
-                <h4 className="text-[13.5px] font-extrabold text-blue-900">
-                  📋 회의 요약
-                </h4>
-                <p className="text-[13.5px] text-slate-700 leading-relaxed font-medium">
-                  {aiResult.summary}
-                </p>
-              </div>
+              {aiResult && (
+                <>
+                  <div className="rounded-2xl bg-blue-50/70 border border-blue-200 p-3.5 space-y-1.5">
+                    <h4 className="text-[13.5px] font-extrabold text-blue-900">
+                      📋 회의 요약
+                    </h4>
+                    <p className="text-[13.5px] text-slate-700 leading-relaxed font-medium">
+                      {aiResult.summary}
+                    </p>
+                  </div>
 
-              {aiResult.decisions && aiResult.decisions.length > 0 && (
-                <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3.5 space-y-1.5">
-                  <h4 className="text-[13.5px] font-extrabold text-emerald-900">
-                    🎯 결정 · 합의 사항
-                  </h4>
-                  <ul className="space-y-1 text-[13.5px] text-slate-700 font-medium">
-                    {aiResult.decisions.map((d, i) => (
-                      <li key={i}>• {d}</li>
-                    ))}
-                  </ul>
-                </div>
+                  {aiResult.decisions && aiResult.decisions.length > 0 && (
+                    <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3.5 space-y-1.5">
+                      <h4 className="text-[13.5px] font-extrabold text-emerald-900">
+                        🎯 결정 · 합의 사항
+                      </h4>
+                      <ul className="space-y-1 text-[13.5px] text-slate-700 font-medium">
+                        {aiResult.decisions.map((d, i) => (
+                          <li key={i}>• {d}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
               )}
 
               {sttTranscript.length > 0 && (
@@ -890,7 +898,7 @@ export default function HqMobileAiRecorderSheet({
           )}
         </div>
 
-        {aiResult && (
+        {(aiResult || sttTranscript.length > 0) && (
           <div className="border-t border-slate-200 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] shrink-0">
             <button
               type="button"
@@ -901,7 +909,7 @@ export default function HqMobileAiRecorderSheet({
               {saving
                 ? "본부 회의록에 저장 중..."
                 : targetMeeting
-                  ? "💾 이 미팅 회의록에 요약 저장하기"
+                  ? "💾 이 미팅 회의록에 저장하기"
                   : "💾 새 본부 회의록으로 저장하기"}
             </button>
           </div>

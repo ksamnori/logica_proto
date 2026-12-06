@@ -663,6 +663,11 @@ export default function HqPcAiRecorderModal({
     });
 
     if (!aiResult) {
+      if (sttTranscript.length > 0) {
+        return `[🎙️ PC 화자 분리 회의 대화록 · ${stamp}]\n■ 화자 분리 대화록\n${sttTranscript
+          .map((t) => `${t.speaker}: ${t.text}`)
+          .join("\n")}`;
+      }
       return `[🎙️ PC 회의 음성 녹음 · ${stamp}]\n- 음성 분석 전 임시 회의록으로 등록되었습니다.`;
     }
 
@@ -696,19 +701,19 @@ export default function HqPcAiRecorderModal({
   };
 
   const handleApplyToOpenForm = async () => {
-    if (!onApplyToForm || !aiResult) return;
+    if (!onApplyToForm || (!aiResult && sttTranscript.length === 0)) return;
     onApplyToForm({
       formattedNotes: buildFormattedNotes(),
-      shortSummary: aiResult.summary,
+      shortSummary: aiResult?.summary || "PC 음성 녹음 회의록",
     });
-    if (lastBackupId) {
+    if (aiResult && lastBackupId) {
       await deleteMeetingAudioBackup(lastBackupId);
     }
     onClose();
   };
 
   const handleSaveDirectly = async (allowWithoutAi = false) => {
-    if (!aiResult && !allowWithoutAi) return;
+    if (!aiResult && sttTranscript.length === 0 && !allowWithoutAi) return;
     const now = new Date();
     const formattedNotes = buildFormattedNotes();
 
@@ -1376,7 +1381,7 @@ export default function HqPcAiRecorderModal({
               {onApplyToForm ? (
                 <button
                   type="button"
-                  disabled={!aiResult}
+                  disabled={!aiResult && sttTranscript.length === 0}
                   onClick={() => void handleApplyToOpenForm()}
                   className="px-5 py-2.5 rounded-xl bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-extrabold shadow-xs disabled:opacity-40"
                 >
@@ -1385,7 +1390,7 @@ export default function HqPcAiRecorderModal({
               ) : (
                 <button
                   type="button"
-                  disabled={!aiResult || saving}
+                  disabled={(!aiResult && sttTranscript.length === 0) || saving}
                   onClick={() => void handleSaveDirectly(false)}
                   className="px-5 py-2.5 rounded-xl bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-extrabold shadow-xs disabled:opacity-40"
                 >
