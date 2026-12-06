@@ -31,6 +31,23 @@ export interface SpeechRecorderConfig {
   fileExt: string;
 }
 
+export interface SpeechMicOptions {
+  deviceId?: string;
+}
+
+export interface MixedMeetingAudioSession {
+  /** MediaRecorder에 전달할 최종 오디오 스트림 */
+  stream: MediaStream;
+  /** 실시간 입력 볼륨 파형 측정용 AnalyserNode (사용 가능 시) */
+  analyser: AnalyserNode | null;
+  /** 시스템/스피커 오디오가 함께 믹싱되었는지 여부 */
+  hasSystemAudio: boolean;
+  /** 화면 공유 중단 등으로 스트림이 종료될 때 호출할 이벤트 등록용 원본 트랙들 */
+  rawStreams: MediaStream[];
+  /** 녹음 종료 시 모든 트랙 및 AudioContext 해제 */
+  cleanup: () => void;
+}
+
 /**
  * 비-JSON 게이트웨이 에러(HTTP 413 Request Entity Too Large, 502/504 타임아웃 등)를
  * JSON 파싱 크래시("Unexpected token 'R'...") 없이 안전하게 판독합니다.
@@ -71,12 +88,22 @@ async function readJsonResponseSafely<T = any>(
   }
 }
 
+function getBrowserAudioContextConstructor(): typeof AudioContext | undefined {
+  if (typeof window === "undefined") return undefined;
+  return (
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext
+  );
+}
+
 /**
  * 모바일(iOS Safari / Android Chrome / 삼성 인터넷 / 하이브리드 웹뷰) 및 데스크톱에서
- * 음성 인식(16kHz 모노)에 최적화된 마이크 스트림을 안전하게 획득합니다.
+ * 음성 인식(16kHz 모노)에 최적화된 마이크(또는 외장 스피커폰) 스트림을 안전하게 획득합니다.
  */
 export async function acquireSpeechMicStream(
-  timeoutMs = 10_000
+  timeoutMs = 10_000,
+  options?: SpeechMicOptions
 ): Promise<MediaStream> {
   if (
     typeof navigator === "undefined" ||
@@ -88,10 +115,18 @@ export async function acquireSpeechMicStream(
     );
   }
 
+  const preferredDeviceId =
+    options?.deviceId && options.deviceId !== "default"
+      ? options.deviceId.trim()
+      : "";
+
   const requestMic = async (): Promise<MediaStream> => {
     try {
       return await navigator.mediaDevices.getUserMedia({
         audio: {
+          ...(preferredDeviceId
+            ? { deviceId: { exact: preferredDeviceId } }
+            : {}),
           channelCount: { ideal: 1 },
           sampleRate: { ideal: 16000 },
           echoCancellation: true,
@@ -107,7 +142,16 @@ export async function acquireSpeechMicStream(
       ) {
         throw firstErr;
       }
-      // 일부 모바일 기기에서 세부 오디오 제약조건을 거부할 경우 기본 오디오로 재시도
+      // 지정 장치가 분리되었거나 세부 오디오 제약조건을 거부한 경우 완화된 조건으로 재시도
+      if (preferredDeviceId) {
+        try {
+          return await navigator.mediaDevices.getUserMedia({
+            audio: { deviceId: { ideal: preferredDeviceId } },
+          });
+        } catch {
+          // fallback to default audio below
+        }
+      }
       return await navigator.mediaDevices.getUserMedia({ audio: true });
     }
   };
@@ -121,18 +165,185 @@ export async function acquireSpeechMicStream(
 }
 
 /**
- * 기기별 지원 코덱(Opus WebM / AAC MP4 / OGG)을 자동 감지하고
+ * PC 회의용: 선택한 마이크(스피커폰) 입력과 선택적 PC 스피커 출력음(화상회의 상대방 음성)을
+ * Web Audio API로 실시간 믹싱하고 실시간 볼륨 파형 측정용 AnalyserNode를 함께 반환합니다.
+ */
+export async function acquireMixedMeetingAudioSession(params: {
+  micDeviceId?: string;
+  includeSystemAudio?: boolean;
+  timeoutMs?: number;
+}): Promise<MixedMeetingAudioSession> {
+  const { micDeviceId, includeSystemAudio = false, timeoutMs = 12_000 } = params;
+  const rawStreams: MediaStream[] = [];
+  let audioCtx: AudioContext | null = null;
+
+  const stopAll = () => {
+    for (const s of rawStreams) {
+      s.getTracks().forEach((t) => {
+        try {
+          t.stop();
+        } catch {
+          // ignore
+        }
+      });
+    }
+    if (audioCtx) {
+      const ctxToClose = audioCtx;
+      audioCtx = null;
+      void ctxToClose.close().catch(() => {});
+    }
+  };
+
+  try {
+    const micStream = await acquireSpeechMicStream(timeoutMs, {
+      deviceId: micDeviceId,
+    });
+    rawStreams.push(micStream);
+
+    let displayStream: MediaStream | null = null;
+    if (includeSystemAudio) {
+      if (
+        typeof navigator === "undefined" ||
+        !navigator.mediaDevices ||
+        typeof navigator.mediaDevices.getDisplayMedia !== "function"
+      ) {
+        throw new Error(
+          "현재 브라우저에서는 PC 스피커(시스템 오디오) 캡처를 지원하지 않습니다. Chrome 또는 Edge 브라우저를 이용해 주세요."
+        );
+      }
+
+      try {
+        displayStream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+          } as MediaTrackConstraints,
+        });
+      } catch (dispErr: any) {
+        const name = String(dispErr?.name || "");
+        if (name === "NotAllowedError" || name === "AbortError") {
+          throw new Error("SYSTEM_AUDIO_CANCELLED");
+        }
+        throw new Error(
+          "PC 스피커 오디오 공유를 시작하지 못했습니다. 공유 창에서 오디오 공유 옵션을 확인해 주세요."
+        );
+      }
+
+      rawStreams.push(displayStream);
+      if (displayStream.getAudioTracks().length === 0) {
+        throw new Error(
+          "공유 팝업 하단의 [시스템 오디오 공유] 또는 [탭 오디오 공유] 스위치를 켜주셔야 PC 스피커 소리가 함께 녹음됩니다."
+        );
+      }
+    }
+
+    const AudioCtx = getBrowserAudioContextConstructor();
+    if (!AudioCtx) {
+      return {
+        stream: micStream,
+        analyser: null,
+        hasSystemAudio: false,
+        rawStreams,
+        cleanup: stopAll,
+      };
+    }
+
+    audioCtx = new AudioCtx();
+    if (audioCtx.state === "suspended") {
+      await audioCtx.resume().catch(() => {});
+    }
+
+    const analyser = audioCtx.createAnalyser();
+    analyser.fftSize = 64;
+    analyser.smoothingTimeConstant = 0.75;
+
+    if (displayStream && displayStream.getAudioTracks().length > 0) {
+      const dest = audioCtx.createMediaStreamDestination();
+      const micSource = audioCtx.createMediaStreamSource(micStream);
+      const sysSource = audioCtx.createMediaStreamSource(
+        new MediaStream(displayStream.getAudioTracks())
+      );
+
+      const micGain = audioCtx.createGain();
+      micGain.gain.value = 1.0;
+      const sysGain = audioCtx.createGain();
+      sysGain.gain.value = 1.0;
+
+      micSource.connect(micGain);
+      sysSource.connect(sysGain);
+
+      micGain.connect(dest);
+      sysGain.connect(dest);
+
+      micGain.connect(analyser);
+      sysGain.connect(analyser);
+
+      return {
+        stream: dest.stream,
+        analyser,
+        hasSystemAudio: true,
+        rawStreams,
+        cleanup: stopAll,
+      };
+    }
+
+    const micSource = audioCtx.createMediaStreamSource(micStream);
+    micSource.connect(analyser);
+
+    return {
+      stream: micStream,
+      analyser,
+      hasSystemAudio: false,
+      rawStreams,
+      cleanup: stopAll,
+    };
+  } catch (err) {
+    stopAll();
+    throw err;
+  }
+}
+
+/**
+ * 단일 스트림에서 실시간 음량 막대(waveData) 배열을 추출하는 헬퍼
+ */
+export function sampleAnalyserWaveBars(
+  analyser: AnalyserNode | null,
+  barCount: number
+): number[] {
+  if (!analyser) {
+    return Array<number>(barCount).fill(10);
+  }
+  const bins = new Uint8Array(analyser.frequencyBinCount);
+  analyser.getByteFrequencyData(bins);
+  const bars: number[] = [];
+  const usableBins = Math.max(1, Math.min(bins.length, 24));
+  for (let i = 0; i < barCount; i += 1) {
+    const idx = Math.min(
+      usableBins - 1,
+      Math.floor((i / barCount) * usableBins)
+    );
+    const val = bins[idx] || 0; // 0..255
+    bars.push(Math.round(8 + (val / 255) * 40));
+  }
+  return bars;
+}
+
+/**
+ * 기기별 지원 코덱(AAC MP4 / OGG / Opus WebM)을 자동 감지하고
  * 음성 전용 32kbps 비트레이트(~240KB/분, 15분 회의 약 3.5MB)로 MediaRecorder를 생성합니다.
+ * AAC MP4/M4A 및 OGG를 우선 선택하여 원본 다운로드 호환성까지 높입니다.
  */
 export function createOptimalSpeechRecorder(
   stream: MediaStream
 ): SpeechRecorderConfig {
   const candidates: Array<{ mime: string; cleanMime: string; ext: string }> = [
-    { mime: "audio/webm;codecs=opus", cleanMime: "audio/webm", ext: "webm" },
-    { mime: "audio/webm", cleanMime: "audio/webm", ext: "webm" },
     { mime: "audio/mp4;codecs=mp4a.40.2", cleanMime: "audio/mp4", ext: "m4a" },
-    { mime: "audio/mp4", cleanMime: "audio/mp4", ext: "m4a" },
     { mime: "audio/ogg;codecs=opus", cleanMime: "audio/ogg", ext: "ogg" },
+    { mime: "audio/webm;codecs=opus", cleanMime: "audio/webm", ext: "webm" },
+    { mime: "audio/mp4", cleanMime: "audio/mp4", ext: "m4a" },
+    { mime: "audio/webm", cleanMime: "audio/webm", ext: "webm" },
   ];
 
   let chosenMime = "";
@@ -171,8 +382,14 @@ export function createOptimalSpeechRecorder(
       : new MediaRecorder(stream);
   }
 
-  const actualMime = String(recorder.mimeType || chosenMime || cleanMime).toLowerCase();
-  if (actualMime.includes("mp4") || actualMime.includes("aac") || actualMime.includes("m4a")) {
+  const actualMime = String(
+    recorder.mimeType || chosenMime || cleanMime
+  ).toLowerCase();
+  if (
+    actualMime.includes("mp4") ||
+    actualMime.includes("aac") ||
+    actualMime.includes("m4a")
+  ) {
     cleanMime = "audio/mp4";
     fileExt = "m4a";
   } else if (actualMime.includes("ogg")) {
@@ -181,6 +398,9 @@ export function createOptimalSpeechRecorder(
   } else if (actualMime.includes("wav")) {
     cleanMime = "audio/wav";
     fileExt = "wav";
+  } else if (actualMime.includes("mpeg") || actualMime.includes("mp3")) {
+    cleanMime = "audio/mpeg";
+    fileExt = "mp3";
   } else {
     cleanMime = "audio/webm";
     fileExt = "webm";
@@ -189,33 +409,71 @@ export function createOptimalSpeechRecorder(
   return { recorder, mimeType: cleanMime, fileExt };
 }
 
-export function inferAudioExtFromBlob(blob: Blob): {
+export function inferAudioExtFromBlob(
+  blob: Blob,
+  fileNameHint?: string | null
+): {
   ext: string;
   contentType: string;
 } {
-  const t = String(blob.type || "").toLowerCase();
-  if (t.includes("mp4") || t.includes("m4a") || t.includes("aac")) {
-    return { ext: "m4a", contentType: "audio/mp4" };
-  }
-  if (t.includes("ogg")) {
-    return { ext: "ogg", contentType: "audio/ogg" };
-  }
-  if (t.includes("wav")) {
+  const rawType = String(blob.type || "")
+    .split(";")[0]
+    .trim()
+    .toLowerCase();
+  const nameExtMatch = String(fileNameHint || (blob as File)?.name || "")
+    .trim()
+    .match(/\.([a-z0-9]{2,6})$/i);
+  const nameExt = nameExtMatch ? nameExtMatch[1].toLowerCase() : "";
+
+  if (rawType.includes("wav") || nameExt === "wav") {
     return { ext: "wav", contentType: "audio/wav" };
   }
-  if (t.includes("mpeg") || t.includes("mp3")) {
+  if (rawType.includes("mpeg") || rawType.includes("mp3") || nameExt === "mp3") {
     return { ext: "mp3", contentType: "audio/mpeg" };
+  }
+  if (rawType.includes("flac") || nameExt === "flac") {
+    return { ext: "flac", contentType: "audio/flac" };
+  }
+  if (rawType.includes("ogg") || nameExt === "ogg") {
+    return { ext: "ogg", contentType: "audio/ogg" };
+  }
+  if (
+    rawType.includes("mp4") ||
+    rawType.includes("m4a") ||
+    rawType.includes("aac") ||
+    nameExt === "m4a" ||
+    nameExt === "mp4" ||
+    nameExt === "aac"
+  ) {
+    return { ext: "m4a", contentType: "audio/mp4" };
+  }
+  if (
+    rawType.includes("3gp") ||
+    nameExt === "3gp" ||
+    nameExt === "3gpp"
+  ) {
+    return { ext: "3gp", contentType: "audio/3gpp" };
+  }
+  if (rawType.includes("amr") || nameExt === "amr") {
+    return { ext: "amr", contentType: "audio/amr" };
+  }
+  if (rawType.includes("quicktime") || nameExt === "mov") {
+    return { ext: "mov", contentType: "video/quicktime" };
   }
   return { ext: "webm", contentType: "audio/webm" };
 }
 
 /**
- * 녹음 중 모바일 화면 자동 꺼짐으로 인한 마이크 중단을 방지하기 위한 Wake Lock 헬퍼
+ * 녹음 중 모바일/PC 화면 자동 꺼짐으로 인한 마이크 중단을 방지하기 위한 Wake Lock 헬퍼
  */
 export async function requestRecordingWakeLock(): Promise<(() => void) | null> {
   try {
     const nav = navigator as Navigator & {
-      wakeLock?: { request: (type: "screen") => Promise<{ release: () => Promise<void> }> };
+      wakeLock?: {
+        request: (
+          type: "screen"
+        ) => Promise<{ release: () => Promise<void> }>;
+      };
     };
     if (!nav.wakeLock?.request) return null;
     const sentinel = await nav.wakeLock.request("screen");
@@ -263,19 +521,186 @@ function encodeMono16BitWav(samples: Float32Array, sampleRate: number): Blob {
   return new Blob([buffer], { type: "audio/wav" });
 }
 
+function mixdownAndResampleAudioBuffer(
+  decoded: AudioBuffer,
+  targetRate: number
+): Float32Array {
+  const numChannels = Math.max(1, decoded.numberOfChannels);
+  const srcLength = decoded.length;
+  const totalFrames = Math.max(1, Math.ceil(decoded.duration * targetRate));
+  const ratio = decoded.sampleRate / targetRate;
+
+  const channels: Float32Array[] = [];
+  for (let c = 0; c < numChannels; c += 1) {
+    channels.push(decoded.getChannelData(c));
+  }
+
+  const out = new Float32Array(totalFrames);
+  const invChannels = 1 / numChannels;
+
+  for (let i = 0; i < totalFrames; i += 1) {
+    const srcIdx = Math.min(srcLength - 1, Math.floor(i * ratio));
+    let sum = 0;
+    for (let c = 0; c < numChannels; c += 1) {
+      sum += channels[c][srcIdx] || 0;
+    }
+    out[i] = sum * invChannels;
+  }
+  return out;
+}
+
+interface PreparedAudioPart {
+  blob: Blob;
+  ext: string;
+  contentType: string;
+  offsetMs: number;
+}
+
+/**
+ * 네이버 클로바 스피치(/recognizer/upload)는 .webm 컨테이너 및 일부 모바일 조각난(fragmented) MP4/3GP/AMR을
+ * "지원하지 않은 파일 포멧입니다." 오류로 거부합니다.
+ * 따라서 브라우저에서 녹음/선택된 오디오를 모든 STT 엔진이 100% 수용하는 표준 RIFF 16-bit PCM Mono WAV로
+ * 자동 정규화하며, 장시간 회의(>28분)는 스토리지 용량 한도(50MB) 이내의 15분 단위 WAV로 안전 분할합니다.
+ */
+async function prepareClovaCompatibleAudioParts(
+  audioBlob: Blob,
+  fileNameHint?: string | null,
+  onStage?: (stageLabel: string, progress: number) => void
+): Promise<PreparedAudioPart[]> {
+  const inferred = inferAudioExtFromBlob(audioBlob, fileNameHint);
+
+  // 이미 순수 표준 WAV / MP3 / FLAC 파일이고 단일 업로드 한도(38MB) 이내면 즉시 그대로 사용
+  if (
+    (inferred.ext === "wav" ||
+      inferred.ext === "mp3" ||
+      inferred.ext === "flac") &&
+    audioBlob.size <= 38 * 1024 * 1024
+  ) {
+    return [
+      {
+        blob: audioBlob,
+        ext: inferred.ext,
+        contentType: inferred.contentType,
+        offsetMs: 0,
+      },
+    ];
+  }
+
+  // 압축 원본이 35MB를 초과하는 초대용량 외부 영상/음성 파일은 브라우저 RAM 보호를 위해 원본 전송 (서버 폴백 활용)
+  const AudioCtx = getBrowserAudioContextConstructor();
+  if (!AudioCtx || audioBlob.size > 35 * 1024 * 1024) {
+    return [
+      {
+        blob: audioBlob,
+        ext: inferred.ext,
+        contentType: inferred.contentType,
+        offsetMs: 0,
+      },
+    ];
+  }
+
+  onStage?.("녹음 음성을 표준 호환 포맷(WAV)으로 최적화 중...", 6);
+  const ctx = new AudioCtx();
+  try {
+    const arrBuf = await audioBlob.arrayBuffer();
+    const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
+    if (!decoded || decoded.duration <= 0.05) {
+      return [
+        {
+          blob: audioBlob,
+          ext: inferred.ext,
+          contentType: inferred.contentType,
+          offsetMs: 0,
+        },
+      ];
+    }
+
+    // 18분 이하: 16kHz 단일 WAV (최대 ~34.5MB)
+    // 18~28분: 12kHz 단일 WAV (최대 ~40.3MB, 단일 화자분리 유지)
+    // 28분 초과 장시간 회의: 16kHz 15분(900초, ~28.8MB) 단위로 안전 분할
+    const isMultiPart = decoded.duration > 1680;
+    const targetRate =
+      !isMultiPart && decoded.duration > 1080 ? 12000 : 16000;
+    const totalFrames = Math.max(1, Math.ceil(decoded.duration * targetRate));
+
+    let monoSamples: Float32Array;
+    if (
+      typeof OfflineAudioContext !== "undefined" &&
+      decoded.duration <= 1800
+    ) {
+      try {
+        const offline = new OfflineAudioContext(1, totalFrames, targetRate);
+        const src = offline.createBufferSource();
+        src.buffer = decoded;
+        src.connect(offline.destination);
+        src.start(0);
+        const rendered = await offline.startRendering();
+        monoSamples = rendered.getChannelData(0);
+      } catch {
+        monoSamples = mixdownAndResampleAudioBuffer(decoded, targetRate);
+      }
+    } else {
+      monoSamples = mixdownAndResampleAudioBuffer(decoded, targetRate);
+    }
+
+    if (!isMultiPart) {
+      return [
+        {
+          blob: encodeMono16BitWav(monoSamples, targetRate),
+          ext: "wav",
+          contentType: "audio/wav",
+          offsetMs: 0,
+        },
+      ];
+    }
+
+    const partSec = 900; // 15분 단위 (~28.8MB/파트)
+    const samplesPerPart = targetRate * partSec;
+    const parts: PreparedAudioPart[] = [];
+    for (let start = 0; start < monoSamples.length; start += samplesPerPart) {
+      const slice = monoSamples.subarray(
+        start,
+        Math.min(monoSamples.length, start + samplesPerPart)
+      );
+      if (slice.length === 0) continue;
+      parts.push({
+        blob: encodeMono16BitWav(slice, targetRate),
+        ext: "wav",
+        contentType: "audio/wav",
+        offsetMs: Math.round((start / targetRate) * 1000),
+      });
+    }
+    return parts;
+  } catch (decodeErr) {
+    console.warn(
+      "[AudioPipeline] Browser WAV transcode skipped, falling back to raw blob:",
+      decodeErr
+    );
+    return [
+      {
+        blob: audioBlob,
+        ext: inferred.ext,
+        contentType: inferred.contentType,
+        offsetMs: 0,
+      },
+    ];
+  } finally {
+    await ctx.close().catch(() => {});
+  }
+}
+
 /**
  * 스토리지 업로드까지 불가능한 예외 상황에서 대용량 녹음(>3.5MB)을
- * 서버리스 본문 제한(4.5MB) 미만의 12kHz 모노 WAV 조각(~120초/조각, 약 2.88MB)으로 안전 분할합니다.
+ * 서버리스 본문 제한(4.5MB) 미만의 12kHz 모노 WAV 조각(~115초/조각, 약 2.76MB)으로 안전 분할합니다.
  */
 async function splitLargeAudioToSafeWavChunks(
   audioBlob: Blob
 ): Promise<Array<{ blob: Blob; offsetMs: number }>> {
-  const AudioCtx =
-    typeof window !== "undefined"
-      ? window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
-      : undefined;
+  const AudioCtx = getBrowserAudioContextConstructor();
   if (!AudioCtx) {
-    throw new Error("대용량 오디오 분할을 위한 브라우저 오디오 엔진을 사용할 수 없습니다.");
+    throw new Error(
+      "대용량 오디오 분할을 위한 브라우저 오디오 엔진을 사용할 수 없습니다."
+    );
   }
 
   const ctx = new AudioCtx();
@@ -283,28 +708,8 @@ async function splitLargeAudioToSafeWavChunks(
     const arrBuf = await audioBlob.arrayBuffer();
     const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
     const targetRate = 12000;
-    const totalFrames = Math.max(1, Math.ceil(decoded.duration * targetRate));
+    const monoSamples = mixdownAndResampleAudioBuffer(decoded, targetRate);
 
-    let monoSamples: Float32Array;
-    if (typeof OfflineAudioContext !== "undefined") {
-      const offline = new OfflineAudioContext(1, totalFrames, targetRate);
-      const src = offline.createBufferSource();
-      src.buffer = decoded;
-      src.connect(offline.destination);
-      src.start(0);
-      const rendered = await offline.startRendering();
-      monoSamples = rendered.getChannelData(0);
-    } else {
-      const ch0 = decoded.getChannelData(0);
-      const ratio = decoded.sampleRate / targetRate;
-      monoSamples = new Float32Array(totalFrames);
-      for (let i = 0; i < totalFrames; i += 1) {
-        const idx = Math.min(ch0.length - 1, Math.floor(i * ratio));
-        monoSamples[i] = ch0[idx];
-      }
-    }
-
-    // 12kHz * 2bytes * 115초 ≈ 2.76MB (< 4.5MB Vercel 한도 여유 통과)
     const chunkSec = 115;
     const samplesPerChunk = targetRate * chunkSec;
     const chunks: Array<{ blob: Blob; offsetMs: number }> = [];
@@ -325,6 +730,107 @@ async function splitLargeAudioToSafeWavChunks(
   } finally {
     await ctx.close().catch(() => {});
   }
+}
+
+async function uploadBlobToMeetingTempStorage(params: {
+  supabaseClient: SupabaseClient;
+  blob: Blob;
+  ext: string;
+  contentType: string;
+  authHeaders: Record<string, string>;
+}): Promise<{ bucket: string; storagePath: string } | null> {
+  const { supabaseClient, blob, ext, contentType, authHeaders } = params;
+  try {
+    const urlRes = await fetch("/api/async-jobs/meeting-audio", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeaders,
+      },
+      body: JSON.stringify({
+        action: "CREATE_UPLOAD_URL",
+        ext,
+        contentType,
+      }),
+    });
+
+    const urlJson = await urlRes.json().catch(() => null);
+    if (
+      !urlRes.ok ||
+      !urlJson?.success ||
+      urlJson?.fallbackSync ||
+      !urlJson.storagePath ||
+      !urlJson.uploadToken
+    ) {
+      return null;
+    }
+
+    const targetBucket = String(urlJson.bucket || "meeting_audio_temp");
+    let { error: upErr } = await supabaseClient.storage
+      .from(targetBucket)
+      .uploadToSignedUrl(urlJson.storagePath, urlJson.uploadToken, blob, {
+        contentType,
+      });
+
+    if (upErr && urlJson.signedUrl) {
+      try {
+        const putRes = await fetch(String(urlJson.signedUrl), {
+          method: "PUT",
+          headers: { "Content-Type": contentType },
+          body: blob,
+        });
+        if (putRes.ok) {
+          upErr = null;
+        }
+      } catch {
+        // fallback below
+      }
+    }
+
+    if (!upErr) {
+      return {
+        bucket: targetBucket,
+        storagePath: String(urlJson.storagePath),
+      };
+    }
+
+    // 버킷 MIME 제한 대비 octet-stream 재시도
+    const retryUrlRes = await fetch("/api/async-jobs/meeting-audio", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {
+        "Content-Type": "application/json",
+        ...authHeaders,
+      },
+      body: JSON.stringify({
+        action: "CREATE_UPLOAD_URL",
+        ext,
+        contentType: "application/octet-stream",
+      }),
+    });
+    const retryJson = await retryUrlRes.json().catch(() => null);
+    if (retryUrlRes.ok && retryJson?.storagePath && retryJson?.uploadToken) {
+      const retryBucket = String(retryJson.bucket || targetBucket);
+      const retryUp = await supabaseClient.storage
+        .from(retryBucket)
+        .uploadToSignedUrl(
+          retryJson.storagePath,
+          retryJson.uploadToken,
+          new Blob([blob], { type: "application/octet-stream" }),
+          { contentType: "application/octet-stream" }
+        );
+      if (!retryUp.error) {
+        return {
+          bucket: retryBucket,
+          storagePath: String(retryJson.storagePath),
+        };
+      }
+    }
+  } catch {
+    // ignore and let caller fallback
+  }
+  return null;
 }
 
 export async function pollAsyncJobUntilDone<T = any>(
@@ -409,15 +915,16 @@ export interface MeetingAudioPipelineResult<TSeg = any, TAi = any> {
 }
 
 /**
- * 회의 음성을 Supabase Storage(전용 임시 버킷 Signed Upload URL)로 직행 업로드한 뒤
+ * 회의 음성을 표준 호환 WAV로 자동 변환한 뒤 Supabase Storage(전용 임시 버킷 Signed Upload URL)로 직행 업로드하여
  * 1) 비동기 큐 사용 가능 시 -> 백그라운드 워커([Clova 화자분리 STT -> OpenAI 요약]) 실행
- * 2) 비동기 큐 미설치 환경 -> 업로드된 Storage 경로만 JSON(150B)으로 /api/clova-speech 에 전달하여
+ * 2) 비동기 큐 미설치/장시간 다중 파트 환경 -> 업로드된 Storage 경로만 JSON(150B)으로 /api/clova-speech 에 전달하여
  *    4.5MB 서버리스 요청 본문 한도 없이 장시간 녹음을 전사
- * 3) 스토리지 직행 업로드마저 실패할 경우 -> 3.5MB 이하는 직접 전송, 초과분은 12kHz WAV 분할 전송으로 폴백
+ * 3) 스토리지 직행 업로드마저 실패할 경우 -> 3.6MB 이하는 직접 전송, 초과분은 12kHz WAV 분할 전송으로 폴백
  */
 export async function runMeetingAudioPipelineClient<TSeg = any, TAi = any>(params: {
   supabaseClient: SupabaseClient;
   audioBlob: Blob;
+  fileNameHint?: string | null;
   attendees: string;
   scope: "hq" | "academy";
   accessToken?: string | null;
@@ -427,6 +934,7 @@ export async function runMeetingAudioPipelineClient<TSeg = any, TAi = any>(param
   const {
     supabaseClient,
     audioBlob,
+    fileNameHint,
     attendees,
     scope,
     accessToken,
@@ -438,102 +946,34 @@ export async function runMeetingAudioPipelineClient<TSeg = any, TAi = any>(param
     return { emptyAudio: true, segments: [], aiResult: null };
   }
 
-  const { ext, contentType } = inferAudioExtFromBlob(audioBlob);
   const authHeaders: Record<string, string> = accessToken
     ? { Authorization: `Bearer ${accessToken}` }
     : {};
 
-  let uploadedStorageRef: { bucket: string; storagePath: string } | null = null;
+  // 모든 녹음 포맷(webm/m4a/mp4/3gp/ogg 등)을 클로바 100% 호환 표준 WAV 파트로 사전 변환
+  const preparedParts = await prepareClovaCompatibleAudioParts(
+    audioBlob,
+    fileNameHint,
+    onStage
+  );
 
-  try {
-    onStage?.("녹음 음성 파일 업로드 준비 중...", 5);
-    const urlRes = await fetch("/api/async-jobs/meeting-audio", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {
-        "Content-Type": "application/json",
-        ...authHeaders,
-      },
-      body: JSON.stringify({
-        action: "CREATE_UPLOAD_URL",
-        ext,
-        contentType,
-      }),
-    });
+  const sttEndpoint =
+    scope === "hq" ? "/api/clova-speech?scope=hq" : "/api/clova-speech";
 
-    const urlJson = await urlRes.json().catch(() => null);
-    if (
-      urlRes.ok &&
-      urlJson?.success &&
-      !urlJson?.fallbackSync &&
-      urlJson.storagePath &&
-      urlJson.uploadToken
-    ) {
-      const targetBucket = String(urlJson.bucket || "meeting_audio_temp");
+  // 단일 파트(28분 이하 일반 회의)인 경우 비동기 통합 잡 우선 시도
+  if (preparedParts.length === 1) {
+    const single = preparedParts[0];
+    let uploadedStorageRef: { bucket: string; storagePath: string } | null = null;
+
+    try {
       onStage?.("녹음 음성 파일 업로드 중...", 12);
-
-      let { error: upErr } = await supabaseClient.storage
-        .from(targetBucket)
-        .uploadToSignedUrl(urlJson.storagePath, urlJson.uploadToken, audioBlob, {
-          contentType,
-        });
-
-      // 클라이언트 세션 토큰 만료 등으로 SDK 업로드가 실패한 경우 서명된 URL로 직접 PUT 재시도
-      if (upErr && urlJson.signedUrl) {
-        try {
-          const putRes = await fetch(String(urlJson.signedUrl), {
-            method: "PUT",
-            headers: { "Content-Type": contentType },
-            body: audioBlob,
-          });
-          if (putRes.ok) {
-            upErr = null;
-          }
-        } catch {
-          // fallback below
-        }
-      }
-
-      // 혹시 버킷 MIME 제한이 걸려 있는 경우 octet-stream으로 1회 재시도
-      if (upErr) {
-        const retryUrlRes = await fetch("/api/async-jobs/meeting-audio", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: {
-            "Content-Type": "application/json",
-            ...authHeaders,
-          },
-          body: JSON.stringify({
-            action: "CREATE_UPLOAD_URL",
-            ext,
-            contentType: "application/octet-stream",
-          }),
-        });
-        const retryJson = await retryUrlRes.json().catch(() => null);
-        if (retryUrlRes.ok && retryJson?.storagePath && retryJson?.uploadToken) {
-          const retryBucket = String(retryJson.bucket || targetBucket);
-          const retryUp = await supabaseClient.storage
-            .from(retryBucket)
-            .uploadToSignedUrl(
-              retryJson.storagePath,
-              retryJson.uploadToken,
-              new Blob([audioBlob], { type: "application/octet-stream" }),
-              { contentType: "application/octet-stream" }
-            );
-          if (!retryUp.error) {
-            upErr = null;
-            uploadedStorageRef = {
-              bucket: retryBucket,
-              storagePath: String(retryJson.storagePath),
-            };
-          }
-        }
-      } else {
-        uploadedStorageRef = {
-          bucket: targetBucket,
-          storagePath: String(urlJson.storagePath),
-        };
-      }
+      uploadedStorageRef = await uploadBlobToMeetingTempStorage({
+        supabaseClient,
+        blob: single.blob,
+        ext: single.ext,
+        contentType: single.contentType,
+        authHeaders,
+      });
 
       if (uploadedStorageRef) {
         const startRes = await fetch("/api/async-jobs/meeting-audio", {
@@ -547,7 +987,7 @@ export async function runMeetingAudioPipelineClient<TSeg = any, TAi = any>(param
             action: "START_JOB",
             bucket: uploadedStorageRef.bucket,
             storagePath: uploadedStorageRef.storagePath,
-            ext,
+            ext: single.ext,
             attendees,
             scope,
           }),
@@ -596,7 +1036,6 @@ export async function runMeetingAudioPipelineClient<TSeg = any, TAi = any>(param
           };
         }
 
-        // START_JOB이 명시적 에러(환경변수 누락 등)로 스토리지 파일을 이미 삭제한 경우
         if (!startRes.ok && startJson?.error) {
           uploadedStorageRef = null;
           throw new Error(String(startJson.error));
@@ -605,131 +1044,250 @@ export async function runMeetingAudioPipelineClient<TSeg = any, TAi = any>(param
           uploadedStorageRef = null;
         }
       }
-    }
-  } catch (asyncErr: any) {
-    if (
-      asyncErr instanceof Error &&
-      /클로바|OPENAI|환경변수|음성 인식|회의록|시간.*초과|인증 세션/.test(
-        asyncErr.message
-      )
-    ) {
-      throw asyncErr;
-    }
-  }
-
-  const sttEndpoint =
-    scope === "hq" ? "/api/clova-speech?scope=hq" : "/api/clova-speech";
-
-  let segments: TSeg[] = [];
-
-  // 경로 A: 스토리지에 이미 업로드된 경우 -> 150바이트 JSON으로 서버에서 직접 다운로드·전사 (4.5MB 본문 제한 완전 우회)
-  if (uploadedStorageRef) {
-    onStage?.("음성 인식(화자 분리 STT) 변환 중...", 32);
-    const sttRes = await fetch(sttEndpoint, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: {
-        "Content-Type": "application/json",
-        ...authHeaders,
-      },
-      body: JSON.stringify({
-        bucket: uploadedStorageRef.bucket,
-        storagePath: uploadedStorageRef.storagePath,
-        fileName:
-          scope === "hq" ? `hq_meeting_record.${ext}` : `meeting_record.${ext}`,
-        scope,
-      }),
-    });
-    const { parsed: sttData } = await readJsonResponseSafely<any>(
-      sttRes,
-      "음성 인식(STT)"
-    );
-    if (!sttRes.ok || !sttData?.success) {
-      throw new Error(sttData?.error || "음성 인식(STT) 변환에 실패했습니다.");
-    }
-    segments = sttData.segments || [];
-  } else if (audioBlob.size <= 3.6 * 1024 * 1024) {
-    // 경로 B: 3.6MB 이하 단문 녹음 -> FormData 직접 전송
-    onStage?.("음성 인식(화자 분리 STT) 변환 중...", 32);
-    const formData = new FormData();
-    formData.append(
-      "media",
-      audioBlob,
-      scope === "hq" ? `hq_meeting_record.${ext}` : `meeting_record.${ext}`
-    );
-    if (scope === "hq") {
-      formData.append("scope", "hq");
+    } catch (asyncErr: any) {
+      if (
+        asyncErr instanceof Error &&
+        /클로바|OPENAI|환경변수|음성 인식|회의록|시간.*초과|인증 세션/.test(
+          asyncErr.message
+        )
+      ) {
+        throw asyncErr;
+      }
     }
 
-    const sttRes = await fetch(sttEndpoint, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: authHeaders,
-      body: formData,
-    });
-    const { parsed: sttData } = await readJsonResponseSafely<any>(
-      sttRes,
-      "음성 인식(STT)"
-    );
-    if (!sttRes.ok || !sttData?.success) {
-      throw new Error(sttData?.error || "음성 인식(STT) 변환에 실패했습니다.");
-    }
-    segments = sttData.segments || [];
-  } else {
-    // 경로 C: 스토리지 업로드 불가 + 3.6MB 초과 대용량 녹음 -> 클라이언트 12kHz WAV 자동 분할 전송
-    onStage?.("장시간 녹음 파일 분할 준비 중...", 22);
-    const wavChunks = await splitLargeAudioToSafeWavChunks(audioBlob);
-    const combined: any[] = [];
+    let segments: TSeg[] = [];
 
-    for (let idx = 0; idx < wavChunks.length; idx += 1) {
-      const item = wavChunks[idx];
-      const pct = Math.min(68, 25 + Math.round(((idx + 1) / wavChunks.length) * 42));
-      onStage?.(
-        `음성 인식(STT) 분할 변환 중 (${idx + 1}/${wavChunks.length})...`,
-        pct
+    if (uploadedStorageRef) {
+      onStage?.("음성 인식(화자 분리 STT) 변환 중...", 32);
+      const sttRes = await fetch(sttEndpoint, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: JSON.stringify({
+          bucket: uploadedStorageRef.bucket,
+          storagePath: uploadedStorageRef.storagePath,
+          fileName:
+            scope === "hq"
+              ? `hq_meeting_record.${single.ext}`
+              : `meeting_record.${single.ext}`,
+          scope,
+        }),
+      });
+      const { parsed: sttData } = await readJsonResponseSafely<any>(
+        sttRes,
+        "음성 인식(STT)"
       );
-      const fd = new FormData();
-      fd.append(
+      if (!sttRes.ok || !sttData?.success) {
+        throw new Error(
+          sttData?.error || "음성 인식(STT) 변환에 실패했습니다."
+        );
+      }
+      segments = sttData.segments || [];
+    } else if (single.blob.size <= 3.6 * 1024 * 1024) {
+      onStage?.("음성 인식(화자 분리 STT) 변환 중...", 32);
+      const formData = new FormData();
+      formData.append(
         "media",
-        item.blob,
+        single.blob,
         scope === "hq"
-          ? `hq_meeting_part_${idx + 1}.wav`
-          : `meeting_part_${idx + 1}.wav`
+          ? `hq_meeting_record.${single.ext}`
+          : `meeting_record.${single.ext}`
       );
       if (scope === "hq") {
-        fd.append("scope", "hq");
+        formData.append("scope", "hq");
       }
-      const partRes = await fetch(sttEndpoint, {
+
+      const sttRes = await fetch(sttEndpoint, {
         method: "POST",
         credentials: "same-origin",
         headers: authHeaders,
-        body: fd,
+        body: formData,
       });
-      const { parsed: partData } = await readJsonResponseSafely<any>(
-        partRes,
-        `음성 인식(${idx + 1}/${wavChunks.length})`
+      const { parsed: sttData } = await readJsonResponseSafely<any>(
+        sttRes,
+        "음성 인식(STT)"
       );
-      if (!partRes.ok || !partData?.success) {
+      if (!sttRes.ok || !sttData?.success) {
         throw new Error(
-          partData?.error || "분할 음성 인식(STT) 변환 중 오류가 발생했습니다."
+          sttData?.error || "음성 인식(STT) 변환에 실패했습니다."
         );
       }
-      const partSegs: any[] = Array.isArray(partData.segments)
-        ? partData.segments
-        : [];
-      for (const seg of partSegs) {
-        combined.push({
-          ...seg,
-          start: Number(seg.start || 0) + item.offsetMs,
-          end: Number(seg.end || 0) + item.offsetMs,
+      segments = sttData.segments || [];
+    } else {
+      onStage?.("장시간 녹음 파일 분할 준비 중...", 22);
+      const wavChunks = await splitLargeAudioToSafeWavChunks(audioBlob);
+      const combined: any[] = [];
+
+      for (let idx = 0; idx < wavChunks.length; idx += 1) {
+        const item = wavChunks[idx];
+        const pct = Math.min(
+          68,
+          25 + Math.round(((idx + 1) / wavChunks.length) * 42)
+        );
+        onStage?.(
+          `음성 인식(STT) 분할 변환 중 (${idx + 1}/${wavChunks.length})...`,
+          pct
+        );
+        const fd = new FormData();
+        fd.append(
+          "media",
+          item.blob,
+          scope === "hq"
+            ? `hq_meeting_part_${idx + 1}.wav`
+            : `meeting_part_${idx + 1}.wav`
+        );
+        if (scope === "hq") {
+          fd.append("scope", "hq");
+        }
+        const partRes = await fetch(sttEndpoint, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: authHeaders,
+          body: fd,
         });
+        const { parsed: partData } = await readJsonResponseSafely<any>(
+          partRes,
+          `음성 인식(${idx + 1}/${wavChunks.length})`
+        );
+        if (!partRes.ok || !partData?.success) {
+          throw new Error(
+            partData?.error || "분할 음성 인식(STT) 변환 중 오류가 발생했습니다."
+          );
+        }
+        const partSegs: any[] = Array.isArray(partData.segments)
+          ? partData.segments
+          : [];
+        for (const seg of partSegs) {
+          combined.push({
+            ...seg,
+            start: Number(seg.start || 0) + item.offsetMs,
+            end: Number(seg.end || 0) + item.offsetMs,
+          });
+        }
       }
+      segments = combined as TSeg[];
     }
-    segments = combined as TSeg[];
+
+    onSegmentsReady?.(segments);
+    return await summarizeTranscriptSegments<TSeg, TAi>({
+      segments,
+      attendees,
+      scope,
+      authHeaders,
+      onStage,
+    });
   }
 
-  onSegmentsReady?.(segments);
+  // 장시간 다중 파트(>28분 회의): 파트별 Storage 직행 업로드 -> Clova STT -> 통합 요약
+  const combinedSegments: any[] = [];
+  for (let pIdx = 0; pIdx < preparedParts.length; pIdx += 1) {
+    const part = preparedParts[pIdx];
+    const basePct = Math.min(
+      68,
+      12 + Math.round(((pIdx + 1) / preparedParts.length) * 56)
+    );
+    onStage?.(
+      `장시간 회의 구간별 음성 인식 중 (${pIdx + 1}/${preparedParts.length})...`,
+      basePct
+    );
 
+    const ref = await uploadBlobToMeetingTempStorage({
+      supabaseClient,
+      blob: part.blob,
+      ext: part.ext,
+      contentType: part.contentType,
+      authHeaders,
+    });
+
+    if (ref) {
+      const sttRes = await fetch(sttEndpoint, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders,
+        },
+        body: JSON.stringify({
+          bucket: ref.bucket,
+          storagePath: ref.storagePath,
+          fileName:
+            scope === "hq"
+              ? `hq_meeting_part_${pIdx + 1}.${part.ext}`
+              : `meeting_part_${pIdx + 1}.${part.ext}`,
+          scope,
+        }),
+      });
+      const { parsed: sttData } = await readJsonResponseSafely<any>(
+        sttRes,
+        `구간 음성 인식(${pIdx + 1}/${preparedParts.length})`
+      );
+      if (!sttRes.ok || !sttData?.success) {
+        throw new Error(
+          sttData?.error || "장시간 음성 인식 변환 중 오류가 발생했습니다."
+        );
+      }
+      const partSegs: any[] = Array.isArray(sttData.segments)
+        ? sttData.segments
+        : [];
+      for (const seg of partSegs) {
+        combinedSegments.push({
+          ...seg,
+          start: Number(seg.start || 0) + part.offsetMs,
+          end: Number(seg.end || 0) + part.offsetMs,
+        });
+      }
+    } else {
+      const subChunks = await splitLargeAudioToSafeWavChunks(part.blob);
+      for (const sub of subChunks) {
+        const fd = new FormData();
+        fd.append("media", sub.blob, `meeting_subpart.wav`);
+        if (scope === "hq") fd.append("scope", "hq");
+        const subRes = await fetch(sttEndpoint, {
+          method: "POST",
+          credentials: "same-origin",
+          headers: authHeaders,
+          body: fd,
+        });
+        const { parsed: subData } = await readJsonResponseSafely<any>(
+          subRes,
+          "분할 음성 인식"
+        );
+        if (!subRes.ok || !subData?.success) {
+          throw new Error(subData?.error || "분할 음성 인식에 실패했습니다.");
+        }
+        for (const seg of subData.segments || []) {
+          combinedSegments.push({
+            ...seg,
+            start: Number(seg.start || 0) + part.offsetMs + sub.offsetMs,
+            end: Number(seg.end || 0) + part.offsetMs + sub.offsetMs,
+          });
+        }
+      }
+    }
+  }
+
+  const typedSegments = combinedSegments as TSeg[];
+  onSegmentsReady?.(typedSegments);
+  return await summarizeTranscriptSegments<TSeg, TAi>({
+    segments: typedSegments,
+    attendees,
+    scope,
+    authHeaders,
+    onStage,
+  });
+}
+
+async function summarizeTranscriptSegments<TSeg = any, TAi = any>(params: {
+  segments: TSeg[];
+  attendees: string;
+  scope: "hq" | "academy";
+  authHeaders: Record<string, string>;
+  onStage?: (stageLabel: string, progress: number) => void;
+}): Promise<MeetingAudioPipelineResult<TSeg, TAi>> {
+  const { segments, attendees, scope, authHeaders, onStage } = params;
   const textForAi = segments
     .map((t: any) => `${t.speaker}: ${t.text}`)
     .join("\n")

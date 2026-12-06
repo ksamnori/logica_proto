@@ -1,16 +1,26 @@
 // src/components/hq/mobile/HqMobileAiRecorderSheet.tsx
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import { hqFetch } from "@/lib/hq/clientApi";
 import type { HqMeetingItem } from "@/lib/hq/types";
 import {
-  acquireSpeechMicStream,
+  acquireMixedMeetingAudioSession,
   createOptimalSpeechRecorder,
+  inferAudioExtFromBlob,
   requestRecordingWakeLock,
   runMeetingAudioPipelineClient,
+  sampleAnalyserWaveBars,
+  type MixedMeetingAudioSession,
 } from "@/lib/asyncJobClient";
+import {
+  deleteMeetingAudioBackup,
+  listMeetingAudioBackups,
+  saveMeetingAudioBackup,
+  triggerAudioBlobDownload,
+  type MeetingAudioBackupRecord,
+} from "@/lib/meetingAudioBackupStore";
 import { supabase } from "@/lib/supabase";
 
 interface Props {
@@ -36,6 +46,12 @@ function getErrMsg(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback;
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes}B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)}KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
+}
+
 export default function HqMobileAiRecorderSheet({
   targetMeeting,
   onClose,
@@ -44,6 +60,7 @@ export default function HqMobileAiRecorderSheet({
   const { me } = useHqShell();
 
   const [isRecording, setIsRecording] = useState(false);
+  const [isPaused, setIsPaused] = useState(false);
   const [recordingTime, setRecordingTime] = useState(0);
   const [isRequestingMic, setIsRequestingMic] = useState(false);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -58,29 +75,60 @@ export default function HqMobileAiRecorderSheet({
   const [sttTranscript, setSttTranscript] = useState<SttTurn[]>([]);
   const [aiResult, setAiResult] = useState<AiMinutesResult | null>(null);
 
+  // 로컬 원본 보존 상태 (에러 시에도 재시도/다운로드 가능)
+  const [lastAudioBlob, setLastAudioBlob] = useState<Blob | null>(null);
+  const [lastAudioName, setLastAudioName] = useState<string | null>(null);
+  const [lastAudioExt, setLastAudioExt] = useState<string>("m4a");
+  const [lastBackupId, setLastBackupId] = useState<string | null>(null);
+  const [audioPreviewUrl, setAudioPreviewUrl] = useState<string | null>(null);
+  const [savedBackups, setSavedBackups] = useState<MeetingAudioBackupRecord[]>(
+    []
+  );
+  const [backupsOpen, setBackupsOpen] = useState(false);
+
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const recordedMimeRef = useRef<string>("audio/webm");
+  const audioSessionRef = useRef<MixedMeetingAudioSession | null>(null);
+  const recordedMimeRef = useRef<string>("audio/mp4");
+  const recordedExtRef = useRef<string>("m4a");
+  const recordingTimeRef = useRef<number>(0);
   const audioChunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const releaseWakeLockRef = useRef<(() => void) | null>(null);
   const isRecordingRef = useRef(false);
   const unmountedRef = useRef(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshBackups = useCallback(async () => {
+    const list = await listMeetingAudioBackups("hq");
+    if (!unmountedRef.current) {
+      setSavedBackups(list);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshBackups();
+  }, [refreshBackups]);
+
+  useEffect(() => {
+    if (!lastAudioBlob) {
+      setAudioPreviewUrl(null);
+      return;
+    }
+    const url = URL.createObjectURL(lastAudioBlob);
+    setAudioPreviewUrl(url);
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [lastAudioBlob]);
 
   const releaseResources = () => {
     if (releaseWakeLockRef.current) {
       releaseWakeLockRef.current();
       releaseWakeLockRef.current = null;
     }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => {
-        try {
-          track.stop();
-        } catch {
-          // ignore
-        }
-      });
-      streamRef.current = null;
+    if (audioSessionRef.current) {
+      audioSessionRef.current.cleanup();
+      audioSessionRef.current = null;
     }
   };
 
@@ -104,26 +152,37 @@ export default function HqMobileAiRecorderSheet({
   }, []);
 
   useEffect(() => {
-    if (!isRecording) {
+    if (!isRecording || isPaused) {
       if (timerRef.current) clearInterval(timerRef.current);
+      if (!isRecording) setWaveData(IDLE_WAVE);
       return;
     }
-    timerRef.current = setInterval(
-      () => setRecordingTime((prev) => prev + 1),
-      1000
-    );
+    timerRef.current = setInterval(() => {
+      setRecordingTime((prev) => {
+        const next = prev + 1;
+        recordingTimeRef.current = next;
+        return next;
+      });
+    }, 1000);
+
     const waveTimer = setInterval(() => {
-      setWaveData(
-        Array(16)
-          .fill(0)
-          .map(() => 10 + Math.random() * 34)
-      );
-    }, 150);
+      const analyser = audioSessionRef.current?.analyser || null;
+      if (analyser) {
+        setWaveData(sampleAnalyserWaveBars(analyser, 16));
+      } else {
+        setWaveData(
+          Array(16)
+            .fill(0)
+            .map(() => 10 + Math.random() * 34)
+        );
+      }
+    }, 120);
+
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
       clearInterval(waveTimer);
     };
-  }, [isRecording]);
+  }, [isRecording, isPaused]);
 
   const formatTime = (sec: number) => {
     const m = Math.floor(sec / 60)
@@ -133,9 +192,9 @@ export default function HqMobileAiRecorderSheet({
     return `${m}:${s}`;
   };
 
-  const processAudio = async (audioBlob: Blob) => {
+  const processAudio = async (audioBlob: Blob, fileNameHint?: string | null) => {
     setIsAnalyzing(true);
-    setAnalyzeStage("녹음 파일 업로드 및 음성 인식 준비 중...");
+    setAnalyzeStage("녹음 파일 호환 변환 및 음성 인식 준비 중...");
     setUiError("");
     try {
       const {
@@ -152,6 +211,7 @@ export default function HqMobileAiRecorderSheet({
       >({
         supabaseClient: supabase,
         audioBlob,
+        fileNameHint,
         attendees: attendeeStr,
         scope: "hq",
         accessToken: session?.access_token || null,
@@ -167,7 +227,7 @@ export default function HqMobileAiRecorderSheet({
 
       if (outcome.emptyAudio) {
         setUiError(
-          "음성이 인식되지 않았습니다. 마이크 위치를 확인하고 다시 녹음해 주세요."
+          "음성이 인식되지 않았습니다. 아래 보관된 녹음을 들어보거나 다시 분석을 시도해 주세요."
         );
         return;
       }
@@ -190,13 +250,20 @@ export default function HqMobileAiRecorderSheet({
     setUiError("");
     setIsRequestingMic(true);
     try {
-      const stream = await acquireSpeechMicStream(10_000);
-      streamRef.current = stream;
+      const session = await acquireMixedMeetingAudioSession({
+        includeSystemAudio: false,
+        timeoutMs: 10_000,
+      });
+      audioSessionRef.current = session;
 
-      const { recorder, mimeType } = createOptimalSpeechRecorder(stream);
+      const { recorder, mimeType, fileExt } = createOptimalSpeechRecorder(
+        session.stream
+      );
       mediaRecorderRef.current = recorder;
       recordedMimeRef.current = mimeType;
+      recordedExtRef.current = fileExt;
       audioChunksRef.current = [];
+      recordingTimeRef.current = 0;
 
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
@@ -205,25 +272,48 @@ export default function HqMobileAiRecorderSheet({
       };
 
       recorder.onstop = async () => {
+        const durationSec = recordingTimeRef.current;
         releaseResources();
-        if (unmountedRef.current) return;
         const blob = new Blob(audioChunksRef.current, {
-          type: recordedMimeRef.current || "audio/webm",
+          type: recordedMimeRef.current || "audio/mp4",
         });
+
         if (blob.size > 0) {
-          await processAudio(blob);
-        } else {
+          // 1) 서버 전송 전 기기(IndexedDB)에 즉시 원본 백업 (유실 원천 차단)
+          const saved = await saveMeetingAudioBackup({
+            scope: "hq",
+            targetMeetingId: targetMeeting?.id || null,
+            targetMeetingTitle: targetMeeting?.title || null,
+            durationSec,
+            mimeType: blob.type || recordedMimeRef.current,
+            fileExt: recordedExtRef.current,
+            blob,
+          });
+
+          if (unmountedRef.current) return;
+
+          setLastAudioBlob(blob);
+          setLastAudioName(`mobile_recording.${recordedExtRef.current}`);
+          setLastAudioExt(recordedExtRef.current);
+          setLastBackupId(saved?.id || null);
+          void refreshBackups();
+
+          await processAudio(
+            blob,
+            `mobile_recording.${recordedExtRef.current}`
+          );
+        } else if (!unmountedRef.current) {
           setUiError(
             "녹음된 오디오 데이터가 비어 있습니다. 잠시 더 녹음한 뒤 종료해 주세요."
           );
         }
       };
 
-      // 1초 단위 청크 플러시로 모바일 장시간 녹음 안정성 보장
       recorder.start(1000);
       releaseWakeLockRef.current = await requestRecordingWakeLock();
 
       isRecordingRef.current = true;
+      setIsPaused(false);
       setIsRecording(true);
       setRecordingTime(0);
       setAiResult(null);
@@ -247,12 +337,29 @@ export default function HqMobileAiRecorderSheet({
     }
   };
 
+  const togglePauseRecording = () => {
+    const rec = mediaRecorderRef.current;
+    if (!rec) return;
+    try {
+      if (rec.state === "recording" && typeof rec.pause === "function") {
+        rec.pause();
+        setIsPaused(true);
+      } else if (rec.state === "paused" && typeof rec.resume === "function") {
+        rec.resume();
+        setIsPaused(false);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const stopRecording = () => {
     isRecordingRef.current = false;
+    setIsPaused(false);
     const rec = mediaRecorderRef.current;
     if (rec && rec.state !== "inactive") {
       try {
-        if (rec.state === "recording") {
+        if (rec.state === "recording" || rec.state === "paused") {
           rec.requestData();
         }
         rec.stop();
@@ -265,8 +372,45 @@ export default function HqMobileAiRecorderSheet({
     setIsRecording(false);
   };
 
-  const handleSaveToHqMeeting = async () => {
-    if (!aiResult) return;
+  const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const { ext } = inferAudioExtFromBlob(file, file.name);
+    setAiResult(null);
+    setSttTranscript([]);
+    setLastAudioBlob(file);
+    setLastAudioName(file.name);
+    setLastAudioExt(ext);
+
+    const saved = await saveMeetingAudioBackup({
+      scope: "hq",
+      targetMeetingId: targetMeeting?.id || null,
+      targetMeetingTitle: targetMeeting?.title || file.name,
+      durationSec: 0,
+      mimeType: file.type || "audio/mp4",
+      fileExt: ext,
+      blob: file,
+    });
+    setLastBackupId(saved?.id || null);
+    void refreshBackups();
+
+    await processAudio(file, file.name);
+  };
+
+  const handleRestoreBackup = async (rec: MeetingAudioBackupRecord) => {
+    setBackupsOpen(false);
+    setAiResult(null);
+    setSttTranscript([]);
+    setLastAudioBlob(rec.blob);
+    setLastAudioName(`backup_${rec.id}.${rec.fileExt}`);
+    setLastAudioExt(rec.fileExt);
+    setLastBackupId(rec.id);
+    await processAudio(rec.blob, `backup_${rec.id}.${rec.fileExt}`);
+  };
+
+  const handleSaveToHqMeeting = async (allowWithoutAi = false) => {
+    if (!aiResult && !allowWithoutAi) return;
 
     const now = new Date();
     const stamp = now.toLocaleString("ko-KR", {
@@ -276,28 +420,30 @@ export default function HqMobileAiRecorderSheet({
       minute: "2-digit",
     });
 
-    const formattedNotes = [
-      `[🎙️ AI 음성 회의록 요약 · ${stamp}]`,
-      `■ 핵심 요약`,
-      aiResult.summary,
-      aiResult.decisions && aiResult.decisions.length > 0
-        ? `\n■ 결정·합의 사항\n${aiResult.decisions
-            .map((d) => `- ${d}`)
-            .join("\n")}`
-        : "",
-      aiResult.tasks && aiResult.tasks.length > 0
-        ? `\n■ 후속 액션 아이템\n${aiResult.tasks
-            .map((t) => `- [${t.assignee}] ${t.description}`)
-            .join("\n")}`
-        : "",
-      sttTranscript.length > 0
-        ? `\n■ 화자 분리 대화록\n${sttTranscript
-            .map((t) => `${t.speaker}: ${t.text}`)
-            .join("\n")}`
-        : "",
-    ]
-      .filter(Boolean)
-      .join("\n");
+    const formattedNotes = aiResult
+      ? [
+          `[🎙️ AI 음성 회의록 요약 · ${stamp}]`,
+          `■ 핵심 요약`,
+          aiResult.summary,
+          aiResult.decisions && aiResult.decisions.length > 0
+            ? `\n■ 결정·합의 사항\n${aiResult.decisions
+                .map((d) => `- ${d}`)
+                .join("\n")}`
+            : "",
+          aiResult.tasks && aiResult.tasks.length > 0
+            ? `\n■ 후속 액션 아이템\n${aiResult.tasks
+                .map((t) => `- [${t.assignee}] ${t.description}`)
+                .join("\n")}`
+            : "",
+          sttTranscript.length > 0
+            ? `\n■ 화자 분리 대화록\n${sttTranscript
+                .map((t) => `${t.speaker}: ${t.text}`)
+                .join("\n")}`
+            : "",
+        ]
+          .filter(Boolean)
+          .join("\n")
+      : `[🎙️ 현장 음성 녹음 기록 · ${stamp}]\n- 음성 분석 전 임시 회의록으로 먼저 등록되었습니다. (녹음 원본은 기기 다운로드 파일 또는 백업 보관함에서 재분석 가능)`;
 
     setSaving(true);
     try {
@@ -362,11 +508,16 @@ export default function HqMobileAiRecorderSheet({
                   },
                 ]
               : [],
-            agenda: aiResult.summary,
+            agenda: aiResult?.summary || "현장 음성 녹음 회의",
             summary_notes: formattedNotes,
           },
         });
         onSaved(res.data?.meetings);
+      }
+
+      // 정상 저장 완료된 경우에만 임시 백업 정리 (임시 보관만 한 경우는 백업 유지)
+      if (aiResult && lastBackupId) {
+        await deleteMeetingAudioBackup(lastBackupId);
       }
       onClose();
     } catch (err: unknown) {
@@ -376,7 +527,7 @@ export default function HqMobileAiRecorderSheet({
     }
   };
 
-  const activeBars = isRecording ? waveData : IDLE_WAVE;
+  const activeBars = isRecording && !isPaused ? waveData : IDLE_WAVE;
 
   return (
     <div className="fixed inset-0 z-[55] bg-slate-900/70 backdrop-blur-xs flex flex-col justify-end">
@@ -391,44 +542,148 @@ export default function HqMobileAiRecorderSheet({
                   : "새 회의 AI 음성 녹음"}
               </h3>
               <p className="text-[11.5px] text-slate-300">
-                Clova 화자 분리 STT · 핵심 결정사항 자동 요약
+                자동 기기 백업 · 화자 분리 STT · 핵심 결정사항 요약
               </p>
             </div>
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => {
+              if (isRecording) {
+                if (
+                  !confirm(
+                    "현재 녹음 중입니다. 녹음을 종료하고 창을 닫으시겠습니까?"
+                  )
+                ) {
+                  return;
+                }
+                stopRecording();
+              }
+              onClose();
+            }}
             className="w-8 h-8 rounded-full bg-white/15 text-white font-extrabold text-[15px] flex items-center justify-center shrink-0"
           >
             ✕
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
+          {/* 미저장 녹음 백업 복구 배너 */}
+          {!isRecording && savedBackups.length > 0 && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/80 p-3 space-y-2">
+              <button
+                type="button"
+                onClick={() => setBackupsOpen((v) => !v)}
+                className="w-full flex items-center justify-between text-left"
+              >
+                <span className="text-[12.5px] font-extrabold text-amber-900">
+                  🛟 기기에 자동 백업된 미저장 녹음 ({savedBackups.length}건)
+                </span>
+                <span className="text-[11.5px] font-bold text-amber-700">
+                  {backupsOpen ? "접기 ▲" : "열기 ▼"}
+                </span>
+              </button>
+              {backupsOpen && (
+                <div className="space-y-1.5 pt-1 border-t border-amber-200/70">
+                  {savedBackups.map((b) => (
+                    <div
+                      key={b.id}
+                      className="rounded-xl bg-white border border-amber-200 px-2.5 py-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-extrabold text-slate-800 truncate">
+                          {b.targetMeetingTitle || "회의 녹음 백업"}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {new Date(b.createdAt).toLocaleString("ko-KR", {
+                            month: "2-digit",
+                            day: "2-digit",
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}
+                          {b.durationSec > 0
+                            ? ` · ${formatTime(b.durationSec)}`
+                            : ""}
+                          {` · ${formatBytes(b.sizeBytes)}`}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          disabled={isAnalyzing}
+                          onClick={() => void handleRestoreBackup(b)}
+                          className="px-2 py-1 rounded-lg bg-brand text-white text-[11px] font-extrabold disabled:opacity-50"
+                        >
+                          분석
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            triggerAudioBlobDownload(
+                              b.blob,
+                              b.targetMeetingTitle || "회의녹음",
+                              b.fileExt
+                            )
+                          }
+                          className="px-2 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-bold"
+                        >
+                          저장
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            await deleteMeetingAudioBackup(b.id);
+                            void refreshBackups();
+                          }}
+                          className="px-1.5 py-1 rounded-lg text-slate-400 hover:text-rose-600 text-[11px] font-bold"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* 녹음 상태 박스 */}
           <div className="rounded-2xl bg-slate-50 border border-slate-200 p-5 flex flex-col items-center text-center space-y-3">
             {isRecording ? (
               <>
                 <div className="flex items-center gap-2">
                   <span className="relative flex h-3.5 w-3.5">
-                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
-                    <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-rose-600" />
+                    {!isPaused && (
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-rose-400 opacity-75" />
+                    )}
+                    <span
+                      className={`relative inline-flex rounded-full h-3.5 w-3.5 ${
+                        isPaused ? "bg-amber-500" : "bg-rose-600"
+                      }`}
+                    />
                   </span>
-                  <span className="text-[19.5px] font-extrabold text-rose-600 tracking-wider">
+                  <span
+                    className={`text-[19.5px] font-extrabold tracking-wider ${
+                      isPaused ? "text-amber-600" : "text-rose-600"
+                    }`}
+                  >
                     {formatTime(recordingTime)}
+                    {isPaused ? " (일시정지)" : ""}
                   </span>
                 </div>
                 <div className="flex items-end justify-center gap-1.5 h-12 w-full">
                   {activeBars.map((h, i) => (
                     <div
                       key={i}
-                      className="w-2 bg-rose-500 rounded-full transition-all duration-150"
+                      className={`w-2 rounded-full transition-all duration-100 ${
+                        isPaused ? "bg-amber-400" : "bg-rose-500"
+                      }`}
                       style={{ height: `${h}px` }}
                     />
                   ))}
                 </div>
-                <p className="text-[13.5px] font-bold text-slate-500">
-                  스마트폰을 회의 테이블 중앙에 두면 화자 분리 정확도가 높아집니다
+                <p className="text-[12.5px] font-bold text-slate-500">
+                  녹음 종료 즉시 기기에 자동 백업된 뒤 AI 분석이 진행됩니다
                 </p>
               </>
             ) : (
@@ -436,41 +691,132 @@ export default function HqMobileAiRecorderSheet({
                 <div className="w-12 h-12 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center text-2xl">
                   🎙️
                 </div>
-                <p className="text-[13.5px] font-bold text-slate-600 leading-relaxed">
-                  녹음 시작을 누르고 회의를 진행하세요.
+                <p className="text-[13px] font-bold text-slate-600 leading-relaxed">
+                  녹음 시작을 누르거나 기기에 저장된 음성 파일을 불러오세요.
                   <br />
-                  종료 즉시 참석자별 대화 분리와 요약본이 생성됩니다.
+                  네트워크·변환 오류가 나더라도 녹음 원본은 기기에 안전하게 보존됩니다.
                 </p>
               </>
             )}
 
             {!isRecording ? (
-              <button
-                type="button"
-                disabled={isAnalyzing || isRequestingMic}
-                onClick={startRecording}
-                className="px-6 py-3 rounded-full bg-rose-600 text-white font-extrabold text-[13.5px] shadow-sm disabled:opacity-50"
-              >
-                {isRequestingMic
-                  ? "마이크 연결 중..."
-                  : aiResult
-                    ? "다시 녹음하기"
-                    : "● 회의 녹음 시작"}
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  disabled={isAnalyzing || isRequestingMic}
+                  onClick={startRecording}
+                  className="px-5 py-3 rounded-full bg-rose-600 text-white font-extrabold text-[13.5px] shadow-sm disabled:opacity-50"
+                >
+                  {isRequestingMic
+                    ? "마이크 연결 중..."
+                    : lastAudioBlob
+                      ? "● 새로 녹음하기"
+                      : "● 회의 녹음 시작"}
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="audio/*,video/mp4,video/webm,.m4a,.mp3,.wav,.ogg,.aac,.flac,.webm,.3gp,.amr"
+                  onChange={handleFilePicked}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  disabled={isAnalyzing || isRequestingMic}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-4 py-3 rounded-full bg-white border border-slate-300 text-slate-700 font-extrabold text-[12.5px] shadow-2xs disabled:opacity-50"
+                >
+                  📂 음성파일 선택
+                </button>
+              </div>
             ) : (
-              <button
-                type="button"
-                onClick={stopRecording}
-                className="px-6 py-3 rounded-full bg-slate-900 text-white font-extrabold text-[13.5px] shadow-sm animate-pulse"
-              >
-                ■ 녹음 종료 및 AI 분석 시작
-              </button>
+              <div className="flex items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={togglePauseRecording}
+                  className="px-4 py-3 rounded-full bg-white border border-slate-300 text-slate-800 font-extrabold text-[13px]"
+                >
+                  {isPaused ? "▶ 이어녹음" : "⏸ 일시정지"}
+                </button>
+                <button
+                  type="button"
+                  onClick={stopRecording}
+                  className="px-5 py-3 rounded-full bg-slate-900 text-white font-extrabold text-[13.5px] shadow-sm"
+                >
+                  ■ 녹음 완료 · AI 분석
+                </button>
+              </div>
             )}
           </div>
 
+          {/* 방금 녹음된 원본 미리듣기 + 기기 다운로드 + 재분석 컨트롤 */}
+          {!isRecording && lastAudioBlob && (
+            <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12.5px] font-extrabold text-emerald-900">
+                  ✅ 녹음 원본 안전 보관됨 ({formatBytes(lastAudioBlob.size)})
+                </span>
+                <div className="flex items-center gap-1.5">
+                  {!isAnalyzing && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void processAudio(lastAudioBlob, lastAudioName)
+                      }
+                      className="px-2.5 py-1 rounded-lg bg-brand text-white text-[11.5px] font-extrabold"
+                    >
+                      🔄 다시 AI 분석
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      triggerAudioBlobDownload(
+                        lastAudioBlob,
+                        targetMeeting?.title || newMeetingTitle || "회의녹음",
+                        lastAudioExt
+                      )
+                    }
+                    className="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-emerald-800 text-[11.5px] font-extrabold"
+                  >
+                    💾 파일 다운로드
+                  </button>
+                </div>
+              </div>
+              {audioPreviewUrl && (
+                <audio
+                  controls
+                  src={audioPreviewUrl}
+                  className="w-full h-9"
+                />
+              )}
+            </div>
+          )}
+
           {uiError && (
-            <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-[13.5px] font-bold text-rose-700">
-              ⚠️ {uiError}
+            <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-3 space-y-2 text-[13px] font-bold text-rose-700">
+              <div>⚠️ {uiError}</div>
+              {lastAudioBlob && !aiResult && !isAnalyzing && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void processAudio(lastAudioBlob, lastAudioName)
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-rose-600 text-white text-[12px] font-extrabold"
+                  >
+                    🔄 AI 분석 다시 시도
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleSaveToHqMeeting(true)}
+                    className="px-3 py-1.5 rounded-lg bg-white border border-rose-300 text-rose-700 text-[12px] font-extrabold"
+                  >
+                    📝 임시 회의록 먼저 생성해 두기
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -549,7 +895,7 @@ export default function HqMobileAiRecorderSheet({
             <button
               type="button"
               disabled={saving}
-              onClick={handleSaveToHqMeeting}
+              onClick={() => void handleSaveToHqMeeting(false)}
               className="w-full py-3.5 rounded-xl bg-brand text-white font-extrabold text-[15px] shadow-md disabled:opacity-50"
             >
               {saving

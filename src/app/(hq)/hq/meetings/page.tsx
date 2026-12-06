@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import HqMeetingAttendeePicker from "@/components/hq/meetings/HqMeetingAttendeePicker";
+import HqPcAiRecorderModal from "@/components/hq/meetings/HqPcAiRecorderModal";
 import HqMeetingSchedulePicker, {
   formatDurationKorean,
   formatMinutesToKoreanAmPm,
@@ -103,6 +104,24 @@ export default function HqMeetingsPage() {
   const [formAttendees, setFormAttendees] = useState<HqMeetingAttendee[]>([]);
   const [formAgenda, setFormAgenda] = useState("");
   const [formSummary, setFormSummary] = useState("");
+
+  // PC 실시간 AI 녹음 스튜디오 모달 상태
+  const [recorderOpen, setRecorderOpen] = useState(false);
+  const [recorderTargetMeeting, setRecorderTargetMeeting] =
+    useState<HqMeetingItem | null>(null);
+  const [recorderApplyToForm, setRecorderApplyToForm] = useState(false);
+
+  const openStandaloneRecorder = (target?: HqMeetingItem | null) => {
+    setRecorderTargetMeeting(target || null);
+    setRecorderApplyToForm(false);
+    setRecorderOpen(true);
+  };
+
+  const openFormRecorder = () => {
+    setRecorderTargetMeeting(editingMeeting);
+    setRecorderApplyToForm(true);
+    setRecorderOpen(true);
+  };
 
   const activeMembers = useMemo(
     () => members.filter((m) => m.work_status === "재직"),
@@ -513,6 +532,15 @@ export default function HqMeetingsPage() {
 
           <button
             type="button"
+            onClick={() => openStandaloneRecorder(null)}
+            className="px-3.5 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-extrabold shadow-xs transition-colors flex items-center gap-1.5"
+          >
+            <span>🎙️</span>
+            <span>AI 회의 녹음</span>
+          </button>
+
+          <button
+            type="button"
             onClick={openCreateModal}
             className="px-3.5 py-2 rounded-lg bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-extrabold shadow-xs transition-colors flex items-center gap-1"
           >
@@ -792,14 +820,30 @@ export default function HqMeetingsPage() {
                             </span>
                           </div>
                         </td>
-                        <td className="py-3.5 px-4">
-                          {m.summary_notes ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 font-bold text-[11px]">
-                              📝 요약 기록됨
-                            </span>
-                          ) : (
-                            <span className="text-slate-400">기록 없음</span>
-                          )}
+                        <td
+                          className="py-3.5 px-4"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {m.summary_notes ? (
+                              <span
+                                onClick={() => openEditModal(m)}
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 font-bold text-[11px] cursor-pointer"
+                              >
+                                📝 요약 기록됨
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">기록 없음</span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openStandaloneRecorder(m)}
+                              title="이 미팅을 PC 마이크·스피커폰으로 녹음 및 AI 요약"
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-extrabold text-[11px] transition-colors"
+                            >
+                              🎙️ 녹음
+                            </button>
+                          </div>
                         </td>
                         <td
                           className="py-3.5 pl-4 pr-8"
@@ -892,6 +936,18 @@ export default function HqMeetingsPage() {
                         {m.summary_notes}
                       </p>
                     )}
+                    <div
+                      className="pt-1 flex justify-end"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => openStandaloneRecorder(m)}
+                        className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-extrabold"
+                      >
+                        🎙️ PC 녹음 · AI 요약
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -1054,14 +1110,24 @@ export default function HqMeetingsPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  대화 기록 · 요약 (회의록 / 결정 사항)
-                </label>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-bold text-slate-700">
+                    대화 기록 · 요약 (회의록 / 결정 사항)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={openFormRecorder}
+                    className="px-3 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11.5px] font-extrabold flex items-center gap-1 transition-colors"
+                  >
+                    <span>🎙️</span>
+                    <span>실시간 녹음 · 음성파일 AI 요약 채우기</span>
+                  </button>
+                </div>
                 <textarea
-                  rows={4}
+                  rows={5}
                   value={formSummary}
                   onChange={(e) => setFormSummary(e.target.value)}
-                  placeholder="미팅 후 주요 논의 결과와 Action Item을 기록하면 목록에 요약 배지가 표시됩니다."
+                  placeholder="미팅 후 주요 논의 결과와 Action Item을 기록하거나 우측 상단 [실시간 녹음 · 음성파일 AI 요약 채우기] 버튼으로 자동 작성하세요."
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-800"
                 />
               </div>
@@ -1099,6 +1165,30 @@ export default function HqMeetingsPage() {
             </form>
           </div>
         </div>
+      )}
+
+      {/* PC 실시간 AI 회의 녹음 · 스피커/마이크 연동 모달 */}
+      {recorderOpen && (
+        <HqPcAiRecorderModal
+          initialTargetMeeting={recorderTargetMeeting}
+          availableMeetings={meetings}
+          onApplyToForm={
+            recorderApplyToForm
+              ? ({ formattedNotes, shortSummary }) => {
+                  setFormSummary((prev) =>
+                    [prev.trim(), formattedNotes]
+                      .filter(Boolean)
+                      .join("\n\n────────────────────\n\n")
+                  );
+                  setFormAgenda((prev) => prev.trim() || shortSummary);
+                }
+              : undefined
+          }
+          onSaved={(updatedList) => {
+            setMeetings(updatedList);
+          }}
+          onClose={() => setRecorderOpen(false)}
+        />
       )}
     </div>
   );

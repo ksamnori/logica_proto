@@ -8,6 +8,10 @@ import {
   enqueueAndScheduleAsyncJob,
   getAsyncQueueSupabaseAdmin,
 } from "@/lib/asyncJobQueueServer";
+import {
+  isClovaUnsupportedFormatError,
+  transcribeWithOpenAiWhisperFallback,
+} from "@/lib/whisperFallbackServer";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -279,49 +283,77 @@ export async function POST(req: NextRequest) {
               );
             }
 
-            const clovaParams = JSON.stringify({
-              language: "ko-KR",
-              completion: "sync",
-              diarization: { enable: true },
-            });
-            const clovaForm = new FormData();
-            clovaForm.append("media", audioBlob, clovaFileName);
-            clovaForm.append("params", clovaParams);
+            let segments: Array<{
+              speaker: string;
+              text: string;
+              start: number;
+              end: number;
+            }> = [];
 
-            const clovaRes = await fetch(`${invokeUrl}/recognizer/upload`, {
-              method: "POST",
-              headers: {
-                "X-CLOVASPEECH-API-KEY": secretKey,
-              },
-              body: clovaForm,
-            });
-            const clovaRaw = await clovaRes.text();
-            let clovaJson: any = null;
-            try {
-              clovaJson = JSON.parse(clovaRaw);
-            } catch {
-              throw new Error(
-                `클로바 음성 인식 서버 응답 오류 (HTTP ${clovaRes.status})`
-              );
+            // 클로바 스피치는 .webm 컨테이너를 지원하지 않으므로 .webm이 직접 도달했거나 포맷 오류 시 OpenAI Whisper로 자동 폴백
+            if (fileExt === "webm") {
+              segments = await transcribeWithOpenAiWhisperFallback({
+                audioBlob,
+                fileName: clovaFileName,
+                openAiKey,
+              });
+            } else {
+              const clovaParams = JSON.stringify({
+                language: "ko-KR",
+                completion: "sync",
+                diarization: { enable: true },
+              });
+              const clovaForm = new FormData();
+              clovaForm.append("media", audioBlob, clovaFileName);
+              clovaForm.append("params", clovaParams);
+
+              const clovaRes = await fetch(`${invokeUrl}/recognizer/upload`, {
+                method: "POST",
+                headers: {
+                  "X-CLOVASPEECH-API-KEY": secretKey,
+                },
+                body: clovaForm,
+              });
+              const clovaRaw = await clovaRes.text();
+              let clovaJson: any = null;
+              try {
+                clovaJson = JSON.parse(clovaRaw);
+              } catch {
+                throw new Error(
+                  `클로바 음성 인식 서버 응답 오류 (HTTP ${clovaRes.status})`
+                );
+              }
+
+              if (clovaJson?.result !== "COMPLETED") {
+                const clovaErrMsg =
+                  clovaJson?.message ||
+                  "음성 인식(STT) 처리 중 오류가 발생했습니다.";
+                if (isClovaUnsupportedFormatError(clovaErrMsg)) {
+                  console.warn(
+                    `[Meeting Audio] Clova rejected format (${clovaFileName}: ${clovaErrMsg}) -> falling back to OpenAI Whisper`
+                  );
+                  segments = await transcribeWithOpenAiWhisperFallback({
+                    audioBlob,
+                    fileName: clovaFileName,
+                    openAiKey,
+                  });
+                } else {
+                  throw new Error(clovaErrMsg);
+                }
+              } else {
+                const rawSegments: ClovaSegmentRaw[] = Array.isArray(
+                  clovaJson.segments
+                )
+                  ? clovaJson.segments
+                  : [];
+                segments = rawSegments.map((seg) => ({
+                  speaker: seg.speaker?.name || "화자",
+                  text: seg.text || "",
+                  start: seg.start ?? 0,
+                  end: seg.end ?? 0,
+                }));
+              }
             }
-
-            if (clovaJson?.result !== "COMPLETED") {
-              throw new Error(
-                clovaJson?.message || "음성 인식(STT) 처리 중 오류가 발생했습니다."
-              );
-            }
-
-            const rawSegments: ClovaSegmentRaw[] = Array.isArray(
-              clovaJson.segments
-            )
-              ? clovaJson.segments
-              : [];
-            const segments = rawSegments.map((seg) => ({
-              speaker: seg.speaker?.name || "화자",
-              text: seg.text || "",
-              start: seg.start ?? 0,
-              end: seg.end ?? 0,
-            }));
 
             const textForAi = segments
               .map((t) => `${t.speaker}: ${t.text}`)

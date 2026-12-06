@@ -5,6 +5,10 @@ import {
   authenticateStaffRequest,
   getAsyncQueueSupabaseAdmin,
 } from "@/lib/asyncJobQueueServer";
+import {
+  isClovaUnsupportedFormatError,
+  transcribeWithOpenAiWhisperFallback,
+} from "@/lib/whisperFallbackServer";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -50,16 +54,17 @@ function isHqClovaRequest(req: NextRequest, formScope: string): boolean {
 
 function resolveUploadFileName(rawName?: string | null, mime?: string | null): string {
   const cleaned = String(rawName || "").trim();
-  if (/\.(webm|m4a|mp4|mp3|wav|ogg|aac|flac)$/i.test(cleaned)) {
+  if (/\.(webm|m4a|mp4|mp3|wav|ogg|aac|flac|3gp|3gpp|amr|mov)$/i.test(cleaned)) {
     return cleaned;
   }
   const m = String(mime || "").toLowerCase();
+  if (m.includes("wav")) return "meeting_record.wav";
   if (m.includes("mp4") || m.includes("m4a") || m.includes("aac")) {
     return "meeting_record.m4a";
   }
-  if (m.includes("wav")) return "meeting_record.wav";
   if (m.includes("ogg")) return "meeting_record.ogg";
   if (m.includes("mpeg") || m.includes("mp3")) return "meeting_record.mp3";
+  if (m.includes("flac")) return "meeting_record.flac";
   return "meeting_record.webm";
 }
 
@@ -186,6 +191,26 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const openAiFallbackKey = (
+      useHqKey
+        ? process.env.HQ_OPENAI_API_KEY || process.env.OPENAI_API_KEY || ""
+        : process.env.OPENAI_API_KEY || ""
+    ).trim();
+
+    // .webm 파일이 변환 없이 직접 도달한 경우 클로바 미지원 포맷이므로 즉시 Whisper 폴백 시도
+    if (/\.webm$/i.test(fileName) && openAiFallbackKey) {
+      const whisperSegs = await transcribeWithOpenAiWhisperFallback({
+        audioBlob: fileBlob,
+        fileName,
+        openAiKey: openAiFallbackKey,
+      });
+      return NextResponse.json({
+        success: true,
+        keyScope: "whisper-fallback",
+        segments: whisperSegs,
+      });
+    }
+
     const params = JSON.stringify({
       language: "ko-KR",
       completion: "sync",
@@ -227,14 +252,31 @@ export async function POST(req: NextRequest) {
     }
 
     if (data?.result !== "COMPLETED") {
+      const clovaErrMsg = data?.message || "음성 인식 중 오류가 발생했습니다.";
       console.error(
         `[Clova Speech Error (${useHqKey ? "HQ" : "ACADEMY"})]:`,
         data
       );
+      if (isClovaUnsupportedFormatError(clovaErrMsg) && openAiFallbackKey) {
+        try {
+          const whisperSegs = await transcribeWithOpenAiWhisperFallback({
+            audioBlob: fileBlob,
+            fileName,
+            openAiKey: openAiFallbackKey,
+          });
+          return NextResponse.json({
+            success: true,
+            keyScope: "whisper-fallback",
+            segments: whisperSegs,
+          });
+        } catch (fallbackErr) {
+          console.error("[Clova -> Whisper Fallback Error]:", fallbackErr);
+        }
+      }
       return NextResponse.json(
         {
           success: false,
-          error: data?.message || "음성 인식 중 오류가 발생했습니다.",
+          error: clovaErrMsg,
         },
         { status: 500 }
       );
