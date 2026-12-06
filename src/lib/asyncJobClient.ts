@@ -1,6 +1,31 @@
 // src/lib/asyncJobClient.ts
 // 브라우저에서 비동기 작업 큐(/api/async-jobs/[jobId]) 폴링 및 회의 음성 녹음·전사 파이프라인을 처리하는 공용 클라이언트 헬퍼
-import type { SupabaseClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+
+const FALLBACK_SUPABASE_URL =
+  process.env.NEXT_PUBLIC_SUPABASE_URL ||
+  "https://kfwlmbwornivkrvoeqdh.supabase.co";
+const FALLBACK_SUPABASE_ANON_KEY =
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+  "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imtmd2xtYndvcm5pdmtydm9lcWRoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3NDUzNzQsImV4cCI6MjA5NTMyMTM3NH0.Kh9MPHzUxf9xLRYTH_UqoIhxOm4lybA_OL8Z60H9vqo";
+
+let statelessStorageClientSingleton: SupabaseClient | null = null;
+function getStatelessStorageClient(): SupabaseClient {
+  if (!statelessStorageClientSingleton) {
+    statelessStorageClientSingleton = createClient(
+      FALLBACK_SUPABASE_URL,
+      FALLBACK_SUPABASE_ANON_KEY,
+      {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+        },
+      }
+    );
+  }
+  return statelessStorageClientSingleton;
+}
 
 export type AsyncJobStatus = "QUEUED" | "PROCESSING" | "SUCCEEDED" | "FAILED";
 
@@ -615,12 +640,11 @@ async function prepareClovaCompatibleAudioParts(
       ];
     }
 
-    // 18분 이하: 16kHz 단일 WAV (최대 ~34.5MB)
-    // 18~28분: 12kHz 단일 WAV (최대 ~40.3MB, 단일 화자분리 유지)
-    // 28분 초과 장시간 회의: 16kHz 15분(900초, ~28.8MB) 단위로 안전 분할
-    const isMultiPart = decoded.duration > 1680;
-    const targetRate =
-      !isMultiPart && decoded.duration > 1080 ? 12000 : 16000;
+    // 클로바 권장 샘플링 레이트(16kHz) 고정 적용:
+    // - 22분(1320초) 이하: 16kHz 단일 WAV (최대 ~42.2MB < 50MB 버킷 한도)
+    // - 22분 초과 장시간 회의: 16kHz 15분(900초, ~28.8MB) 단위로 안전 분할
+    const targetRate = 16000;
+    const isMultiPart = decoded.duration > 1320;
     const totalFrames = Math.max(1, Math.ceil(decoded.duration * targetRate));
 
     let monoSamples: Float32Array;
@@ -690,12 +714,60 @@ async function prepareClovaCompatibleAudioParts(
 }
 
 /**
- * 스토리지 업로드까지 불가능한 예외 상황에서 대용량 녹음(>3.5MB)을
- * 서버리스 본문 제한(4.5MB) 미만의 12kHz 모노 WAV 조각(~115초/조각, 약 2.76MB)으로 안전 분할합니다.
+ * 스토리지 업로드/다운로드가 불가능한 환경에서도 장시간 녹음(>3.5MB)을
+ * 서버리스 본문 제한(4.5MB) 미만의 16kHz 모노 WAV 조각(~85초/조각, 약 2.72MB)으로 안전 분할합니다.
  */
 async function splitLargeAudioToSafeWavChunks(
   audioBlob: Blob
 ): Promise<Array<{ blob: Blob; offsetMs: number }>> {
+  // 이미 당사 44바이트 표준 RIFF 16-bit Mono PCM WAV인 경우 재디코딩 없이 즉시 바이트 슬라이싱
+  if (audioBlob.type === "audio/wav" && audioBlob.size > 44) {
+    try {
+      const headerBuf = await audioBlob.slice(0, 44).arrayBuffer();
+      const hv = new DataView(headerBuf);
+      const isRiffWave =
+        hv.getUint32(0, false) === 0x52494646 && // "RIFF"
+        hv.getUint32(8, false) === 0x57415645 && // "WAVE"
+        hv.getUint16(20, true) === 1 && // PCM
+        hv.getUint16(22, true) === 1 && // Mono
+        hv.getUint16(34, true) === 16 && // 16-bit
+        hv.getUint32(36, false) === 0x64617461; // "data"
+
+      if (isRiffWave) {
+        const sampleRate = hv.getUint32(24, true) || 16000;
+        const bytesPerSec = sampleRate * 2;
+        const chunkSec = Math.max(30, Math.floor((2.72 * 1024 * 1024) / bytesPerSec));
+        const bytesPerChunk = chunkSec * bytesPerSec; // 항상 짝수(2-byte 정렬)
+        const pcmTotalBytes = audioBlob.size - 44;
+        const fastChunks: Array<{ blob: Blob; offsetMs: number }> = [];
+
+        for (let byteOffset = 0; byteOffset < pcmTotalBytes; byteOffset += bytesPerChunk) {
+          const endByte = Math.min(pcmTotalBytes, byteOffset + bytesPerChunk);
+          const dataLen = endByte - byteOffset;
+          if (dataLen <= 0) continue;
+
+          const chunkHeader = new ArrayBuffer(44);
+          new Uint8Array(chunkHeader).set(new Uint8Array(headerBuf));
+          const chv = new DataView(chunkHeader);
+          chv.setUint32(4, 36 + dataLen, true);
+          chv.setUint32(40, dataLen, true);
+
+          const pcmSlice = audioBlob.slice(44 + byteOffset, 44 + endByte);
+          fastChunks.push({
+            blob: new Blob([chunkHeader, pcmSlice], { type: "audio/wav" }),
+            offsetMs: Math.round((byteOffset / bytesPerSec) * 1000),
+          });
+        }
+
+        if (fastChunks.length > 0) {
+          return fastChunks;
+        }
+      }
+    } catch {
+      // 아래 표준 오디오 디코딩 경로로 폴백
+    }
+  }
+
   const AudioCtx = getBrowserAudioContextConstructor();
   if (!AudioCtx) {
     throw new Error(
@@ -707,10 +779,10 @@ async function splitLargeAudioToSafeWavChunks(
   try {
     const arrBuf = await audioBlob.arrayBuffer();
     const decoded = await ctx.decodeAudioData(arrBuf.slice(0));
-    const targetRate = 12000;
+    const targetRate = 16000;
     const monoSamples = mixdownAndResampleAudioBuffer(decoded, targetRate);
 
-    const chunkSec = 115;
+    const chunkSec = 85; // 16kHz * 2bytes * 85초 ≈ 2.72MB (< 4.5MB 안전 통과)
     const samplesPerChunk = targetRate * chunkSec;
     const chunks: Array<{ blob: Blob; offsetMs: number }> = [];
 
@@ -732,6 +804,127 @@ async function splitLargeAudioToSafeWavChunks(
   }
 }
 
+function isStorageReadMissError(msg?: string | null): boolean {
+  const s = String(msg || "");
+  return /STORAGE_READ_FAILED|불러오지 못했습니다|읽을 수 없습니다|Object not found|not found/i.test(
+    s
+  );
+}
+
+async function transcribeBlobViaDirectFormData<TSeg = any>(params: {
+  blob: Blob;
+  ext: string;
+  scope: "hq" | "academy";
+  sttEndpoint: string;
+  authHeaders: Record<string, string>;
+  baseOffsetMs?: number;
+  onStage?: (stageLabel: string, progress: number) => void;
+}): Promise<TSeg[]> {
+  const {
+    blob,
+    ext,
+    scope,
+    sttEndpoint,
+    authHeaders,
+    baseOffsetMs = 0,
+    onStage,
+  } = params;
+
+  if (blob.size <= 3.5 * 1024 * 1024) {
+    onStage?.("음성 인식(화자 분리 STT) 변환 중...", 32);
+    const formData = new FormData();
+    formData.append(
+      "media",
+      blob,
+      scope === "hq"
+        ? `hq_meeting_record.${ext}`
+        : `meeting_record.${ext}`
+    );
+    if (scope === "hq") {
+      formData.append("scope", "hq");
+    }
+
+    const sttRes = await fetch(sttEndpoint, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: authHeaders,
+      body: formData,
+    });
+    const { parsed: sttData } = await readJsonResponseSafely<any>(
+      sttRes,
+      "음성 인식(STT)"
+    );
+    if (!sttRes.ok || !sttData?.success) {
+      throw new Error(
+        sttData?.error || "음성 인식(STT) 변환에 실패했습니다."
+      );
+    }
+    const rawSegs: any[] = Array.isArray(sttData.segments)
+      ? sttData.segments
+      : [];
+    return (baseOffsetMs > 0
+      ? rawSegs.map((seg) => ({
+          ...seg,
+          start: Number(seg.start || 0) + baseOffsetMs,
+          end: Number(seg.end || 0) + baseOffsetMs,
+        }))
+      : rawSegs) as TSeg[];
+  }
+
+  onStage?.("장시간 녹음 파일 구간 분할 변환 준비 중...", 22);
+  const wavChunks = await splitLargeAudioToSafeWavChunks(blob);
+  const combined: any[] = [];
+
+  for (let idx = 0; idx < wavChunks.length; idx += 1) {
+    const item = wavChunks[idx];
+    const pct = Math.min(
+      68,
+      25 + Math.round(((idx + 1) / wavChunks.length) * 42)
+    );
+    onStage?.(
+      `음성 인식(STT) 구간 변환 중 (${idx + 1}/${wavChunks.length})...`,
+      pct
+    );
+    const fd = new FormData();
+    fd.append(
+      "media",
+      item.blob,
+      scope === "hq"
+        ? `hq_meeting_part_${idx + 1}.wav`
+        : `meeting_part_${idx + 1}.wav`
+    );
+    if (scope === "hq") {
+      fd.append("scope", "hq");
+    }
+    const partRes = await fetch(sttEndpoint, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: authHeaders,
+      body: fd,
+    });
+    const { parsed: partData } = await readJsonResponseSafely<any>(
+      partRes,
+      `음성 인식(${idx + 1}/${wavChunks.length})`
+    );
+    if (!partRes.ok || !partData?.success) {
+      throw new Error(
+        partData?.error || "분할 음성 인식(STT) 변환 중 오류가 발생했습니다."
+      );
+    }
+    const partSegs: any[] = Array.isArray(partData.segments)
+      ? partData.segments
+      : [];
+    for (const seg of partSegs) {
+      combined.push({
+        ...seg,
+        start: Number(seg.start || 0) + baseOffsetMs + item.offsetMs,
+        end: Number(seg.end || 0) + baseOffsetMs + item.offsetMs,
+      });
+    }
+  }
+  return combined as TSeg[];
+}
+
 async function uploadBlobToMeetingTempStorage(params: {
   supabaseClient: SupabaseClient;
   blob: Blob;
@@ -740,6 +933,8 @@ async function uploadBlobToMeetingTempStorage(params: {
   authHeaders: Record<string, string>;
 }): Promise<{ bucket: string; storagePath: string } | null> {
   const { supabaseClient, blob, ext, contentType, authHeaders } = params;
+  const cleanStorageClient = getStatelessStorageClient();
+
   try {
     const urlRes = await fetch("/api/async-jobs/meeting-audio", {
       method: "POST",
@@ -767,25 +962,22 @@ async function uploadBlobToMeetingTempStorage(params: {
     }
 
     const targetBucket = String(urlJson.bucket || "meeting_audio_temp");
-    let { error: upErr } = await supabaseClient.storage
+
+    // 1차: 만료된 사용자 JWT 간섭이 없는 무상태(stateless) 스토리지 클라이언트로 서명 업로드
+    let { error: upErr } = await cleanStorageClient.storage
       .from(targetBucket)
       .uploadToSignedUrl(urlJson.storagePath, urlJson.uploadToken, blob, {
         contentType,
       });
 
-    if (upErr && urlJson.signedUrl) {
-      try {
-        const putRes = await fetch(String(urlJson.signedUrl), {
-          method: "PUT",
-          headers: { "Content-Type": contentType },
-          body: blob,
+    // 2차: 기존 세션 스토리지 클라이언트로 재시도
+    if (upErr) {
+      const secondTry = await supabaseClient.storage
+        .from(targetBucket)
+        .uploadToSignedUrl(urlJson.storagePath, urlJson.uploadToken, blob, {
+          contentType,
         });
-        if (putRes.ok) {
-          upErr = null;
-        }
-      } catch {
-        // fallback below
-      }
+      upErr = secondTry.error;
     }
 
     if (!upErr) {
@@ -795,7 +987,7 @@ async function uploadBlobToMeetingTempStorage(params: {
       };
     }
 
-    // 버킷 MIME 제한 대비 octet-stream 재시도
+    // 3차: 버킷 MIME 제한 대비 octet-stream 서명 업로드 재시도
     const retryUrlRes = await fetch("/api/async-jobs/meeting-audio", {
       method: "POST",
       credentials: "same-origin",
@@ -812,7 +1004,7 @@ async function uploadBlobToMeetingTempStorage(params: {
     const retryJson = await retryUrlRes.json().catch(() => null);
     if (retryUrlRes.ok && retryJson?.storagePath && retryJson?.uploadToken) {
       const retryBucket = String(retryJson.bucket || targetBucket);
-      const retryUp = await supabaseClient.storage
+      const retryUp = await cleanStorageClient.storage
         .from(retryBucket)
         .uploadToSignedUrl(
           retryJson.storagePath,
@@ -828,7 +1020,7 @@ async function uploadBlobToMeetingTempStorage(params: {
       }
     }
   } catch {
-    // ignore and let caller fallback
+    // ignore and let caller fallback to direct FormData
   }
   return null;
 }
@@ -960,10 +1152,32 @@ export async function runMeetingAudioPipelineClient<TSeg = any, TAi = any>(param
   const sttEndpoint =
     scope === "hq" ? "/api/clova-speech?scope=hq" : "/api/clova-speech";
 
-  // 단일 파트(28분 이하 일반 회의)인 경우 비동기 통합 잡 우선 시도
+  // 단일 파트(22분 이하 일반 회의)
   if (preparedParts.length === 1) {
     const single = preparedParts[0];
+
+    // 3.5MB 이하(~110초 이하 WAV 또는 단문 MP3)는 스토리지 경유 없이 FormData로 즉시 직행 전송 (스토리지 오류 원천 차단)
+    if (single.blob.size <= 3.5 * 1024 * 1024) {
+      const directSegments = await transcribeBlobViaDirectFormData<TSeg>({
+        blob: single.blob,
+        ext: single.ext,
+        scope,
+        sttEndpoint,
+        authHeaders,
+        onStage,
+      });
+      onSegmentsReady?.(directSegments);
+      return await summarizeTranscriptSegments<TSeg, TAi>({
+        segments: directSegments,
+        attendees,
+        scope,
+        authHeaders,
+        onStage,
+      });
+    }
+
     let uploadedStorageRef: { bucket: string; storagePath: string } | null = null;
+    let backgroundJobAccepted = false;
 
     try {
       onStage?.("녹음 음성 파일 업로드 중...", 12);
@@ -1000,6 +1214,10 @@ export async function runMeetingAudioPipelineClient<TSeg = any, TAi = any>(param
           !startJson?.fallbackSync &&
           startJson.jobId
         ) {
+          // START_JOB 백그라운드 워커가 finally에서 스토리지 파일을 삭제하므로 재참조를 즉시 해제!
+          backgroundJobAccepted = true;
+          uploadedStorageRef = null;
+
           let emittedSegments = false;
           const doneSnap = await pollAsyncJobUntilDone<
             MeetingAudioPipelineResult<TSeg, TAi>
@@ -1045,17 +1263,26 @@ export async function runMeetingAudioPipelineClient<TSeg = any, TAi = any>(param
         }
       }
     } catch (asyncErr: any) {
+      const errMsg = String(asyncErr?.message || "");
+      if (asyncErr?.name === "AbortError") {
+        throw asyncErr;
+      }
+      // 백그라운드 잡이 수락된 뒤 스토리지 읽기 실패나 큐 폴링 누락이 아닌 실제 API 에러는 그대로 노출
       if (
-        asyncErr instanceof Error &&
-        /클로바|OPENAI|환경변수|음성 인식|회의록|시간.*초과|인증 세션/.test(
-          asyncErr.message
-        )
+        backgroundJobAccepted &&
+        !isStorageReadMissError(errMsg) &&
+        !/작업을 찾을 수 없거나|비동기 작업 조회 실패/.test(errMsg)
       ) {
         throw asyncErr;
       }
+      if (/환경변수|인증 세션/.test(errMsg)) {
+        throw asyncErr;
+      }
+      // 그 외 스토리지 읽기/폴링 실패 시에는 아래 무스토리지 직접 분할 전송으로 자동 복구
+      uploadedStorageRef = null;
     }
 
-    let segments: TSeg[] = [];
+    let segments: TSeg[] | null = null;
 
     if (uploadedStorageRef) {
       onStage?.("음성 인식(화자 분리 STT) 변환 중...", 32);
@@ -1080,95 +1307,33 @@ export async function runMeetingAudioPipelineClient<TSeg = any, TAi = any>(param
         sttRes,
         "음성 인식(STT)"
       );
-      if (!sttRes.ok || !sttData?.success) {
+      if (sttRes.ok && sttData?.success) {
+        segments = sttData.segments || [];
+      } else if (
+        sttData?.storageDownloadFailed ||
+        isStorageReadMissError(sttData?.error)
+      ) {
+        // 스토리지에서 파일을 불러오지 못한 경우 에러로 중단하지 않고 즉시 직접 분할 FormData로 자동 폴백!
+        console.warn(
+          "[AudioPipeline] Storage download miss -> falling back to direct chunk FormData"
+        );
+        uploadedStorageRef = null;
+      } else {
         throw new Error(
           sttData?.error || "음성 인식(STT) 변환에 실패했습니다."
         );
       }
-      segments = sttData.segments || [];
-    } else if (single.blob.size <= 3.6 * 1024 * 1024) {
-      onStage?.("음성 인식(화자 분리 STT) 변환 중...", 32);
-      const formData = new FormData();
-      formData.append(
-        "media",
-        single.blob,
-        scope === "hq"
-          ? `hq_meeting_record.${single.ext}`
-          : `meeting_record.${single.ext}`
-      );
-      if (scope === "hq") {
-        formData.append("scope", "hq");
-      }
+    }
 
-      const sttRes = await fetch(sttEndpoint, {
-        method: "POST",
-        credentials: "same-origin",
-        headers: authHeaders,
-        body: formData,
+    if (segments === null) {
+      segments = await transcribeBlobViaDirectFormData<TSeg>({
+        blob: single.blob,
+        ext: single.ext,
+        scope,
+        sttEndpoint,
+        authHeaders,
+        onStage,
       });
-      const { parsed: sttData } = await readJsonResponseSafely<any>(
-        sttRes,
-        "음성 인식(STT)"
-      );
-      if (!sttRes.ok || !sttData?.success) {
-        throw new Error(
-          sttData?.error || "음성 인식(STT) 변환에 실패했습니다."
-        );
-      }
-      segments = sttData.segments || [];
-    } else {
-      onStage?.("장시간 녹음 파일 분할 준비 중...", 22);
-      const wavChunks = await splitLargeAudioToSafeWavChunks(audioBlob);
-      const combined: any[] = [];
-
-      for (let idx = 0; idx < wavChunks.length; idx += 1) {
-        const item = wavChunks[idx];
-        const pct = Math.min(
-          68,
-          25 + Math.round(((idx + 1) / wavChunks.length) * 42)
-        );
-        onStage?.(
-          `음성 인식(STT) 분할 변환 중 (${idx + 1}/${wavChunks.length})...`,
-          pct
-        );
-        const fd = new FormData();
-        fd.append(
-          "media",
-          item.blob,
-          scope === "hq"
-            ? `hq_meeting_part_${idx + 1}.wav`
-            : `meeting_part_${idx + 1}.wav`
-        );
-        if (scope === "hq") {
-          fd.append("scope", "hq");
-        }
-        const partRes = await fetch(sttEndpoint, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: authHeaders,
-          body: fd,
-        });
-        const { parsed: partData } = await readJsonResponseSafely<any>(
-          partRes,
-          `음성 인식(${idx + 1}/${wavChunks.length})`
-        );
-        if (!partRes.ok || !partData?.success) {
-          throw new Error(
-            partData?.error || "분할 음성 인식(STT) 변환 중 오류가 발생했습니다."
-          );
-        }
-        const partSegs: any[] = Array.isArray(partData.segments)
-          ? partData.segments
-          : [];
-        for (const seg of partSegs) {
-          combined.push({
-            ...seg,
-            start: Number(seg.start || 0) + item.offsetMs,
-            end: Number(seg.end || 0) + item.offsetMs,
-          });
-        }
-      }
-      segments = combined as TSeg[];
     }
 
     onSegmentsReady?.(segments);
@@ -1181,7 +1346,7 @@ export async function runMeetingAudioPipelineClient<TSeg = any, TAi = any>(param
     });
   }
 
-  // 장시간 다중 파트(>28분 회의): 파트별 Storage 직행 업로드 -> Clova STT -> 통합 요약
+  // 장시간 다중 파트(>22분 회의): 파트별 Storage 직행 업로드 -> 실패 시 즉시 직접 WAV 분할 폴백
   const combinedSegments: any[] = [];
   for (let pIdx = 0; pIdx < preparedParts.length; pIdx += 1) {
     const part = preparedParts[pIdx];
@@ -1194,6 +1359,7 @@ export async function runMeetingAudioPipelineClient<TSeg = any, TAi = any>(param
       basePct
     );
 
+    let partDone = false;
     const ref = await uploadBlobToMeetingTempStorage({
       supabaseClient,
       blob: part.blob,
@@ -1224,47 +1390,40 @@ export async function runMeetingAudioPipelineClient<TSeg = any, TAi = any>(param
         sttRes,
         `구간 음성 인식(${pIdx + 1}/${preparedParts.length})`
       );
-      if (!sttRes.ok || !sttData?.success) {
+      if (sttRes.ok && sttData?.success) {
+        const partSegs: any[] = Array.isArray(sttData.segments)
+          ? sttData.segments
+          : [];
+        for (const seg of partSegs) {
+          combinedSegments.push({
+            ...seg,
+            start: Number(seg.start || 0) + part.offsetMs,
+            end: Number(seg.end || 0) + part.offsetMs,
+          });
+        }
+        partDone = true;
+      } else if (
+        !sttData?.storageDownloadFailed &&
+        !isStorageReadMissError(sttData?.error)
+      ) {
         throw new Error(
           sttData?.error || "장시간 음성 인식 변환 중 오류가 발생했습니다."
         );
       }
-      const partSegs: any[] = Array.isArray(sttData.segments)
-        ? sttData.segments
-        : [];
-      for (const seg of partSegs) {
-        combinedSegments.push({
-          ...seg,
-          start: Number(seg.start || 0) + part.offsetMs,
-          end: Number(seg.end || 0) + part.offsetMs,
-        });
-      }
-    } else {
-      const subChunks = await splitLargeAudioToSafeWavChunks(part.blob);
-      for (const sub of subChunks) {
-        const fd = new FormData();
-        fd.append("media", sub.blob, `meeting_subpart.wav`);
-        if (scope === "hq") fd.append("scope", "hq");
-        const subRes = await fetch(sttEndpoint, {
-          method: "POST",
-          credentials: "same-origin",
-          headers: authHeaders,
-          body: fd,
-        });
-        const { parsed: subData } = await readJsonResponseSafely<any>(
-          subRes,
-          "분할 음성 인식"
-        );
-        if (!subRes.ok || !subData?.success) {
-          throw new Error(subData?.error || "분할 음성 인식에 실패했습니다.");
-        }
-        for (const seg of subData.segments || []) {
-          combinedSegments.push({
-            ...seg,
-            start: Number(seg.start || 0) + part.offsetMs + sub.offsetMs,
-            end: Number(seg.end || 0) + part.offsetMs + sub.offsetMs,
-          });
-        }
+    }
+
+    if (!partDone) {
+      const fallbackSegs = await transcribeBlobViaDirectFormData<any>({
+        blob: part.blob,
+        ext: part.ext,
+        scope,
+        sttEndpoint,
+        authHeaders,
+        baseOffsetMs: part.offsetMs,
+        onStage,
+      });
+      for (const seg of fallbackSegs) {
+        combinedSegments.push(seg);
       }
     }
   }

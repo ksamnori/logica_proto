@@ -117,17 +117,29 @@ export async function POST(req: NextRequest) {
       cleanupPath = storagePath;
 
       const supabaseAdmin = getAsyncQueueSupabaseAdmin();
-      const { data: downloaded, error: dlErr } = await supabaseAdmin.storage
+      let { data: downloaded, error: dlErr } = await supabaseAdmin.storage
         .from(rawBucket)
         .download(storagePath);
 
       if (dlErr || !downloaded) {
+        await new Promise((r) => setTimeout(r, 650));
+        const retryDl = await supabaseAdmin.storage
+          .from(rawBucket)
+          .download(storagePath);
+        downloaded = retryDl.data;
+        dlErr = retryDl.error;
+      }
+
+      if (dlErr || !downloaded) {
+        cleanupBucket = null;
+        cleanupPath = null;
         return NextResponse.json(
           {
             success: false,
+            storageDownloadFailed: true,
             error: `업로드된 녹음 파일을 불러오지 못했습니다: ${dlErr?.message || "파일 없음"}`,
           },
-          { status: 500 }
+          { status: 404 }
         );
       }
 

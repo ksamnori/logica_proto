@@ -98,12 +98,18 @@ async function ensureMeetingAudioBucket(
       MEETING_AUDIO_TEMP_BUCKET
     );
     if (existing && !getErr) {
+      await supabaseAdmin.storage
+        .updateBucket(MEETING_AUDIO_TEMP_BUCKET, {
+          public: false,
+          fileSizeLimit: 52_428_800,
+        })
+        .catch(() => {});
       audioBucketVerified = true;
       return MEETING_AUDIO_TEMP_BUCKET;
     }
     const { error: createErr } = await supabaseAdmin.storage.createBucket(
       MEETING_AUDIO_TEMP_BUCKET,
-      { public: false }
+      { public: false, fileSizeLimit: 52_428_800 }
     );
     if (!createErr || /already exists|duplicate/i.test(createErr.message || "")) {
       audioBucketVerified = true;
@@ -272,14 +278,23 @@ export async function POST(req: NextRequest) {
               "클로바 음성 인식(화자 분리) 변환 중..."
             );
 
-            const { data: audioBlob, error: dlErr } =
+            let { data: audioBlob, error: dlErr } =
               await helpers.supabaseAdmin.storage
                 .from(targetBucket)
                 .download(storagePath);
 
+            if ((dlErr || !audioBlob) && storagePath) {
+              await new Promise((r) => setTimeout(r, 650));
+              const retryDl = await helpers.supabaseAdmin.storage
+                .from(targetBucket)
+                .download(storagePath);
+              audioBlob = retryDl.data;
+              dlErr = retryDl.error;
+            }
+
             if (dlErr || !audioBlob) {
               throw new Error(
-                `업로드된 녹음 파일을 읽을 수 없습니다: ${dlErr?.message || ""}`
+                `STORAGE_READ_FAILED: 업로드된 녹음 파일을 읽을 수 없습니다 (${dlErr?.message || "파일 없음"})`
               );
             }
 
