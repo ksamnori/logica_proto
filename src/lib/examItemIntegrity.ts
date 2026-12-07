@@ -27,6 +27,8 @@ export const ALL_EXAM_SESSION_KEYS: readonly string[] = [
   "clinicTargetStudentIds",
   "editHomeworkId",
   "editExamId",
+  "examEditForceInPlace",
+  "examEditMigratePending",
   "duplicateExamId",
   "splitHomeworkIds",
   "splitCommonTqIds",

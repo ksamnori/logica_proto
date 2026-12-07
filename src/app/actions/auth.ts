@@ -1226,3 +1226,350 @@ export async function notifyInstructorStatusChangedAction(instructorId: string) 
   invalidateStaffActiveStatusCache(cleanId);
   return { ok: true };
 }
+
+export async function updateLearningPortalExposureAction(params: {
+  mode: "HOLD" | "RESUME";
+  items: { kind: "exam" | "hw"; id: number | string; studentId: string }[];
+  clientTenantId?: string;
+}) {
+  const supabaseAdmin = getAdminClient();
+  try {
+    const { isCompletedGradeCode, isIncompleteGradeCode, shouldPreferAnswerCandidate } =
+      await import("@/lib/gradingCodes");
+
+    const { callerTenant, isSuperCaller } = await getCallerTenant(params.clientTenantId);
+    if (!callerTenant && !isSuperCaller) {
+      return {
+        success: false,
+        message: "인증 정보가 없습니다. 다시 로그인해 주세요.",
+        updatedCount: 0,
+        alreadyAllSolvedCount: 0,
+        lastRestoredStatus: "",
+      };
+    }
+    const resolvedTenant = callerTenant && callerTenant !== "hq" ? callerTenant : null;
+
+    const validItems = (params.items || [])
+      .map((it) => ({
+        kind: it.kind,
+        numId: Number(it.id),
+        studentId: String(it.studentId || "").trim(),
+      }))
+      .filter((it) => (it.kind === "exam" || it.kind === "hw") && it.numId > 0 && it.studentId);
+
+    if (validItems.length === 0) {
+      return { success: true, updatedCount: 0, alreadyAllSolvedCount: 0, lastRestoredStatus: "" };
+    }
+
+    let updatedCount = 0;
+    let alreadyAllSolvedCount = 0;
+    let lastRestoredStatus = "";
+
+    const examItems = validItems.filter((it) => it.kind === "exam");
+    const hwItems = validItems.filter((it) => it.kind === "hw");
+
+    // 1) 시험/프린트(exam_assignment) 처리
+    if (examItems.length > 0) {
+      const assignIds = Array.from(new Set(examItems.map((it) => it.numId)));
+      let assignQuery = supabaseAdmin
+        .from("exam_assignment")
+        .select(
+          "assignment_id, exam_id, student_id, status, total_score, tenant_id, exam_master(exam_type, title, sub_title, total_questions)"
+        )
+        .in("assignment_id", assignIds);
+      if (resolvedTenant) {
+        assignQuery = assignQuery.eq("tenant_id", resolvedTenant);
+      }
+      const { data: assignRows, error: assignErr } = await assignQuery;
+      if (assignErr) throw assignErr;
+
+      if (params.mode === "HOLD") {
+        const targetIds = (assignRows || [])
+          .filter((r: any) => r.status !== "보류")
+          .map((r: any) => r.assignment_id);
+        if (targetIds.length > 0) {
+          const { error: upErr } = await supabaseAdmin
+            .from("exam_assignment")
+            .update({ status: "보류" })
+            .in("assignment_id", targetIds);
+          if (upErr) throw upErr;
+          updatedCount += targetIds.length;
+        }
+      } else {
+        // RESUME: 완료 취소 또는 보류 해제 -> 실제 답안(student_answer) 상태에 맞춰 '채점확정'(오답고치기) / '진행중' / '미응시'로 복원
+        const validAssignRows = assignRows || [];
+        const validAssignIds = validAssignRows.map((r: any) => r.assignment_id);
+        const masterIds = Array.from(
+          new Set(validAssignRows.map((r: any) => r.exam_id).filter(Boolean))
+        );
+
+        const [{ data: ansRows }, { data: masterItemRows }] = await Promise.all([
+          validAssignIds.length > 0
+            ? supabaseAdmin
+                .from("student_answer")
+                .select("exam_assignment_id, question_id, grading_code, earned_score, is_correct")
+                .in("exam_assignment_id", validAssignIds)
+            : Promise.resolve({ data: [] as any[] }),
+          masterIds.length > 0
+            ? supabaseAdmin
+                .from("exam_item")
+                .select("exam_id, question_id")
+                .in("exam_id", masterIds)
+            : Promise.resolve({ data: [] as any[] }),
+        ]);
+
+        const validQSetByExam = new Map<string, Set<string>>();
+        (masterItemRows || []).forEach((it: any) => {
+          const eid = String(it.exam_id);
+          if (!validQSetByExam.has(eid)) validQSetByExam.set(eid, new Set());
+          if (it.question_id != null) validQSetByExam.get(eid)!.add(String(it.question_id));
+        });
+
+        const dedupByAssign = new Map<number, Map<string, any>>();
+        const assignById = new Map<number, any>();
+        validAssignRows.forEach((r: any) => assignById.set(Number(r.assignment_id), r));
+
+        (ansRows || []).forEach((a: any) => {
+          const aid = Number(a.exam_assignment_id);
+          const asg = assignById.get(aid);
+          if (!asg) return;
+          const validQs = validQSetByExam.get(String(asg.exam_id));
+          const qid = String(a.question_id || "");
+          if (validQs && validQs.size > 0 && !validQs.has(qid)) return;
+
+          if (!dedupByAssign.has(aid)) dedupByAssign.set(aid, new Map());
+          const qMap = dedupByAssign.get(aid)!;
+          const existing = qMap.get(qid);
+          if (shouldPreferAnswerCandidate(existing, a)) {
+            qMap.set(qid, a);
+          }
+        });
+
+        for (const asg of validAssignRows) {
+          const aid = Number(asg.assignment_id);
+          const master = Array.isArray(asg.exam_master) ? asg.exam_master[0] : asg.exam_master;
+          const eType = String(master?.exam_type || "").trim();
+          const rawTitle = String(master?.title || "").trim();
+          const rawSub = String(master?.sub_title || "").trim();
+          const validQs = validQSetByExam.get(String(asg.exam_id));
+          const totalQ =
+            validQs && validQs.size > 0
+              ? validQs.size
+              : Number(master?.total_questions || 0);
+
+          const ansMap = dedupByAssign.get(aid);
+          const ansList = ansMap ? Array.from(ansMap.values()) : [];
+
+          let completedCnt = 0;
+          let incompleteCnt = 0;
+          ansList.forEach((a: any) => {
+            if (isCompletedGradeCode(a.grading_code)) completedCnt++;
+            else if (isIncompleteGradeCode(a.grading_code) || !a.grading_code) incompleteCnt++;
+          });
+
+          // 모든 문항이 이미 실제로 해결(O, RO, TO, TC 등) 완료된 상태라면 포털에 띄워도 즉시 완료 처리되므로 유지 후 안내
+          if (totalQ > 0 && completedCnt >= totalQ && incompleteCnt === 0) {
+            if (asg.status === "보류") {
+              await supabaseAdmin
+                .from("exam_assignment")
+                .update({ status: "최종완료" })
+                .eq("assignment_id", aid);
+            }
+            alreadyAllSolvedCount++;
+            continue;
+          }
+
+          const isWeeklyIncorrect =
+            !rawTitle.includes("[통합]") &&
+            rawSub !== "누적 오답 모음" &&
+            (eType === "오답프린트" ||
+              eType === "오답" ||
+              ((/([0-9xX]+\s*주차|주차)/.test(rawTitle) && /오답\s*(프린트)?/.test(rawTitle)) ||
+                (/([0-9xX]+\s*주차|주차)/.test(eType) && /오답\s*(프린트)?/.test(eType))));
+
+          const isNonTimedClinicOrHwExam =
+            isWeeklyIncorrect ||
+            ["오답유사", "과제오답유사", "오답프린트", "오답", "과제", "과제프린트", "미완료과제"].includes(
+              eType
+            );
+
+          let nextStatus = "미응시";
+          if (ansList.length === 0) {
+            nextStatus = "미응시";
+          } else if (isNonTimedClinicOrHwExam) {
+            nextStatus = "진행중";
+          } else {
+            // 정규 시험에 채점된 답안과 미해결 문항이 있으면 학생 태블릿에서 즉시 '✍️ 시험지 오답 고치기'로 열리도록 '채점확정' 복원
+            nextStatus = "채점확정";
+          }
+
+          const { error: upErr } = await supabaseAdmin
+            .from("exam_assignment")
+            .update({ status: nextStatus })
+            .eq("assignment_id", aid);
+          if (upErr) throw upErr;
+          lastRestoredStatus = nextStatus;
+          updatedCount++;
+        }
+      }
+    }
+
+    // 2) 교재 과제(homework_assignment / student_homework_result) 처리
+    if (hwItems.length > 0) {
+      const hwIds = Array.from(new Set(hwItems.map((it) => it.numId)));
+      const { data: hwRows, error: hwErr } = await supabaseAdmin
+        .from("homework_assignment")
+        .select("homework_id, class_id, target_questions")
+        .in("homework_id", hwIds);
+      if (hwErr) throw hwErr;
+
+      const hwMap = new Map<number, { classId: string | null; targetQs: number[] }>();
+      let firstClassId: string | null = null;
+      (hwRows || []).forEach((h: any) => {
+        if (!firstClassId && h.class_id) firstClassId = h.class_id;
+        hwMap.set(Number(h.homework_id), {
+          classId: h.class_id || null,
+          targetQs: safeParseIds(h.target_questions),
+        });
+      });
+
+      let verifiedTenantId: string | null = resolvedTenant;
+      if (firstClassId) {
+        const authCheck = await verifyClassAndResolveTenant(
+          supabaseAdmin,
+          firstClassId,
+          params.clientTenantId
+        );
+        if (!authCheck.ok) {
+          return {
+            success: false,
+            message: authCheck.message,
+            updatedCount,
+            alreadyAllSolvedCount,
+            lastRestoredStatus,
+          };
+        }
+        verifiedTenantId = authCheck.resolvedTenantId;
+      }
+
+      for (const { numId: homeworkId, studentId } of hwItems) {
+        const hwMeta = hwMap.get(homeworkId);
+        if (!hwMeta) continue;
+        const targetQs = hwMeta.targetQs || [];
+        const targetSet = new Set<number>(targetQs);
+
+        const [{ data: existingRes }, { data: ansRows }] = await Promise.all([
+          supabaseAdmin
+            .from("student_homework_result")
+            .select("hw_result_id, status, completed_tq_ids")
+            .eq("homework_id", homeworkId)
+            .eq("student_id", studentId)
+            .maybeSingle(),
+          supabaseAdmin
+            .from("student_homework_answer")
+            .select("tq_id, grading_code, earned_score, is_correct")
+            .eq("homework_id", homeworkId)
+            .eq("student_id", studentId),
+        ]);
+
+        const dedupTqMap = new Map<number, any>();
+        (ansRows || []).forEach((a: any) => {
+          const tq = Number(a.tq_id);
+          if (!Number.isFinite(tq) || (targetSet.size > 0 && !targetSet.has(tq))) return;
+          const ex = dedupTqMap.get(tq);
+          if (shouldPreferAnswerCandidate(ex, a)) {
+            dedupTqMap.set(tq, a);
+          }
+        });
+
+        const actualSolvedTqIds: number[] = [];
+        dedupTqMap.forEach((a, tq) => {
+          if (isCompletedGradeCode(a.grading_code)) {
+            actualSolvedTqIds.push(tq);
+          }
+        });
+
+        if (params.mode === "HOLD") {
+          if (existingRes) {
+            const { error: upErr } = await supabaseAdmin
+              .from("student_homework_result")
+              .update({
+                status: "보류",
+                completed_tq_ids: actualSolvedTqIds,
+              })
+              .eq("hw_result_id", existingRes.hw_result_id);
+            if (upErr) throw upErr;
+          } else {
+            await insertStudentHomeworkResultSafe(
+              supabaseAdmin,
+              {
+                homework_id: homeworkId,
+                student_id: studentId,
+                status: "보류",
+                completed_tq_ids: actualSolvedTqIds,
+              },
+              verifiedTenantId
+            );
+          }
+          updatedCount++;
+        } else {
+          // RESUME
+          if (targetQs.length > 0 && actualSolvedTqIds.length >= targetQs.length) {
+            if (existingRes && existingRes.status === "보류") {
+              await supabaseAdmin
+                .from("student_homework_result")
+                .update({
+                  status: "채점완료",
+                  completed_tq_ids: actualSolvedTqIds,
+                })
+                .eq("hw_result_id", existingRes.hw_result_id);
+            }
+            alreadyAllSolvedCount++;
+            continue;
+          }
+
+          const nextHwStatus = dedupTqMap.size > 0 ? "진행중" : "미제출";
+          if (existingRes) {
+            const { error: upErr } = await supabaseAdmin
+              .from("student_homework_result")
+              .update({
+                status: nextHwStatus,
+                completed_tq_ids: actualSolvedTqIds,
+              })
+              .eq("hw_result_id", existingRes.hw_result_id);
+            if (upErr) throw upErr;
+          } else {
+            await insertStudentHomeworkResultSafe(
+              supabaseAdmin,
+              {
+                homework_id: homeworkId,
+                student_id: studentId,
+                status: nextHwStatus,
+                completed_tq_ids: actualSolvedTqIds,
+              },
+              verifiedTenantId
+            );
+          }
+          lastRestoredStatus = nextHwStatus;
+          updatedCount++;
+        }
+      }
+    }
+
+    return {
+      success: true,
+      updatedCount,
+      alreadyAllSolvedCount,
+      lastRestoredStatus,
+    };
+  } catch (err: any) {
+    console.error("updateLearningPortalExposureAction 오류:", err);
+    return {
+      success: false,
+      message: err?.message || "상태 변경 처리 중 오류가 발생했습니다.",
+      updatedCount: 0,
+      alreadyAllSolvedCount: 0,
+      lastRestoredStatus: "",
+    };
+  }
+}

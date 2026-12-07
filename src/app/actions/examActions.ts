@@ -4,11 +4,42 @@
 import { createClient } from "@supabase/supabase-js";
 import { normalizeMasterCategoryRow } from "@/lib/normalize";
 import { resolveServerTenantId } from "@/lib/serverTenant";
+import {
+  getAcademyTermBucket,
+  getExamLineage,
+  isAssignmentFinishedStatus,
+  isWithinRecentMonths,
+  mergeLineageIntoLayoutSettings,
+} from "@/lib/examLineage";
 
 const supabaseAdmin = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL || "",
   process.env.SUPABASE_SERVICE_ROLE_KEY || ""
 );
+
+async function trySyncExamLineageColumns(
+  examId: string,
+  lineage: {
+    rootExamId: string;
+    versionNo: number;
+    isArchived: boolean;
+    archivedAt?: string | null;
+  }
+) {
+  try {
+    await supabaseAdmin
+      .from("exam_master")
+      .update({
+        root_exam_id: lineage.rootExamId,
+        version_no: lineage.versionNo,
+        is_archived: lineage.isArchived,
+        archived_at: lineage.archivedAt ?? null,
+      })
+      .eq("exam_id", examId);
+  } catch {
+    // 정규 컬럼 DDL 실행 전 환경에서도 layout_settings.lineage로 100% 동작하도록 무시
+  }
+}
 
 // 🌟 쿠키(`logica_tenant_id`) 우선 조회 + 쿠키 만료 시 로그인 세션 토큰(`sb-access-token`)으로 DB 자동 복구
 async function getTenantId(clientTenantId?: string) {
@@ -50,7 +81,7 @@ export async function getExamsAction(clientTenantId?: string) {
   try {
     const { data, error } = await supabaseAdmin
       .from("exam_master")
-      .select("*, exam_assignment(assignment_id), instructor(name)")
+      .select("*, exam_assignment(assignment_id, status, created_at), instructor(name)")
       .eq('tenant_id', tenantId) // 🌟 [절대 방어막] 내 지점 시험지만 가져옵니다.
       .order("created_at", { ascending: false });
 
@@ -333,10 +364,275 @@ export async function getExamsAction(clientTenantId?: string) {
       }
     }
 
+    // 🌟 시험지 버전 계보(Lineage) 집계 및 고아 아카이브 자동 복구
+    const now = new Date();
+    const lineageGroups = new Map<string, any[]>();
+    exams.forEach((exam: any) => {
+      const lin = getExamLineage(exam);
+      const rootKey = lin.rootExamId || String(exam.exam_id);
+      if (!lineageGroups.has(rootKey)) lineageGroups.set(rootKey, []);
+      lineageGroups.get(rootKey)!.push(exam);
+    });
+
+    const orphanUnarchiveUpdates: Promise<any>[] = [];
+    lineageGroups.forEach((groupExams, rootKey) => {
+      const hasActive = groupExams.some((ex) => !getExamLineage(ex).isArchived);
+      if (!hasActive && groupExams.length > 0) {
+        // 계보 내 모든 버전이 보관 상태인 경우 최신 버전 1개를 자동 활성 복구하여 목록 증발 방지
+        const sorted = [...groupExams].sort((a, b) => {
+          const va = getExamLineage(a).versionNo;
+          const vb = getExamLineage(b).versionNo;
+          if (vb !== va) return vb - va;
+          return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+        });
+        const latest = sorted[0];
+        const latestLin = getExamLineage(latest);
+        const restoredLayout = mergeLineageIntoLayoutSettings(latest.layout_settings, {
+          rootExamId: rootKey,
+          versionNo: latestLin.versionNo,
+          isArchived: false,
+          archivedAt: null,
+          replacedByExamId: null,
+        });
+        latest.layout_settings = restoredLayout;
+        latest.is_archived = false;
+        orphanUnarchiveUpdates.push(
+          Promise.resolve(
+            supabaseAdmin
+              .from("exam_master")
+              .update({ layout_settings: restoredLayout })
+              .eq("exam_id", latest.exam_id)
+          ).catch(() => {}),
+          trySyncExamLineageColumns(String(latest.exam_id), {
+            rootExamId: rootKey,
+            versionNo: latestLin.versionNo,
+            isArchived: false,
+            archivedAt: null,
+          })
+        );
+      }
+    });
+    if (orphanUnarchiveUpdates.length > 0) {
+      await Promise.all(orphanUnarchiveUpdates);
+    }
+
+    lineageGroups.forEach((groupExams, rootKey) => {
+      let lineageTotalAssignCount = 0;
+      let lineageRecentAssignCount = 0;
+      let lineagePastUnfinishedCount = 0;
+      let maxVersionNo = 1;
+
+      groupExams.forEach((ex) => {
+        const lin = getExamLineage(ex);
+        if (lin.versionNo > maxVersionNo) maxVersionNo = lin.versionNo;
+        const assigns = Array.isArray(ex.exam_assignment) ? ex.exam_assignment : [];
+        lineageTotalAssignCount += assigns.length;
+        assigns.forEach((a: any) => {
+          const recent = isWithinRecentMonths(a?.created_at, 3, now);
+          if (recent) {
+            lineageRecentAssignCount++;
+          } else if (!isAssignmentFinishedStatus(a?.status)) {
+            lineagePastUnfinishedCount++;
+          }
+        });
+      });
+
+      groupExams.forEach((ex) => {
+        const lin = getExamLineage(ex);
+        const directAssigns = Array.isArray(ex.exam_assignment) ? ex.exam_assignment : [];
+        ex._lineage = {
+          rootExamId: rootKey,
+          versionNo: lin.versionNo,
+          isArchived: lin.isArchived,
+          archivedAt: lin.archivedAt,
+          previousExamId: lin.previousExamId,
+          replacedByExamId: lin.replacedByExamId,
+          versionCount: groupExams.length,
+          maxVersionNo,
+          directAssignCount: directAssigns.length,
+          lineageTotalAssignCount,
+          lineageRecentAssignCount,
+          lineagePastUnfinishedCount,
+        };
+      });
+    });
+
     return { success: true, data: exams };
   } catch (err: any) {
     console.error("문제지 조회 에러:", err);
     return { success: false, message: "문제지 목록을 불러오지 못했습니다.", data: [] };
+  }
+}
+
+export async function getExamLineageAssignmentsAction(
+  examId: string,
+  clientTenantId?: string
+) {
+  const tenantId = await getTenantId(clientTenantId);
+  if (!tenantId) {
+    return {
+      success: false,
+      message: "소속 지점 정보가 없어 출제 현황을 불러올 수 없습니다.",
+      examType: "시험",
+      title: "",
+      currentVersionNo: 1,
+      hasMultipleVersions: false,
+      versions: [] as any[],
+      assignments: [] as any[],
+      termBuckets: [] as any[],
+    };
+  }
+
+  try {
+    const { data: targetExam, error: targetErr } = await supabaseAdmin
+      .from("exam_master")
+      .select("exam_id, title, sub_title, exam_type, total_questions, created_at, layout_settings")
+      .eq("exam_id", examId)
+      .eq("tenant_id", tenantId)
+      .maybeSingle();
+
+    if (targetErr) throw targetErr;
+    if (!targetExam) {
+      return {
+        success: false,
+        message: "존재하지 않거나 접근 권한이 없는 문제지입니다.",
+        examType: "시험",
+        title: "",
+        currentVersionNo: 1,
+        hasMultipleVersions: false,
+        versions: [] as any[],
+        assignments: [] as any[],
+        termBuckets: [] as any[],
+      };
+    }
+
+    const targetLineage = getExamLineage(targetExam);
+    const rootExamId = targetLineage.rootExamId || String(targetExam.exam_id);
+
+    const { data: allTenantExams } = await supabaseAdmin
+      .from("exam_master")
+      .select("exam_id, title, sub_title, exam_type, total_questions, created_at, layout_settings")
+      .eq("tenant_id", tenantId);
+
+    const matchedExams = (allTenantExams || []).filter((ex: any) => {
+      if (String(ex.exam_id) === String(examId)) return true;
+      const lin = getExamLineage(ex);
+      return lin.rootExamId === rootExamId;
+    });
+
+    if (!matchedExams.some((ex: any) => String(ex.exam_id) === String(targetExam.exam_id))) {
+      matchedExams.push(targetExam);
+    }
+
+    const sortedVersions = [...matchedExams].sort((a, b) => {
+      const va = getExamLineage(a).versionNo;
+      const vb = getExamLineage(b).versionNo;
+      if (vb !== va) return vb - va;
+      return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+    });
+
+    const versionMap = new Map<
+      string,
+      {
+        examId: string;
+        title: string;
+        examType: string;
+        totalQuestions: number;
+        createdAt: string;
+        versionNo: number;
+        isArchived: boolean;
+      }
+    >();
+
+    const versions = sortedVersions.map((ex: any) => {
+      const lin = getExamLineage(ex);
+      const meta = {
+        examId: String(ex.exam_id),
+        title: ex.title || "",
+        examType: ex.exam_type || targetExam.exam_type || "시험",
+        totalQuestions: Number(ex.total_questions || 0),
+        createdAt: ex.created_at || "",
+        versionNo: lin.versionNo,
+        isArchived: lin.isArchived,
+      };
+      versionMap.set(meta.examId, meta);
+      return meta;
+    });
+
+    const lineageExamIds = versions.map((v) => v.examId);
+
+    const { data: rawAssignments, error: assignErr } = await supabaseAdmin
+      .from("exam_assignment")
+      .select(
+        "assignment_id, exam_id, student_id, class_id, status, total_score, created_at, student(name, grade, status), class(name)"
+      )
+      .in("exam_id", lineageExamIds)
+      .order("created_at", { ascending: false });
+
+    if (assignErr) throw assignErr;
+
+    const now = new Date();
+    const termBucketMap = new Map<
+      string,
+      { key: string; label: string; sortOrder: number; count: number }
+    >();
+
+    const enrichedAssignments = (rawAssignments || []).map((a: any) => {
+      const vMeta = versionMap.get(String(a.exam_id));
+      const recent = isWithinRecentMonths(a.created_at, 3, now);
+      const term = getAcademyTermBucket(a.created_at);
+
+      if (!termBucketMap.has(term.key)) {
+        termBucketMap.set(term.key, {
+          key: term.key,
+          label: term.label,
+          sortOrder: term.sortOrder,
+          count: 0,
+        });
+      }
+      termBucketMap.get(term.key)!.count += 1;
+
+      return {
+        ...a,
+        versionNo: vMeta?.versionNo || 1,
+        isArchivedVersion: Boolean(vMeta?.isArchived),
+        isCurrentExamRow: String(a.exam_id) === String(examId),
+        examTitle: vMeta?.title || targetExam.title || "",
+        examType: vMeta?.examType || targetExam.exam_type || "시험",
+        isRecent3M: recent,
+        termKey: term.key,
+        termLabel: term.label,
+        termSortOrder: term.sortOrder,
+      };
+    });
+
+    const termBuckets = Array.from(termBucketMap.values()).sort(
+      (a, b) => b.sortOrder - a.sortOrder
+    );
+
+    return {
+      success: true,
+      examType: targetExam.exam_type || "시험",
+      title: targetExam.title || "",
+      currentVersionNo: targetLineage.versionNo,
+      hasMultipleVersions: versions.length > 1,
+      versions,
+      assignments: enrichedAssignments,
+      termBuckets,
+    };
+  } catch (err: any) {
+    console.error("출제 계보 현황 조회 에러:", err);
+    return {
+      success: false,
+      message: err?.message || "출제 현황을 불러오지 못했습니다.",
+      examType: "시험",
+      title: "",
+      currentVersionNo: 1,
+      hasMultipleVersions: false,
+      versions: [] as any[],
+      assignments: [] as any[],
+      termBuckets: [] as any[],
+    };
   }
 }
 
@@ -348,7 +644,7 @@ export async function deleteExamAction(examId: string, clientTenantId?: string) 
     // 🌟 [보안] 해커가 남의 지점 시험지를 지우는 것을 방지
     const { data: targetExam } = await supabaseAdmin
       .from("exam_master")
-      .select("exam_id")
+      .select("exam_id, layout_settings")
       .eq("exam_id", examId)
       .eq("tenant_id", tenantId) // 👈 내 지점 시험지가 맞는지 먼저 검증!
       .maybeSingle();
@@ -365,8 +661,56 @@ export async function deleteExamAction(examId: string, clientTenantId?: string) 
       return { success: false, message: "🚨 이 문제지는 아직 학생에게 출제된 기록이 남아있어 삭제할 수 없습니다." };
     }
 
+    const targetLineage = getExamLineage(targetExam);
+
     await supabaseAdmin.from("exam_item").delete().eq("exam_id", examId);
     await supabaseAdmin.from("exam_master").delete().eq("exam_id", examId);
+
+    // 🌟 미출제 최신 개정판(예: v2)을 삭제한 경우, 보관 처리되어 있던 직전 버전(예: v1)을 자동 활성 복원
+    if (!targetLineage.isArchived && targetLineage.rootExamId) {
+      const { data: remainingExams } = await supabaseAdmin
+        .from("exam_master")
+        .select("exam_id, created_at, layout_settings")
+        .eq("tenant_id", tenantId);
+
+      const siblings = (remainingExams || []).filter(
+        (ex: any) => getExamLineage(ex).rootExamId === targetLineage.rootExamId
+      );
+      const hasActiveSibling = siblings.some((ex: any) => !getExamLineage(ex).isArchived);
+
+      if (siblings.length > 0 && !hasActiveSibling) {
+        siblings.sort((a: any, b: any) => {
+          const va = getExamLineage(a).versionNo;
+          const vb = getExamLineage(b).versionNo;
+          if (vb !== va) return vb - va;
+          return new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime();
+        });
+        const prevToRestore = siblings[0];
+        const prevLin = getExamLineage(prevToRestore);
+        const restoredLayout = mergeLineageIntoLayoutSettings(prevToRestore.layout_settings, {
+          rootExamId: targetLineage.rootExamId,
+          versionNo: prevLin.versionNo,
+          isArchived: false,
+          archivedAt: null,
+          replacedByExamId: null,
+        });
+        await supabaseAdmin
+          .from("exam_master")
+          .update({ layout_settings: restoredLayout })
+          .eq("exam_id", prevToRestore.exam_id);
+        await trySyncExamLineageColumns(String(prevToRestore.exam_id), {
+          rootExamId: targetLineage.rootExamId,
+          versionNo: prevLin.versionNo,
+          isArchived: false,
+          archivedAt: null,
+        });
+
+        return {
+          success: true,
+          message: `✅ 미출제 개정판이 삭제되어 이전 버전(v${prevLin.versionNo}) 문제지가 보관함으로 복원되었습니다.`,
+        };
+      }
+    }
 
     return { success: true, message: "✅ 문제지가 성공적으로 삭제되었습니다." };
   } catch (err: any) {

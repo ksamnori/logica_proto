@@ -279,7 +279,7 @@ export function useLearningFetch() {
       const studentObj = allStudents.find(s => s.id === studentId);
       const targetClassIds = studentObj?.allClassIds && studentObj.allClassIds.length > 0 ? studentObj.allClassIds : [classId];
 
-      const { data: exams } = await supabase.from('exam_assignment').select('assignment_id, status, total_score, created_at, exam_master!inner(exam_id, title, sub_title, exam_type, total_questions)').eq('student_id', studentId).order('created_at', { ascending: false });
+      const { data: exams } = await supabase.from('exam_assignment').select('assignment_id, admission_session_id, status, total_score, created_at, exam_master!inner(exam_id, title, sub_title, exam_type, total_questions)').eq('student_id', studentId).order('created_at', { ascending: false });
       const { data: hws } = await supabase.from('homework_assignment').select('*, textbook(title), student_homework_result(*)').in('class_id', targetClassIds).neq('homework_title', '[시스템] 수업 진도 완료 기록');
 
       const examIds = exams?.map(e => e.assignment_id) || [];
@@ -331,6 +331,14 @@ export function useLearningFetch() {
       let combined: any[] = [];
       exams?.forEach(ex => {
         const m = unwrap(ex.exam_master);
+        if (
+          Boolean((ex as any).admission_session_id) ||
+          ['입학테스트', '진단평가'].includes(String(m?.exam_type || '').trim()) ||
+          isConfidentialExamText(m?.exam_type) ||
+          isConfidentialExamText(m?.title)
+        ) {
+          return;
+        }
         let type = 'other';
         if (['주간테스트', '중간테스트', '중간평가'].includes(m?.exam_type)) type = 'exam';
         else if (['분기테스트', '분기평가'].includes(m?.exam_type)) type = 'quarterly';
@@ -344,7 +352,7 @@ export function useLearningFetch() {
         const tcCnt = exCounts[ex.assignment_id]?.tc || 0;
         const xCnt = exCounts[ex.assignment_id]?.x || 0;
         let finalExStatus = ex.status;
-        if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(finalExStatus)) {
+        if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료', '보류'].includes(finalExStatus)) {
           finalExStatus = '최종완료';
           supabase.from('exam_assignment').update({ status: '최종완료' }).eq('assignment_id', ex.assignment_id).then();
         }
@@ -356,7 +364,8 @@ export function useLearningFetch() {
           realId: ex.assignment_id, masterId: m?.exam_id, title: m?.title || '제목 없음', subTitle: m?.sub_title, 
           date: ex.created_at, status: finalExStatus, total: totalQ, score: ex.total_score || 0,
           oCount: oCnt, tcCount: tcCnt, xCount: xCnt, helpedCount: exCounts[ex.assignment_id]?.helped || 0,
-          isCompleted: ['제출완료', '채점완료', '완료', '최종완료'].includes(finalExStatus)
+          isCompleted: ['제출완료', '채점완료', '완료', '최종완료'].includes(finalExStatus),
+          isOnHold: finalExStatus === '보류'
         });
       });
 
@@ -372,7 +381,7 @@ export function useLearningFetch() {
         const hwTcCnt = hwCounts[hw.homework_id]?.tc || 0;
         const hwXCnt = hwCounts[hw.homework_id]?.x || 0;
         let finalHwStatus = res?.status || '미제출';
-        if (totalHwQ > 0 && (hwOCnt + hwTcCnt) >= totalHwQ && hwXCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(finalHwStatus)) {
+        if (totalHwQ > 0 && (hwOCnt + hwTcCnt) >= totalHwQ && hwXCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료', '보류'].includes(finalHwStatus)) {
           finalHwStatus = '채점완료';
           if (res?.hw_result_id) {
             supabase.from('student_homework_result').update({ status: '채점완료', checked_at: new Date().toISOString() }).eq('hw_result_id', res.hw_result_id).then();
@@ -385,7 +394,8 @@ export function useLearningFetch() {
           target_questions: targetQs, title: hw.homework_title, subTitle: tb?.title || '교재과제', source: tb?.title || '교재',
           date: hw.created_at || new Date().toISOString(), status: finalHwStatus, total: totalHwQ,
           oCount: hwOCnt, tcCount: hwTcCnt, xCount: hwXCnt, helpedCount: hwCounts[hw.homework_id]?.helped || 0,
-          isCompleted: ['제출완료', '채점완료', '완료', '최종완료'].includes(finalHwStatus)
+          isCompleted: ['제출완료', '채점완료', '완료', '최종완료'].includes(finalHwStatus),
+          isOnHold: finalHwStatus === '보류'
         });
       });
 
@@ -596,7 +606,7 @@ export function useLearningFetch() {
                  const tcCnt = counts[d.assignment_id]?.tc || 0;
                  const xCnt = counts[d.assignment_id]?.x || 0;
                  let resolvedStatus = d.status;
-                 if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(resolvedStatus)) {
+                 if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료', '보류'].includes(resolvedStatus)) {
                    resolvedStatus = '최종완료';
                    supabase.from('exam_assignment').update({ status: '최종완료' }).eq('assignment_id', d.assignment_id).then();
                  }
@@ -663,7 +673,7 @@ export function useLearningFetch() {
                   const tcCnt = hCounts[hKey]?.tc || 0;
                   const xCnt = hCounts[hKey]?.x || 0;
                   let resolvedStatus = res?.status || '미제출';
-                  if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(resolvedStatus)) {
+                  if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료', '보류'].includes(resolvedStatus)) {
                     resolvedStatus = '채점완료';
                   }
                   list.push({
@@ -684,7 +694,7 @@ export function useLearningFetch() {
                     const tcCnt = hCounts[hKey]?.tc || 0;
                     const xCnt = hCounts[hKey]?.x || 0;
                     let resolvedStatus = res?.status || '미제출';
-                    if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(resolvedStatus)) {
+                    if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료', '보류'].includes(resolvedStatus)) {
                       resolvedStatus = '채점완료';
                     }
                     list.push({
@@ -737,7 +747,7 @@ export function useLearningFetch() {
               const tcCnt = eCounts[e.assignment_id]?.tc || 0;
               const xCnt = eCounts[e.assignment_id]?.x || 0;
               let resolvedStatus = e.status;
-              if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료'].includes(resolvedStatus)) {
+              if (totalQ > 0 && (oCnt + tcCnt) >= totalQ && xCnt === 0 && !['제출완료', '채점완료', '완료', '최종완료', '보류'].includes(resolvedStatus)) {
                 resolvedStatus = '최종완료';
                 supabase.from('exam_assignment').update({ status: '최종완료' }).eq('assignment_id', e.assignment_id).then();
               }
@@ -930,7 +940,7 @@ export function useLearningFetch() {
         supabase
           .from('exam_assignment')
           .select(
-            'assignment_id, status, total_score, class_id, created_at, exam_master!inner(exam_type, title, sub_title, total_questions)'
+            'assignment_id, admission_session_id, status, total_score, class_id, created_at, exam_master!inner(exam_type, title, sub_title, total_questions)'
           )
           .eq('student_id', studentId),
       ]);
@@ -1011,7 +1021,7 @@ export function useLearningFetch() {
 
       const fixingQids = new Set<any>();
       const fixingExamIds = (examsData || [])
-        .filter((ex: any) => ex.status === '채점확정')
+        .filter((ex: any) => ['채점확정', '보류'].includes(ex.status))
         .map((ex: any) => ex.assignment_id);
 
       if (fixingExamIds.length > 0) {
@@ -1025,7 +1035,12 @@ export function useLearningFetch() {
       const confidentialPreviewExamIds = (examsData || [])
         .filter((ex: any) => {
           const m = unwrap(ex.exam_master);
-          return isConfidentialExamText(m?.exam_type) || isConfidentialExamText(m?.title);
+          return (
+            Boolean(ex.admission_session_id) ||
+            ['입학테스트', '진단평가'].includes(String(m?.exam_type || '').trim()) ||
+            isConfidentialExamText(m?.exam_type) ||
+            isConfidentialExamText(m?.title)
+          );
         })
         .map((ex: any) => ex.assignment_id);
       if (confidentialPreviewExamIds.length > 0 && uniqueIncIds.length > 0) {
@@ -1093,6 +1108,14 @@ export function useLearningFetch() {
           const rawTitle = master?.title;
           const rawSubTitle = master?.sub_title;
           const tq = master?.total_questions;
+
+          const isAdmissionDiagnostic =
+            Boolean(ex.admission_session_id) ||
+            ['입학테스트', '진단평가'].includes(String(type || '').trim()) ||
+            isConfidentialExamText(type) ||
+            isConfidentialExamText(rawTitle);
+          if (isAdmissionDiagnostic) return;
+          if (ex.status === '보류') return;
 
           const isWeeklyIncorrect = (() => {
             const t = String(rawTitle || '').trim();
@@ -1193,7 +1216,7 @@ export function useLearningFetch() {
 
           const resObj = hwResMap.get(hw.homework_id);
           const status = resObj?.status || '미제출';
-          if (['제출완료', '채점완료', '완료', '최종완료'].includes(status)) return;
+          if (['제출완료', '채점완료', '완료', '최종완료', '보류'].includes(status)) return;
 
           let tqLen = 0;
           try {

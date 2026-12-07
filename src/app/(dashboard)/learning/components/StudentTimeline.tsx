@@ -119,12 +119,17 @@ interface StudentTimelineProps {
   setSelectedBlocks: React.Dispatch<React.SetStateAction<string[]>>;
   handleSelectAllStudent: () => void;
   handleBulkCompleteStudent: () => void;
+  handleBulkHoldStudent?: () => void;
+  activePendingCount?: number;
+  onHoldAllExceptLatest?: () => void;
   handleBulkDeleteStudent: () => void;
   handleGenerateIncorrectPrint: () => void;
   handleExtractCommonHomework: () => void; 
   isGeneratingPrint: boolean;
   formatDateLabel: (dateStr: string, includeTime?: boolean) => string;
   handleForceComplete: (e: React.MouseEvent, type: string, id: string, targetStudentId: string) => void;
+  handleToggleHoldItem?: (e: React.MouseEvent, type: string, id: string | number, targetStudentId: string, currentStatus: string) => void;
+  handleUncompleteItem?: (e: React.MouseEvent, type: string, id: string | number, targetStudentId: string) => void;
   handleDeleteExam: (assignmentId: string, studentId: string) => void;
   handleDeleteHomework: (hwId: string, studentId: string) => void;
   handleDeletePrint: (assignmentId: string, examId: string, studentId: string) => void;
@@ -219,9 +224,9 @@ const InlineCalendar = ({ label, dateValue, onDateChange, colorTheme }: { label:
 export default function StudentTimeline({
   currentView, activeTab, dateFilter, setDateFilter, isLoading,
   filteredTimeline = [], selectedBlocks = [], setSelectedBlocks, handleSelectAllStudent,
-  handleBulkCompleteStudent, handleBulkDeleteStudent,
+  handleBulkCompleteStudent, handleBulkHoldStudent, activePendingCount, onHoldAllExceptLatest, handleBulkDeleteStudent,
   handleGenerateIncorrectPrint, handleExtractCommonHomework, isGeneratingPrint,
-  formatDateLabel, handleForceComplete, handleDeleteExam, handleDeleteHomework, handleDeletePrint, handlePrintItem, handleEditHomeworkToStep2, handleEditExamToStep2,
+  formatDateLabel, handleForceComplete, handleToggleHoldItem, handleUncompleteItem, handleDeleteExam, handleDeleteHomework, handleDeletePrint, handlePrintItem, handleEditHomeworkToStep2, handleEditExamToStep2,
   handleBulkPrintAction, handleRenameItem, openRawIncManageModal, handleEditRawIncorrectToStep2, handleDeleteRawIncArchive
 }: StudentTimelineProps) {
   
@@ -1336,6 +1341,26 @@ export default function StudentTimeline({
                 🔗 공통 과제 분리
               </button>
             )}
+            {activeTab !== 'ARCHIVE' && activeTab !== 'RAW_INCORRECT' && handleBulkHoldStudent && (
+              <button
+                onClick={handleBulkHoldStudent}
+                disabled={selectedBlocks.length === 0}
+                title="완료 처리하지 않고 학생 대시보드·태블릿 포털에서만 잠시 숨깁니다"
+                className="px-2 py-1 rounded bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 font-bold text-[11.5px] xl:text-[12px] disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                ⏸️ 선택 보류 ({selectedBlocks.length})
+              </button>
+            )}
+            {activeTab !== 'ARCHIVE' && activeTab !== 'RAW_INCORRECT' && onHoldAllExceptLatest && (
+              <button
+                onClick={onHoldAllExceptLatest}
+                disabled={(activePendingCount ?? 0) <= 1}
+                title="가장 최근 미완료 1건만 학생 태블릿에 남기고 이전 미완료 항목을 일괄 보류(숨김) 처리합니다"
+                className="px-2 py-1 rounded bg-amber-100/80 text-amber-900 border border-amber-300 hover:bg-amber-200/80 font-bold text-[11.5px] xl:text-[12px] disabled:opacity-40 shadow-sm whitespace-nowrap shrink-0"
+              >
+                ⚡ 최신 1건 외 일괄 보류{typeof activePendingCount === 'number' && activePendingCount > 1 ? ` (${activePendingCount - 1})` : ''}
+              </button>
+            )}
             <button onClick={handleBulkCompleteStudent} disabled={selectedBlocks.length === 0} className="px-2 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 font-bold text-[11.5px] xl:text-[12px] disabled:opacity-40 whitespace-nowrap shrink-0">✅ 선택 완료 ({selectedBlocks.length})</button>
             <button onClick={handleBulkDeleteStudent} disabled={selectedBlocks.length === 0} className="px-2 py-1 rounded bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 font-bold text-[11.5px] xl:text-[12px] disabled:opacity-40 whitespace-nowrap shrink-0">🗑️ 선택 삭제 ({selectedBlocks.length})</button>
             
@@ -2158,7 +2183,9 @@ export default function StudentTimeline({
                   xCount={finalXCount}
                   status={statusText}
                   statusTone={statusToneOf(statusText, !!isCompleted, item.type === 'overdue')}
+                  onHoldToggle={!isRawLike && handleToggleHoldItem ? (e) => handleToggleHoldItem(e, completeKind, item.realId, currentView.studentId, statusText) : undefined}
                   onComplete={(e) => handleForceComplete(e, completeKind, item.realId, currentView.studentId)}
+                  onUncomplete={!isRawLike && handleUncompleteItem ? (e) => handleUncompleteItem(e, completeKind, item.realId, currentView.studentId) : undefined}
                   primary={isRawLike
                     ? { label: '문제 보기', tone: 'danger', onClick: (e) => handlePrintItem(e, 'raw_inc', null, item.target_questions, displayTitle, item.subTitle) }
                     : { label: '상세', onClick: goDetail }}

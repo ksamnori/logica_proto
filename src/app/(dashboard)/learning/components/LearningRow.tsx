@@ -7,7 +7,7 @@
 
 import React, { useState } from "react";
 
-export type RowTone = "success" | "warn" | "danger" | "neutral";
+export type RowTone = "success" | "warn" | "danger" | "neutral" | "hold";
 
 export type RowMenuItem = {
   label: string;
@@ -36,7 +36,9 @@ type Props = {
   status: string;
   statusTone: RowTone;
 
+  onHoldToggle?: (e: React.MouseEvent) => void;
   onComplete?: (e: React.MouseEvent) => void;
+  onUncomplete?: (e: React.MouseEvent) => void;
   primary: { label: string; onClick: (e: React.MouseEvent) => void; tone?: "brand" | "danger" };
   menu: RowMenuItem[];
 };
@@ -57,6 +59,7 @@ export const shortDate = (raw?: string) => {
 
 // 상태 문자열 → 색 (상태 색 규칙)
 export const statusToneOf = (status: string, completed: boolean, overdueContext = false): RowTone => {
+  if (status === "보류") return "hold";
   if (completed) return "success";
   if (["미응시", "응시전", "미제출"].includes(status)) return overdueContext ? "danger" : "neutral";
   return "warn";
@@ -67,20 +70,25 @@ const TONE_CLASS: Record<RowTone, string> = {
   warn: "bg-warn-soft text-warn-ink",
   danger: "bg-danger-soft text-danger-ink",
   neutral: "bg-slate-100 text-slate-600",
+  hold: "bg-amber-100 text-amber-800 border border-amber-200",
 };
 
 export default function LearningRow(p: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const scored = (p.oCount || 0) + (p.tcCount || 0) + (p.xCount || 0) > 0;
+  const isOnHold = p.status === "보류";
+  const hasUnresolvedItems = (p.totalQ || 0) > 0 && ((p.oCount || 0) + (p.tcCount || 0)) < (p.totalQ || 0);
   const visibleMenu = p.menu.filter(m => !m.hidden);
   const normalItems = visibleMenu.filter(m => !m.danger);
   const dangerItems = visibleMenu.filter(m => m.danger);
 
   const rowCls = p.selected
     ? "border-rose-300 bg-rose-50"
-    : p.completed
-      ? "border-slate-200 bg-slate-50"
-      : "border-slate-200 bg-white hover:border-brand/40";
+    : isOnHold
+      ? "border-amber-200 bg-amber-50/40"
+      : p.completed
+        ? "border-slate-200 bg-slate-50"
+        : "border-slate-200 bg-white hover:border-brand/40";
 
   const stop = (e: React.MouseEvent) => e.stopPropagation();
 
@@ -128,7 +136,24 @@ export default function LearningRow(p: Props) {
 
       {/* 오른쪽 */}
       <div className="flex items-center gap-2 shrink-0" onClick={stop}>
-        <span className={`min-w-[52px] text-center px-2 py-1 rounded-full text-xs font-semibold whitespace-nowrap ${TONE_CLASS[p.statusTone]}`}>{p.status}</span>
+        <span className={`min-w-[52px] text-center px-2 py-1 rounded-full text-xs font-semibold whitespace-nowrap ${TONE_CLASS[p.statusTone]}`}>
+          {isOnHold ? "포털보류" : p.status}
+        </span>
+
+        {!p.completed && p.onHoldToggle && (
+          <button
+            type="button"
+            onClick={(e) => { stop(e); p.onHoldToggle?.(e); }}
+            title={isOnHold ? "학생 대시보드 및 태블릿 포털에 다시 노출합니다" : "완료 처리하지 않고 학생 대시보드·태블릿 포털에서만 잠시 숨깁니다"}
+            className={`h-8 px-2.5 rounded-lg border text-[13px] font-semibold whitespace-nowrap transition-colors ${
+              isOnHold
+                ? "border-amber-300 bg-amber-100 text-amber-900 hover:bg-amber-200"
+                : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            {isOnHold ? "▶️ 포털노출" : "⏸️ 보류"}
+          </button>
+        )}
 
         {!p.completed && p.onComplete && (
           <button
@@ -137,6 +162,21 @@ export default function LearningRow(p: Props) {
             className="h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-[13px] font-semibold text-body hover:bg-slate-50 whitespace-nowrap"
           >
             완료처리
+          </button>
+        )}
+
+        {p.completed && p.onUncomplete && (
+          <button
+            type="button"
+            onClick={(e) => { stop(e); p.onUncomplete?.(e); }}
+            title="완료 처리를 취소하고 이전 채점 상태로 복원하여 학생 태블릿 포털에 다시 노출합니다"
+            className={`h-8 px-2.5 rounded-lg border text-[13px] font-semibold whitespace-nowrap transition-colors ${
+              hasUnresolvedItems
+                ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
+                : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
+            }`}
+          >
+            ↩️ 완료취소
           </button>
         )}
 

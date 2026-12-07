@@ -3,6 +3,13 @@
 
 import { createClient } from '@supabase/supabase-js';
 import { filterNonConfidentialQids, isConfidentialExamText } from '@/lib/confidentialExamGuard';
+import {
+    getExamLineage,
+    isWithinRecentMonths,
+    mergeLineageIntoLayoutSettings,
+    parseExamLayoutSettings,
+    stripLineageFromLayoutSettings,
+} from '@/lib/examLineage';
 
 // RLS를 우회하여 강제로 처리하기 위해 Service Role Key 사용
 const getAdminClient = () => {
@@ -171,6 +178,19 @@ export async function processIncompleteHomeworks(studentId: string, pendingHwIds
     const supabaseAdmin = getAdminClient();
 
     try {
+        const { data: holdResRows } = await supabaseAdmin
+            .from('student_homework_result')
+            .select('homework_id, status')
+            .eq('student_id', studentId)
+            .in('homework_id', pendingHwIds);
+        const excludedHwIdSet = new Set(
+            (holdResRows || [])
+                .filter((r: any) => ['제출완료', '채점완료', '완료', '최종완료', '보류'].includes(String(r.status || '').trim()))
+                .map((r: any) => Number(r.homework_id))
+        );
+        const activePendingHwIds = (pendingHwIds || []).filter((id) => !excludedHwIdSet.has(Number(id)));
+        if (activePendingHwIds.length === 0) return { success: true };
+
         const { data: hwData, error: hwErr } = await supabaseAdmin.from('homework_assignment')
             .select(`
                 homework_id, 
@@ -179,14 +199,14 @@ export async function processIncompleteHomeworks(studentId: string, pendingHwIds
                 target_questions,
                 class ( instructor_id )
             `)
-            .in('homework_id', pendingHwIds);
+            .in('homework_id', activePendingHwIds);
         
         if (hwErr) throw hwErr;
 
         const { data: hwAnsData } = await supabaseAdmin.from('student_homework_answer')
             .select('homework_id, tq_id')
             .eq('student_id', studentId)
-            .in('homework_id', pendingHwIds)
+            .in('homework_id', activePendingHwIds)
             .in('grading_code', ['O', 'TO', 'RO', 'TC', 'a', 'b', 'c']);
 
         const hwResolvedMap = new Map<number, Set<number>>();
@@ -912,6 +932,31 @@ export async function updateExamMasterFieldsAction(examId: string, fields: Recor
     }
 }
 
+async function trySyncClinicExamLineageColumns(
+    supabaseAdmin: ReturnType<typeof getAdminClient>,
+    examId: string,
+    lineage: {
+        rootExamId: string;
+        versionNo: number;
+        isArchived: boolean;
+        archivedAt?: string | null;
+    }
+) {
+    try {
+        await supabaseAdmin
+            .from("exam_master")
+            .update({
+                root_exam_id: lineage.rootExamId,
+                version_no: lineage.versionNo,
+                is_archived: lineage.isArchived,
+                archived_at: lineage.archivedAt ?? null,
+            })
+            .eq("exam_id", examId);
+    } catch {
+        // 선택적 DDL 실행 전에도 layout_settings.lineage 기반으로 안전하게 동작
+    }
+}
+
 // 🌟 [신규] 시험지 뷰어(/exam/viewer)에서 exam_master 생성/갱신 및 문항 저장 (RLS 우회 보장)
 export async function saveExamViewerMasterAction(params: {
     targetExamIdToRebuild?: string | null;
@@ -920,6 +965,8 @@ export async function saveExamViewerMasterAction(params: {
     masterPayload: Record<string, any>;
     preItems?: { question_id: any; sort_order: number; assigned_score: number | null }[];
     editOriginalAssignId?: string | number | null;
+    forceInPlaceRebuild?: boolean;
+    migratePendingAssignments?: boolean;
 }) {
     const supabaseAdmin = getAdminClient();
     const {
@@ -929,6 +976,8 @@ export async function saveExamViewerMasterAction(params: {
         masterPayload,
         preItems = [],
         editOriginalAssignId = null,
+        forceInPlaceRebuild = false,
+        migratePendingAssignments = true,
     } = params;
 
     const lockKey = `exam:${targetExamIdToRebuild || examId || `new_${masterPayload?.instructor_id || 'anon'}`}`;
@@ -937,6 +986,9 @@ export async function saveExamViewerMasterAction(params: {
         try {
             let finalExamId = examId || null;
             let forkedFromShared = false;
+            let versionReplaced = false;
+            let newVersionNo: number | null = null;
+            let migratedPendingCount = 0;
 
             if (isRebuildOrNew) {
                 // 동일 question_id 중복 저장 원천 방지 (첫 등장 순서 보존)
@@ -958,13 +1010,12 @@ export async function saveExamViewerMasterAction(params: {
                     throw new Error("저장할 유효 문항이 없어 기존 문제지 보호를 위해 저장을 중단했습니다.");
                 }
 
-                const normalizedPayload = {
+                const normalizedPayload: Record<string, any> = {
                     ...masterPayload,
                     total_questions: dedupedPreItems.length,
                 };
 
-                // 🛡️ 개별 학생 타임라인/채점창에서 [문제 수정]을 눌렀는데 원본 시험지가 2명 이상에게 공유 배부된 시험지라면
-                // 원본 공용 시험지를 덮어써서 다른 학생·보관함의 문항이 줄어들거나 늘어나는 사고를 막기 위해 해당 학생 전용 사본으로 분기!
+                // 🛡️ 1) 개별 학생 타임라인/채점창에서 [문제 수정] 진입 (editOriginalAssignId 존재)
                 let shouldForkInsteadOfRebuild = false;
                 if (targetExamIdToRebuild && editOriginalAssignId) {
                     const { count: sharedAssignCount } = await supabaseAdmin
@@ -976,7 +1027,162 @@ export async function saveExamViewerMasterAction(params: {
                     }
                 }
 
-                if (targetExamIdToRebuild && !shouldForkInsteadOfRebuild) {
+                // 🛡️ 2) 문제지 보관함/뷰어에서 공용 시험지 문항 수정 진입 (!editOriginalAssignId)
+                // 이미 학생에게 배부된 시험지라면(directAssignments.length > 0), 강제 직접복구(forceInPlaceRebuild)가 아닌 한
+                // 구버전을 자동 아카이브(보관)하고 새 버전으로 교체하여 과거 채점 기록 훼손을 원천 방지합니다.
+                let shouldVersionReplace = false;
+                let origExamRow: any = null;
+                let origDirectAssignments: any[] = [];
+
+                if (targetExamIdToRebuild) {
+                    const [{ data: fetchedOrig }, { data: fetchedAssigns }] = await Promise.all([
+                        supabaseAdmin
+                            .from("exam_master")
+                            .select("exam_id, tenant_id, layout_settings")
+                            .eq("exam_id", targetExamIdToRebuild)
+                            .maybeSingle(),
+                        supabaseAdmin
+                            .from("exam_assignment")
+                            .select("assignment_id, status, created_at")
+                            .eq("exam_id", targetExamIdToRebuild),
+                    ]);
+                    origExamRow = fetchedOrig;
+                    origDirectAssignments = fetchedAssigns || [];
+
+                    if (!editOriginalAssignId && origDirectAssignments.length > 0 && !forceInPlaceRebuild) {
+                        shouldVersionReplace = true;
+                    }
+                }
+
+                if (shouldVersionReplace && origExamRow && targetExamIdToRebuild) {
+                    const origLineage = getExamLineage(origExamRow);
+                    const rootExamId = origLineage.rootExamId || String(targetExamIdToRebuild);
+                    const effTenantId = origExamRow.tenant_id || normalizedPayload.tenant_id;
+
+                    let maxExistingVersion = origLineage.versionNo || 1;
+                    if (effTenantId) {
+                        const { data: tenantExams } = await supabaseAdmin
+                            .from("exam_master")
+                            .select("exam_id, layout_settings")
+                            .eq("tenant_id", effTenantId);
+                        (tenantExams || []).forEach((ex: any) => {
+                            const lin = getExamLineage(ex);
+                            if (lin.rootExamId === rootExamId && lin.versionNo > maxExistingVersion) {
+                                maxExistingVersion = lin.versionNo;
+                            }
+                        });
+                    }
+                    const nextVer = maxExistingVersion + 1;
+
+                    const nextLayoutSettings = mergeLineageIntoLayoutSettings(
+                        normalizedPayload.layout_settings,
+                        {
+                            rootExamId,
+                            previousExamId: String(targetExamIdToRebuild),
+                            replacedByExamId: null,
+                            versionNo: nextVer,
+                            isArchived: false,
+                            archivedAt: null,
+                        }
+                    );
+
+                    const { data: insertedNew, error: insertNewErr } = await supabaseAdmin
+                        .from("exam_master")
+                        .insert({
+                            ...normalizedPayload,
+                            layout_settings: nextLayoutSettings,
+                        })
+                        .select()
+                        .single();
+                    if (insertNewErr || !insertedNew) {
+                        throw new Error(`개정 문제지 생성 실패: ${insertNewErr?.message || "알 수 없는 오류"}`);
+                    }
+
+                    finalExamId = insertedNew.exam_id;
+                    versionReplaced = true;
+                    newVersionNo = nextVer;
+
+                    await trySyncClinicExamLineageColumns(supabaseAdmin, String(finalExamId), {
+                        rootExamId,
+                        versionNo: nextVer,
+                        isArchived: false,
+                        archivedAt: null,
+                    });
+
+                    // 구버전(origExamRow)은 문항과 기존 응시 기록을 그대로 보존한 채 아카이브(숨김) 처리
+                    const nowIso = new Date().toISOString();
+                    const archivedLayoutSettings = mergeLineageIntoLayoutSettings(
+                        origExamRow.layout_settings,
+                        {
+                            rootExamId,
+                            versionNo: origLineage.versionNo || 1,
+                            isArchived: true,
+                            archivedAt: nowIso,
+                            replacedByExamId: String(finalExamId),
+                        }
+                    );
+                    await supabaseAdmin
+                        .from("exam_master")
+                        .update({ layout_settings: archivedLayoutSettings })
+                        .eq("exam_id", targetExamIdToRebuild);
+
+                    await trySyncClinicExamLineageColumns(
+                        supabaseAdmin,
+                        String(targetExamIdToRebuild),
+                        {
+                            rootExamId,
+                            versionNo: origLineage.versionNo || 1,
+                            isArchived: true,
+                            archivedAt: nowIso,
+                        }
+                    );
+
+                    // 선택 옵션: 아직 한 문제도 풀지 않은 최근 3개월 내 '미응시' 학생은 새 개정판으로 안전 전환
+                    if (migratePendingAssignments && finalExamId) {
+                        const now = new Date();
+                        const candidatePendingIds = origDirectAssignments
+                            .filter(
+                                (a: any) =>
+                                    String(a?.status || "미응시").trim() === "미응시" &&
+                                    isWithinRecentMonths(a?.created_at, 3, now)
+                            )
+                            .map((a: any) => a.assignment_id)
+                            .filter(Boolean);
+
+                        if (candidatePendingIds.length > 0) {
+                            const { data: answeredRows } = await supabaseAdmin
+                                .from("student_answer")
+                                .select("exam_assignment_id")
+                                .in("exam_assignment_id", candidatePendingIds);
+                            const answeredIdSet = new Set(
+                                (answeredRows || []).map((r: any) => String(r.exam_assignment_id))
+                            );
+                            const zeroAnswerPendingIds = candidatePendingIds.filter(
+                                (aid: any) => !answeredIdSet.has(String(aid))
+                            );
+                            if (zeroAnswerPendingIds.length > 0) {
+                                const { error: migErr } = await supabaseAdmin
+                                    .from("exam_assignment")
+                                    .update({ exam_id: finalExamId })
+                                    .in("assignment_id", zeroAnswerPendingIds);
+                                if (!migErr) {
+                                    migratedPendingCount = zeroAnswerPendingIds.length;
+                                }
+                            }
+                        }
+                    }
+                } else if (targetExamIdToRebuild && !shouldForkInsteadOfRebuild) {
+                    // 미출제 시험지이거나 강제 직접복구인 경우: 기존 계보 메타데이터(lineage)가 있으면 보존하며 제자리 갱신
+                    if (origExamRow) {
+                        const origParsed = parseExamLayoutSettings(origExamRow.layout_settings);
+                        if (origParsed?.lineage) {
+                            normalizedPayload.layout_settings = mergeLineageIntoLayoutSettings(
+                                normalizedPayload.layout_settings,
+                                origParsed.lineage
+                            );
+                        }
+                    }
+
                     const { error: rebuildErr } = await supabaseAdmin
                         .from("exam_master")
                         .update(normalizedPayload)
@@ -990,6 +1196,13 @@ export async function saveExamViewerMasterAction(params: {
                         .eq("exam_id", finalExamId);
                     if (delErr) throw new Error(`기존 문항 정리 실패: ${delErr.message}`);
                 } else {
+                    // 완전히 새로운 시험지(또는 복제후수정, 개인 맞춤 분기 사본)는 독립 계보(v1)로 시작하도록 기존 lineage 제거
+                    if (normalizedPayload.layout_settings) {
+                        normalizedPayload.layout_settings = stripLineageFromLayoutSettings(
+                            normalizedPayload.layout_settings
+                        );
+                    }
+
                     const { data, error: insertErr } = await supabaseAdmin
                         .from("exam_master")
                         .insert(normalizedPayload)
@@ -998,6 +1211,15 @@ export async function saveExamViewerMasterAction(params: {
                     if (insertErr || !data) throw new Error(`새 문제지 생성 실패: ${insertErr?.message || "알 수 없는 오류"}`);
                     finalExamId = data.exam_id;
                     forkedFromShared = shouldForkInsteadOfRebuild;
+
+                    if (finalExamId) {
+                        await trySyncClinicExamLineageColumns(supabaseAdmin, String(finalExamId), {
+                            rootExamId: String(finalExamId),
+                            versionNo: 1,
+                            isArchived: false,
+                            archivedAt: null,
+                        });
+                    }
                 }
 
                 if (dedupedPreItems.length > 0 && finalExamId) {
@@ -1016,15 +1238,39 @@ export async function saveExamViewerMasterAction(params: {
                 }
             } else {
                 if (!finalExamId) throw new Error("저장할 문제지 ID가 없습니다.");
+                // 레이아웃/제목만 저장할 때도 기존 layout_settings.lineage 정보가 증발하지 않도록 보존
+                const payloadToUpdate = { ...masterPayload };
+                if (payloadToUpdate.layout_settings) {
+                    const { data: existingRow } = await supabaseAdmin
+                        .from("exam_master")
+                        .select("layout_settings")
+                        .eq("exam_id", finalExamId)
+                        .maybeSingle();
+                    const existingParsed = parseExamLayoutSettings(existingRow?.layout_settings);
+                    if (existingParsed?.lineage) {
+                        payloadToUpdate.layout_settings = mergeLineageIntoLayoutSettings(
+                            payloadToUpdate.layout_settings,
+                            existingParsed.lineage
+                        );
+                    }
+                }
+
                 const { error: updateErr } = await supabaseAdmin
                     .from("exam_master")
-                    .update(masterPayload)
+                    .update(payloadToUpdate)
                     .eq("exam_id", finalExamId);
                 if (updateErr) throw new Error(`레이아웃 설정 저장 실패: ${updateErr.message}`);
                 await dedupeAndSyncExamItems(supabaseAdmin, finalExamId);
             }
 
-            return { success: true, examId: finalExamId, forkedFromShared };
+            return {
+                success: true,
+                examId: finalExamId,
+                forkedFromShared,
+                versionReplaced,
+                newVersionNo,
+                migratedPendingCount,
+            };
         } catch (err: any) {
             console.error("saveExamViewerMasterAction 실패:", err);
             return { success: false, error: err?.message };

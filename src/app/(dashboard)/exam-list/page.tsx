@@ -19,6 +19,7 @@ import PublishModal from "@/components/exam/PublishModal";
 import GradingModal from "@/components/exam/GradingModal";
 import { compareSubQuestions, buildMergedQuestionGroups, getCleanUrl } from "@/app/exam/step2/examUtils";
 import { MATHJAX_FONT_INIT_SCRIPT } from "@/lib/mathJaxFontConfig";
+import { getExamLineage } from "@/lib/examLineage";
 
 type MainTabType = 'ALL' | 'EXAM' | 'WEEKLY' | 'HOMEWORK' | 'OVERDUE' | 'INCORRECT' | 'SIMILAR';
 type ExamBucket = 'EXAM' | 'WEEKLY' | 'HOMEWORK' | 'OVERDUE' | 'INCORRECT' | 'SIMILAR' | 'OTHER';
@@ -358,6 +359,24 @@ export default function ExamListPage() {
 
   const [isSuperAdmin, setIsSuperAdmin] = useState(false);
   const [canDeleteExam, setCanDeleteExam] = useState(false);
+  const [showArchivedExams, setShowArchivedExams] = useState(false);
+  const [editConfirmModal, setEditConfirmModal] = useState<{
+    isOpen: boolean;
+    examId: string;
+    title: string;
+    directAssignCount: number;
+    lineageTotalCount: number;
+    migratePending: boolean;
+    forceInPlace: boolean;
+  }>({
+    isOpen: false,
+    examId: "",
+    title: "",
+    directAssignCount: 0,
+    lineageTotalCount: 0,
+    migratePending: true,
+    forceInPlace: false,
+  });
 
   const mathJaxRef = useRef(false);
 
@@ -1420,8 +1439,19 @@ export default function ExamListPage() {
     return false;
   };
 
+  const archivedExamCount = useMemo(
+    () =>
+      exams.filter((e) =>
+        e._lineage ? Boolean(e._lineage.isArchived) : getExamLineage(e).isArchived
+      ).length,
+    [exams]
+  );
+
   const filteredExams = useMemo(() => {
     return exams.filter(exam => {
+      const lin = exam._lineage || getExamLineage(exam);
+      if (!showArchivedExams && lin.isArchived) return false;
+
       const classified = classifyExamItem(exam);
 
       let matchMainTab = true;
@@ -1458,7 +1488,7 @@ export default function ExamListPage() {
       
       return matchMainTab && matchLevel && matchGrade && matchCreator && matchSearch;
     });
-  }, [exams, mainTab, filterLevel, filterGrade, filterCreator, searchQuery]);
+  }, [exams, mainTab, filterLevel, filterGrade, filterCreator, searchQuery, showArchivedExams]);
 
   const totalPages = Math.max(1, Math.ceil(filteredExams.length / PAGE_SIZE));
   const safeCurrentPage = Math.min(currentPage, totalPages);
@@ -1477,7 +1507,7 @@ export default function ExamListPage() {
   };
 
   const resetFilters = () => {
-    setMainTab("ALL"); setFilterLevel("ALL"); setFilterGrade("ALL"); setFilterCreator("ALL"); setSearchQuery(""); setCurrentPage(1);
+    setMainTab("ALL"); setFilterLevel("ALL"); setFilterGrade("ALL"); setFilterCreator("ALL"); setSearchQuery(""); setShowArchivedExams(false); setCurrentPage(1);
     try {
       sessionStorage.removeItem(EXAM_LIST_FILTER_STORAGE_KEY);
       sessionStorage.removeItem(EXAM_LIST_SCROLL_STORAGE_KEY);
@@ -1541,16 +1571,39 @@ export default function ExamListPage() {
     router.push('/exam/step1'); 
   };
 
-  const editExam = (examId: string) => {
+  const editExam = (
+    examId: string,
+    opts?: { forceInPlace?: boolean; migratePending?: boolean }
+  ) => {
     clearSessionStorageForExam();
     sessionStorage.setItem('editExamId', examId);
+    if (opts?.forceInPlace) {
+      sessionStorage.setItem('examEditForceInPlace', '1');
+    } else {
+      sessionStorage.removeItem('examEditForceInPlace');
+    }
+    sessionStorage.setItem(
+      'examEditMigratePending',
+      opts?.migratePending === false ? '0' : '1'
+    );
     router.push(`/exam/step2?exam_id=${examId}`);
   };
 
-  const handleForceEdit = (examId: string) => {
-    if (confirm("🚨 경고: 이미 배부되어 학생이 풀고 있을 수 있는 시험지입니다!\n강제 수정 시 기존 문항 및 채점 기록과 충돌이 발생할 수 있습니다.\n\n정말 강제로 수정하시겠습니까? (최고관리자 전용 기능)")) {
-      editExam(examId);
-    }
+  const openDistributedEditModal = (
+    examId: string,
+    title: string,
+    directAssignCount: number,
+    lineageTotalCount: number
+  ) => {
+    setEditConfirmModal({
+      isOpen: true,
+      examId,
+      title,
+      directAssignCount,
+      lineageTotalCount,
+      migratePending: true,
+      forceInPlace: false,
+    });
   };
 
   const duplicateAndEditExam = (examId: string) => {
@@ -1669,6 +1722,21 @@ export default function ExamListPage() {
           <button onClick={resetFilters} className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-sm rounded-lg transition-colors border border-slate-300 flex items-center gap-1">
             🔄 초기화
           </button>
+          {(archivedExamCount > 0 || showArchivedExams) && (
+            <button
+              type="button"
+              onClick={() => { setShowArchivedExams((prev) => !prev); setCurrentPage(1); }}
+              className={`px-3.5 py-2 font-bold text-xs rounded-lg transition-colors border flex items-center gap-1.5 ${
+                showArchivedExams
+                  ? "bg-amber-50 border-amber-300 text-amber-800 shadow-sm"
+                  : "bg-white border-slate-300 text-slate-500 hover:bg-slate-50"
+              }`}
+              title="문항 개정 수정으로 자동 보관(숨김)된 이전 버전 문제지를 함께 표시합니다"
+            >
+              <span>📦</span>
+              <span>{showArchivedExams ? "구버전 숨기기" : `구버전(${archivedExamCount})`}</span>
+            </button>
+          )}
           <button onClick={createNewExam} className="ml-2 px-5 py-2.5 bg-brand text-white font-bold text-sm rounded-lg hover:bg-blue-900 transition-colors shadow-sm flex items-center gap-2">
             <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 4v16m8-8H4"></path></svg>
             새 문제지
@@ -1729,7 +1797,25 @@ export default function ExamListPage() {
                   if (cleanStart && cleanEnd) scope = (cleanStart === cleanEnd) ? cleanStart : `${cleanStart} ~ ${cleanEnd}`;
                   else if (cleanStart) scope = cleanStart;
 
-                  const assignCount = exam.exam_assignment ? exam.exam_assignment.length : 0;
+                  const lin = exam._lineage || getExamLineage(exam);
+                  const isArchivedRow = Boolean(lin.isArchived);
+                  const versionNo = Number(lin.versionNo || 1);
+                  const hasMultiVer = Boolean((lin.versionCount || 1) > 1 || versionNo > 1);
+
+                  const assignCount =
+                    typeof lin.directAssignCount === "number"
+                      ? lin.directAssignCount
+                      : exam.exam_assignment
+                      ? exam.exam_assignment.length
+                      : 0;
+                  const lineageTotalCount =
+                    typeof lin.lineageTotalAssignCount === "number"
+                      ? lin.lineageTotalAssignCount
+                      : assignCount;
+                  const lineageRecentCount =
+                    typeof lin.lineageRecentAssignCount === "number"
+                      ? lin.lineageRecentAssignCount
+                      : assignCount;
                   const isDistributed = assignCount > 0;
                   
                   const createdTime = new Date(exam.created_at).getTime();
@@ -1739,8 +1825,20 @@ export default function ExamListPage() {
                   const typeColorClass = classified.badgeColorClass;
                   const displayTypeStr = classified.badgeLabel;
 
+                  const statusBtnLabel = isArchivedRow
+                    ? `구버전현황(${assignCount}명)`
+                    : lineageRecentCount === 0 && lineageTotalCount > 0
+                    ? `출제현황(0/${lineageTotalCount}명)`
+                    : `출제현황(${lineageRecentCount}명)`;
+
+                  const statusBtnTitle = isArchivedRow
+                    ? `이 구버전(v${versionNo}) 문제지에 직접 배부된 누적 인원 ${assignCount}명`
+                    : lineageTotalCount !== lineageRecentCount
+                    ? `최근 3개월 배부 ${lineageRecentCount}명 / 전체 누적 ${lineageTotalCount}명 (이전 학기·구버전 포함)`
+                    : `배부 인원 ${lineageRecentCount}명`;
+
                   return (
-                    <tr key={exam.exam_id} className="hover:bg-slate-50 transition-colors border-b border-slate-100">
+                    <tr key={exam.exam_id} className={`${isArchivedRow ? "bg-amber-50/30 opacity-85" : "hover:bg-slate-50"} transition-colors border-b border-slate-100`}>
                       <td className="py-2 px-3 text-center"><span className="font-bold text-slate-600 text-xs">{targetGrade}</span></td>
                       <td className="py-2 px-3 text-center">
                         <span className={`px-2 py-0.5 rounded text-[11px] font-bold shadow-sm border ${typeColorClass}`}>{displayTypeStr}</span>
@@ -1758,7 +1856,16 @@ export default function ExamListPage() {
                           <button onClick={() => { clearSessionStorageForExam(); router.push(`/exam/viewer?exam_id=${exam.exam_id}`); }} className="font-bold text-slate-800 text-[13.5px] hover:underline hover:text-blue-600 transition-colors text-left truncate">{exam.title}</button>
                           
                           {exam.sub_title && exam.sub_title !== '-' && <span className="bg-indigo-50 text-indigo-600 border border-indigo-200 px-1.5 py-0.5 rounded text-[11px] font-bold shadow-sm shrink-0">{exam.sub_title}</span>}
-                          {isNew && <span className="text-[10px] font-bold text-blue-500 tracking-tighter bg-blue-50 px-1.5 py-0.5 rounded border border-blue-100 shrink-0">NEW</span>}
+                          {isArchivedRow ? (
+                            <span className="text-[10px] font-extrabold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded border border-amber-300 shrink-0" title="문항 개정으로 자동 보관된 구버전 문제지입니다">
+                              📦 보관됨 · v{versionNo}
+                            </span>
+                          ) : hasMultiVer ? (
+                            <span className="text-[10px] font-extrabold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-200 shrink-0" title="개정된 최신 버전 문제지입니다 (이전 버전 응시 기록은 출제현황에 통합되어 있습니다)">
+                              v{versionNo}
+                            </span>
+                          ) : null}
+                          {isNew && !isArchivedRow && <span className="text-[10px] font-bold text-blue-500 tracking-tighter bg-blue-50 px-1.5 py-0.5 rounded border border-blue-100 shrink-0">NEW</span>}
                         </div>
                         <div className="text-[11px] font-bold text-slate-400 tracking-tight flex items-center gap-1.5 pl-[46px]">
                           <span>{exam.total_questions || 0}문제</span><span className="text-slate-300">|</span><span>{diff}</span><span className="text-slate-300">|</span><span className="truncate max-w-[240px]" title={scope}>{scope}</span>
@@ -1782,41 +1889,68 @@ export default function ExamListPage() {
                             클리닉 미리보기
                           </button>
 
-                          <button onClick={() => setPublishModal({ isOpen: true, examId: exam.exam_id, title: exam.title })} className="w-[56px] h-[27px] flex items-center justify-center shrink-0 bg-brand hover:bg-blue-900 text-white rounded text-[11px] font-bold shadow-sm transition-colors">
-                            출제하기
+                          {isArchivedRow ? (
+                            <button
+                              disabled
+                              className="w-[56px] h-[27px] flex items-center justify-center shrink-0 bg-slate-100 text-slate-400 border border-slate-200 rounded text-[11px] font-bold cursor-not-allowed"
+                              title="보관된 구버전 문제지는 신규 출제할 수 없습니다 (최신 버전을 이용해 주세요)"
+                            >
+                              구버전
+                            </button>
+                          ) : (
+                            <button onClick={() => setPublishModal({ isOpen: true, examId: exam.exam_id, title: exam.title })} className="w-[56px] h-[27px] flex items-center justify-center shrink-0 bg-brand hover:bg-blue-900 text-white rounded text-[11px] font-bold shadow-sm transition-colors">
+                              출제하기
+                            </button>
+                          )}
+                          
+                          <button
+                            onClick={() => {
+                              try {
+                                if (listScrollRef.current) {
+                                  sessionStorage.setItem(EXAM_LIST_SCROLL_STORAGE_KEY, String(listScrollRef.current.scrollTop));
+                                }
+                                sessionStorage.setItem(
+                                  EXAM_LIST_GRADING_MODAL_STORAGE_KEY,
+                                  JSON.stringify({ isOpen: true, examId: exam.exam_id, title: exam.title })
+                                );
+                                sessionStorage.setItem("logica_exam_list_from_grading_modal", "1");
+                                window.history.replaceState(
+                                  null,
+                                  "",
+                                  `/exam-list?open_grading_exam_id=${encodeURIComponent(exam.exam_id)}&open_grading_title=${encodeURIComponent(exam.title || "")}`
+                                );
+                              } catch (e) {}
+                              setGradingModal({ isOpen: true, examId: exam.exam_id, title: exam.title });
+                            }}
+                            title={statusBtnTitle}
+                            className="px-2.5 min-w-[78px] h-[27px] flex items-center justify-center shrink-0 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded text-[11px] font-bold shadow-sm transition-colors"
+                          >
+                            {statusBtnLabel}
                           </button>
                           
-                          <button onClick={() => {
-                            try {
-                              if (listScrollRef.current) {
-                                sessionStorage.setItem(EXAM_LIST_SCROLL_STORAGE_KEY, String(listScrollRef.current.scrollTop));
+                          {isArchivedRow ? (
+                            <button
+                              disabled
+                              className="w-[58px] h-[27px] flex items-center justify-center shrink-0 bg-slate-50 text-slate-400 rounded text-[11px] font-bold cursor-not-allowed border border-slate-200"
+                              title="보관된 구버전 문제지입니다"
+                            >
+                              보관됨
+                            </button>
+                          ) : isDistributed ? (
+                            <button
+                              onClick={() =>
+                                openDistributedEditModal(
+                                  exam.exam_id,
+                                  exam.title,
+                                  assignCount,
+                                  lineageTotalCount
+                                )
                               }
-                              sessionStorage.setItem(
-                                EXAM_LIST_GRADING_MODAL_STORAGE_KEY,
-                                JSON.stringify({ isOpen: true, examId: exam.exam_id, title: exam.title })
-                              );
-                              sessionStorage.setItem("logica_exam_list_from_grading_modal", "1");
-                              window.history.replaceState(
-                                null,
-                                "",
-                                `/exam-list?open_grading_exam_id=${encodeURIComponent(exam.exam_id)}&open_grading_title=${encodeURIComponent(exam.title || "")}`
-                              );
-                            } catch (e) {}
-                            setGradingModal({ isOpen: true, examId: exam.exam_id, title: exam.title });
-                          }} className="w-[74px] h-[27px] flex items-center justify-center shrink-0 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded text-[11px] font-bold shadow-sm transition-colors">
-                            출제현황({assignCount}명)
-                          </button>
-                          
-                          {isDistributed ? (
-                            isSuperAdmin ? (
-                              <button onClick={() => handleForceEdit(exam.exam_id)} className="w-[66px] h-[27px] flex items-center justify-center shrink-0 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded text-[11px] font-bold shadow-sm transition-colors border border-rose-200 gap-0.5" title="최고관리자 전용 강제 수정">
-                                🚨 강제수정
-                              </button>
-                            ) : (
-                              <button disabled className="w-[66px] h-[27px] flex items-center justify-center shrink-0 bg-slate-50 text-slate-400 rounded text-[11px] font-bold cursor-not-allowed border border-slate-200 gap-0.5" title="이미 출제되어 수정할 수 없습니다">
-                                🔒 수정불가
-                              </button>
-                            )
+                              className="w-[58px] h-[27px] flex items-center justify-center shrink-0 bg-white hover:bg-blue-50 text-blue-700 rounded text-[11px] font-bold shadow-sm transition-colors border border-blue-200"
+                              title="기존 응시생 기록을 구버전으로 자동 보존하고 수정된 내용으로 문제지를 교체합니다"
+                            >
+                              수정
+                            </button>
                           ) : (
                             <button onClick={() => editExam(exam.exam_id)} className="w-[58px] h-[27px] flex items-center justify-center shrink-0 bg-white hover:bg-slate-50 text-slate-600 rounded text-[11px] font-bold shadow-sm transition-colors border border-slate-300">
                               수정
@@ -1945,6 +2079,130 @@ export default function ExamListPage() {
         }} 
         onUpdate={() => loadExams(true)} 
       />
+
+      {/* 🌟 출제된 문제지 문항 수정 안내 모달 (겉보기에는 덮어쓰기, 내부적으로는 구버전 아카이브 + 새 버전 교체) */}
+      {editConfirmModal.isOpen && (
+        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 flex items-center justify-center p-4 animate-[fadeIn_0.15s_ease-out]">
+          <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden border border-slate-200">
+            <div className="bg-brand px-6 py-4 flex justify-between items-center text-white">
+              <h3 className="font-bold text-base flex items-center gap-2">
+                <span>✏️</span> 출제된 문제지 문항 수정
+              </h3>
+              <button
+                type="button"
+                onClick={() =>
+                  setEditConfirmModal((prev) => ({ ...prev, isOpen: false }))
+                }
+                className="text-blue-100 hover:text-white text-xl leading-none font-bold"
+              >
+                &times;
+              </button>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <div className="bg-blue-50/70 border border-blue-100 rounded-xl p-4 space-y-1.5">
+                <p className="text-sm font-bold text-slate-800 truncate">
+                  {editConfirmModal.title}
+                </p>
+                <p className="text-xs font-bold text-slate-600 leading-relaxed">
+                  현재 버전 응시 기록{" "}
+                  <strong className="text-brand">
+                    {editConfirmModal.directAssignCount}명
+                  </strong>
+                  {editConfirmModal.lineageTotalCount >
+                  editConfirmModal.directAssignCount
+                    ? ` (누적 ${editConfirmModal.lineageTotalCount}명)`
+                    : ""}
+                  이 존재합니다. 수정 후 저장하면{" "}
+                  <strong className="text-slate-800">
+                    보관함 목록에는 수정된 문제지 1개만 그대로 유지
+                  </strong>
+                  되며, 이미 응시한 학생들의 채점 기록은 구버전으로 안전하게 보존됩니다.
+                </p>
+              </div>
+
+              {!editConfirmModal.forceInPlace && (
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer hover:bg-slate-100/70 transition-colors">
+                  <input
+                    type="checkbox"
+                    checked={editConfirmModal.migratePending}
+                    onChange={(e) =>
+                      setEditConfirmModal((prev) => ({
+                        ...prev,
+                        migratePending: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 w-4 h-4 accent-brand rounded cursor-pointer shrink-0"
+                  />
+                  <div className="text-xs">
+                    <div className="font-bold text-slate-800">
+                      아직 풀지 않은 &lsquo;미응시&rsquo; 학생도 수정된 문제지로 자동 전환 (권장)
+                    </div>
+                    <div className="font-semibold text-slate-500 mt-0.5">
+                      최근 3개월 내 배부만 받고 답안이 0개인 미응시 학생은 새 문제지로 자동 연결되며, 이미 풀었거나 채점된 학생은 기존 문제지가 그대로 유지됩니다.
+                    </div>
+                  </div>
+                </label>
+              )}
+
+              {isSuperAdmin && (
+                <label className="flex items-start gap-2.5 p-3 rounded-xl border border-rose-200 bg-rose-50/50 cursor-pointer hover:bg-rose-50 transition-colors">
+                  <input
+                    type="checkbox"
+                    checked={editConfirmModal.forceInPlace}
+                    onChange={(e) =>
+                      setEditConfirmModal((prev) => ({
+                        ...prev,
+                        forceInPlace: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 w-4 h-4 accent-rose-600 rounded cursor-pointer shrink-0"
+                  />
+                  <div className="text-xs">
+                    <div className="font-bold text-rose-700">
+                      🚨 구버전 분리 없이 원본 직접 덮어쓰기 (최고관리자 긴급 복구 전용)
+                    </div>
+                    <div className="font-semibold text-rose-600/80 mt-0.5">
+                      이미 응시 중인 시험지의 문항 누락을 원본에 직접 복구할 때만 사용하세요. 문항을 삭제·교체하면 기존 채점 답안과 어긋날 수 있습니다.
+                    </div>
+                  </div>
+                </label>
+              )}
+            </div>
+
+            <div className="px-6 py-4 bg-slate-50 border-t border-slate-200 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() =>
+                  setEditConfirmModal((prev) => ({ ...prev, isOpen: false }))
+                }
+                className="px-4 py-2 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-600 transition-colors"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = editConfirmModal.examId;
+                  const forceInPlace = editConfirmModal.forceInPlace;
+                  const migratePending = editConfirmModal.migratePending;
+                  setEditConfirmModal((prev) => ({ ...prev, isOpen: false }));
+                  editExam(targetId, { forceInPlace, migratePending });
+                }}
+                className={`px-5 py-2 rounded-lg text-xs font-bold text-white shadow-sm transition-colors ${
+                  editConfirmModal.forceInPlace
+                    ? "bg-rose-600 hover:bg-rose-700"
+                    : "bg-brand hover:bg-blue-900"
+                }`}
+              >
+                {editConfirmModal.forceInPlace
+                  ? "🚨 원본 직접 복구 편집"
+                  : "문항 편집기로 이동"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 🌟 방어용 스크롤 및 오버플로우 방지가 적용된 정답지 모달 뷰어 */}
       {answerModal.isOpen && (

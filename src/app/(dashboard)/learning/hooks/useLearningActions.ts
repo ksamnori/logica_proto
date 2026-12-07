@@ -6,6 +6,7 @@ import {
   renameHomeworkAssignmentAction,
   deleteHomeworkAssignmentAction,
   forceCompleteHomeworkBatchAction,
+  updateLearningPortalExposureAction,
 } from "@/app/actions/auth"; 
 import { triggerRealtimeQuestionCalibration } from "@/lib/questionRateCalibrationClient";
 import { sanitizeExamItemsAction } from "@/app/actions/clinicActions";
@@ -807,11 +808,272 @@ export function useLearningActions({
 
   const handleGenerateIncorrectPrint = async () => {};
 
+  const parseStudentPortalBlock = (block: string, studentId: string): { kind: "exam" | "hw"; id: number; studentId: string } | null => {
+    if (!block || !studentId || block.startsWith("raw_inc_") || block.startsWith("archive_")) return null;
+    if (block.startsWith("hw_exam_")) {
+      const id = Number(block.replace("hw_exam_", ""));
+      return Number.isFinite(id) && id > 0 ? { kind: "exam", id, studentId } : null;
+    }
+    if (block.startsWith("hw_")) {
+      const id = Number(block.replace("hw_", ""));
+      return Number.isFinite(id) && id > 0 ? { kind: "hw", id, studentId } : null;
+    }
+    const rawId = Number(block.split("_").pop());
+    return Number.isFinite(rawId) && rawId > 0 ? { kind: "exam", id: rawId, studentId } : null;
+  };
+
+  const parseGlobalPortalBlock = (block: string): { kind: "exam" | "hw"; id: number; studentId: string } | null => {
+    if (!block || block.startsWith("raw_inc_") || block.startsWith("archive_")) return null;
+    const parts = block.split("_");
+    if (block.startsWith("hw_exam_")) {
+      const id = Number(parts[2]);
+      const studentId = parts.slice(3).join("_");
+      return Number.isFinite(id) && id > 0 && studentId ? { kind: "exam", id, studentId } : null;
+    }
+    if (block.startsWith("hw_")) {
+      const id = Number(parts[1]);
+      const studentId = parts.slice(2).join("_");
+      return Number.isFinite(id) && id > 0 && studentId ? { kind: "hw", id, studentId } : null;
+    }
+    const id = Number(parts[1]);
+    const studentId = parts.slice(2).join("_");
+    return Number.isFinite(id) && id > 0 && studentId ? { kind: "exam", id, studentId } : null;
+  };
+
+  const handleToggleHoldItem = async (
+    e: React.MouseEvent,
+    type: string,
+    id: string | number,
+    targetStudentId: string,
+    currentStatus: string
+  ) => {
+    e.stopPropagation();
+    if (type === "raw_inc" || type === "archive") return;
+    const numericId = Number(id);
+    if (!Number.isFinite(numericId) || numericId <= 0 || !targetStudentId) return;
+
+    const isCurrentlyHeld = currentStatus === "보류";
+    try {
+      const res = await updateLearningPortalExposureAction({
+        mode: isCurrentlyHeld ? "RESUME" : "HOLD",
+        items: [{ kind: type === "hw" ? "hw" : "exam", id: numericId, studentId: targetStudentId }],
+        clientTenantId: localStorage.getItem("logica_tenant_id") || undefined,
+      });
+      if (!res.success) {
+        toast.error(res.message || "상태 변경 중 오류가 발생했습니다.");
+        return;
+      }
+      if (isCurrentlyHeld) {
+        if (res.alreadyAllSolvedCount > 0 && res.updatedCount === 0) {
+          toast.info("✅ 모든 문항이 이미 해결되어 완료 상태로 동기화되었습니다.");
+        } else {
+          toast.success(
+            `▶️ 학생 태블릿 포털에 다시 노출되었습니다.${res.lastRestoredStatus ? ` (${res.lastRestoredStatus})` : ""}`
+          );
+        }
+      } else {
+        toast.success("⏸️ 학생 대시보드·태블릿 포털에서 숨김(보류) 처리되었습니다.");
+      }
+
+      if (currentView.type === "STUDENT") fetchStudentTimeline(currentView.studentId, currentView.classId, allStudentsList);
+      else fetchGlobalListForTab(activeTab, allStudentsList);
+      fetchStatsForTab(allStudentsList, [targetStudentId]);
+    } catch (err: any) {
+      console.error(err);
+      toast.error("보류 상태 변경 중 오류가 발생했습니다.");
+    }
+  };
+
+  const handleUncompleteItem = async (
+    e: React.MouseEvent,
+    type: string,
+    id: string | number,
+    targetStudentId: string
+  ) => {
+    e.stopPropagation();
+    if (type === "raw_inc" || type === "archive") return;
+    const numericId = Number(id);
+    if (!Number.isFinite(numericId) || numericId <= 0 || !targetStudentId) return;
+
+    if (
+      !confirm(
+        "완료 처리를 취소하고 학생 태블릿 포털에 다시 노출하시겠습니까?\n(기존 채점 답안이 남아 있으면 '오답 고치기/진행중' 상태로 자동 복원됩니다.)"
+      )
+    ) {
+      return;
+    }
+
+    try {
+      const res = await updateLearningPortalExposureAction({
+        mode: "RESUME",
+        items: [{ kind: type === "hw" ? "hw" : "exam", id: numericId, studentId: targetStudentId }],
+        clientTenantId: localStorage.getItem("logica_tenant_id") || undefined,
+      });
+      if (!res.success) {
+        toast.error(res.message || "완료 취소 중 오류가 발생했습니다.");
+        return;
+      }
+      if (res.alreadyAllSolvedCount > 0 && res.updatedCount === 0) {
+        toast.info("ℹ️ 이미 전 문항이 정답(O/RO/TO) 또는 선생님과 고침(TC)으로 완료된 학습지입니다.");
+      } else {
+        toast.success(
+          `↩️ 완료가 취소되어 [${res.lastRestoredStatus || "진행중"}] 상태로 학생 태블릿 포털에 다시 노출됩니다.`
+        );
+      }
+
+      if (currentView.type === "STUDENT") fetchStudentTimeline(currentView.studentId, currentView.classId, allStudentsList);
+      else fetchGlobalListForTab(activeTab, allStudentsList);
+      fetchStatsForTab(allStudentsList, [targetStudentId]);
+    } catch (err: any) {
+      console.error(err);
+      toast.error("완료 취소 처리 중 오류가 발생했습니다.");
+    }
+  };
+
+  const handleBulkHoldStudent = async () => {
+    if (selectedBlocks.length === 0 || currentView.type !== "STUDENT") return;
+    const items = selectedBlocks
+      .map(b => parseStudentPortalBlock(b, currentView.studentId))
+      .filter((it): it is { kind: "exam" | "hw"; id: number; studentId: string } => Boolean(it));
+
+    if (items.length === 0) {
+      toast.warning("보류 처리할 수 있는 시험지·프린트·과제 항목을 선택해주세요.");
+      return;
+    }
+    if (
+      !confirm(
+        `선택한 ${items.length}개의 항목을 '보류(학생 대시보드·태블릿 포털 숨김)' 처리하시겠습니까?\n(완료로 거짓 기록되지 않으며 언제든 [▶️ 포털노출]로 다시 꺼낼 수 있습니다.)`
+      )
+    ) {
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const res = await updateLearningPortalExposureAction({
+        mode: "HOLD",
+        items,
+        clientTenantId: localStorage.getItem("logica_tenant_id") || undefined,
+      });
+      if (!res.success) throw new Error(res.message || "일괄 보류 실패");
+      toast.success(`⏸️ 선택한 ${items.length}개 항목이 보류(포털 숨김) 처리되었습니다.`);
+      setSelectedBlocks([]);
+      fetchStudentTimeline(currentView.studentId, currentView.classId, allStudentsList);
+      fetchStatsForTab(allStudentsList, [currentView.studentId]);
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err.message || "일괄 보류 처리 중 오류가 발생했습니다.");
+      setIsLoading(false);
+    }
+  };
+
+  const handleBulkHoldGlobal = async () => {
+    if (globalSelectedBlocks.length === 0) return;
+    const items = globalSelectedBlocks
+      .map(b => parseGlobalPortalBlock(b))
+      .filter((it): it is { kind: "exam" | "hw"; id: number; studentId: string } => Boolean(it));
+
+    if (items.length === 0) {
+      toast.warning("보류 처리할 수 있는 시험지·프린트·과제 항목을 선택해주세요.");
+      return;
+    }
+    if (
+      !confirm(
+        `선택한 ${items.length}개의 항목을 '보류(학생 대시보드·태블릿 포털 숨김)' 처리하시겠습니까?\n(완료로 거짓 기록되지 않으며 언제든 [▶️ 포털노출]로 다시 꺼낼 수 있습니다.)`
+      )
+    ) {
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const affectedStudentIds = Array.from(new Set(items.map(i => i.studentId)));
+      const res = await updateLearningPortalExposureAction({
+        mode: "HOLD",
+        items,
+        clientTenantId: localStorage.getItem("logica_tenant_id") || undefined,
+      });
+      if (!res.success) throw new Error(res.message || "일괄 보류 실패");
+      toast.success(`⏸️ 선택한 ${items.length}개 항목이 보류(포털 숨김) 처리되었습니다.`);
+      setGlobalSelectedBlocks([]);
+      fetchGlobalListForTab(activeTab, allStudentsList);
+      fetchStatsForTab(allStudentsList, affectedStudentIds);
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err.message || "일괄 보류 처리 중 오류가 발생했습니다.");
+      setIsLoading(false);
+    }
+  };
+
+  const handleHoldAllExceptLatestStudent = async (candidateItems: any[]) => {
+    if (currentView.type !== "STUDENT") return;
+    const activePending = (candidateItems || [])
+      .filter(
+        it =>
+          it &&
+          !["raw_inc", "archive"].includes(it.type) &&
+          !it.isCompleted &&
+          !["채점완료", "제출완료", "완료", "최종완료", "보류"].includes(String(it.status || ""))
+      )
+      .sort(
+        (a, b) =>
+          new Date(b.created_at || b.date || 0).getTime() -
+          new Date(a.created_at || a.date || 0).getTime()
+      );
+
+    if (activePending.length <= 1) {
+      toast.info("현재 노출 중인 미완료 학습지가 1건 이하이므로 보류할 이전 항목이 없습니다.");
+      return;
+    }
+
+    const latestItem = activePending[0];
+    const olderItems = activePending.slice(1);
+    const latestTitle = String(latestItem.title || "제목 없음").replace(/^\[시스템\]\s*/, "");
+
+    if (
+      !confirm(
+        `가장 최근 항목 1건만 학생 태블릿에 남기고, 이전 미완료 ${olderItems.length}건을 일괄 보류(숨김) 처리하시겠습니까?\n\n• 태블릿 유지(최신 1건): ${latestTitle}\n• 보류할 이전 항목: ${olderItems.length}건\n\n(완료로 거짓 기록되지 않으며, 상단 [⏸️ 보류 항목]에서 언제든 다시 태블릿에 노출할 수 있습니다.)`
+      )
+    ) {
+      return;
+    }
+
+    const items = olderItems
+      .map(it => ({
+        kind: (it.type === "hw" ? "hw" : "exam") as "exam" | "hw",
+        id: Number(it.realId),
+        studentId: currentView.studentId,
+      }))
+      .filter(it => Number.isFinite(it.id) && it.id > 0);
+
+    if (items.length === 0) return;
+
+    setIsLoading(true);
+    try {
+      const res = await updateLearningPortalExposureAction({
+        mode: "HOLD",
+        items,
+        clientTenantId: localStorage.getItem("logica_tenant_id") || undefined,
+      });
+      if (!res.success) throw new Error(res.message || "최신 1건 외 일괄 보류 실패");
+      toast.success(`⚡ 최신 1건 외 이전 ${items.length}건이 보류(태블릿 숨김) 처리되었습니다.`);
+      setSelectedBlocks([]);
+      fetchStudentTimeline(currentView.studentId, currentView.classId, allStudentsList);
+      fetchStatsForTab(allStudentsList, [currentView.studentId]);
+    } catch (err: any) {
+      console.error(err);
+      toast.error(err.message || "일괄 보류 처리 중 오류가 발생했습니다.");
+      setIsLoading(false);
+    }
+  };
+
   return {
-    handleForceComplete, handleDeleteExam, handleEditHomeworkTitle,
+    handleForceComplete, handleToggleHoldItem, handleUncompleteItem,
+    handleDeleteExam, handleEditHomeworkTitle,
     handleDeleteHomework, handleDeletePrint, handlePrintItem, handleEditHomeworkToStep2,
     handleEditExamToStep2, handleExtractCommonHomework,
-    handleBulkCompleteGlobal, handleBulkDeleteGlobal, handleBulkCompleteStudent,
+    handleBulkCompleteGlobal, handleBulkHoldGlobal, handleBulkDeleteGlobal,
+    handleBulkCompleteStudent, handleBulkHoldStudent, handleHoldAllExceptLatestStudent,
     handleBulkDeleteStudent, handleGenerateIncorrectPrint, handleBulkPrintAction,
     handleEditRawIncorrectToStep2, handleDeleteRawIncArchive // 🔥 반환 객체에 영구 삭제 포함
   };

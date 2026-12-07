@@ -566,6 +566,8 @@ export default function ExamViewerPage() {
     editOriginalId: string | null;
     editMasterId: string | null;
     editExamId: string | null;
+    forceInPlaceRebuild?: boolean;
+    migratePendingAssignments?: boolean;
     targetStudentId: string | null;
     targetClassId: string | null;
     splitHwIds?: number[];
@@ -576,6 +578,8 @@ export default function ExamViewerPage() {
     editOriginalId: null,
     editMasterId: null,
     editExamId: null,
+    forceInPlaceRebuild: false,
+    migratePendingAssignments: true,
     targetStudentId: null,
     targetClassId: null,
     multiStudentIds: [],
@@ -1212,6 +1216,8 @@ export default function ExamViewerPage() {
         const editOriginalId = sessionStorage.getItem('editOriginalId');
         const editMasterId = sessionStorage.getItem('editMasterId'); 
         const editExamId = sessionStorage.getItem('editExamId'); 
+        const forceInPlaceRebuild = sessionStorage.getItem('examEditForceInPlace') === '1';
+        const migratePendingAssignments = sessionStorage.getItem('examEditMigratePending') !== '0';
         const splitHwIdsRaw = sessionStorage.getItem('splitHomeworkIds');
         const splitCommonTqIdsRaw = sessionStorage.getItem('splitCommonTqIds');
         const multiStudentsRaw = sessionStorage.getItem('clinicTargetStudentIds');
@@ -1228,6 +1234,8 @@ export default function ExamViewerPage() {
           editOriginalId,
           editMasterId,
           editExamId,
+          forceInPlaceRebuild,
+          migratePendingAssignments,
           targetStudentId: editExamId ? null : (sessionStorage.getItem('clinicTargetStudentId') || sessionStorage.getItem('editStudentId')),
           targetClassId: editExamId ? null : (sessionStorage.getItem('clinicTargetClassId') || sessionStorage.getItem('editClassId')),
           splitHwIds: parsedSplitHwIds,
@@ -2184,6 +2192,10 @@ export default function ExamViewerPage() {
         const parsedMultiStudents = editExamId ? [] : (editCtx.multiStudentIds || []);
         const targetExamIdToRebuild = rebuildExamIdRef.current || editExamId;
 
+        let wasVersionReplaced = false;
+        let replacedNewVersionNo: number | null = null;
+        let migratedPendingCnt = 0;
+
         if (isNewExamRef.current || editOriginalId || (splitHwIds && splitHwIds.length > 0) || targetExamIdToRebuild) {
           const seenPreQIds = new Set<string>();
           const preItems: { question_id: string; sort_order: number; assigned_score: number | null }[] = [];
@@ -2209,6 +2221,8 @@ export default function ExamViewerPage() {
             examId,
             isRebuildOrNew: true,
             editOriginalAssignId: (editOriginalType === 'exam' && editOriginalId) ? editOriginalId : null,
+            forceInPlaceRebuild: Boolean(editCtx.forceInPlaceRebuild),
+            migratePendingAssignments: editCtx.migratePendingAssignments !== false,
             masterPayload: {
               title: examTitle, sub_title: displayBadge, exam_type: layoutType || '과제프린트',
               total_questions: preItems.length, instructor_id: instId,
@@ -2220,6 +2234,9 @@ export default function ExamViewerPage() {
           });
           if (!saveRes.success || !saveRes.examId) throw new Error(saveRes.error || "문제지 저장 실패");
           examId = saveRes.examId;
+          wasVersionReplaced = Boolean((saveRes as any).versionReplaced);
+          replacedNewVersionNo = (saveRes as any).newVersionNo ?? null;
+          migratedPendingCnt = Number((saveRes as any).migratedPendingCount || 0);
         } else {
           const saveRes = await saveExamViewerMasterAction({
             examId,
@@ -2266,6 +2283,8 @@ export default function ExamViewerPage() {
           editOriginalId: null,
           editMasterId: null,
           editExamId: null,
+          forceInPlaceRebuild: false,
+          migratePendingAssignments: true,
           targetStudentId: null,
           targetClassId: null,
           multiStudentIds: [],
@@ -2273,10 +2292,20 @@ export default function ExamViewerPage() {
         
         clearExamBuilderSessionKeys();
 
+        if (skipNav && examId && typeof window !== "undefined") {
+          try {
+            window.history.replaceState(null, "", `/exam/viewer?exam_id=${encodeURIComponent(examId)}`);
+          } catch {}
+        }
+
         if (!skipNav) {
             if (targetStudents.length > 0) {
                 alert('✅ 맞춤 문제지가 성공적으로 생성되어 학생 기기로 자동 배부되었습니다!\n(원본 과제들은 안전하게 분리/파기되었습니다.)');
                 router.push('/learning');
+            } else if (wasVersionReplaced) {
+                const migNotice = migratedPendingCnt > 0 ? `\n(미응시 대기 학생 ${migratedPendingCnt}명도 새 문제지로 자동 전환되었습니다.)` : '';
+                alert(`✅ 문제지가 개정판(v${replacedNewVersionNo || 2})으로 안전하게 업데이트 되었습니다!\n기존 응시 학생의 채점 데이터는 구버전에 보존되며 문제지 보관함으로 이동합니다.${migNotice}`);
+                router.push('/exam-list');
             } else {
                 alert('✅ 맞춤 문제지가 성공적으로 업데이트 되었습니다!\n문제지 관리 페이지로 이동합니다.');
                 router.push('/exam-list');

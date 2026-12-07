@@ -1023,7 +1023,7 @@ export async function getStudentPortalExamDataAction({
       supabaseAdmin.from("enrollment").select("class_id").eq("student_id", studentId),
       supabaseAdmin
         .from("exam_assignment")
-        .select("assignment_id, exam_id, class_id, total_score, status, created_at, exam_master(*)")
+        .select("assignment_id, admission_session_id, exam_id, class_id, total_score, status, created_at, exam_master(*)")
         .eq("student_id", studentId)
         .order("created_at", { ascending: false }),
       supabaseAdmin
@@ -1077,6 +1077,7 @@ export async function getStudentPortalExamDataAction({
     const preStatuses = ["응시전", "미응시", "예정", "대기"];
     const categorized: { assign: any; master: any; subTab: PortalTestSubTabId }[] = [];
     (assignments || []).forEach((a: any) => {
+      if (Boolean(a.admission_session_id)) return;
       if (preStatuses.includes(String(a.status || "").trim())) return;
       const master = Array.isArray(a.exam_master) ? a.exam_master[0] : a.exam_master;
       const subTab = classifyPortalTestSubTab(master);
@@ -1277,7 +1278,7 @@ export async function getStudentPortalExamDataAction({
         finScore: 0,
       };
       if (
-        ["진행중", "응시중"].includes(String(assign.status || "").trim()) &&
+        ["진행중", "응시중", "보류"].includes(String(assign.status || "").trim()) &&
         counts.totalAns === 0 &&
         !(Number(assign.total_score) > 0)
       ) {

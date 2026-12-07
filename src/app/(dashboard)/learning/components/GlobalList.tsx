@@ -14,12 +14,15 @@ interface GlobalListProps {
   globalSelectedBlocks: string[];
   handleSelectAllGlobal: () => void;
   handleBulkCompleteGlobal: () => void;
+  handleBulkHoldGlobal?: () => void;
   handleBulkDeleteGlobal: () => void;
   handleExtractCommonHomework: () => void; 
   handleViewChange: (view: any) => void;
   toggleGlobalSelection: (id: string) => void;
   formatDateLabel: (dateStr: string, includeTime?: boolean) => string;
   handleForceComplete: (e: React.MouseEvent, type: string, id: string, targetStudentId: string) => void;
+  handleToggleHoldItem?: (e: React.MouseEvent, type: string, id: string | number, targetStudentId: string, currentStatus: string) => void;
+  handleUncompleteItem?: (e: React.MouseEvent, type: string, id: string | number, targetStudentId: string) => void;
   handleDeleteExam: (assignmentId: string, studentId: string) => void;
   handleDeleteHomework: (hwId: string, studentId: string) => void;
   handleDeletePrint: (assignmentId: string, examId: string, studentId: string) => void;
@@ -35,8 +38,8 @@ interface GlobalListProps {
 
 export default function GlobalList({
   currentView, activeTab, globalList, isLoading, globalSelectedBlocks, handleSelectAllGlobal,
-  handleBulkCompleteGlobal, handleBulkDeleteGlobal, handleExtractCommonHomework, handleViewChange, toggleGlobalSelection,
-  formatDateLabel, handleForceComplete, handleDeleteExam, handleDeleteHomework, handleDeletePrint, handleDeleteRawIncArchive, handlePrintItem, handleEditHomeworkToStep2, handleEditExamToStep2,
+  handleBulkCompleteGlobal, handleBulkHoldGlobal, handleBulkDeleteGlobal, handleExtractCommonHomework, handleViewChange, toggleGlobalSelection,
+  formatDateLabel, handleForceComplete, handleToggleHoldItem, handleUncompleteItem, handleDeleteExam, handleDeleteHomework, handleDeletePrint, handleDeleteRawIncArchive, handlePrintItem, handleEditHomeworkToStep2, handleEditExamToStep2,
   handleBulkPrintAction, handleRenameItem, openRawIncManageModal, handleEditRawIncorrectToStep2
 }: GlobalListProps) {
   
@@ -100,6 +103,16 @@ export default function GlobalList({
             {activeTab === 'HOMEWORK' && globalSelectedBlocks.length >= 2 && (
               <button onClick={handleExtractCommonHomework} className="px-3 py-1 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 hover:bg-indigo-100 font-bold text-xs transition-colors whitespace-nowrap shrink-0 shadow-sm mr-1 animate-pulse">
                 🔗 공통 과제 분리
+              </button>
+            )}
+            {activeTab !== 'ARCHIVE' && activeTab !== 'RAW_INCORRECT' && handleBulkHoldGlobal && (
+              <button
+                onClick={handleBulkHoldGlobal}
+                disabled={globalSelectedBlocks.length === 0}
+                title="완료 처리하지 않고 학생 대시보드·태블릿 포털에서만 잠시 숨깁니다"
+                className="px-2.5 py-1 rounded bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100 font-bold text-xs transition-colors disabled:opacity-40 whitespace-nowrap shrink-0"
+              >
+                ⏸️ 선택 보류 ({globalSelectedBlocks.length})
               </button>
             )}
             <button onClick={handleBulkCompleteGlobal} disabled={globalSelectedBlocks.length === 0} className="px-2.5 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 font-bold text-xs transition-colors disabled:opacity-40 whitespace-nowrap shrink-0">
@@ -215,7 +228,9 @@ export default function GlobalList({
                   xCount={finalXCount}
                   status={statusStr}
                   statusTone={statusToneOf(statusStr, isCompleted, activeTab === 'OVERDUE')}
+                  onHoldToggle={!isRawLike && handleToggleHoldItem ? (e) => handleToggleHoldItem(e, completeKind, completeTargetId, res.student_id, statusStr) : undefined}
                   onComplete={(e) => handleForceComplete(e, completeKind, completeTargetId, res.student_id)}
+                  onUncomplete={!isRawLike && handleUncompleteItem ? (e) => handleUncompleteItem(e, completeKind, completeTargetId, res.student_id) : undefined}
                   primary={isRawLike
                     ? { label: '문제 보기', tone: 'danger', onClick: (e) => handlePrintItem(e, 'raw_inc', null, res.target_questions || hw.target_questions, titleStr, res.subTitle) }
                     : { label: '상세', onClick: () => { window.location.href = detailHref; } }}

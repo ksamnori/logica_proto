@@ -29,6 +29,7 @@ export default function LearningPage() {
   const [globalSelectedBlocks, setGlobalSelectedBlocks] = useState<string[]>([]);
 
   const [showCompleted, setShowCompleted] = useState<boolean>(false);
+  const [showOnHold, setShowOnHold] = useState<boolean>(false);
   const [dateFilter, setDateFilter] = useState<'ALL' | '1W' | '1M'>('ALL');
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [isGeneratingPrint, setIsGeneratingPrint] = useState(false);
@@ -182,7 +183,7 @@ export default function LearningPage() {
     return dateFilter === '1W' ? diff <= 7 * 24 * 3600000 : diff <= 30 * 24 * 3600000;
   };
 
-  const filteredGlobalList = useMemo(() => {
+  const baseGlobalList = useMemo(() => {
     return globalList.filter(item => {
       if (currentView.type === 'CLASS') {
         if (item.class_id) {
@@ -195,13 +196,25 @@ export default function LearningPage() {
         }
       }
       if (!filterByDate(item.sort_date || item.created_at)) return false;
+      return true;
+    });
+  }, [globalList, dateFilter, selectedDate, currentView, allStudentsList]);
+
+  const globalOnHoldCount = useMemo(
+    () => baseGlobalList.filter(item => item.status === '보류').length,
+    [baseGlobalList]
+  );
+
+  const filteredGlobalList = useMemo(() => {
+    return baseGlobalList.filter(item => {
+      if (item.status === '보류') return showOnHold;
       const isCompleted = ['채점완료', '제출완료', '완료', '최종완료'].includes(item.status);
       if (!showCompleted && isCompleted) return false; 
       return true;
     });
-  }, [globalList, dateFilter, selectedDate, currentView, showCompleted, allStudentsList]);
+  }, [baseGlobalList, showOnHold, showCompleted]);
 
-  const filteredTimeline = useMemo(() => {
+  const baseTimeline = useMemo(() => {
     return timelineData.filter(item => {
       if (!filterByDate(item.date)) return false;
       if (activeTab === 'EXAM' && item.type !== 'exam') return false;
@@ -212,10 +225,34 @@ export default function LearningPage() {
       if (activeTab === 'OVERDUE' && item.type !== 'overdue') return false; 
       if (activeTab === 'ARCHIVE' && item.type !== 'archive') return false;
       if (activeTab === 'RAW_INCORRECT' && item.type !== 'raw_inc') return false;
+      return true;
+    });
+  }, [timelineData, dateFilter, activeTab, selectedDate]);
+
+  const timelineOnHoldCount = useMemo(
+    () => baseTimeline.filter(item => item.status === '보류').length,
+    [baseTimeline]
+  );
+
+  const timelineActivePendingCount = useMemo(
+    () =>
+      baseTimeline.filter(
+        item =>
+          item &&
+          !['raw_inc', 'archive'].includes(item.type) &&
+          !item.isCompleted &&
+          !['채점완료', '제출완료', '완료', '최종완료', '보류'].includes(String(item.status || ''))
+      ).length,
+    [baseTimeline]
+  );
+
+  const filteredTimeline = useMemo(() => {
+    return baseTimeline.filter(item => {
+      if (item.status === '보류') return showOnHold;
       if (!showCompleted && item.isCompleted && activeTab !== 'ARCHIVE' && activeTab !== 'RAW_INCORRECT') return false; 
       return true;
     });
-  }, [timelineData, dateFilter, activeTab, selectedDate, showCompleted]);
+  }, [baseTimeline, showOnHold, showCompleted, activeTab]);
 
   const toggleGlobalSelection = (id: string) => {
     setGlobalSelectedBlocks(prev => prev.includes(id) ? prev.filter(v => v !== id) : [...prev, id]);
@@ -257,7 +294,7 @@ export default function LearningPage() {
       if (!map[globalKey]) map[globalKey] = { examC: 0, examQ: 0, hwC: 0, hwQ: 0, printC: 0, printQ: 0, similarC: 0, similarQ: 0, overdueC: 0, overdueQ: 0 };
       
       const statusStr = e.status || '미제출';
-      const isPending = !['채점완료', '제출완료', '완료', '최종완료'].includes(statusStr);
+      const isPending = !['채점완료', '제출완료', '완료', '최종완료', '보류'].includes(statusStr);
       
       if (isPending) { 
         const qCount = e.qCount || 0;
@@ -772,7 +809,23 @@ export default function LearningPage() {
                   </div>
                 </div>
               )}
-              <div className="w-full flex justify-end px-5 pt-3 pb-1 -mb-1 relative z-20 pointer-events-none">
+              <div className="w-full flex justify-end items-center gap-2 px-5 pt-3 pb-1 -mb-1 relative z-20 pointer-events-none">
+                 {activeTab !== 'ARCHIVE' && activeTab !== 'RAW_INCORRECT' && (
+                   <button
+                     onClick={() => setShowOnHold(prev => !prev)}
+                     className={`pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border shadow-sm whitespace-nowrap ${
+                       showOnHold
+                         ? 'bg-amber-100 border-amber-300 text-amber-900 hover:bg-amber-200'
+                         : globalOnHoldCount > 0
+                           ? 'bg-amber-50/80 border-amber-200 text-amber-800 hover:bg-amber-100'
+                           : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
+                     }`}
+                     title="태블릿 노출 보류(숨김) 항목 표시/숨김 전환"
+                   >
+                     <span>⏸️</span>
+                     <span>{showOnHold ? `보류 포함 (${globalOnHoldCount})` : `보류 항목 (${globalOnHoldCount})`}</span>
+                   </button>
+                 )}
                  <button onClick={() => setShowCompleted(prev => !prev)} className={`pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border shadow-sm whitespace-nowrap ${showCompleted ? 'bg-blue-50 border-blue-200 text-brand hover:bg-blue-100' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'}`} title="완료된 항목 숨김/표시 전환">
                     <span>{showCompleted ? '✅' : '🔒'}</span><span>{showCompleted ? '완료 포함' : '미완료만 보기'}</span>
                  </button>
@@ -803,15 +856,35 @@ export default function LearningPage() {
                         🔥 개별 문항 삭제/관리 버튼(✂️)을 눌러 원치 않는 오답을 영구 삭제할 수 있습니다.
                       </span>
                    )}
-                   <button onClick={() => setShowCompleted(prev => !prev)} className={`pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border shadow-sm whitespace-nowrap ${showCompleted ? 'bg-blue-50 border-blue-200 text-brand hover:bg-blue-100' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'}`} title="완료된 항목 숨김/표시 전환">
-                      <span>{showCompleted ? '✅' : '🔒'}</span><span>{showCompleted ? '완료 포함' : '미완료만 보기'}</span>
-                   </button>
+                   <div className="flex items-center gap-2">
+                     {activeTab !== 'ARCHIVE' && activeTab !== 'RAW_INCORRECT' && (
+                       <button
+                         onClick={() => setShowOnHold(prev => !prev)}
+                         className={`pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border shadow-sm whitespace-nowrap ${
+                           showOnHold
+                             ? 'bg-amber-100 border-amber-300 text-amber-900 hover:bg-amber-200'
+                             : timelineOnHoldCount > 0
+                               ? 'bg-amber-50/80 border-amber-200 text-amber-800 hover:bg-amber-100'
+                               : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
+                         }`}
+                         title="태블릿 노출 보류(숨김) 항목 표시/숨김 전환"
+                       >
+                         <span>⏸️</span>
+                         <span>{showOnHold ? `보류 포함 (${timelineOnHoldCount})` : `보류 항목 (${timelineOnHoldCount})`}</span>
+                       </button>
+                     )}
+                     <button onClick={() => setShowCompleted(prev => !prev)} className={`pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border shadow-sm whitespace-nowrap ${showCompleted ? 'bg-blue-50 border-blue-200 text-brand hover:bg-blue-100' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'}`} title="완료된 항목 숨김/표시 전환">
+                        <span>{showCompleted ? '✅' : '🔒'}</span><span>{showCompleted ? '완료 포함' : '미완료만 보기'}</span>
+                     </button>
+                   </div>
                 </div>
               )}
               <StudentTimeline 
                 currentView={currentView} activeTab={activeTab} dateFilter={dateFilter} setDateFilter={setDateFilter} 
                 isLoading={isLoading} filteredTimeline={filteredTimeline} selectedBlocks={selectedBlocks} 
                 setSelectedBlocks={setSelectedBlocks} handleSelectAllStudent={handleSelectAllStudent} 
+                activePendingCount={timelineActivePendingCount}
+                onHoldAllExceptLatest={() => actions.handleHoldAllExceptLatestStudent(baseTimeline)}
                 isGeneratingPrint={isGeneratingPrint} formatDateLabel={formatDateLabel} 
                 openRawIncManageModal={openRawIncManageModal}
                 handleRenameItem={handleRenameItem} // 🔥 여기서 명시적으로 전달

@@ -686,7 +686,7 @@ export default function StudentPortal() {
                 .eq('student_id', sid)
                 .in('grading_code', ['O', 'TO', 'RO', 'TC', 'a', 'b', 'c']),
             supabaseClient.from('exam_assignment')
-                .select('assignment_id, status, total_score, class_id, created_at, exam_master!inner(exam_type, title, sub_title, total_questions)')
+                .select('assignment_id, admission_session_id, status, total_score, class_id, created_at, exam_master!inner(exam_type, title, sub_title, total_questions)')
                 .eq('student_id', sid)
         ]);
 
@@ -720,7 +720,7 @@ export default function StudentPortal() {
 
         const fixingQids = new Set<any>();
         const fixingExamIds = (examsData || [])
-            .filter((ex: any) => ex.status === '채점확정')
+            .filter((ex: any) => ['채점확정', '보류'].includes(ex.status))
             .map((ex: any) => ex.assignment_id);
 
         if (fixingExamIds.length > 0) {
@@ -734,7 +734,12 @@ export default function StudentPortal() {
         const confidentialExamIds = (examsData || [])
             .filter((ex: any) => {
                 const m = Array.isArray(ex.exam_master) ? ex.exam_master[0] : ex.exam_master;
-                return isConfidentialExamText(m?.exam_type) || isConfidentialExamText(m?.title);
+                return (
+                    Boolean(ex.admission_session_id) ||
+                    ['입학테스트', '진단평가'].includes(String(m?.exam_type || '').trim()) ||
+                    isConfidentialExamText(m?.exam_type) ||
+                    isConfidentialExamText(m?.title)
+                );
             })
             .map((ex: any) => ex.assignment_id);
         if (confidentialExamIds.length > 0 && uniqueIncIds.length > 0) {
@@ -795,6 +800,17 @@ export default function StudentPortal() {
                 const rawTitle = master?.title;
                 const rawSubTitle = master?.sub_title;
                 const tq = master?.total_questions;
+
+                // 재원생에게 사전 배정된 진단평가·입학테스트는 클리닉 태블릿 포털에서 완전 격리
+                const isAdmissionDiagnostic =
+                    Boolean(ex.admission_session_id) ||
+                    ['입학테스트', '진단평가'].includes(String(type || '').trim()) ||
+                    isConfidentialExamText(type) ||
+                    isConfidentialExamText(rawTitle);
+                if (isAdmissionDiagnostic) return;
+                // 태블릿 노출 보류 상태인 시험지/프린트는 포털에서 숨김
+                if (ex.status === '보류') return;
+
                 const isWeeklyIncorrect = isWeeklyIncorrectExam(type, rawTitle, rawSubTitle);
                 const isPersonalClinicExam = isWeeklyIncorrect || ['오답유사', '과제오답유사', '오답프린트', '오답', '미완료과제'].includes(type);
                 const isOrphanClassId = ex.class_id && !activeClassIdSet.has(ex.class_id);
@@ -847,7 +863,7 @@ export default function StudentPortal() {
                 
                 const resObj = hwResMap.get(hw.homework_id);
                 const status = resObj?.status || '미제출';
-                if (['제출완료', '채점완료', '완료', '최종완료'].includes(status)) return;
+                if (['제출완료', '채점완료', '완료', '최종완료', '보류'].includes(status)) return;
                 
                 let tqLen = 0;
                 try { tqLen = typeof hw.target_questions === 'string' ? JSON.parse(hw.target_questions).length : (hw.target_questions?.length || 0); } catch(e){}

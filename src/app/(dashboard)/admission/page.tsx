@@ -272,7 +272,7 @@ export default function AdmissionPage() {
     try {
       const { data: apps, error } = await supabase
         .from('admission_application')
-        .select('*, student(name, grade, school, phone, parent(phone))')
+        .select('*, student(name, grade, school, phone, status, enrollment(status, end_date, class(name)), parent(phone))')
         .eq('admission_session_id', sessionId);
         
       if (error) throw error;
@@ -814,10 +814,10 @@ export default function AdmissionPage() {
                 <thead className="bg-white sticky top-0 z-10 shadow-sm border-b border-slate-200">
                   <tr>
                     <th className="py-3 px-3 text-center w-12 text-slate-500 font-bold">No</th>
-                    <th className="px-5 w-28 font-bold">이름</th>
-                    <th className="px-5 w-40 font-bold">학교</th>
-                    <th className="px-5 w-24 font-bold">학년</th>
-                    <th className="px-5 w-40 font-bold">학부모 연락처</th>
+                    <th className="px-5 w-44 font-bold">이름 / 구분</th>
+                    <th className="px-5 w-36 font-bold">학교</th>
+                    <th className="px-5 w-20 font-bold">학년</th>
+                    <th className="px-5 w-36 font-bold">학부모 연락처</th>
                     <th className="px-2 w-16 text-center font-bold">결과</th>
                     <th className="text-right px-4 font-bold">액션</th>
                   </tr>
@@ -903,10 +903,62 @@ export default function AdmissionPage() {
                         !!kwTrimmed &&
                         String(app.student?.name || "").toLowerCase().includes(kwTrimmed);
 
+                      const rawMemo = String(app.counseling_memo || "").trim();
+                      const purposeTagMatch = rawMemo.match(/^\[(특강합류|과정점프)\]/);
+                      const purposeTag = purposeTagMatch ? purposeTagMatch[1] : null;
+                      const isAlreadyEnrolled = app.student?.status === "재원" || Boolean(purposeTag);
+                      const kstToday = new Date(Date.now() + 9 * 3600 * 1000).toISOString().slice(0, 10);
+                      const activeEnrollClasses: string[] = Array.from(
+                        new Set(
+                          ((app.student?.enrollment as any[]) || [])
+                            .filter((enr: any) => {
+                              const st = String(enr?.status || "").trim();
+                              if (["수강종료", "종료", "퇴원", "취소"].includes(st)) return false;
+                              if (enr?.end_date && String(enr.end_date).slice(0, 10) < kstToday) return false;
+                              return true;
+                            })
+                            .map((enr: any) => {
+                              const cls = Array.isArray(enr?.class) ? enr.class[0] : enr?.class;
+                              return String(cls?.name || "").trim();
+                            })
+                            .filter(Boolean)
+                        )
+                      );
+
                       return (
                         <tr key={app.application_id} className={`transition-colors ${isKeywordMatchedStudent ? "bg-amber-50/80 hover:bg-amber-100/70" : "hover:bg-blue-50/50"}`}>
                           <td className="py-3 px-3 text-center text-xs text-slate-400 font-bold">{idx + 1}</td>
-                          <td className="py-3 px-5 font-bold text-brand cursor-pointer hover:underline" onClick={() => window.open(`/student/${app.student_id}`, '_blank')}>{app.student?.name}</td>
+                          <td className="py-3 px-5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className="font-bold text-brand cursor-pointer hover:underline"
+                                onClick={() => window.open(`/student/${app.student_id}`, '_blank')}
+                              >
+                                {app.student?.name}
+                              </span>
+                              {purposeTag === "특강합류" ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10.5px] font-extrabold bg-teal-50 text-teal-700 border border-teal-200 whitespace-nowrap">
+                                  재원·특강합류
+                                </span>
+                              ) : purposeTag === "과정점프" ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10.5px] font-extrabold bg-violet-50 text-violet-700 border border-violet-200 whitespace-nowrap">
+                                  재원·과정점프
+                                </span>
+                              ) : app.student?.status === "재원" ? (
+                                <span className="px-1.5 py-0.5 rounded text-[10.5px] font-extrabold bg-sky-50 text-sky-700 border border-sky-200 whitespace-nowrap">
+                                  재원생
+                                </span>
+                              ) : null}
+                            </div>
+                            {isAlreadyEnrolled && activeEnrollClasses.length > 0 && (
+                              <div
+                                className="text-[11px] font-semibold text-slate-400 truncate max-w-[175px] mt-0.5"
+                                title={`현 수강반: ${activeEnrollClasses.join(", ")}`}
+                              >
+                                현 수강: {activeEnrollClasses.join(", ")}
+                              </div>
+                            )}
+                          </td>
                           <td className="px-5 text-sm font-bold text-slate-600">{app.student?.school || '-'}</td>
                           <td className="px-5 text-sm font-bold text-slate-600">{formatGrade(app.student?.grade)}</td>
                           <td className="px-5 text-sm font-bold text-slate-500">{displayPhone}</td>
@@ -920,7 +972,23 @@ export default function AdmissionPage() {
                               {scoreDisplay}
                               {gradeBtnHtml}
                               <div className="w-px h-5 bg-slate-200 mx-1"></div>
-                              <button onClick={() => setCounselData({ appId: app.application_id, studentId: app.student_id, name: app.student?.name, result: displayResult, memo: app.counseling_memo || '' })} className="text-xs bg-white text-slate-700 border border-slate-300 px-2.5 py-1.5 rounded font-bold hover:bg-slate-50 transition-colors shadow-sm shrink-0">상담/결과</button>
+                              <button
+                                onClick={() =>
+                                  setCounselData({
+                                    appId: app.application_id,
+                                    studentId: app.student_id,
+                                    name: app.student?.name,
+                                    result: displayResult,
+                                    memo: app.counseling_memo || '',
+                                    purposeTag,
+                                    isAlreadyEnrolled,
+                                    activeClasses: activeEnrollClasses,
+                                  })
+                                }
+                                className="text-xs bg-white text-slate-700 border border-slate-300 px-2.5 py-1.5 rounded font-bold hover:bg-slate-50 transition-colors shadow-sm shrink-0"
+                              >
+                                상담/결과
+                              </button>
                               <button onClick={() => unassignStudent(app.student_id, app.student?.name, selectedSession?.admission_session_id)} className="text-xs bg-rose-50 text-rose-500 border border-rose-200 px-2.5 py-1.5 rounded font-bold hover:bg-rose-500 hover:text-white transition-colors shadow-sm shrink-0">배정취소</button>
                             </div>
                           </td>

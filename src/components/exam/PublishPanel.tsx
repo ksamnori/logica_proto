@@ -4,6 +4,8 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import { getExamLineageAssignmentsAction } from "@/app/actions/examActions";
+import { isAssignmentFinishedStatus } from "@/lib/examLineage";
 
 const ENDED_ENROLLMENT_STATUSES = ["수강종료", "종료", "퇴원", "취소"];
 const isEndedEnrollment = (e: any): boolean => {
@@ -63,9 +65,23 @@ export default function PublishPanel({ examId, layoutType, initialTargetGrade, o
   }, [isWeeklyTest]);
 
   const [isGradeModalOpen, setIsGradeModalOpen] = useState(false);
+  const [termBuckets, setTermBuckets] = useState<{ key: string; label: string; sortOrder: number; count: number }[]>([]);
+  const [hasMultipleVersions, setHasMultipleVersions] = useState(false);
+  const [currentVersionNo, setCurrentVersionNo] = useState(1);
+  const [assignedPeriodFilter, setAssignedPeriodFilter] = useState<string>("RECENT_3M");
+  const [assignedSearchQuery, setAssignedSearchQuery] = useState<string>("");
 
   const loadAssignedStudents = useCallback(async () => {
     if (!examId) return;
+    const tenantId = typeof window !== "undefined" ? (localStorage.getItem("logica_tenant_id") || undefined) : undefined;
+    const res = await getExamLineageAssignmentsAction(examId, tenantId);
+    if (res.success) {
+      setAssignedStudents(res.assignments || []);
+      setTermBuckets(res.termBuckets || []);
+      setHasMultipleVersions(Boolean(res.hasMultipleVersions));
+      setCurrentVersionNo(res.currentVersionNo || 1);
+      return;
+    }
     const { data } = await supabase.from('exam_assignment').select('*, student(name, grade), class(name)').eq('exam_id', examId).order('created_at', { ascending: false });
     setAssignedStudents(data || []);
   }, [examId]);
@@ -74,15 +90,41 @@ export default function PublishPanel({ examId, layoutType, initialTargetGrade, o
     loadAssignedStudents();
   }, [loadAssignedStudents]);
 
+  const recentAssignedCount = useMemo(
+    () => assignedStudents.filter((a) => a.isRecent3M !== false).length,
+    [assignedStudents]
+  );
+
+  const visibleAssignedStudents = useMemo(() => {
+    const q = assignedSearchQuery.trim().normalize("NFC").toLowerCase();
+    if (q) {
+      return assignedStudents.filter((a) => {
+        const stu = Array.isArray(a.student) ? a.student[0] : a.student;
+        const cls = Array.isArray(a.class) ? a.class[0] : a.class;
+        const sName = String(stu?.name || "").normalize("NFC").toLowerCase();
+        const cName = String(cls?.name || "").normalize("NFC").toLowerCase();
+        return sName.includes(q) || cName.includes(q);
+      });
+    }
+    if (assignedPeriodFilter === "RECENT_3M") {
+      return assignedStudents.filter((a) => a.isRecent3M !== false);
+    }
+    if (assignedPeriodFilter === "ALL") {
+      return assignedStudents;
+    }
+    return assignedStudents.filter((a) => a.termKey === assignedPeriodFilter);
+  }, [assignedStudents, assignedPeriodFilter, assignedSearchQuery]);
+
   const groupedAssigned = useMemo(() => {
     const groups = new Map<string, any[]>();
-    assignedStudents.forEach(a => {
-      const key = a.class?.name || '반 미지정';
+    visibleAssignedStudents.forEach(a => {
+      const cls = Array.isArray(a.class) ? a.class[0] : a.class;
+      const key = cls?.name || '반 미지정';
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key)!.push(a);
     });
     return Array.from(groups.entries());
-  }, [assignedStudents]);
+  }, [visibleAssignedStudents]);
 
   const fetchClasses = async () => {
     try {
@@ -203,8 +245,17 @@ export default function PublishPanel({ examId, layoutType, initialTargetGrade, o
         list.forEach((s: any) => { if (!studentClassMap.has(s.student_id)) studentClassMap.set(s.student_id, classId); });
       });
 
-      // 🌟 tenant_id 주입
-      const inserts = Array.from(selectedPublishStudents).filter(id => !assignedStudents.some(a => a.student_id === id)).map(id => ({ 
+      // 🌟 현재 버전 시험지에 최근 3개월 내(또는 미완료 상태로) 이미 배정된 학생만 중복 제외하여 새 학기 배부 시 충돌 방지
+      const activeDirectStudentIds = new Set(
+        assignedStudents
+          .filter(
+            (a) =>
+              String(a.exam_id || examId) === String(examId) &&
+              (a.isRecent3M !== false || !isAssignmentFinishedStatus(a.status))
+          )
+          .map((a) => a.student_id)
+      );
+      const inserts = Array.from(selectedPublishStudents).filter(id => !activeDirectStudentIds.has(id)).map(id => ({ 
         exam_id: examId, 
         student_id: id, 
         class_id: studentClassMap.get(id) || null, 
@@ -330,13 +381,63 @@ export default function PublishPanel({ examId, layoutType, initialTargetGrade, o
 
         {assignedStudents.length > 0 && (
             <div className="mt-6 border-t border-slate-200 pt-4">
-                <h4 className="text-[12px] font-bold text-slate-700 flex items-center gap-1.5 mb-3">📋 현재 배포된 학생 현황</h4>
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <h4 className="text-[12px] font-bold text-slate-700 flex items-center gap-1.5">
+                    📋 현재 배포된 학생 현황
+                    <span className="text-[11px] font-bold text-slate-400">
+                      ({visibleAssignedStudents.length}명 / 누적 {assignedStudents.length}명)
+                    </span>
+                  </h4>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <select
+                      value={assignedPeriodFilter}
+                      onChange={(e) => setAssignedPeriodFilter(e.target.value)}
+                      disabled={assignedSearchQuery.trim().length > 0}
+                      className="border border-slate-300 rounded px-2 py-1 text-[11px] font-bold bg-white text-slate-700 focus:outline-none focus:border-brand"
+                    >
+                      <option value="RECENT_3M">최근 3개월 ({recentAssignedCount}명)</option>
+                      {termBuckets.map((tb) => (
+                        <option key={tb.key} value={tb.key}>
+                          {tb.label} ({tb.count}명)
+                        </option>
+                      ))}
+                      <option value="ALL">전체 누적 ({assignedStudents.length}명)</option>
+                    </select>
+                    <input
+                      type="text"
+                      value={assignedSearchQuery}
+                      onChange={(e) => setAssignedSearchQuery(e.target.value)}
+                      placeholder="이름 검색 (구버전 포함)"
+                      className="border border-slate-300 rounded px-2 py-1 text-[11px] font-bold bg-white text-slate-700 w-36 focus:outline-none focus:border-brand"
+                    />
+                  </div>
+                </div>
+                {groupedAssigned.length === 0 ? (
+                  <div className="text-center py-6 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-400 space-y-2">
+                    <div>
+                      {assignedSearchQuery.trim()
+                        ? "검색 결과가 없습니다."
+                        : "최근 3개월 내 배포된 학생이 없습니다."}
+                    </div>
+                    {!assignedSearchQuery.trim() && assignedPeriodFilter === "RECENT_3M" && assignedStudents.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setAssignedPeriodFilter("ALL")}
+                        className="px-3 py-1 bg-white border border-slate-300 rounded text-[11px] font-bold text-slate-600 hover:bg-slate-100"
+                      >
+                        이전 학기 누적 학생 보기 ({assignedStudents.length}명)
+                      </button>
+                    )}
+                  </div>
+                ) : (
                 <div className="space-y-4 max-h-[400px] overflow-y-auto custom-scrollbar pr-2">
                     {groupedAssigned.map(([className, list]) => (
                         <div key={className}>
                             <p className="text-xs font-bold text-brand mb-1.5 flex items-center gap-1">📚 {className} <span className="text-slate-400 font-bold">({list.length}명)</span></p>
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                                 {list.map(a => {
+                                    const stu = Array.isArray(a.student) ? a.student[0] : a.student;
+                                    const isOldVer = hasMultipleVersions && (a.isArchivedVersion || (a.versionNo && a.versionNo !== currentVersionNo));
                                     const statusField = a.status || '미응시';
                                     let statusText = '', statusColor = '';
                                     if (['채점완료', '완료', '최종완료'].includes(statusField)) { statusText = `${a.total_score || 0}점`; statusColor = 'text-blue-600 bg-blue-50 border-blue-200'; }
@@ -344,24 +445,37 @@ export default function PublishPanel({ examId, layoutType, initialTargetGrade, o
                                     else { statusText = '미응시'; statusColor = 'text-slate-500 bg-slate-100 border-slate-200'; }
                                     return (
                                         <div key={a.assignment_id} className="p-2.5 bg-white border border-slate-200 rounded-lg shadow-sm flex flex-col gap-2">
-                                            <div className="flex justify-between items-center border-b border-slate-100 pb-1.5">
-                                                <span className="font-bold text-brand text-xs">{a.student?.name} <span className="text-xs text-slate-400 font-normal">({a.student?.grade})</span></span>
-                                                <span className={`px-1.5 py-0.5 border rounded text-xs font-bold ${statusColor}`}>{statusText}</span>
+                                            <div className="flex justify-between items-center border-b border-slate-100 pb-1.5 gap-1">
+                                                <span className="font-bold text-brand text-xs flex items-center gap-1 flex-wrap">
+                                                  {stu?.name} <span className="text-xs text-slate-400 font-normal">({stu?.grade})</span>
+                                                  {isOldVer && (
+                                                    <span className="text-[10px] font-bold px-1 py-0.2 rounded bg-amber-50 text-amber-700 border border-amber-200">
+                                                      v{a.versionNo}
+                                                    </span>
+                                                  )}
+                                                </span>
+                                                <span className={`px-1.5 py-0.5 border rounded text-xs font-bold shrink-0 ${statusColor}`}>{statusText}</span>
                                             </div>
-                                            <div className="flex justify-end gap-1.5">
-                                                <button onClick={() => {
-                                                    const isAdmOrQuarterly =
-                                                      layoutType.includes('입학테스트') ||
-                                                      layoutType.includes('진단평가') ||
-                                                      layoutType.includes('분기평가') ||
-                                                      layoutType.includes('분기테스트');
-                                                    router.push(
-                                                      isAdmOrQuarterly
-                                                        ? `/admission/review?assignment_id=${a.assignment_id}&student_id=${a.student_id}`
-                                                        : `/homework/review?assignment_id=${a.assignment_id}&student_id=${a.student_id}&is_exam_hw=true`
-                                                    );
-                                                }} className="px-2 py-1 bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 rounded text-xs font-bold transition-colors">리뷰/채점</button>
-                                                <button onClick={() => cancelAssignment(a.assignment_id)} className="px-2 py-1 bg-white hover:bg-rose-50 border border-slate-300 hover:border-rose-300 text-slate-500 hover:text-rose-500 rounded text-xs font-bold transition-colors">출제 취소</button>
+                                            <div className="flex justify-between items-center gap-1.5">
+                                                <span className="text-[10.5px] font-bold text-slate-400">
+                                                  {a.created_at ? new Date(a.created_at).toLocaleDateString() : ""}
+                                                </span>
+                                                <div className="flex gap-1.5">
+                                                  <button onClick={() => {
+                                                      const effType = String(a.examType || layoutType || "");
+                                                      const isAdmOrQuarterly =
+                                                        effType.includes('입학테스트') ||
+                                                        effType.includes('진단평가') ||
+                                                        effType.includes('분기평가') ||
+                                                        effType.includes('분기테스트');
+                                                      router.push(
+                                                        isAdmOrQuarterly
+                                                          ? `/admission/review?assignment_id=${a.assignment_id}&student_id=${a.student_id}`
+                                                          : `/homework/review?assignment_id=${a.assignment_id}&student_id=${a.student_id}&is_exam_hw=true`
+                                                      );
+                                                  }} className="px-2 py-1 bg-emerald-50 hover:bg-emerald-600 text-emerald-700 hover:text-white border border-emerald-200 rounded text-xs font-bold transition-colors">리뷰/채점</button>
+                                                  <button onClick={() => cancelAssignment(a.assignment_id)} className="px-2 py-1 bg-white hover:bg-rose-50 border border-slate-300 hover:border-rose-300 text-slate-500 hover:text-rose-500 rounded text-xs font-bold transition-colors">출제 취소</button>
+                                                </div>
                                             </div>
                                         </div>
                                     );
@@ -370,6 +484,7 @@ export default function PublishPanel({ examId, layoutType, initialTargetGrade, o
                         </div>
                     ))}
                 </div>
+                )}
             </div>
         )}
       </div>
