@@ -4,6 +4,7 @@ import { SupabaseClient } from "@supabase/supabase-js";
 import { LEAVE_TYPES } from "@/lib/hq/constants";
 import {
   notifySlackIfEnabled,
+  removeApprovalDocFromGoogleCalendar,
   syncApprovalDocToGoogleCalendar,
 } from "@/lib/hq/integrationServer";
 import { sendWorkflowResultEmail } from "@/lib/hq/emailNotificationServer";
@@ -408,6 +409,64 @@ async function applyPostApprovalSideEffects(
     doc.doc_type === "LEAVE" ? "LEAVE" : "APPROVAL",
     `📌 *[워크플로우 승인완료]* ${doc.drafter_name}(${doc.drafter_dept || "본부"}) — ${doc.title} (${doc.effective_date || ""}${doc.end_date && doc.end_date !== doc.effective_date ? ` ~ ${doc.end_date}` : ""})`
   ).catch(() => {});
+}
+
+async function rollbackApprovalDocSideEffects(
+  supabaseAdmin: SupabaseClient,
+  doc: any,
+  workspaceTenantId?: string | null
+) {
+  if (!doc) return;
+  const nowIso = new Date().toISOString();
+
+  // 1) 이미 승인되었던 휴가 문서가 취소·삭제되는 경우 연차 사용량 및 근태 휴가 행 복원
+  if (doc.doc_type === "LEAVE") {
+    if (doc.status === "APPROVED" && Number(doc.leave_days) > 0) {
+      const leaveLabel = String(doc.leave_type || "");
+      const leaveMeta = LEAVE_TYPES.find((lt) => lt.label === leaveLabel);
+      const shouldDeduct = leaveMeta
+        ? leaveMeta.deductAnnual
+        : leaveLabel.includes("연차") ||
+          leaveLabel.includes("반차") ||
+          leaveLabel.includes("시간차");
+      if (shouldDeduct && doc.drafter_id) {
+        const { data: prof } = await supabaseAdmin
+          .from("hq_member_profile")
+          .select("annual_leave_used")
+          .eq("instructor_id", doc.drafter_id)
+          .maybeSingle();
+        if (prof) {
+          const prevUsed = Number(prof.annual_leave_used ?? 0);
+          const nextUsed = Math.max(
+            0,
+            Number((prevUsed - Number(doc.leave_days)).toFixed(4))
+          );
+          await supabaseAdmin
+            .from("hq_member_profile")
+            .update({ annual_leave_used: nextUsed, updated_at: nowIso })
+            .eq("instructor_id", doc.drafter_id);
+        }
+      }
+    }
+
+    try {
+      await supabaseAdmin
+        .from("hq_attendance")
+        .delete()
+        .eq("approval_id", doc.approval_id)
+        .eq("work_mode", "LEAVE");
+    } catch {
+      // ignore
+    }
+  }
+
+  // 2) Google Calendar에 등록되어 있던 휴가·외근 일정 즉시 삭제
+  await removeApprovalDocFromGoogleCalendar(
+    supabaseAdmin,
+    doc,
+    false,
+    workspaceTenantId
+  ).catch(() => 0);
 }
 
 export async function GET(req: NextRequest) {
@@ -1251,7 +1310,7 @@ export async function PATCH(req: NextRequest) {
       }
       const { data: docToDel } = await supabaseAdmin
         .from("hq_approval_doc")
-        .select("approval_id, tenant_id, drafter_id")
+        .select("*")
         .eq("approval_id", approvalId)
         .maybeSingle();
       if (!docToDel) return apiFail("문서를 찾을 수 없습니다.", 404);
@@ -1265,6 +1324,11 @@ export async function PATCH(req: NextRequest) {
       ) {
         return apiFail("타 워크스페이스의 결재 문서는 삭제할 수 없습니다.", 403);
       }
+      await rollbackApprovalDocSideEffects(
+        supabaseAdmin,
+        docToDel,
+        caller.workspaceTenantId
+      );
       await Promise.all([
         supabaseAdmin
           .from("hq_expense")
@@ -1316,25 +1380,54 @@ export async function PATCH(req: NextRequest) {
     }
     const steps = stepRes.data || [];
 
-    // 작성자 문서 취소(회수) — 1단계 승인 전(PENDING) 상태에서만 가능
+    // 작성자(또는 인사·최고관리자) 문서 취소 — 일반 문서는 PENDING 상태에서만, 휴가(LEAVE)는 승인 완료 후에도 취소 가능 (Google Calendar 연동 일정 함께 삭제)
     if (action === "CANCEL") {
-      if (String(doc.drafter_id) !== caller.userId) {
-        return apiFail("작성자 본인만 문서를 취소할 수 있습니다.", 403);
+      const isAuthor = String(doc.drafter_id) === caller.userId;
+      const isLeaveAdmin =
+        doc.doc_type === "LEAVE" &&
+        (caller.isHrManager || caller.isHqAdmin || caller.rankLevel >= 5);
+      if (!isAuthor && !isLeaveAdmin) {
+        return apiFail("작성자 본인 또는 인사관리자만 취소할 수 있습니다.", 403);
       }
-      if (doc.status !== "PENDING") {
+
+      const canCancelLeave =
+        doc.doc_type === "LEAVE" &&
+        (doc.status === "PENDING" ||
+          doc.status === "IN_PROGRESS" ||
+          doc.status === "APPROVED");
+      if (!canCancelLeave && doc.status !== "PENDING") {
         return apiFail(
           "이미 승인이 진행되었거나 완료된 문서는 취소할 수 없습니다.",
           400
         );
       }
+
+      const wasApproved = doc.status === "APPROVED";
+      await rollbackApprovalDocSideEffects(
+        supabaseAdmin,
+        doc,
+        caller.workspaceTenantId
+      );
+
       await supabaseAdmin
         .from("hq_approval_doc")
         .update({ status: "CANCELLED", completed_at: nowIso, updated_at: nowIso })
         .eq("approval_id", approvalId);
       await supabaseAdmin
         .from("hq_approval_step")
-        .update({ status: "SKIPPED", comment: "작성자 요청 취소" })
+        .update({
+          status: "SKIPPED",
+          comment: isAuthor ? "작성자 요청 취소" : `관리자(${caller.name}) 휴가 취소`,
+        })
         .eq("approval_id", approvalId);
+
+      if (wasApproved && doc.doc_type === "LEAVE") {
+        notifySlackIfEnabled(
+          supabaseAdmin,
+          "LEAVE",
+          `🗑️ *[휴가 취소]* ${doc.drafter_name}(${doc.drafter_dept || "본부"}) — ${doc.leave_type || "휴가"} (${doc.effective_date || ""}${doc.end_date && doc.end_date !== doc.effective_date ? ` ~ ${doc.end_date}` : ""})`
+        ).catch(() => {});
+      }
 
       return NextResponse.json({ success: true, data: { status: "CANCELLED" } });
     }
@@ -1389,6 +1482,13 @@ export async function PATCH(req: NextRequest) {
           updated_at: nowIso,
         })
         .eq("approval_id", approvalId);
+
+      await removeApprovalDocFromGoogleCalendar(
+        supabaseAdmin,
+        doc,
+        false,
+        caller.workspaceTenantId
+      ).catch(() => 0);
 
       const rejectedStepsSnapshot = steps.map((s: any) => {
         if (Number(s.step_order) === Number(doc.current_step_order)) {

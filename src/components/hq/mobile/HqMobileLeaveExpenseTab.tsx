@@ -479,14 +479,31 @@ export default function HqMobileLeaveExpenseTab({
     }
   };
 
-  const handleCancelLeaveDoc = async (approvalId: string) => {
-    if (!confirm("대기 중인 휴가 신청을 취소하시겠습니까?")) return;
+  const handleCancelLeaveDoc = async (
+    approvalId: string,
+    isApproved = false
+  ) => {
+    if (
+      !confirm(
+        isApproved
+          ? "등록된 휴가를 취소하시겠습니까?\n(연차 잔여일수가 복원되고 구글 캘린더에서도 자동 삭제됩니다.)"
+          : "진행 중인 휴가 신청을 취소하시겠습니까?"
+      )
+    ) {
+      return;
+    }
     try {
       await hqFetch("/api/hq/approvals", {
         method: "PATCH",
         body: { approval_id: approvalId, action: "CANCEL" },
       });
-      await Promise.all([fetchLeaves(), refreshApprovalBadge()]);
+      await Promise.all([
+        fetchLeaves(),
+        refreshMembers(),
+        refreshApprovalBadge(),
+        refreshAttendanceState(),
+      ]);
+      window.dispatchEvent(new CustomEvent("hq:approval-updated"));
     } catch (err: unknown) {
       alert(getErrMsg(err, "취소 실패"));
     }
@@ -808,14 +825,21 @@ export default function HqMobileLeaveExpenseTab({
                         {doc.content}
                       </p>
                     )}
-                    {doc.status === "PENDING" && (
+                    {(doc.status === "PENDING" ||
+                      doc.status === "IN_PROGRESS" ||
+                      doc.status === "APPROVED") && (
                       <div className="pt-1 flex justify-end">
                         <button
                           type="button"
-                          onClick={() => handleCancelLeaveDoc(doc.approval_id)}
+                          onClick={() =>
+                            handleCancelLeaveDoc(
+                              doc.approval_id,
+                              doc.status === "APPROVED"
+                            )
+                          }
                           className="px-3 py-1 rounded-lg bg-slate-100 text-slate-600 text-[12.5px] font-bold"
                         >
-                          신청 취소
+                          {doc.status === "APPROVED" ? "휴가 취소" : "신청 취소"}
                         </button>
                       </div>
                     )}

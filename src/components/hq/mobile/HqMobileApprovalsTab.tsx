@@ -416,7 +416,11 @@ export default function HqMobileApprovalsTab({
     }
     if (
       action === "CANCEL" &&
-      !confirm("상신한 문서를 회수(취소)하시겠습니까?")
+      !confirm(
+        selectedDoc.doc_type === "LEAVE" && selectedDoc.status === "APPROVED"
+          ? "승인된 휴가를 취소하시겠습니까?\n(연차 잔여일수가 복원되고 구글 캘린더에서도 자동 삭제됩니다.)"
+          : "상신한 문서를 회수(취소)하시겠습니까?"
+      )
     ) {
       return;
     }
@@ -500,8 +504,15 @@ export default function HqMobileApprovalsTab({
   const canCancelSelected = Boolean(
     selectedDoc &&
       me &&
-      selectedDoc.drafter_id === me.instructor_id &&
-      selectedDoc.status === "PENDING"
+      ((selectedDoc.drafter_id === me.instructor_id &&
+        selectedDoc.status === "PENDING") ||
+        (selectedDoc.doc_type === "LEAVE" &&
+          (selectedDoc.status === "PENDING" ||
+            selectedDoc.status === "IN_PROGRESS" ||
+            selectedDoc.status === "APPROVED") &&
+          (selectedDoc.drafter_id === me.instructor_id ||
+            isHqAdmin ||
+            getRankLevel(me.rank_code) >= 5)))
   );
 
   return (
@@ -991,7 +1002,10 @@ export default function HqMobileApprovalsTab({
                     onClick={() => handleDecision("CANCEL")}
                     className="w-full py-3 rounded-xl bg-slate-100 text-slate-700 font-extrabold text-[13.5px]"
                   >
-                    상신 회수 (문서 취소)
+                    {selectedDoc.doc_type === "LEAVE" &&
+                    selectedDoc.status === "APPROVED"
+                      ? "휴가 취소"
+                      : "상신 회수 (문서 취소)"}
                   </button>
                 )}
               </div>

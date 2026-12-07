@@ -191,8 +191,32 @@ export async function syncApprovalDocToGoogleCalendar(
   const calendar = getGoogleCalendarClient();
   const docNo = String(doc.doc_no || doc.approval_id || "");
 
-  // 동일 결재문서 번호 중복 등록 방지
+  const startStr = String(
+    doc.effective_date || new Date().toISOString().slice(0, 10)
+  ).slice(0, 10);
+  const endInclusive = String(doc.end_date || startStr).slice(0, 10);
+  const exclusiveEnd = addDaysIsoDate(endInclusive, 1);
+
+  // 동일 결재문서 번호 중복 등록 방지 (시간 범위 스캔 + 검색어 조회 병행으로 즉시 중복 차단)
   if (docNo) {
+    try {
+      const windowRes = await calendar.events.list({
+        calendarId: calId,
+        timeMin: `${addDaysIsoDate(startStr, -1)}T00:00:00Z`,
+        timeMax: `${addDaysIsoDate(endInclusive, 2)}T23:59:59Z`,
+        singleEvents: true,
+        maxResults: 200,
+      });
+      const dupInWindow = (windowRes.data.items || []).some(
+        (ev) =>
+          (ev.description || "").includes(docNo) ||
+          (ev.summary || "").includes(docNo)
+      );
+      if (dupInWindow) return false;
+    } catch {
+      // fall through to q search
+    }
+
     const existing = await calendar.events.list({
       calendarId: calId,
       q: docNo,
@@ -203,12 +227,6 @@ export async function syncApprovalDocToGoogleCalendar(
       return false;
     }
   }
-
-  const startStr = String(
-    doc.effective_date || new Date().toISOString().slice(0, 10)
-  ).slice(0, 10);
-  const endInclusive = String(doc.end_date || startStr).slice(0, 10);
-  const exclusiveEnd = addDaysIsoDate(endInclusive, 1);
 
   const prefix = (cfg.event_prefix || "[HQ]").trim();
   const summary = isLeave
@@ -233,6 +251,138 @@ export async function syncApprovalDocToGoogleCalendar(
   });
 
   return true;
+}
+
+/**
+ * 2-B) 취소·반려·삭제된 휴가 / 출장·외근·원격근무 결재 문서 -> Google Calendar에서 자동 삭제
+ */
+export async function removeApprovalDocFromGoogleCalendar(
+  supabaseAdmin: SupabaseClient,
+  doc: any,
+  forceRun = false,
+  tenantId?: string | null
+): Promise<number> {
+  if (!doc) return 0;
+  const effectiveTid =
+    tenantId !== undefined ? tenantId : getActiveHqWorkspaceTenantId();
+  const { integrations } = await getMergedIntegrationSettings(
+    supabaseAdmin,
+    effectiveTid
+  );
+  const cfg = integrations.google_calendar;
+  if (!forceRun && !cfg.enabled) return 0;
+
+  const calId = resolveHqCalendarId(cfg.calendar_id, effectiveTid);
+  if (!calId) return 0;
+
+  const isLeave = doc.doc_type === "LEAVE";
+  const titleStr = String(doc.title || "");
+  const isWorkTripOrRemote =
+    !isLeave &&
+    (titleStr.includes("출장") ||
+      titleStr.includes("외근") ||
+      titleStr.includes("원격") ||
+      titleStr.includes("재택"));
+
+  if (!isLeave && !isWorkTripOrRemote) return 0;
+
+  const calendar = getGoogleCalendarClient();
+  const docNo = String(doc.doc_no || doc.approval_id || "").trim();
+  const drafterName = String(doc.drafter_name || "").trim();
+  const expectedTail = isLeave
+    ? String(doc.leave_type || "휴가").trim()
+    : titleStr.trim();
+
+  const startStr = doc.effective_date
+    ? String(doc.effective_date).slice(0, 10)
+    : "";
+  const endInclusive = doc.end_date
+    ? String(doc.end_date).slice(0, 10)
+    : startStr;
+  const exclusiveEnd = startStr ? addDaysIsoDate(endInclusive, 1) : "";
+
+  const matchedIds = new Set<string>();
+
+  // 1) 날짜 범위 기반 즉시 스캔 (등록 직후 취소 시에도 Google 검색 인덱스 지연 없이 100% 탐지)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(startStr)) {
+    try {
+      const winRes = await calendar.events.list({
+        calendarId: calId,
+        timeMin: `${addDaysIsoDate(startStr, -1)}T00:00:00Z`,
+        timeMax: `${addDaysIsoDate(endInclusive, 2)}T23:59:59Z`,
+        singleEvents: true,
+        maxResults: 250,
+      });
+      for (const ev of winRes.data.items || []) {
+        if (!ev.id) continue;
+        const desc = String(ev.description || "");
+        const sum = String(ev.summary || "").trim();
+
+        if (docNo && (desc.includes(docNo) || sum.includes(docNo))) {
+          matchedIds.add(ev.id);
+          continue;
+        }
+
+        // 문서번호가 다른 이벤트는 절대 건드리지 않고, 문서번호 없이 동일 날짜·이름·휴가유형으로 자동 생성된 항목만 보완 매칭
+        const hasOtherDocNo =
+          desc.includes("결재 문서번호:") && (!docNo || !desc.includes(docNo));
+        if (
+          !hasOtherDocNo &&
+          ev.start?.date === startStr &&
+          ev.end?.date === exclusiveEnd &&
+          drafterName &&
+          sum.startsWith("[") &&
+          sum.includes(drafterName) &&
+          expectedTail &&
+          sum.includes(expectedTail)
+        ) {
+          matchedIds.add(ev.id);
+        }
+      }
+    } catch {
+      // ignore window scan error and try q search
+    }
+  }
+
+  // 2) 문서번호 전문 검색 (날짜가 변경되었거나 기간 외에 존재하는 이벤트까지 포착)
+  if (docNo) {
+    try {
+      const qRes = await calendar.events.list({
+        calendarId: calId,
+        q: docNo,
+        singleEvents: true,
+        maxResults: 10,
+      });
+      for (const ev of qRes.data.items || []) {
+        if (!ev.id) continue;
+        const desc = String(ev.description || "");
+        const sum = String(ev.summary || "");
+        if (desc.includes(docNo) || sum.includes(docNo)) {
+          matchedIds.add(ev.id);
+        }
+      }
+    } catch {
+      // ignore q search error
+    }
+  }
+
+  let deletedCount = 0;
+  for (const eventId of matchedIds) {
+    try {
+      await calendar.events.delete({
+        calendarId: calId,
+        eventId,
+      });
+      deletedCount += 1;
+    } catch (err: any) {
+      const code = Number(err?.code || err?.response?.status || 0);
+      if (code === 404 || code === 410) {
+        deletedCount += 1;
+      }
+    }
+  }
+
+  return deletedCount;
 }
 
 /**
@@ -298,11 +448,53 @@ export async function batchSyncHqToGoogleCalendar(
       const inserted = await syncApprovalDocToGoogleCalendar(
         supabaseAdmin,
         doc,
-        true
+        true,
+        effectiveTid
       );
       if (inserted) syncedCount += 1;
     } catch {
       // 개별 이벤트 오류는 건너뛰고 계속 진행
+    }
+  }
+
+  // 취소·반려 처리된 문서가 Google Calendar에 남아 있는 경우 일괄 정리
+  let cancelledDocs: any[] = [];
+  if (canFilterByHqTenantColumn()) {
+    const cRes = await supabaseAdmin
+      .from("hq_approval_doc")
+      .select("*")
+      .eq("tenant_id", effectiveTid)
+      .in("status", ["CANCELLED", "REJECTED"])
+      .order("updated_at", { ascending: false })
+      .limit(80);
+    if (!cRes.error) {
+      cancelledDocs = cRes.data || [];
+    }
+  } else {
+    const [memberIds, cRes] = await Promise.all([
+      loadWorkspaceMemberIds(supabaseAdmin, effectiveTid),
+      supabaseAdmin
+        .from("hq_approval_doc")
+        .select("*")
+        .in("status", ["CANCELLED", "REJECTED"])
+        .order("updated_at", { ascending: false })
+        .limit(80),
+    ]);
+    cancelledDocs = (cRes.data || []).filter((d: any) =>
+      memberIds.has(String(d.drafter_id))
+    );
+  }
+
+  for (const cDoc of cancelledDocs) {
+    try {
+      await removeApprovalDocFromGoogleCalendar(
+        supabaseAdmin,
+        cDoc,
+        true,
+        effectiveTid
+      );
+    } catch {
+      // ignore individual cleanup errors
     }
   }
 

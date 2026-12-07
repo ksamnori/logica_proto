@@ -1,6 +1,12 @@
 // src/app/api/hq/leaves/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import { appendHqAuditLog } from "@/lib/hq/auditLogServer";
+import { LEAVE_TYPES } from "@/lib/hq/constants";
+import {
+  notifySlackIfEnabled,
+  removeApprovalDocFromGoogleCalendar,
+  syncApprovalDocToGoogleCalendar,
+} from "@/lib/hq/integrationServer";
 import {
   mutateLeavesLedgerServer,
   readLeavesLedgerServer,
@@ -984,6 +990,13 @@ export async function POST(req: NextRequest) {
         acted_at: nowIso,
       });
 
+      await syncApprovalDocToGoogleCalendar(
+        supabaseAdmin,
+        createdDoc,
+        false,
+        caller.workspaceTenantId
+      ).catch(() => false);
+
       return NextResponse.json({
         success: true,
         data: { approval_id: createdDoc.approval_id },
@@ -996,14 +1009,74 @@ export async function POST(req: NextRequest) {
       }
       const approvalId = String(body?.approval_id || "").trim();
       if (!approvalId) return apiFail("문서 ID가 없습니다.");
+
+      const { data: targetDoc } = await supabaseAdmin
+        .from("hq_approval_doc")
+        .select("*")
+        .eq("approval_id", approvalId)
+        .maybeSingle();
+
+      if (
+        targetDoc &&
+        targetDoc.status === "APPROVED" &&
+        Number(targetDoc.leave_days) > 0 &&
+        targetDoc.drafter_id
+      ) {
+        const leaveLabel = String(targetDoc.leave_type || "");
+        const leaveMeta = LEAVE_TYPES.find((lt) => lt.label === leaveLabel);
+        const shouldDeduct = leaveMeta
+          ? leaveMeta.deductAnnual
+          : leaveLabel.includes("연차") ||
+            leaveLabel.includes("반차") ||
+            leaveLabel.includes("시간차");
+        if (shouldDeduct) {
+          const { data: prof } = await supabaseAdmin
+            .from("hq_member_profile")
+            .select("annual_leave_used")
+            .eq("instructor_id", targetDoc.drafter_id)
+            .maybeSingle();
+          if (prof) {
+            const prevUsed = Number(prof.annual_leave_used ?? 0);
+            const nextUsed = Math.max(
+              0,
+              Number((prevUsed - Number(targetDoc.leave_days)).toFixed(4))
+            );
+            await supabaseAdmin
+              .from("hq_member_profile")
+              .update({ annual_leave_used: nextUsed, updated_at: nowIso })
+              .eq("instructor_id", targetDoc.drafter_id);
+          }
+        }
+      }
+
       await supabaseAdmin
         .from("hq_approval_doc")
-        .update({ status: "CANCELLED", updated_at: nowIso })
+        .update({
+          status: "CANCELLED",
+          completed_at: nowIso,
+          updated_at: nowIso,
+        })
         .eq("approval_id", approvalId);
       await supabaseAdmin
         .from("hq_attendance")
         .delete()
         .eq("approval_id", approvalId);
+
+      if (targetDoc) {
+        await removeApprovalDocFromGoogleCalendar(
+          supabaseAdmin,
+          targetDoc,
+          false,
+          caller.workspaceTenantId
+        ).catch(() => 0);
+
+        notifySlackIfEnabled(
+          supabaseAdmin,
+          "LEAVE",
+          `🗑️ *[휴가 취소]* ${targetDoc.drafter_name}(${targetDoc.drafter_dept || "본부"}) — ${targetDoc.leave_type || "휴가"} (${targetDoc.effective_date || ""}${targetDoc.end_date && targetDoc.end_date !== targetDoc.effective_date ? ` ~ ${targetDoc.end_date}` : ""})`
+        ).catch(() => {});
+      }
+
       return NextResponse.json({ success: true, data: { cancelled: true } });
     }
 

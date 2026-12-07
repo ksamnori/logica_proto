@@ -877,14 +877,28 @@ export default function HqLeavesPage() {
     }
   };
 
-  const handleCancelLeaveDoc = async (approvalId: string) => {
-    if (!confirm("대기 중인 휴가 신청을 취소(회수)하시겠습니까?")) return;
+  const handleCancelLeaveDoc = async (approvalId: string, isApproved = false) => {
+    if (
+      !confirm(
+        isApproved
+          ? "등록된 휴가를 취소하시겠습니까? (연차 잔여일수가 복원되고 구글 캘린더 일정에서도 자동 삭제됩니다.)"
+          : "진행 중인 휴가 신청을 취소(회수)하시겠습니까?"
+      )
+    ) {
+      return;
+    }
     try {
       await hqFetch("/api/hq/approvals", {
         method: "PATCH",
         body: { approval_id: approvalId, action: "CANCEL" },
       });
-      await Promise.all([loadLeavesData(), refreshApprovalBadge()]);
+      await Promise.all([
+        loadLeavesData(),
+        refreshMembers(),
+        refreshApprovalBadge(),
+        refreshAttendanceState(),
+      ]);
+      window.dispatchEvent(new CustomEvent("hq:approval-updated"));
     } catch (err: any) {
       alert(err?.message || "휴가 취소 처리에 실패했습니다.");
     }
@@ -1384,15 +1398,23 @@ export default function HqLeavesPage() {
                         >
                           {statusBadge.label}
                         </span>
-                        {doc.status === "PENDING" && (
-                          <button
-                            type="button"
-                            onClick={() => handleCancelLeaveDoc(doc.approval_id)}
-                            className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-slate-600"
-                          >
-                            신청 취소
-                          </button>
-                        )}
+                        {(doc.status === "PENDING" ||
+                          doc.status === "IN_PROGRESS" ||
+                          doc.status === "APPROVED") &&
+                          (doc.drafter_id === me?.instructor_id || canManage) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCancelLeaveDoc(
+                                  doc.approval_id,
+                                  doc.status === "APPROVED"
+                                )
+                              }
+                              className="px-2.5 py-1 rounded-lg border border-slate-200 hover:bg-slate-100 text-[11px] font-bold text-slate-600"
+                            >
+                              {doc.status === "APPROVED" ? "휴가 취소" : "신청 취소"}
+                            </button>
+                          )}
                       </div>
                     </div>
                   );

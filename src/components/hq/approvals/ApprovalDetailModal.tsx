@@ -110,8 +110,21 @@ export default function ApprovalDetailModal({
   const canExecutiveAct = Boolean(me && (myLevel >= 5 || isHqAdmin));
   const canApproveNow =
     isPendingOrProgress && (isAssignedToMe || canExecutiveAct);
+  const isLeaveCancelable =
+    doc.doc_type === "LEAVE" &&
+    (doc.status === "PENDING" ||
+      doc.status === "IN_PROGRESS" ||
+      doc.status === "APPROVED") &&
+    Boolean(
+      me &&
+        (doc.drafter_id === me.instructor_id ||
+          isHqAdmin ||
+          shell?.isHrManager ||
+          myLevel >= 5)
+    );
   const canCancel = Boolean(
-    me && doc.drafter_id === me.instructor_id && doc.status === "PENDING"
+    isLeaveCancelable ||
+      (me && doc.drafter_id === me.instructor_id && doc.status === "PENDING")
   );
 
   // 사전 지출계획서 승인 건인 경우 [사후 지출품의서 이어서 작성] 노출
@@ -130,7 +143,11 @@ export default function ApprovalDetailModal({
     }
     if (
       action === "CANCEL" &&
-      !confirm("작성한 문서를 요청 취소(회수)하시겠습니까?")
+      !confirm(
+        doc.doc_type === "LEAVE" && doc.status === "APPROVED"
+          ? "승인된 휴가를 취소하시겠습니까? (연차 잔여일수가 복원되고 구글 캘린더 일정에서도 자동 삭제됩니다.)"
+          : "작성한 문서를 요청 취소(회수)하시겠습니까?"
+      )
     ) {
       return;
     }
@@ -1155,7 +1172,9 @@ export default function ApprovalDetailModal({
                     onClick={() => runAction("CANCEL")}
                     className="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-100 text-slate-600 text-xs font-bold"
                   >
-                    요청 취소
+                    {doc.doc_type === "LEAVE" && doc.status === "APPROVED"
+                      ? "휴가 취소"
+                      : "요청 취소"}
                   </button>
                 )}
               </div>
