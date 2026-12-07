@@ -64,7 +64,9 @@ const MOBILE_FONT_SCALE_OPTIONS: Array<{
   label: string;
   desc: string;
 }> = [
-  { scale: 0.92, label: "작게", desc: "한 화면에 더 많은 내용 표시 (92%)" },
+  { scale: 0.76, label: "아주 작게", desc: "최대한 많은 정보를 한 화면에 표시 (76%)" },
+  { scale: 0.84, label: "작게", desc: "컴팩트하고 깔끔한 밀도 (84%)" },
+  { scale: 0.92, label: "조금 작게", desc: "기본보다 약간 작게 (92%)" },
   { scale: 1.0, label: "기본", desc: "권장 표준 글자 크기 (100%)" },
   { scale: 1.08, label: "조금 크게", desc: "편안하게 읽히는 크기 (108%)" },
   { scale: 1.16, label: "크게", desc: "또렷하고 시원한 글자 (116%)" },
@@ -73,7 +75,7 @@ const MOBILE_FONT_SCALE_OPTIONS: Array<{
 
 function clampMobileFontScale(raw: number): number {
   if (!Number.isFinite(raw)) return 1.0;
-  return Math.min(1.3, Math.max(0.85, Math.round(raw * 100) / 100));
+  return Math.min(1.3, Math.max(0.72, Math.round(raw * 100) / 100));
 }
 
 export default function HqMobileWorkspacePage() {
@@ -597,7 +599,7 @@ export default function HqMobileWorkspacePage() {
     if (typeof window === "undefined") return;
     try {
       const saved = Number(localStorage.getItem(MOBILE_FONT_SCALE_STORAGE_KEY));
-      if (Number.isFinite(saved) && saved >= 0.85 && saved <= 1.3) {
+      if (Number.isFinite(saved) && saved >= 0.72 && saved <= 1.3) {
         setFontScale(clampMobileFontScale(saved));
       }
       if (sessionStorage.getItem("hq_pwa_banner_dismissed") === "1") {
@@ -1779,7 +1781,7 @@ export default function HqMobileWorkspacePage() {
               </button>
             </div>
 
-            <div className="p-5 space-y-4">
+            <div className="p-5 space-y-3.5 max-h-[78dvh] overflow-y-auto">
               {/* 실시간 미리보기 박스 */}
               <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-2">
                 <div className="flex items-center justify-between">
@@ -1850,7 +1852,7 @@ export default function HqMobileWorkspacePage() {
                 <button
                   type="button"
                   onClick={() => applyMobileFontScale(fontScale - 0.04)}
-                  disabled={fontScale <= 0.86}
+                  disabled={fontScale <= 0.72}
                   className="flex-1 py-2 rounded-xl border border-slate-200 bg-slate-50 font-extrabold text-[13px] text-slate-700 disabled:opacity-40"
                 >
                   가 - 조금 작게

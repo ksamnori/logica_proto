@@ -231,6 +231,24 @@ function formatKoreanDateLabel(ymd: string): string {
   return `${m}월 ${d}일 (${dow})`;
 }
 
+function getWeekStartYmd(anchorYmd: string): string {
+  const [y, m, d] = anchorYmd.split("-").map(Number);
+  const dt = new Date(y, (m || 1) - 1, d || 1);
+  return addDaysStr(anchorYmd, -dt.getDay());
+}
+
+function formatShortMonthDay(ymd: string): string {
+  const [, m, d] = ymd.split("-").map(Number);
+  return `${m}.${d}`;
+}
+
+function getWeekOfMonthLabel(anchorYmd: string): string {
+  const [y, m, d] = anchorYmd.split("-").map(Number);
+  const firstDow = new Date(y, (m || 1) - 1, 1).getDay();
+  const weekIdx = Math.ceil(((d || 1) + firstDow) / 7);
+  return `${y}년 ${m}월 ${weekIdx}주차`;
+}
+
 const RSVP_BUTTONS: {
   key: HqMeetingRsvpStatus;
   label: string;
@@ -287,8 +305,14 @@ export default function HqMobileCalendarTab({
     defaultOpenAiRecorder ? "MEETINGS" : defaultSubView
   );
 
-  // PC 본부 홈과 동일한 캘린더 상태
+  // PC 본부 홈과 동일한 캘린더 상태 (기본: 월간 보기, 세로형 주간 보기 전환 지원)
   const todayYmd = useMemo(() => toLocalYmd(new Date()), []);
+  const [calendarViewMode, setCalendarViewMode] = useState<"WEEK" | "MONTH">(
+    "MONTH"
+  );
+  const [weekAnchorYmd, setWeekAnchorYmd] = useState<string>(() =>
+    toLocalYmd(new Date())
+  );
   const [calendarMonth, setCalendarMonth] = useState<Date>(() => new Date());
   const [selectedYmd, setSelectedYmd] = useState<string | null>(null);
   const [filterTab, setFilterTab] = useState<FilterTab>("ALL");
@@ -301,6 +325,16 @@ export default function HqMobileCalendarTab({
   const size = calendarCollapsed ? CALENDAR_SIZE.compact : CALENDAR_SIZE.normal;
   const viewedYear = calendarMonth.getFullYear();
   const viewedMonth = calendarMonth.getMonth() + 1;
+
+  const weekStartYmd = useMemo(
+    () => getWeekStartYmd(weekAnchorYmd),
+    [weekAnchorYmd]
+  );
+  const weekDays = useMemo(
+    () => Array.from({ length: 7 }, (_, i) => addDaysStr(weekStartYmd, i)),
+    [weekStartYmd]
+  );
+  const weekEndYmd = weekDays[6];
 
   const [events, setEvents] = useState<HqCalendarEventItem[]>([]);
   const [googleStatus, setGoogleStatus] = useState<GoogleStatusInfo>({
@@ -355,27 +389,72 @@ export default function HqMobileCalendarTab({
     [meetings, preMeetingTargetId]
   );
 
-  const fetchCalendar = useCallback(async (yr: number, mo: number) => {
-    try {
-      const res = await hqFetch<{
-        success: boolean;
-        data: {
-          googleStatus: GoogleStatusInfo;
-          events: HqCalendarEventItem[];
-        };
-      }>(`/api/hq/calendar?year=${yr}&month=${mo}`);
-      if (res.success && res.data) {
-        setEvents(res.data.events || []);
-        if (res.data.googleStatus) {
-          setGoogleStatus(res.data.googleStatus);
+  const fetchCalendar = useCallback(
+    async (yr: number, mo: number, extraYm?: { yr: number; mo: number }) => {
+      try {
+        const requests = [
+          hqFetch<{
+            success: boolean;
+            data: {
+              googleStatus: GoogleStatusInfo;
+              events: HqCalendarEventItem[];
+            };
+          }>(`/api/hq/calendar?year=${yr}&month=${mo}`),
+        ];
+        if (extraYm && (extraYm.yr !== yr || extraYm.mo !== mo)) {
+          requests.push(
+            hqFetch<{
+              success: boolean;
+              data: {
+                googleStatus: GoogleStatusInfo;
+                events: HqCalendarEventItem[];
+              };
+            }>(`/api/hq/calendar?year=${extraYm.yr}&month=${extraYm.mo}`)
+          );
         }
+        const results = await Promise.all(requests);
+        const mergedMap = new Map<string, HqCalendarEventItem>();
+        let latestStatus: GoogleStatusInfo | null = null;
+        for (const res of results) {
+          if (res.success && res.data) {
+            if (res.data.googleStatus) latestStatus = res.data.googleStatus;
+            for (const ev of res.data.events || []) {
+              mergedMap.set(ev.id, ev);
+            }
+          }
+        }
+        setEvents(Array.from(mergedMap.values()));
+        if (latestStatus) {
+          setGoogleStatus(latestStatus);
+        }
+      } catch {
+        // ignore transient error
+      } finally {
+        setLoadingCal(false);
       }
-    } catch {
-      // ignore transient error
-    } finally {
-      setLoadingCal(false);
+    },
+    []
+  );
+
+  const fetchActiveCalendarRange = useCallback(() => {
+    if (calendarViewMode === "WEEK") {
+      const [sy, sm] = weekStartYmd.split("-").map(Number);
+      const [ey, em] = weekEndYmd.split("-").map(Number);
+      return fetchCalendar(
+        sy,
+        sm,
+        sy !== ey || sm !== em ? { yr: ey, mo: em } : undefined
+      );
     }
-  }, []);
+    return fetchCalendar(viewedYear, viewedMonth);
+  }, [
+    calendarViewMode,
+    fetchCalendar,
+    viewedMonth,
+    viewedYear,
+    weekEndYmd,
+    weekStartYmd,
+  ]);
 
   const fetchMeetings = useCallback(async () => {
     try {
@@ -397,10 +476,10 @@ export default function HqMobileCalendarTab({
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void fetchCalendar(viewedYear, viewedMonth);
+      void fetchActiveCalendarRange();
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [fetchCalendar, viewedMonth, viewedYear]);
+  }, [fetchActiveCalendarRange]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -411,7 +490,7 @@ export default function HqMobileCalendarTab({
 
   useEffect(() => {
     const onRefresh = () => {
-      void fetchCalendar(viewedYear, viewedMonth);
+      void fetchActiveCalendarRange();
     };
     window.addEventListener("hq:approval-updated", onRefresh);
     window.addEventListener("hq:attendance-updated", onRefresh);
@@ -487,8 +566,8 @@ export default function HqMobileCalendarTab({
   );
   const remainingAgendaCount = Math.max(0, agendaList.length - visibleCount);
 
-  const openQuickAdd = () => {
-    const baseDate = selectedYmd || todayYmd;
+  const openQuickAdd = (targetDate?: string) => {
+    const baseDate = targetDate || selectedYmd || todayYmd;
     setDraft({
       title: "",
       startDate: baseDate,
@@ -524,7 +603,7 @@ export default function HqMobileCalendarTab({
       });
       setAddOpen(false);
       setLoadingCal(true);
-      await fetchCalendar(viewedYear, viewedMonth);
+      await fetchActiveCalendarRange();
     } catch (err: unknown) {
       alert(getErrMsg(err, "일정 등록 중 오류가 발생했습니다."));
     } finally {
@@ -732,7 +811,7 @@ export default function HqMobileCalendarTab({
 
                 <button
                   type="button"
-                  onClick={openQuickAdd}
+                  onClick={() => openQuickAdd()}
                   className="px-2.5 py-1 rounded-lg bg-slate-900 active:bg-slate-800 text-white text-[12.5px] font-extrabold shrink-0 transition-colors"
                 >
                   + 일정
@@ -740,20 +819,63 @@ export default function HqMobileCalendarTab({
               </div>
             )}
 
-            {/* 2) 월 이동 네비게이션 + 달력 접기/펼치기 */}
-            <div className="px-3.5 py-2 border-b border-slate-100 flex items-center justify-between gap-2 bg-white">
-              <h3 className="text-[15px] font-extrabold text-slate-800 tracking-tight whitespace-nowrap">
-                {viewedYear}년 {viewedMonth}월
-              </h3>
+            {/* 2) 주간/월간 전환 + 날짜 이동 네비게이션 */}
+            <div className="px-3.5 py-2 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-white">
+              <div className="min-w-0">
+                <h3 className="text-[14.5px] font-extrabold text-slate-800 tracking-tight whitespace-nowrap">
+                  {calendarViewMode === "WEEK"
+                    ? `${formatShortMonthDay(weekStartYmd)}(일) ~ ${formatShortMonthDay(weekEndYmd)}(토)`
+                    : `${viewedYear}년 ${viewedMonth}월`}
+                </h3>
+                {calendarViewMode === "WEEK" && (
+                  <div className="text-[11px] font-bold text-slate-400 leading-tight">
+                    {getWeekOfMonthLabel(weekAnchorYmd)}
+                  </div>
+                )}
+              </div>
               <div className="flex items-center gap-1">
+                <div className="inline-flex rounded-lg bg-slate-100 p-0.5 border border-slate-200/80 mr-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const [wy, wm] = weekAnchorYmd.split("-").map(Number);
+                      setCalendarMonth(new Date(wy, (wm || 1) - 1, 1));
+                      setCalendarViewMode("MONTH");
+                    }}
+                    className={`px-2 h-6 rounded-md text-[11.5px] font-extrabold transition-all ${
+                      calendarViewMode === "MONTH"
+                        ? "bg-slate-900 text-white shadow-2xs"
+                        : "text-slate-500"
+                    }`}
+                  >
+                    월간
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const target = selectedYmd || todayYmd;
+                      setWeekAnchorYmd(target);
+                      setCalendarViewMode("WEEK");
+                      setCalendarCollapsed(false);
+                    }}
+                    className={`px-2 h-6 rounded-md text-[11.5px] font-extrabold transition-all ${
+                      calendarViewMode === "WEEK"
+                        ? "bg-slate-900 text-white shadow-2xs"
+                        : "text-slate-500"
+                    }`}
+                  >
+                    주간
+                  </button>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => {
                     setLoadingCal(true);
-                    void fetchCalendar(viewedYear, viewedMonth);
+                    void fetchActiveCalendarRange();
                   }}
                   title="일정 동기화 새로고침"
-                  className="w-7 h-7 flex items-center justify-center rounded-md border border-blue-200 bg-blue-50 text-blue-600 text-[12.5px] font-bold"
+                  className="w-7 h-7 flex items-center justify-center rounded-md border border-blue-200 bg-blue-50 text-blue-600 text-[12px] font-bold"
                 >
                   <span className={loadingCal ? "animate-spin inline-block" : ""}>
                     🔄
@@ -764,9 +886,16 @@ export default function HqMobileCalendarTab({
                   onClick={() => {
                     setLoadingCal(true);
                     setVisibleCount(AGENDA_STEP_COUNT);
-                    setCalendarMonth(new Date(viewedYear, viewedMonth - 2, 1));
+                    if (calendarViewMode === "WEEK") {
+                      const prevWeek = addDaysStr(weekAnchorYmd, -7);
+                      setWeekAnchorYmd(prevWeek);
+                      const [py, pm] = prevWeek.split("-").map(Number);
+                      setCalendarMonth(new Date(py, (pm || 1) - 1, 1));
+                    } else {
+                      setCalendarMonth(new Date(viewedYear, viewedMonth - 2, 1));
+                    }
                   }}
-                  className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 text-[11.5px] font-bold"
+                  className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 text-[11px] font-bold"
                 >
                   ◀
                 </button>
@@ -774,17 +903,20 @@ export default function HqMobileCalendarTab({
                   type="button"
                   onClick={() => {
                     const now = new Date();
+                    const nowYmd = toLocalYmd(now);
                     if (
                       now.getFullYear() !== viewedYear ||
-                      now.getMonth() + 1 !== viewedMonth
+                      now.getMonth() + 1 !== viewedMonth ||
+                      weekAnchorYmd !== nowYmd
                     ) {
                       setLoadingCal(true);
                     }
+                    setWeekAnchorYmd(nowYmd);
                     setCalendarMonth(now);
                     setSelectedYmd(null);
                     setVisibleCount(AGENDA_STEP_COUNT);
                   }}
-                  className="px-2.5 h-7 rounded-md border border-slate-300 bg-white text-[12.5px] font-bold text-slate-700"
+                  className="px-2 h-7 rounded-md border border-slate-300 bg-white text-[12px] font-bold text-slate-700"
                 >
                   오늘
                 </button>
@@ -793,28 +925,37 @@ export default function HqMobileCalendarTab({
                   onClick={() => {
                     setLoadingCal(true);
                     setVisibleCount(AGENDA_STEP_COUNT);
-                    setCalendarMonth(new Date(viewedYear, viewedMonth, 1));
+                    if (calendarViewMode === "WEEK") {
+                      const nextWeek = addDaysStr(weekAnchorYmd, 7);
+                      setWeekAnchorYmd(nextWeek);
+                      const [ny, nm] = nextWeek.split("-").map(Number);
+                      setCalendarMonth(new Date(ny, (nm || 1) - 1, 1));
+                    } else {
+                      setCalendarMonth(new Date(viewedYear, viewedMonth, 1));
+                    }
                   }}
-                  className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 text-[11.5px] font-bold"
+                  className="w-7 h-7 flex items-center justify-center rounded-md border border-slate-200 bg-slate-50 text-slate-600 text-[11px] font-bold"
                 >
                   ▶
                 </button>
-                {calendarCollapsed && (
+                {calendarViewMode === "MONTH" && calendarCollapsed && (
                   <button
                     type="button"
-                    onClick={openQuickAdd}
+                    onClick={() => openQuickAdd()}
                     className="w-7 h-7 flex items-center justify-center rounded-md bg-slate-900 text-white text-[13.5px] font-extrabold"
                   >
                     +
                   </button>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setCalendarCollapsed((prev) => !prev)}
-                  className="px-2 h-7 rounded-md border border-slate-200 bg-white text-[11.5px] font-bold text-slate-500 whitespace-nowrap"
-                >
-                  {calendarCollapsed ? "펼치기 ▼" : "접기 ▲"}
-                </button>
+                {calendarViewMode === "MONTH" && (
+                  <button
+                    type="button"
+                    onClick={() => setCalendarCollapsed((prev) => !prev)}
+                    className="px-2 h-7 rounded-md border border-slate-200 bg-white text-[11.5px] font-bold text-slate-500 whitespace-nowrap"
+                  >
+                    {calendarCollapsed ? "펼치기 ▼" : "접기 ▲"}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -899,7 +1040,154 @@ export default function HqMobileCalendarTab({
               </div>
             )}
 
-            {/* 4) 월간 멀티 레인 막대 달력 그리드 (PC 본부 홈과 1:1 동일 구조) */}
+            {/* 4) 주간 세로 배열 보기 (기본) 또는 월간 멀티 레인 막대 달력 그리드 */}
+            {calendarViewMode === "WEEK" ? (
+              <div className="divide-y divide-slate-200 bg-white">
+                {weekDays.map((ymd, idx) => {
+                  const [, mNum, dNum] = ymd.split("-").map(Number);
+                  const dowLabel = ["일", "월", "화", "수", "목", "금", "토"][
+                    idx
+                  ];
+                  const isToday = ymd === todayYmd;
+                  const isHoliday = holidayDateSet.has(ymd);
+                  const isSun = idx === 0;
+                  const isSat = idx === 6;
+                  const showMonthTag = idx === 0 || dNum === 1;
+
+                  const dayEvents = filteredEvents
+                    .filter((ev) => ev.startDate <= ymd && ev.endDate >= ymd)
+                    .sort((a, b) => {
+                      const aAll = !a.timeLabel || a.timeLabel === "종일";
+                      const bAll = !b.timeLabel || b.timeLabel === "종일";
+                      if (aAll !== bAll) return aAll ? -1 : 1;
+                      return (a.timeLabel || "").localeCompare(
+                        b.timeLabel || ""
+                      );
+                    });
+
+                  return (
+                    <div
+                      key={ymd}
+                      className={`flex items-stretch min-h-[64px] transition-colors ${
+                        isToday ? "bg-blue-50/45" : "bg-white"
+                      }`}
+                    >
+                      {/* 좌측 세로 날짜 셀 */}
+                      <button
+                        type="button"
+                        onClick={() => openQuickAdd(ymd)}
+                        title={`${mNum}월 ${dNum}일 일정 추가`}
+                        className={`w-[60px] shrink-0 py-2.5 px-1.5 border-r border-slate-200/80 flex flex-col items-center justify-start gap-0.5 active:bg-slate-100 ${
+                          isToday ? "bg-blue-50/80" : "bg-slate-50/50"
+                        }`}
+                      >
+                        {showMonthTag && (
+                          <span className="text-[10px] font-extrabold text-slate-400 leading-none mb-0.5">
+                            {mNum}월
+                          </span>
+                        )}
+                        <span
+                          className={`text-[11px] font-extrabold leading-none ${
+                            isToday
+                              ? "text-brand"
+                              : isHoliday || isSun
+                                ? "text-rose-500"
+                                : isSat
+                                  ? "text-blue-600"
+                                  : "text-slate-500"
+                          }`}
+                        >
+                          {dowLabel}
+                        </span>
+                        <span
+                          className={`w-7 h-7 rounded-full flex items-center justify-center text-[13.5px] font-extrabold mt-0.5 ${
+                            isToday
+                              ? "bg-brand text-white shadow-xs"
+                              : isHoliday || isSun
+                                ? "text-rose-600"
+                                : isSat
+                                  ? "text-blue-700"
+                                  : "text-slate-800"
+                          }`}
+                        >
+                          {dNum}
+                        </span>
+                        {isToday && (
+                          <span className="text-[9.5px] font-extrabold text-brand leading-none">
+                            오늘
+                          </span>
+                        )}
+                      </button>
+
+                      {/* 우측 해당 날짜 일정 목록 */}
+                      <div className="flex-1 min-w-0 py-2 px-2.5 flex flex-col justify-center gap-1.5">
+                        {loadingCal && events.length === 0 ? (
+                          <span className="text-[12px] text-slate-400 font-medium">
+                            불러오는 중...
+                          </span>
+                        ) : dayEvents.length === 0 ? (
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[12px] text-slate-300 font-medium">
+                              일정 없음
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openQuickAdd(ymd)}
+                              className="px-2 py-0.5 rounded-md border border-slate-200 bg-slate-50 text-slate-500 text-[11px] font-bold active:bg-slate-100"
+                            >
+                              + 추가
+                            </button>
+                          </div>
+                        ) : (
+                          dayEvents.map((ev) => {
+                            const meta = getEventVisualMeta(ev);
+                            const clickable = Boolean(
+                              ev.externalUrl ||
+                                ev.category === "MEETING" ||
+                                (ev.category === "LEAVE" &&
+                                  onJumpToLeaveRequest)
+                            );
+                            return (
+                              <div
+                                key={`${ymd}-${ev.id}`}
+                                onClick={() =>
+                                  clickable && handleAgendaItemClick(ev)
+                                }
+                                className={`rounded-xl border px-2.5 py-1.5 flex items-start gap-2 transition-colors ${meta.badgeClass} ${
+                                  clickable
+                                    ? "cursor-pointer active:opacity-80"
+                                    : ""
+                                }`}
+                              >
+                                <span className="text-[13px] leading-snug shrink-0 mt-0.5">
+                                  {meta.icon}
+                                </span>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center justify-between gap-1.5">
+                                    <span className="text-[13px] font-extrabold text-slate-900 leading-snug break-words">
+                                      {ev.title}
+                                    </span>
+                                    <span className="text-[11px] font-bold text-slate-500 shrink-0 whitespace-nowrap">
+                                      {ev.timeLabel ||
+                                        (ev.isMultiDay ? "연속" : "종일")}
+                                    </span>
+                                  </div>
+                                  {ev.subtitle && (
+                                    <div className="text-[11.5px] text-slate-600 truncate mt-0.5">
+                                      {ev.subtitle}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
             <div className="border-b border-slate-300 bg-white select-none">
               <div className="grid grid-cols-7 border-b border-slate-300 bg-slate-50/60">
                 {["일", "월", "화", "수", "목", "금", "토"].map((dow, idx) => (
@@ -1147,11 +1435,13 @@ export default function HqMobileCalendarTab({
                 );
               })()}
             </div>
+            )}
 
-            {/* 5) 하단 일정 타임라인 목록 (PC 본부 홈과 동일) */}
-            <div className="flex flex-col bg-slate-50/60 p-3">
-              <div className="flex items-center justify-between mb-2">
-                <h4 className="text-[14.5px] font-extrabold text-slate-800">
+            {/* 5) 하단 일정 타임라인 목록 (월간 보기에서 날짜별/다가오는 일정 2줄 컴팩트 표시) */}
+            {calendarViewMode === "MONTH" && (
+            <div className="flex flex-col bg-slate-50/60 p-2.5">
+              <div className="flex items-center justify-between mb-1.5 px-0.5">
+                <h4 className="text-[13px] font-extrabold text-slate-800">
                   {selectedYmd
                     ? `${formatKoreanDateLabel(selectedYmd)} 일정 (${
                         agendaList.length
@@ -1165,22 +1455,22 @@ export default function HqMobileCalendarTab({
                       setSelectedYmd(null);
                       setVisibleCount(AGENDA_STEP_COUNT);
                     }}
-                    className="text-[13.5px] font-bold text-brand"
+                    className="text-[12px] font-bold text-brand"
                   >
                     전체 다가오는 일정
                   </button>
                 )}
               </div>
 
-              <div className="flex flex-col gap-2">
+              <div className="flex flex-col gap-1.5">
                 {loadingCal && events.length === 0 ? (
-                  <div className="py-10 text-center text-[13.5px] font-bold text-slate-400">
+                  <div className="py-8 text-center text-[12.5px] font-bold text-slate-400">
                     캘린더 일정을 불러오는 중입니다...
                   </div>
                 ) : agendaList.length === 0 ? (
-                  <div className="py-10 text-center space-y-1">
-                    <div className="text-[21.5px]">🗓️</div>
-                    <p className="text-[13.5px] font-bold text-slate-400">
+                  <div className="py-8 text-center space-y-1">
+                    <div className="text-[19px]">🗓️</div>
+                    <p className="text-[12.5px] font-bold text-slate-400">
                       {selectedYmd
                         ? "선택한 날짜에 등록된 일정이 없습니다."
                         : "예정된 주요 일정이 없습니다."}
@@ -1197,64 +1487,69 @@ export default function HqMobileCalendarTab({
                       );
                       const isTodayItem =
                         ev.startDate <= todayYmd && ev.endDate >= todayYmd;
+                      const dateText = ev.isMultiDay
+                        ? `${ev.startDate
+                            .slice(5)
+                            .replace("-", ".")}~${ev.endDate
+                            .slice(5)
+                            .replace("-", ".")}`
+                        : formatKoreanDateLabel(ev.startDate);
 
                       return (
                         <div
                           key={ev.id}
                           onClick={() => clickable && handleAgendaItemClick(ev)}
-                          className={`rounded-xl border px-3.5 py-2.5 transition-all ${
+                          className={`rounded-xl border px-3 py-1.5 transition-all ${
                             isTodayItem
-                              ? "bg-gradient-to-r from-blue-50/95 via-indigo-50/45 to-white border-brand/45 border-l-4 border-l-brand shadow-sm ring-1 ring-brand/10"
+                              ? "bg-gradient-to-r from-blue-50/95 via-indigo-50/45 to-white border-brand/45 border-l-4 border-l-brand shadow-xs ring-1 ring-brand/10"
                               : "bg-white border-slate-200/90"
                           } ${clickable ? "cursor-pointer active:bg-slate-50" : ""}`}
                         >
-                          <div className="flex items-center justify-between gap-2 mb-1">
-                            <div className="flex items-center gap-1.5 min-w-0">
+                          {/* 1행: 배지(좌) · 날짜+시간(우) */}
+                          <div className="flex items-center justify-between gap-1.5 mb-0.5">
+                            <div className="flex items-center gap-1 min-w-0">
                               {isTodayItem && (
-                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-brand text-white text-[11.5px] leading-[16px] font-extrabold shrink-0 shadow-2xs">
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-brand text-white text-[10.5px] leading-[14px] font-extrabold shrink-0 shadow-2xs">
                                   <span className="w-1.5 h-1.5 rounded-full bg-sky-300 animate-pulse" />
                                   <span>오늘</span>
                                 </span>
                               )}
                               <span
-                                className={`px-2 py-0.5 rounded-md border text-[12.5px] leading-[16px] font-extrabold shrink-0 ${meta.badgeClass}`}
+                                className={`px-1.5 py-0.5 rounded-md border text-[11px] leading-[14px] font-extrabold truncate ${meta.badgeClass}`}
                               >
                                 {meta.icon} {meta.label}
                               </span>
                               {ev.statusLabel && (
-                                <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[11.5px] leading-[16px] font-extrabold shrink-0">
+                                <span className="px-1.5 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[10.5px] leading-[14px] font-extrabold shrink-0">
                                   {ev.statusLabel}
                                 </span>
                               )}
                             </div>
                             <span
-                              className={`text-[13.5px] shrink-0 ${
+                              className={`text-[11.5px] shrink-0 whitespace-nowrap ${
                                 isTodayItem
                                   ? "font-extrabold text-brand"
                                   : "font-bold text-slate-500"
                               }`}
                             >
-                              {ev.isMultiDay
-                                ? `${ev.startDate
-                                    .slice(5)
-                                    .replace("-", ".")}~${ev.endDate
-                                    .slice(5)
-                                    .replace("-", ".")}`
-                                : formatKoreanDateLabel(ev.startDate)}
+                              {dateText}
+                              {ev.timeLabel ? (
+                                <span className="font-semibold text-slate-400">
+                                  {" "}
+                                  · {ev.timeLabel}
+                                </span>
+                              ) : null}
                             </span>
                           </div>
 
-                          <div className="text-[14.5px] leading-5 font-extrabold text-slate-800 truncate">
-                            {ev.title}
-                          </div>
-
-                          <div className="mt-0.5 flex items-center justify-between gap-2 text-[13.5px] leading-5 text-slate-500">
-                            <span className="truncate">
-                              {ev.subtitle || "-"}
+                          {/* 2행: 일정 제목(좌) · 부연 정보(우) */}
+                          <div className="flex items-center justify-between gap-2 min-w-0">
+                            <span className="text-[12.5px] leading-[18px] font-extrabold text-slate-800 truncate min-w-0">
+                              {ev.title}
                             </span>
-                            {ev.timeLabel && (
-                              <span className="font-semibold text-slate-400 shrink-0">
-                                {ev.timeLabel}
+                            {ev.subtitle && (
+                              <span className="text-[11.5px] leading-[18px] text-slate-500 truncate max-w-[44%] shrink-0">
+                                {ev.subtitle}
                               </span>
                             )}
                           </div>
@@ -1273,7 +1568,7 @@ export default function HqMobileCalendarTab({
                                   (prev) => prev + AGENDA_STEP_COUNT
                                 )
                               }
-                              className="flex-1 py-2.5 rounded-xl bg-white border border-slate-200 text-[13.5px] font-extrabold text-slate-700"
+                              className="flex-1 py-2 rounded-xl bg-white border border-slate-200 text-[12.5px] font-extrabold text-slate-700"
                             >
                               ▼ 일정 더보기 (+
                               {Math.min(AGENDA_STEP_COUNT, remainingAgendaCount)}
@@ -1285,7 +1580,7 @@ export default function HqMobileCalendarTab({
                                 onClick={() =>
                                   setVisibleCount(agendaList.length)
                                 }
-                                className="px-3 py-2.5 rounded-xl bg-slate-100 text-[13.5px] font-bold text-slate-600 shrink-0"
+                                className="px-3 py-2 rounded-xl bg-slate-100 text-[12.5px] font-bold text-slate-600 shrink-0"
                               >
                                 전체 펼치기
                               </button>
@@ -1295,7 +1590,7 @@ export default function HqMobileCalendarTab({
                           <button
                             type="button"
                             onClick={() => setVisibleCount(AGENDA_STEP_COUNT)}
-                            className="w-full py-2.5 rounded-xl bg-white border border-slate-200 text-[13.5px] font-bold text-slate-600"
+                            className="w-full py-2 rounded-xl bg-white border border-slate-200 text-[12.5px] font-bold text-slate-600"
                           >
                             ▲ 8개만 간단히 보기
                           </button>
@@ -1306,6 +1601,7 @@ export default function HqMobileCalendarTab({
                 )}
               </div>
             </div>
+            )}
           </div>
         </div>
       ) : (
