@@ -41,27 +41,37 @@ function urlBase64ToUint8Array(base64String: string): Uint8Array<ArrayBuffer> {
 }
 
 function detectDesktopBrowserLabel(): string {
-  if (typeof navigator === "undefined") return "Desktop Web";
+  if (typeof navigator === "undefined") return "Web Browser";
   const ua = navigator.userAgent || "";
-  const os = /Windows/i.test(ua)
-    ? "Windows"
-    : /Macintosh|Mac OS/i.test(ua)
-      ? "macOS"
-      : /Linux/i.test(ua)
-        ? "Linux"
-        : "Desktop";
-  const browser = /Whale/i.test(ua)
-    ? "Whale"
-    : /Edg\//i.test(ua)
-      ? "Edge"
-      : /Firefox/i.test(ua)
-        ? "Firefox"
-        : /Chrome/i.test(ua)
-          ? "Chrome"
-          : /Safari/i.test(ua)
-            ? "Safari"
-            : "Browser";
-  return `${os} · ${browser}`;
+  const isStandalone =
+    typeof window !== "undefined" &&
+    (window.matchMedia?.("(display-mode: standalone)")?.matches ||
+      (navigator as unknown as { standalone?: boolean }).standalone === true);
+  const os = /Android/i.test(ua)
+    ? "Android"
+    : /iPhone|iPad|iPod/i.test(ua)
+      ? "iOS"
+      : /Windows/i.test(ua)
+        ? "Windows"
+        : /Macintosh|Mac OS/i.test(ua)
+          ? "macOS"
+          : /Linux/i.test(ua)
+            ? "Linux"
+            : "Web";
+  const browser = /SamsungBrowser/i.test(ua)
+    ? "Samsung Internet"
+    : /Whale/i.test(ua)
+      ? "Whale"
+      : /Edg\//i.test(ua)
+        ? "Edge"
+        : /Firefox/i.test(ua)
+          ? "Firefox"
+          : /Chrome|CriOS/i.test(ua)
+            ? "Chrome"
+            : /Safari/i.test(ua)
+              ? "Safari"
+              : "Browser";
+  return `${os} · ${browser}${isStandalone ? " (앱)" : ""}`;
 }
 
 export function isWebPushSupportedInBrowser(): boolean {
@@ -75,7 +85,7 @@ export function isWebPushSupportedInBrowser(): boolean {
   );
 }
 
-async function ensureServiceWorkerAndSubscribe(
+export async function ensureServiceWorkerAndSubscribe(
   portal: "hq" | "academy"
 ): Promise<{ subscribed: boolean; endpoint?: string; error?: string }> {
   if (!isWebPushSupportedInBrowser()) {
@@ -162,6 +172,21 @@ export function DesktopPushManager({
       const roomId = String(payload.roomId || "").trim();
       const roomName = String(payload.roomName || "대화방").trim();
       if (portal === "hq") {
+        const curPath =
+          typeof window !== "undefined" ? window.location.pathname : "";
+        const onMobilePortal =
+          curPath === "/hq/m" ||
+          curPath.startsWith("/hq/m/") ||
+          curPath === "/m" ||
+          curPath.startsWith("/m/");
+        if (onMobilePortal) {
+          window.dispatchEvent(
+            new CustomEvent("hq:mobile-open-chat-room", {
+              detail: { roomId, roomName },
+            })
+          );
+          return;
+        }
         if (roomId) {
           const handoff = { roomId, roomName, draftText: "" };
           try {

@@ -1119,6 +1119,7 @@ export default function HqMobileCalendarTab({
                                 return (
                                   <div
                                     key={`${ev.id}-${weekStart}`}
+                                    data-cal-fixed-bar="1"
                                     style={{
                                       gridColumn: `${colStart + 1} / ${
                                         colEnd + 2

@@ -87,6 +87,9 @@ function HqWorkspaceFrame({
           children
         )}
 
+        {/* 모바일 웹앱(PWA)·모바일 브라우저 Web Push 수신 (안드로이드 네이티브 APK 내부에서는 자동 비활성) */}
+        {instId && <DesktopPushManager portal="hq" instId={instId} />}
+
         {/* 내 프로필 모달 (모바일에서도 동일 공유) */}
         <HqMemberProfileModal
           isOpen={isProfileOpen}

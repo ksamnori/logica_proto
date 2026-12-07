@@ -153,3 +153,52 @@ mjx-container[jax="CHTML"] mjx-c::before {
 @media (prefers-reduced-motion: reduce) {
   .hq-approval-flash, .hq-approval-card-flash, .hq-bell-ring { animation: none; }
 }
+
+/* ==========================================================
+   📱 팀플로우 모바일 워크스페이스(/hq/m) 사용자 글자 크기 배율 엔진
+   - 모바일 컴포넌트 내 고정 px 유틸리티(text-[13.5px] 등)와 표준 text-* 클래스를
+     레이아웃(100dvh, 하단 탭바) 왜곡 없이 비례 확대·축소합니다.
+   ========================================================== */
+html[data-hq-mobile-scale="1"] body {
+  font-size: calc(15px * var(--hq-m-font-scale, 1));
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+html[data-hq-mobile-scale="1"] .text-xs { font-size: calc(12px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-sm { font-size: calc(14px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-base { font-size: calc(16px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-lg { font-size: calc(18px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-xl { font-size: calc(20px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-2xl { font-size: calc(24px * var(--hq-m-font-scale, 1)); }
+
+html[data-hq-mobile-scale="1"] .text-\[8px\] { font-size: calc(8px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[8\.5px\] { font-size: calc(8.5px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[9px\] { font-size: calc(9px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[9\.5px\] { font-size: calc(9.5px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[10px\] { font-size: calc(10px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[10\.5px\] { font-size: calc(10.5px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[11px\] { font-size: calc(11px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[11\.5px\] { font-size: calc(11.5px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[12px\] { font-size: calc(12px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[12\.5px\] { font-size: calc(12.5px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[13px\] { font-size: calc(13px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[13\.5px\] { font-size: calc(13.5px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[14px\] { font-size: calc(14px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[14\.5px\] { font-size: calc(14.5px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[15px\] { font-size: calc(15px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[15\.5px\] { font-size: calc(15.5px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[16px\] { font-size: calc(16px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[16\.5px\] { font-size: calc(16.5px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[17px\] { font-size: calc(17px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[18px\] { font-size: calc(18px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[19px\] { font-size: calc(19px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[19\.5px\] { font-size: calc(19.5px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[20px\] { font-size: calc(20px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[21px\] { font-size: calc(21px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[21\.5px\] { font-size: calc(21.5px * var(--hq-m-font-scale, 1)); }
+html[data-hq-mobile-scale="1"] .text-\[22px\] { font-size: calc(22px * var(--hq-m-font-scale, 1)); }
+
+/* 월간 캘린더의 17px 고정 높이 막대는 글자 확대 시 세로 잘림이 없도록 상한 고정 */
+html[data-hq-mobile-scale="1"] [data-cal-fixed-bar="1"] {
+  font-size: min(12.5px, calc(11px * var(--hq-m-font-scale, 1)));
+}

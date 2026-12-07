@@ -3,6 +3,10 @@
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import {
+  ensureServiceWorkerAndSubscribe,
+  isWebPushSupportedInBrowser,
+} from "@/components/common/DesktopPushManager";
 import { useHqShell } from "@/components/hq/HqShellContext";
 import HqMobileApprovalsTab from "@/components/hq/mobile/HqMobileApprovalsTab";
 import HqMobileCalendarTab, {
@@ -48,6 +52,30 @@ const TAB_HEADER_TITLES: Record<MobileTabKey, string> = {
   MESSENGER: "사내 메신저",
 };
 
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
+}
+
+const MOBILE_FONT_SCALE_STORAGE_KEY = "hq_mobile_font_scale";
+
+const MOBILE_FONT_SCALE_OPTIONS: Array<{
+  scale: number;
+  label: string;
+  desc: string;
+}> = [
+  { scale: 0.92, label: "작게", desc: "한 화면에 더 많은 내용 표시 (92%)" },
+  { scale: 1.0, label: "기본", desc: "권장 표준 글자 크기 (100%)" },
+  { scale: 1.08, label: "조금 크게", desc: "편안하게 읽히는 크기 (108%)" },
+  { scale: 1.16, label: "크게", desc: "또렷하고 시원한 글자 (116%)" },
+  { scale: 1.24, label: "아주 크게", desc: "큰 글씨 가독성 우선 모드 (124%)" },
+];
+
+function clampMobileFontScale(raw: number): number {
+  if (!Number.isFinite(raw)) return 1.0;
+  return Math.min(1.3, Math.max(0.85, Math.round(raw * 100) / 100));
+}
+
 export default function HqMobileWorkspacePage() {
   const router = useRouter();
   const hqHref = useHqHref();
@@ -72,7 +100,20 @@ export default function HqMobileWorkspacePage() {
   const [pushPrefsModalOpen, setPushPrefsModalOpen] = useState(false);
   const [autoReplyModalOpen, setAutoReplyModalOpen] = useState(false);
   const [passwordModalOpen, setPasswordModalOpen] = useState(false);
+  const [fontModalOpen, setFontModalOpen] = useState(false);
+  const [installModalOpen, setInstallModalOpen] = useState(false);
   const [settingsSaving, setSettingsSaving] = useState(false);
+
+  // 모바일 화면 글자 크기 배율 (기본 1.00, 기기별 localStorage 즉시 유지)
+  const [fontScale, setFontScale] = useState<number>(1.0);
+
+  // PWA 원클릭 웹앱 설치 상태 (파일 다운로드 없는 간편 설치)
+  const [deferredInstallPrompt, setDeferredInstallPrompt] =
+    useState<BeforeInstallPromptEvent | null>(null);
+  const [isStandalonePwa, setIsStandalonePwa] = useState(false);
+  const [isIosDevice, setIsIosDevice] = useState(false);
+  const [installBannerDismissed, setInstallBannerDismissed] = useState(false);
+  const [webPushSubscribed, setWebPushSubscribed] = useState(false);
 
   // 1) 부재중 설정 폼
   const [awayForm, setAwayForm] = useState({
@@ -508,6 +549,8 @@ export default function HqMobileWorkspacePage() {
     awayModalOpen,
     autoReplyModalOpen,
     passwordModalOpen,
+    fontModalOpen,
+    installModalOpen,
     settingsMenuOpen,
     profileMenuOpen,
     activeTab,
@@ -523,6 +566,8 @@ export default function HqMobileWorkspacePage() {
       awayModalOpen,
       autoReplyModalOpen,
       passwordModalOpen,
+      fontModalOpen,
+      installModalOpen,
       settingsMenuOpen,
       profileMenuOpen,
       activeTab,
@@ -537,6 +582,8 @@ export default function HqMobileWorkspacePage() {
     awayModalOpen,
     autoReplyModalOpen,
     passwordModalOpen,
+    fontModalOpen,
+    installModalOpen,
     settingsMenuOpen,
     profileMenuOpen,
     activeTab,
@@ -545,10 +592,159 @@ export default function HqMobileWorkspacePage() {
     pushPrefs,
   ]);
 
+  // 모바일 글자 크기 초기 로드 & CSS 변수 실시간 반영
   useEffect(() => {
+    if (typeof window === "undefined") return;
+    try {
+      const saved = Number(localStorage.getItem(MOBILE_FONT_SCALE_STORAGE_KEY));
+      if (Number.isFinite(saved) && saved >= 0.85 && saved <= 1.3) {
+        setFontScale(clampMobileFontScale(saved));
+      }
+      if (sessionStorage.getItem("hq_pwa_banner_dismissed") === "1") {
+        setInstallBannerDismissed(true);
+      }
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const root = document.documentElement;
+    root.setAttribute("data-hq-mobile-scale", "1");
+    root.style.setProperty("--hq-m-font-scale", String(fontScale));
+    return () => {
+      root.removeAttribute("data-hq-mobile-scale");
+      root.style.removeProperty("--hq-m-font-scale");
+    };
+  }, [fontScale]);
+
+  const applyMobileFontScale = useCallback((next: number) => {
+    const clamped = clampMobileFontScale(next);
+    setFontScale(clamped);
+    try {
+      localStorage.setItem(MOBILE_FONT_SCALE_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  // PWA 원클릭 설치 프롬프트 캡처 및 실행 환경 감지
+  useEffect(() => {
+    if (typeof window === "undefined") return;
     setInAndroidApk(isHqAndroidApk());
     setInAndroidWeb(isAndroidMobileBrowser());
+
+    const ua = navigator.userAgent || "";
+    setIsIosDevice(/iPhone|iPad|iPod/i.test(ua));
+
+    const checkStandalone = () => {
+      const standalone =
+        window.matchMedia?.("(display-mode: standalone)")?.matches ||
+        (navigator as unknown as { standalone?: boolean }).standalone === true;
+      setIsStandalonePwa(Boolean(standalone));
+    };
+    checkStandalone();
+
+    // PWA 설치 자격 충족을 위해 서비스워커 조기 등록
+    if (!isHqAndroidApk() && "serviceWorker" in navigator) {
+      navigator.serviceWorker
+        .register("/sw-messenger.js", { scope: "/", updateViaCache: "none" })
+        .then((reg) => reg.pushManager?.getSubscription())
+        .then((sub) => setWebPushSubscribed(Boolean(sub)))
+        .catch(() => {});
+    }
+
+    const onBeforeInstallPrompt = (e: Event) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onAppInstalled = () => {
+      setDeferredInstallPrompt(null);
+      setIsStandalonePwa(true);
+      setInstallModalOpen(false);
+    };
+    const onOpenMobileChatRoom = (e: Event) => {
+      const detail = (e as CustomEvent<{ roomId?: string; roomName?: string }>)
+        .detail;
+      if (detail?.roomId) {
+        setMessengerSubTab("list");
+        setActiveTab("MESSENGER");
+        setPendingChatRoom({
+          roomId: String(detail.roomId),
+          roomName: detail.roomName ? String(detail.roomName) : undefined,
+          seq: Date.now(),
+        });
+      }
+    };
+
+    window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+    window.addEventListener("appinstalled", onAppInstalled);
+    window.addEventListener("hq:mobile-open-chat-room", onOpenMobileChatRoom);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
+      window.removeEventListener("appinstalled", onAppInstalled);
+      window.removeEventListener(
+        "hq:mobile-open-chat-room",
+        onOpenMobileChatRoom
+      );
+    };
   }, []);
+
+  const handleEasyPwaInstall = async () => {
+    if (deferredInstallPrompt) {
+      try {
+        await deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice.outcome === "accepted") {
+          setDeferredInstallPrompt(null);
+          setInstallModalOpen(false);
+        }
+        return;
+      } catch {
+        // 프롬프트 호출 실패 시 안내 모달 오픈
+      }
+    }
+    setInstallModalOpen(true);
+  };
+
+  const handleEnableWebPushOnMobile = async () => {
+    setPushStatusLoading(true);
+    setPushActionMsg(null);
+    try {
+      if (!isWebPushSupportedInBrowser()) {
+        setPushActionMsg(
+          isIosDevice && !isStandalonePwa
+            ? "아이폰은 먼저 [홈 화면에 추가]로 앱을 설치해 실행한 뒤 푸시 알림을 켤 수 있습니다."
+            : "현재 브라우저 환경에서는 웹 푸시를 사용할 수 없습니다."
+        );
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        setPushActionMsg(
+          "브라우저 알림 권한이 차단되어 있습니다. 주소창 좌측 자물쇠(권한)에서 알림을 허용해 주세요."
+        );
+        return;
+      }
+      const res = await ensureServiceWorkerAndSubscribe("hq");
+      if (res.subscribed) {
+        setWebPushSubscribed(true);
+        setPushActionMsg(
+          "✅ 모바일 웹앱 실시간 푸시 알림이 활성화되었습니다! 아래 [테스트 푸시 발송]으로 확인할 수 있습니다."
+        );
+        await loadPushStatus();
+      } else {
+        setPushActionMsg(`⚠️ ${res.error || "웹 푸시 등록에 실패했습니다."}`);
+      }
+    } catch (err: unknown) {
+      setPushActionMsg(
+        `⚠️ ${err instanceof Error ? err.message : "웹 푸시 활성화 실패"}`
+      );
+    } finally {
+      setPushStatusLoading(false);
+    }
+  };
 
   useEffect(() => {
     const cleanup = mountHqAndroidBridge({
@@ -599,6 +795,14 @@ export default function HqMobileWorkspacePage() {
           setExitConfirmOpen(false);
           return;
         }
+        if (cur.installModalOpen) {
+          setInstallModalOpen(false);
+          return;
+        }
+        if (cur.fontModalOpen) {
+          setFontModalOpen(false);
+          return;
+        }
         if (cur.passwordModalOpen) {
           setPasswordModalOpen(false);
           return;
@@ -647,9 +851,12 @@ export default function HqMobileWorkspacePage() {
     };
   }, [me?.instructor_id, navigateByPushPayload]);
 
-  void inAndroidApk;
-  void inAndroidWeb;
-  void handleDownloadAndroidApk;
+  const currentFontLabel =
+    MOBILE_FONT_SCALE_OPTIONS.find(
+      (opt) => Math.abs(opt.scale - fontScale) < 0.02
+    )?.label || `${Math.round(fontScale * 100)}%`;
+
+  const isInstalledAppMode = inAndroidApk || isStandalonePwa;
 
   const switchToDesktop = () => {
     try {
@@ -765,6 +972,46 @@ export default function HqMobileWorkspacePage() {
                         </span>
                       )}
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsMenuOpen(false);
+                        setFontModalOpen(true);
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left font-bold text-slate-700 hover:bg-slate-50 active:bg-slate-100 flex items-center justify-between gap-2"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span>🔤</span>
+                        <span>화면 글자 크기</span>
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[11px] font-extrabold">
+                        {currentFontLabel} · {Math.round(fontScale * 100)}%
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSettingsMenuOpen(false);
+                        void handleEasyPwaInstall();
+                      }}
+                      className="w-full px-3.5 py-2.5 text-left font-bold text-slate-700 hover:bg-slate-50 active:bg-slate-100 flex items-center justify-between gap-2 border-b border-slate-100"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span>📥</span>
+                        <span>홈 화면에 앱 바로 설치</span>
+                      </span>
+                      <span
+                        className={`text-[11px] font-extrabold px-1.5 py-0.5 rounded-full ${
+                          isInstalledAppMode
+                            ? "bg-emerald-50 text-emerald-700"
+                            : "bg-sky-50 text-sky-700"
+                        }`}
+                      >
+                        {isInstalledAppMode ? "설치됨" : "간편설치"}
+                      </span>
+                    </button>
 
                     <button
                       type="button"
@@ -918,6 +1165,53 @@ export default function HqMobileWorkspacePage() {
           </div>
         </header>
       )}
+
+      {/* 모바일 브라우저 접속 시 파일 다운로드 없는 원클릭 앱 설치 배너 */}
+      {activeTab === "HOME" &&
+        !isInstalledAppMode &&
+        !installBannerDismissed && (
+          <div className="bg-slate-900 text-white px-3.5 py-2.5 flex items-center justify-between gap-2.5 shrink-0 border-b border-slate-800">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <img
+                src="/favicon-teamflow-v2.svg?v=2026120702"
+                alt="팀플로우"
+                className="w-7 h-7 rounded-lg shrink-0 ring-1 ring-white/15"
+              />
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-extrabold leading-tight truncate">
+                  파일 다운로드 없이 팀플로우 앱 설치
+                </div>
+                <div className="text-[11px] text-slate-300 truncate mt-0.5">
+                  홈 화면 아이콘 추가 · 자동 업데이트 적용
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleEasyPwaInstall()}
+                className="px-3 py-1.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 text-[12px] font-extrabold"
+              >
+                바로 설치
+              </button>
+              <button
+                type="button"
+                aria-label="설치 배너 닫기"
+                onClick={() => {
+                  setInstallBannerDismissed(true);
+                  try {
+                    sessionStorage.setItem("hq_pwa_banner_dismissed", "1");
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="w-6 h-6 rounded-full text-slate-400 hover:text-white text-[12px] font-bold flex items-center justify-center"
+              >
+                ✕
+              </button>
+            </div>
+          </div>
+        )}
 
       {/* 앱 실행 중 도착한 포그라운드 푸시 인앱 토스트 배너 */}
       {fgPushBanner && (
@@ -1455,14 +1749,257 @@ export default function HqMobileWorkspacePage() {
         </div>
       )}
 
-      {/* Android APK 푸시 알림 상태 · 테스트 모달 */}
+      {/* 5) 화면 글자 크기 설정 모달 */}
+      {fontModalOpen && (
+        <div
+          onClick={() => setFontModalOpen(false)}
+          className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e: React.MouseEvent<HTMLDivElement>) =>
+              e.stopPropagation()
+            }
+            className="w-full max-w-sm rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+              <div>
+                <div className="text-[15.5px] font-extrabold text-slate-900">
+                  🔤 모바일 글자 크기 설정
+                </div>
+                <div className="text-[12px] text-slate-500 mt-0.5">
+                  기기 설정과 무관하게 앱 전체 글자 크기를 바로 조절합니다
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFontModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-slate-100 text-slate-600 font-bold text-[13.5px]"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              {/* 실시간 미리보기 박스 */}
+              <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11.5px] font-extrabold text-sky-700 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-full">
+                    실시간 미리보기 ({Math.round(fontScale * 100)}%)
+                  </span>
+                  {Math.abs(fontScale - 1.0) >= 0.01 && (
+                    <button
+                      type="button"
+                      onClick={() => applyMobileFontScale(1.0)}
+                      className="text-[11.5px] font-bold text-slate-500 underline"
+                    >
+                      기본(100%) 복원
+                    </button>
+                  )}
+                </div>
+                <div className="text-[15px] font-extrabold text-slate-900">
+                  주간 팀장 회의 사전 회의록 안내
+                </div>
+                <p className="text-[13.5px] text-slate-700 leading-relaxed">
+                  결재 문서, 사내 메신저 대화, 휴가 신청 및 일정 목록의 글자 크기가 선택한 배율로 즉시 반영됩니다.
+                </p>
+              </div>
+
+              {/* 5단계 프리셋 버튼 */}
+              <div className="space-y-1.5">
+                {MOBILE_FONT_SCALE_OPTIONS.map((opt) => {
+                  const selected = Math.abs(fontScale - opt.scale) < 0.02;
+                  return (
+                    <button
+                      key={opt.scale}
+                      type="button"
+                      onClick={() => applyMobileFontScale(opt.scale)}
+                      className={`w-full px-3.5 py-2.5 rounded-2xl border text-left flex items-center justify-between gap-2 transition-all ${
+                        selected
+                          ? "bg-slate-900 text-white border-slate-900 shadow-sm"
+                          : "bg-white text-slate-800 border-slate-200 hover:bg-slate-50"
+                      }`}
+                    >
+                      <div>
+                        <div className="text-[13.5px] font-extrabold">
+                          {opt.label}
+                        </div>
+                        <div
+                          className={`text-[11.5px] mt-0.5 ${
+                            selected ? "text-slate-300" : "text-slate-500"
+                          }`}
+                        >
+                          {opt.desc}
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[12px] font-extrabold px-2 py-0.5 rounded-full shrink-0 ${
+                          selected
+                            ? "bg-sky-400 text-slate-950"
+                            : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        {Math.round(opt.scale * 100)}%
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 미세 조절 (-4% / +4%) */}
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => applyMobileFontScale(fontScale - 0.04)}
+                  disabled={fontScale <= 0.86}
+                  className="flex-1 py-2 rounded-xl border border-slate-200 bg-slate-50 font-extrabold text-[13px] text-slate-700 disabled:opacity-40"
+                >
+                  가 - 조금 작게
+                </button>
+                <button
+                  type="button"
+                  onClick={() => applyMobileFontScale(fontScale + 0.04)}
+                  disabled={fontScale >= 1.29}
+                  className="flex-1 py-2 rounded-xl border border-slate-200 bg-slate-50 font-extrabold text-[13px] text-slate-700 disabled:opacity-40"
+                >
+                  가 + 조금 크게
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setFontModalOpen(false)}
+                className="w-full py-2.5 rounded-xl bg-slate-900 text-white font-extrabold text-[14px]"
+              >
+                완료
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 6) 파일 다운로드 없는 웹앱(PWA) 간편 설치 안내 모달 */}
+      {installModalOpen && (
+        <div
+          onClick={() => setInstallModalOpen(false)}
+          className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e: React.MouseEvent<HTMLDivElement>) =>
+              e.stopPropagation()
+            }
+            className="w-full max-w-sm rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden"
+          >
+            <div className="px-5 py-4 bg-slate-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <img
+                  src="/favicon-teamflow-v2.svg?v=2026120702"
+                  alt="팀플로우"
+                  className="w-9 h-9 rounded-xl ring-1 ring-white/15"
+                />
+                <div>
+                  <div className="text-[15px] font-extrabold">
+                    팀플로우 앱 간편 설치
+                  </div>
+                  <div className="text-[11.5px] text-slate-300 mt-0.5">
+                    APK 파일 다운로드 없이 3초 설치 · 자동 업데이트
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInstallModalOpen(false)}
+                className="w-8 h-8 rounded-full bg-white/10 text-white font-bold text-[13.5px]"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-[13.5px]">
+              {isInstalledAppMode ? (
+                <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 text-emerald-900 space-y-1">
+                  <div className="font-extrabold">
+                    ✅ 현재 팀플로우 앱 모드로 실행 중입니다
+                  </div>
+                  <p className="text-[12.5px] text-emerald-800 leading-relaxed">
+                    홈 화면에 설치된 웹앱은 앞으로 기능이나 아이콘이 업데이트될 때 재설치 없이 자동으로 최신 버전이 반영됩니다.
+                  </p>
+                </div>
+              ) : deferredInstallPrompt ? (
+                <div className="space-y-3">
+                  <p className="text-slate-700 leading-relaxed">
+                    아래 버튼을 누르면 설치 파일을 내려받거나 보안 경고를 거칠 필요 없이 스마트폰 홈 화면에 <strong>팀플로우</strong> 앱이 바로 추가됩니다.
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void handleEasyPwaInstall()}
+                    className="w-full py-3 rounded-2xl bg-slate-900 text-white font-extrabold text-[14.5px] shadow-md"
+                  >
+                    📲 지금 홈 화면에 앱 바로 설치
+                  </button>
+                </div>
+              ) : isIosDevice ? (
+                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-2.5 text-slate-800">
+                  <div className="font-extrabold text-slate-900">
+                    🍎 아이폰 · 아이패드 (Safari) 2단계 설치
+                  </div>
+                  <ol className="list-decimal list-inside space-y-1.5 text-[13px] text-slate-700 leading-relaxed">
+                    <li>
+                      브라우저 하단(또는 상단)의 <strong>공유 버튼 [⬆️]</strong>을 누릅니다.
+                    </li>
+                    <li>
+                      메뉴에서 <strong>[홈 화면에 추가]</strong> → 우측 상단 <strong>[추가]</strong>를 누르면 홈 화면에 <strong>팀플로우</strong> 앱이 바로 생성됩니다.
+                    </li>
+                  </ol>
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-4 space-y-2.5 text-slate-800">
+                  <div className="font-extrabold text-slate-900">
+                    🤖 안드로이드 · PC 브라우저 간편 설치
+                  </div>
+                  <ol className="list-decimal list-inside space-y-1.5 text-[13px] text-slate-700 leading-relaxed">
+                    <li>
+                      크롬/삼성인터넷 우측 상단(또는 하단) 메뉴 <strong>[⋮]</strong> 또는 <strong>[≡]</strong> 버튼을 누릅니다.
+                    </li>
+                    <li>
+                      <strong>[앱 설치]</strong> 또는 <strong>[홈 화면에 추가 → 앱 설치]</strong>를 누르면 파일 다운로드 없이 앱으로 바로 설치됩니다.
+                    </li>
+                  </ol>
+                </div>
+              )}
+
+              {inAndroidWeb && !inAndroidApk && (
+                <div className="pt-2 border-t border-slate-100 flex items-center justify-between text-[12px] text-slate-500">
+                  <span>기존 APK 설치 파일이 필요한 경우</span>
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadAndroidApk()}
+                    className="font-bold text-slate-600 underline"
+                  >
+                    APK 직접 다운로드
+                  </button>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setInstallModalOpen(false)}
+                className="w-full py-2.5 rounded-xl border border-slate-200 font-extrabold text-slate-700"
+              >
+                닫기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 푸시 알림 상태 · 테스트 모달 */}
       {pushModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4">
           <div className="w-full max-w-sm rounded-3xl bg-white shadow-2xl border border-slate-200 overflow-hidden">
             <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
               <div>
                 <div className="text-[15px] font-extrabold text-slate-900">
-                  📲 안드로이드 네이티브 푸시 설정
+                  📲 모바일 푸시 알림 상태 · 테스트
                 </div>
                 <div className="text-[12.5px] text-slate-500 mt-0.5">
                   결재 · 사내 메신저 · 미팅 초대 실시간 알림
@@ -1527,6 +2064,33 @@ export default function HqMobileWorkspacePage() {
               {pushActionMsg && (
                 <div className="rounded-xl bg-indigo-50 border border-indigo-100 px-3 py-2.5 text-[12.5px] font-semibold text-indigo-900 leading-relaxed">
                   {pushActionMsg}
+                </div>
+              )}
+
+              {!inAndroidApk && (
+                <div className="rounded-2xl bg-sky-50/70 border border-sky-200 p-3.5 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-extrabold text-slate-800 text-[13px]">
+                      웹앱(PWA) 브라우저 푸시
+                    </span>
+                    <span
+                      className={`text-[12px] font-extrabold ${
+                        webPushSubscribed ? "text-emerald-700" : "text-sky-700"
+                      }`}
+                    >
+                      {webPushSubscribed ? "활성화됨 ✓" : "미등록"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={pushStatusLoading}
+                    onClick={() => void handleEnableWebPushOnMobile()}
+                    className="w-full py-2 rounded-xl bg-slate-900 text-white text-[12.5px] font-extrabold disabled:opacity-50"
+                  >
+                    {webPushSubscribed
+                      ? "🔔 웹앱 푸시 구독 갱신하기"
+                      : "🔔 이 기기에서 웹앱 푸시 알림 켜기"}
+                  </button>
                 </div>
               )}
 
