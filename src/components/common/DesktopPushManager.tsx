@@ -397,7 +397,10 @@ export function DesktopPushManager({
           portal === "academy"
             ? `/messenger?room=${encodeURIComponent(msg.room_id)}`
             : `/hq/messenger?roomId=${encodeURIComponent(msg.room_id)}`;
-        const icon = portal === "academy" ? "/favicon.png" : "/favicon-hq.png";
+        const icon =
+          portal === "academy"
+            ? "/favicon.png"
+            : "/icon-teamflow-192-v2.png?v=2026120702";
         const tag = `logica-msg-${msgId}`;
 
         // 5. 브라우저 알림 권한이 허용되어 있으면 OS 우측 하단 네이티브 토스트 즉시 표시!

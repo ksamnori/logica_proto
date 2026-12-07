@@ -29,26 +29,34 @@ export async function proxy(request: NextRequest) {
   if (isHqHost) {
     if (pathname === "/favicon.ico") {
       const iconUrl = request.nextUrl.clone();
-      iconUrl.pathname = "/favicon-hq.ico";
-      return NextResponse.rewrite(iconUrl);
+      iconUrl.pathname = "/favicon-teamflow-v2.ico";
+      const res = NextResponse.rewrite(iconUrl);
+      res.headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+      return res;
     }
     if (pathname === "/favicon.png") {
       const iconUrl = request.nextUrl.clone();
-      iconUrl.pathname = "/favicon-hq.png";
-      return NextResponse.rewrite(iconUrl);
+      iconUrl.pathname = "/icon-teamflow-192-v2.png";
+      const res = NextResponse.rewrite(iconUrl);
+      res.headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+      return res;
     }
     if (
       pathname === "/apple-touch-icon.png" ||
       pathname === "/apple-touch-icon-precomposed.png"
     ) {
       const iconUrl = request.nextUrl.clone();
-      iconUrl.pathname = "/apple-touch-icon-hq.png";
-      return NextResponse.rewrite(iconUrl);
+      iconUrl.pathname = "/apple-icon-teamflow-v2.png";
+      const res = NextResponse.rewrite(iconUrl);
+      res.headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+      return res;
     }
     if (pathname === "/manifest.json" || pathname === "/site.webmanifest") {
       const iconUrl = request.nextUrl.clone();
-      iconUrl.pathname = "/manifest-hq.json";
-      return NextResponse.rewrite(iconUrl);
+      iconUrl.pathname = "/manifest-teamflow-v2.json";
+      const res = NextResponse.rewrite(iconUrl);
+      res.headers.set("Cache-Control", "public, max-age=0, must-revalidate");
+      return res;
     }
 
     // public 정적 파일은 그대로 서빙

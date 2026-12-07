@@ -462,7 +462,7 @@ export default function HqLoginPage() {
             <div className="flex flex-col items-center mb-3">
               <div className="w-14 h-14 mb-2.5 rounded-2xl shadow-md overflow-hidden flex items-center justify-center ring-1 ring-slate-900/10">
                 <img
-                  src="/favicon-hq.svg"
+                  src="/favicon-teamflow-v2.svg?v=2026120702"
                   alt="팀플로우"
                   className="w-full h-full object-cover"
                 />

@@ -263,7 +263,9 @@ export async function sendWebPushToMembers(
             : "/hq/messenger";
 
         const icon =
-          sub.portal === "academy" ? "/favicon.png" : "/favicon-hq.png";
+          sub.portal === "academy"
+            ? "/favicon.png"
+            : "/icon-teamflow-192-v2.png?v=2026120702";
 
         const deterministicTag =
           params.tag ||

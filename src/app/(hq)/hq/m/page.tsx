@@ -679,7 +679,7 @@ export default function HqMobileWorkspacePage() {
                 />
               ) : (
                 <img
-                  src="/favicon-hq.svg"
+                  src="/favicon-teamflow-v2.svg?v=2026120702"
                   alt="팀플로우"
                   className="w-full h-full object-cover"
                 />

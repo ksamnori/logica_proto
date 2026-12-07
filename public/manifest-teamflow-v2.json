@@ -1,0 +1,31 @@
+{
+  "id": "/hq/m?app=teamflow-v2",
+  "name": "팀플로우 | 올인원 그룹웨어 · HR",
+  "short_name": "팀플로우",
+  "description": "인사 · 근태 · 워크플로우 · 사내메신저 · 회의록 통합 협업 플랫폼",
+  "start_url": "/hq/m",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0F172A",
+  "theme_color": "#0F172A",
+  "icons": [
+    {
+      "src": "/icon-teamflow-192-v2.png?v=2026120702",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-teamflow-512-v2.png?v=2026120702",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-teamflow-maskable-512-v2.png?v=2026120702",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

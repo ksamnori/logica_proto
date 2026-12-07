@@ -26,6 +26,28 @@ const nextConfig: NextConfig = {
 
   // 🌟 2. Turbopack/Next.js 번들링 모듈 누락 방지
   serverExternalPackages: ["@sparticuz/chromium-min", "puppeteer-core"],
+
+  // 🌟 3. 파비콘·매니페스트 변경 시 CDN/브라우저 구버전 캐시 고착 방지
+  async headers() {
+    const noStaleHeaders = [
+      { key: "Cache-Control", value: "public, max-age=0, must-revalidate" },
+    ];
+    return [
+      "/favicon-hq.ico",
+      "/favicon-hq.png",
+      "/favicon-hq.svg",
+      "/icon-hq-512.png",
+      "/apple-touch-icon-hq.png",
+      "/manifest-hq.json",
+      "/favicon-teamflow-v2.ico",
+      "/favicon-teamflow-v2.svg",
+      "/icon-teamflow-192-v2.png",
+      "/icon-teamflow-512-v2.png",
+      "/icon-teamflow-maskable-512-v2.png",
+      "/apple-icon-teamflow-v2.png",
+      "/manifest-teamflow-v2.json",
+    ].map((source) => ({ source, headers: noStaleHeaders }));
+  },
 };
 
 export default nextConfig;

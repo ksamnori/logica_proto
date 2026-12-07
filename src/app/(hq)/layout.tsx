@@ -11,17 +11,32 @@ export const metadata: Metadata = {
     default: "팀플로우 | 기업 통합 그룹웨어 · HR",
   },
   description: "인사 · 근태 · 전자결재 · 정산 · 협업 통합 그룹웨어 시스템",
-  manifest: "/manifest-hq.json",
+  manifest: "/manifest-teamflow-v2.json?v=2026120702",
   icons: {
     icon: [
-      { url: "/favicon-hq.svg", type: "image/svg+xml" },
-      { url: "/favicon-hq.png", type: "image/png", sizes: "192x192" },
-      { url: "/icon-hq-512.png", type: "image/png", sizes: "512x512" },
-      { url: "/favicon-hq.ico", sizes: "any" },
+      {
+        url: "/favicon-teamflow-v2.svg?v=2026120702",
+        type: "image/svg+xml",
+      },
+      {
+        url: "/icon-teamflow-192-v2.png?v=2026120702",
+        type: "image/png",
+        sizes: "192x192",
+      },
+      {
+        url: "/icon-teamflow-512-v2.png?v=2026120702",
+        type: "image/png",
+        sizes: "512x512",
+      },
+      { url: "/favicon-teamflow-v2.ico?v=2026120702", sizes: "any" },
     ],
-    shortcut: "/favicon-hq.ico",
+    shortcut: "/favicon-teamflow-v2.ico?v=2026120702",
     apple: [
-      { url: "/apple-touch-icon-hq.png", sizes: "180x180", type: "image/png" },
+      {
+        url: "/apple-icon-teamflow-v2.png?v=2026120702",
+        sizes: "180x180",
+        type: "image/png",
+      },
     ],
   },
 };

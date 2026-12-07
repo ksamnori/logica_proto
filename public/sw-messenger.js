@@ -20,8 +20,8 @@ self.addEventListener("push", (event) => {
 
   const title = payload.title || "💬 새 메시지 도착";
   const body = payload.body || "메신저에서 새 내용을 확인해 주세요.";
-  const icon = payload.icon || "/favicon-hq.png";
-  const badge = payload.badge || "/favicon-hq.png";
+  const icon = payload.icon || "/icon-teamflow-192-v2.png?v=2026120702";
+  const badge = payload.badge || "/icon-teamflow-192-v2.png?v=2026120702";
   const tag = payload.tag || `logica-push-${Date.now()}`;
   const targetUrl = payload.url || "/hq/messenger";
   const roomId = payload.roomId || "";
