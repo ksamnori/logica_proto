@@ -47,9 +47,9 @@ function HqWorkspaceFrame({
   } = useHqShell();
 
   useEffect(() => {
-    const brandName = companySettings?.company_name?.trim() || "HQ";
+    const brandName = companySettings?.company_name?.trim() || "팀플로우";
     const label = HQ_ROUTE_TAB_TITLES[canonicalPath];
-    document.title = label ? `${label} | ${brandName}` : `${brandName} | HQ`;
+    document.title = label ? `${label} | ${brandName}` : `${brandName} | 팀플로우`;
   }, [canonicalPath, companySettings?.company_name]);
 
   const existingDepts = useMemo(
@@ -192,7 +192,7 @@ export default function HqLayout({ children }: { children: React.ReactNode }) {
       canonicalPath.startsWith("/hq/sign/")
     ) {
       const label = HQ_ROUTE_TAB_TITLES[canonicalPath];
-      document.title = label ? `${label} | HQ` : "HQ 그룹웨어";
+      document.title = label ? `${label} | 팀플로우` : "팀플로우 | 기업 그룹웨어";
     }
   }, [canonicalPath]);
 

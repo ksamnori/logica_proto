@@ -7,13 +7,14 @@ import { isHqSubdomainHost } from "@/lib/hq/hqRouteUtils";
 
 export const metadata: Metadata = {
   title: {
-    template: "%s | HQ",
-    default: "HQ | 기업 통합 그룹웨어 워크스페이스",
+    template: "%s | 팀플로우",
+    default: "팀플로우 | 기업 통합 그룹웨어 · HR",
   },
   description: "인사 · 근태 · 전자결재 · 정산 · 협업 통합 그룹웨어 시스템",
   manifest: "/manifest-hq.json",
   icons: {
     icon: [
+      { url: "/favicon-hq.svg", type: "image/svg+xml" },
       { url: "/favicon-hq.png", type: "image/png", sizes: "192x192" },
       { url: "/icon-hq-512.png", type: "image/png", sizes: "512x512" },
       { url: "/favicon-hq.ico", sizes: "any" },

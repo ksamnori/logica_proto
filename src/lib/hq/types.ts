@@ -1683,6 +1683,27 @@ export interface HqMeetingAttendee {
   acknowledged_schedule_version?: number;
 }
 
+export interface HqPreMeetingDeptColumn {
+  /** 부서 식별자 (org_chart_nodes id 또는 부서명 기반 키) */
+  dept_id: string;
+  /** 단(컬럼) 부서명 */
+  dept_name: string;
+  /** 단 배치 순서 */
+  order: number;
+  /** 명시 지정된 작성 담당자 ID (미지정 시 해당 부서 조직장 자동 매칭) */
+  writer_member_id?: string | null;
+  /** 명시 지정된 작성 담당자 이름 */
+  writer_member_name?: string | null;
+  /** 해당 부서 사전 회의록 본문 */
+  content: string;
+  /** 최종 작성/수정자 이름 */
+  updated_by_name?: string | null;
+  /** 최종 수정 시각 ISO */
+  updated_at?: string | null;
+}
+
+export type HqPreMeetingColLayout = 0 | 2 | 3 | 4;
+
 export interface HqMeetingItem {
   id: string;
   title: string;
@@ -1700,6 +1721,12 @@ export interface HqMeetingItem {
   attendees: HqMeetingAttendee[];
   agenda: string;
   summary_notes: string;
+  /** 부서별 다단 사전 회의록 보드 사용 여부 */
+  use_pre_meeting_doc?: boolean;
+  /** 사전 회의록 단 배치 (0=가로 시트형, 2=2단, 3=3단, 4=4단) */
+  pre_meeting_col_layout?: HqPreMeetingColLayout;
+  /** 부서별 사전 회의록 단(컬럼) 데이터 */
+  pre_meeting_columns?: HqPreMeetingDeptColumn[];
   created_at: string;
   updated_at: string;
 }

@@ -42,7 +42,7 @@ export const HQ_ROUTE_TAB_TITLES: Record<string, string> = {
   "/hq/notices": "사내 공지사항",
   "/hq/members": "구성원 · 인사 정보 관리",
   "/hq/org-chart": "본부 조직도",
-  "/hq/meetings": "미팅 · 회의록",
+  "/hq/meetings": "미팅 · 회의",
   "/hq/attendance": "근무 · 유연근무",
   "/hq/leaves": "내 휴가",
   "/hq/work-management": "근무 관리",

@@ -50,7 +50,7 @@ export default function HqLoginPage() {
     workspace_subtitle: string;
   }>({
     is_custom_company: false,
-    company_name: "Enterprise Workspace",
+    company_name: "팀플로우",
     company_code: "",
     logo_image_url: null,
     workspace_subtitle: "인사 · 근태 · 전자결재 · 협업 올인원 그룹웨어",
@@ -459,16 +459,21 @@ export default function HqLoginPage() {
               />
             </div>
           ) : (
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-brand text-xs font-extrabold mb-3">
-              <span>🏢</span>
-              <span>HQ Enterprise HR · 전자결재</span>
+            <div className="flex flex-col items-center mb-3">
+              <div className="w-14 h-14 mb-2.5 rounded-2xl shadow-md overflow-hidden flex items-center justify-center ring-1 ring-slate-900/10">
+                <img
+                  src="/favicon-hq.svg"
+                  alt="팀플로우"
+                  className="w-full h-full object-cover"
+                />
+              </div>
+              <div className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-extrabold">
+                <span>TeamFlow · Enterprise HR &amp; Groupware</span>
+              </div>
             </div>
           )}
           <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-            {loginBranding.company_name}{" "}
-            {!loginBranding.is_custom_company && (
-              <span className="text-brand">HQ</span>
-            )}
+            {loginBranding.company_name}
           </h1>
           <p className="text-xs font-semibold text-slate-500 mt-2">
             {loginBranding.workspace_subtitle}
@@ -527,9 +532,9 @@ export default function HqLoginPage() {
           <button
             type="submit"
             disabled={isLoading}
-            className="w-full bg-brand hover:bg-brand-hover text-white font-bold py-3.5 rounded-xl shadow-lg transition-colors mt-2 disabled:opacity-50"
+            className="w-full bg-slate-900 hover:bg-slate-800 text-white font-bold py-3.5 rounded-xl shadow-lg transition-colors mt-2 disabled:opacity-50"
           >
-            {isLoading ? "인증 확인 중..." : "HQ 워크스페이스 입장"}
+            {isLoading ? "인증 확인 중..." : "팀플로우 워크스페이스 입장"}
           </button>
         </form>
 

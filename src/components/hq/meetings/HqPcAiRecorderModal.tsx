@@ -720,29 +720,16 @@ export default function HqPcAiRecorderModal({
     setSaving(true);
     try {
       if (targetMeeting) {
-        const mergedSummary = [
-          targetMeeting.summary_notes?.trim(),
-          formattedNotes,
-        ]
-          .filter(Boolean)
-          .join("\n\n────────────────────\n\n");
-
         const res = await hqFetch<{
           success: boolean;
           data: { meetings: HqMeetingItem[] };
         }>("/api/hq/meetings", {
           method: "POST",
           body: {
-            action: "SAVE",
+            action: "SAVE_SUMMARY_NOTES",
             id: targetMeeting.id,
-            title: targetMeeting.title,
-            has_schedule: targetMeeting.has_schedule,
-            start_at: targetMeeting.start_at,
-            end_at: targetMeeting.end_at,
-            location_or_url: targetMeeting.location_or_url,
-            attendees: targetMeeting.attendees,
-            agenda: targetMeeting.agenda || aiResult?.summary || "",
-            summary_notes: mergedSummary,
+            summary_notes: formattedNotes,
+            mode: "APPEND",
           },
         });
         const list = res.data?.meetings || [];

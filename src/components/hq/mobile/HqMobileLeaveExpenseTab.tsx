@@ -18,6 +18,11 @@ import {
   EXPENSE_CATEGORY_POLICY,
   PAYMENT_METHODS,
 } from "@/lib/hq/constants";
+import {
+  resolveHiddenOrgNodeInfo,
+  sanitizeVisibleDeptName,
+} from "@/lib/hq/messengerOrgFilter";
+import { resolveMemberDisplayPosition } from "@/lib/hq/orgTreeHelper";
 import type { HqApprovalDoc, HqExpense } from "@/lib/hq/types";
 
 export type LeaveExpenseSubMode = "LEAVE" | "EXPENSE";
@@ -282,16 +287,115 @@ export default function HqMobileLeaveExpenseTab({
     members,
   ]);
 
-  const activeColleagues = useMemo(
-    () =>
-      members.filter(
-        (m) =>
-          m.work_status === "재직" &&
-          !m.is_ghost &&
-          m.instructor_id !== me?.instructor_id
-      ),
-    [me?.instructor_id, members]
-  );
+  const colleagueGroups = useMemo(() => {
+    const { visibleNodes, hiddenNodeIds, hiddenOrgNames } =
+      resolveHiddenOrgNodeInfo(companySettings?.extra_settings?.org_chart_nodes);
+
+    const visibleOrder = new Map<string, number>();
+    visibleNodes.forEach((n, idx) => {
+      visibleOrder.set(n.name.trim(), idx);
+    });
+
+    const myDept = sanitizeVisibleDeptName(
+      me?.department,
+      hiddenOrgNames,
+      ""
+    );
+
+    const grouped = new Map<
+      string,
+      Array<{
+        instructor_id: string;
+        name: string;
+        posLabel: string;
+        deptLabel: string;
+      }>
+    >();
+
+    members.forEach((m) => {
+      if (m.work_status !== "재직" || m.is_ghost) return;
+      if (m.instructor_id === me?.instructor_id) return;
+      if (m.rank_code === "SUPER_ADMIN") return;
+
+      const rawDept = (m.department || "").trim();
+      const assignments = Array.isArray(m.profile_extra?.org_assignments)
+        ? m.profile_extra!.org_assignments!
+        : [];
+      const primaryAsg =
+        assignments.find((a) => Boolean(a?.is_primary)) || assignments[0];
+      const primaryOrgName = (primaryAsg?.org_name || rawDept || "").trim();
+      const primaryOrgId = String(
+        (primaryAsg as { org_id?: string } | undefined)?.org_id || ""
+      ).trim();
+
+      // 주 소속 부서(또는 상위 부서)가 숨김 처리된 경우 제외
+      if (
+        (primaryOrgId && hiddenNodeIds.has(primaryOrgId)) ||
+        (primaryOrgName && hiddenOrgNames.has(primaryOrgName)) ||
+        (rawDept && hiddenOrgNames.has(rawDept))
+      ) {
+        return;
+      }
+
+      // 배정된 조직이 모두 숨김 부서인 경우 제외
+      if (
+        assignments.length > 0 &&
+        assignments.every((a) => {
+          const aid = String(
+            (a as { org_id?: string } | undefined)?.org_id || ""
+          ).trim();
+          const aname = String(a?.org_name || "").trim();
+          return (
+            (aid && hiddenNodeIds.has(aid)) ||
+            (aname && hiddenOrgNames.has(aname))
+          );
+        })
+      ) {
+        return;
+      }
+
+      const deptLabel =
+        sanitizeVisibleDeptName(
+          primaryOrgName || rawDept,
+          hiddenOrgNames,
+          ""
+        ) || (m.rank_code === "CEO" ? "대표" : "기타");
+
+      if (hiddenOrgNames.has(deptLabel)) return;
+
+      const posLabel = resolveMemberDisplayPosition(m);
+      const bucket = grouped.get(deptLabel) || [];
+      bucket.push({
+        instructor_id: m.instructor_id,
+        name: m.name,
+        posLabel,
+        deptLabel,
+      });
+      grouped.set(deptLabel, bucket);
+    });
+
+    return Array.from(grouped.entries())
+      .sort(([deptA], [deptB]) => {
+        if (myDept && deptA === myDept && deptB !== myDept) return -1;
+        if (myDept && deptB === myDept && deptA !== myDept) return 1;
+        if (deptA === "대표" && deptB !== "대표") return 1;
+        if (deptB === "대표" && deptA !== "대표") return -1;
+        const ordA = visibleOrder.get(deptA) ?? 999;
+        const ordB = visibleOrder.get(deptB) ?? 999;
+        if (ordA !== ordB) return ordA - ordB;
+        return deptA.localeCompare(deptB, "ko");
+      })
+      .map(([dept, items]) => ({
+        dept,
+        isMyDept: Boolean(myDept && dept === myDept),
+        items: items.sort((a, b) => a.name.localeCompare(b.name, "ko")),
+      }));
+  }, [
+    companySettings?.extra_settings?.org_chart_nodes,
+    me?.department,
+    me?.instructor_id,
+    members,
+  ]);
 
   const isMobileAnnualLocked =
     selectedLeaveMeta.deductAnnual && me?.annual_leave_confirmed === false;
@@ -1061,10 +1165,19 @@ export default function HqMobileLeaveExpenseTab({
                   className="w-full rounded-xl border border-slate-200 px-3 py-2.5 text-[13.5px] font-semibold bg-white outline-none"
                 >
                   <option value="">지정 안 함</option>
-                  {activeColleagues.map((c) => (
-                    <option key={c.instructor_id} value={c.name}>
-                      {c.name} {c.job_title} ({c.department})
-                    </option>
+                  {colleagueGroups.map((group) => (
+                    <optgroup
+                      key={group.dept}
+                      label={
+                        group.isMyDept ? `${group.dept} (내 부서)` : group.dept
+                      }
+                    >
+                      {group.items.map((c) => (
+                        <option key={c.instructor_id} value={c.name}>
+                          {c.name} {c.posLabel} ({c.deptLabel})
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </div>

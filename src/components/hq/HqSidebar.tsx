@@ -103,7 +103,7 @@ export default function HqSidebar() {
       { href: "/hq/notices", icon: "📢", label: "공지" },
       { href: "/hq/members", icon: "👥", label: "구성원" },
       { href: "/hq/org-chart", icon: "🏢", label: "조직도" },
-      { href: "/hq/meetings", icon: "💬", label: "미팅" },
+      { href: "/hq/meetings", icon: "💬", label: "미팅 · 회의" },
       { href: "/hq/attendance", icon: "⏱️", label: "근무" },
       { href: "/hq/leaves", icon: "🏖️", label: "내 휴가" },
       { href: "/hq/work-management", icon: "🕒", label: "근무 관리" },
@@ -214,13 +214,20 @@ export default function HqSidebar() {
       >
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="relative w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center text-white font-extrabold text-xs shadow-md shrink-0 overflow-hidden">
-              <span>{isExternalHq ? brandInitial : "HQ"}</span>
-              {companyLogoUrl && (
+            <div className="relative w-9 h-9 rounded-xl bg-slate-800 flex items-center justify-center text-white font-extrabold text-xs shadow-md shrink-0 overflow-hidden ring-1 ring-white/10">
+              {companyLogoUrl ? (
                 <img
                   src={companyLogoUrl}
                   alt="logo"
-                  className="absolute inset-0 w-full h-full object-cover bg-white"
+                  className="w-full h-full object-cover bg-white"
+                />
+              ) : isExternalHq ? (
+                <span>{brandInitial}</span>
+              ) : (
+                <img
+                  src="/favicon-hq.svg"
+                  alt="팀플로우"
+                  className="w-full h-full object-cover"
                 />
               )}
             </div>
@@ -371,7 +378,7 @@ export default function HqSidebar() {
                 >
                   <span className="flex items-center gap-2.5 truncate">
                     <span>💬</span>
-                    <span>미팅</span>
+                    <span>미팅 · 회의</span>
                   </span>
                 </Link>
               )}

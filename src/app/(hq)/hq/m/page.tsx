@@ -41,10 +41,10 @@ type MobileTabKey =
   | "MESSENGER";
 
 const TAB_HEADER_TITLES: Record<MobileTabKey, string> = {
-  HOME: "본부 모바일 홈",
+  HOME: "팀플로우 모바일 홈",
   APPROVALS: "전자결재 · 워크플로우",
   LEAVE_EXPENSE: "내 휴가 · 경비 정산",
-  CALENDAR: "통합 일정 · 미팅",
+  CALENDAR: "통합 일정 · 미팅·회의",
   MESSENGER: "사내 메신저",
 };
 
@@ -671,15 +671,23 @@ export default function HqMobileWorkspacePage() {
             className="flex items-center gap-2.5 min-w-0 text-left"
           >
             <div className="relative w-8 h-8 rounded-xl bg-white border border-slate-200/90 flex items-center justify-center shadow-xs shrink-0 overflow-hidden">
-              <img
-                src={companyLogoUrl || "/favicon-hq.png"}
-                alt="HQ"
-                className="w-full h-full object-contain p-0.5 bg-white"
-              />
+              {companyLogoUrl ? (
+                <img
+                  src={companyLogoUrl}
+                  alt="워크스페이스 로고"
+                  className="w-full h-full object-contain p-0.5 bg-white"
+                />
+              ) : (
+                <img
+                  src="/favicon-hq.svg"
+                  alt="팀플로우"
+                  className="w-full h-full object-cover"
+                />
+              )}
             </div>
             <div className="min-w-0">
               <div className="text-[16.5px] font-extrabold text-slate-900 leading-tight truncate">
-                {companySettings?.company_name || "(주)천종현수학연구소"}
+                {companySettings?.company_name || "팀플로우"}
               </div>
               <div className="text-[12.5px] font-semibold text-slate-500 leading-tight truncate mt-0.5">
                 {TAB_HEADER_TITLES[activeTab]}

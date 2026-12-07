@@ -2,12 +2,17 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { FALLBACK_HQ_TENANT_ID } from "@/lib/hq/constants";
+import { readCompanySettingsServer } from "@/lib/hq/companySettingsServer";
 import {
   mutateHqKvPayload,
   readHqKvPayload,
   writeHqKvPayload,
 } from "@/lib/hq/hqKvStoreServer";
 import { isHqTenantName } from "@/lib/hq/messengerOrgFilter";
+import {
+  normalizePreMeetingColLayout,
+  sanitizePreMeetingColumnsInput,
+} from "@/lib/hq/preMeetingHelper";
 import {
   getActiveViewerMemberIdsForRoom,
   sendHqPushToMembers,
@@ -22,6 +27,8 @@ import type {
   HqMeetingAttendee,
   HqMeetingItem,
   HqMeetingRsvpStatus,
+  HqPreMeetingDeptColumn,
+  HqRankCode,
 } from "@/lib/hq/types";
 
 export const runtime = "nodejs";
@@ -70,6 +77,10 @@ interface MeetingCaller {
   userId: string;
   name: string;
   department: string;
+  rankCode?: HqRankCode;
+  rankLevel?: number;
+  workspaceTenantId?: string;
+  isExternalHq?: boolean;
   isHq: boolean;
   isHrManager: boolean;
   isHqAdmin: boolean;
@@ -88,6 +99,10 @@ async function requireMeetingCaller(
       userId: hqRes.userId,
       name: hqRes.name,
       department: hqRes.department,
+      rankCode: hqRes.rankCode,
+      rankLevel: hqRes.rankLevel,
+      workspaceTenantId: hqRes.workspaceTenantId,
+      isExternalHq: hqRes.isExternalHq,
       isHq: true,
       isHrManager: hqRes.isHrManager,
       isHqAdmin: hqRes.isHqAdmin,
@@ -506,6 +521,22 @@ export async function POST(req: NextRequest) {
             };
           });
 
+          const hasPreDocField = typeof body?.use_pre_meeting_doc === "boolean";
+          const nextUsePreDoc = hasPreDocField
+            ? Boolean(body.use_pre_meeting_doc)
+            : Boolean(prev.use_pre_meeting_doc);
+          const nextPreLayout =
+            body?.pre_meeting_col_layout !== undefined
+              ? normalizePreMeetingColLayout(body.pre_meeting_col_layout)
+              : prev.pre_meeting_col_layout ?? 0;
+          const nextPreColumns = Array.isArray(body?.pre_meeting_columns)
+            ? sanitizePreMeetingColumnsInput(
+                body.pre_meeting_columns,
+                prev.pre_meeting_columns,
+                body?.overwrite_column_contents !== true
+              )
+            : prev.pre_meeting_columns;
+
           payload.meetings[idx] = {
             ...prev,
             title,
@@ -522,6 +553,9 @@ export async function POST(req: NextRequest) {
             attendees: mergedAttendees,
             agenda,
             summary_notes: summaryNotes,
+            use_pre_meeting_doc: nextUsePreDoc,
+            pre_meeting_col_layout: nextPreLayout,
+            pre_meeting_columns: nextPreColumns,
             updated_at: nowIso,
           };
 
@@ -575,6 +609,14 @@ export async function POST(req: NextRequest) {
           };
         });
 
+        const usePreDoc = Boolean(body?.use_pre_meeting_doc);
+        const preLayout = normalizePreMeetingColLayout(
+          body?.pre_meeting_col_layout
+        );
+        const preColumns = Array.isArray(body?.pre_meeting_columns)
+          ? sanitizePreMeetingColumnsInput(body.pre_meeting_columns, [], false)
+          : undefined;
+
         const created: HqMeetingItem = {
           id: `mtg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           title,
@@ -590,6 +632,9 @@ export async function POST(req: NextRequest) {
           attendees: initialAttendees,
           agenda,
           summary_notes: summaryNotes,
+          use_pre_meeting_doc: usePreDoc,
+          pre_meeting_col_layout: preLayout,
+          pre_meeting_columns: preColumns,
           created_at: nowIso,
           updated_at: nowIso,
         };
@@ -760,6 +805,305 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         data: { meetings: returnedMeetings },
+      });
+    }
+
+    // 부서별 다단 사전 회의록: 부서 단 구성·배치 변경 (기존 각 부서 작성 내용은 원자적 보존)
+    if (action === "CONFIGURE_PRE_MEETING_COLUMNS") {
+      const id = String(body?.id || "").trim();
+      if (!id) return apiFail("미팅 ID가 필요합니다.");
+
+      const outcome = await mutateHqKvPayload<
+        { meetings?: HqMeetingItem[] },
+        | { ok: true; meetings: HqMeetingItem[] }
+        | { ok: false; error: string; status: number }
+      >(
+        supabaseAdmin,
+        MEETINGS_SETTING_KEY,
+        (raw) => {
+          const list: HqMeetingItem[] = Array.isArray(raw?.meetings)
+            ? [...raw!.meetings]
+            : [];
+          const idx = list.findIndex((m) => m.id === id);
+          if (idx === -1) {
+            return {
+              nextPayload: { meetings: list },
+              result: { ok: false, error: "미팅을 찾을 수 없습니다.", status: 404 },
+              skipWrite: true,
+            };
+          }
+
+          const target = list[idx];
+          const canConfigure =
+            target.organizer_id === caller.userId ||
+            target.organizer_name === caller.name ||
+            caller.isHrManager ||
+            caller.isHqAdmin ||
+            (caller.rankLevel ?? 0) >= 5;
+
+          if (!canConfigure) {
+            return {
+              nextPayload: { meetings: list },
+              result: {
+                ok: false,
+                error: "회의 주최자 또는 관리자만 사전 회의록 부서 단을 설정할 수 있습니다.",
+                status: 403,
+              },
+              skipWrite: true,
+            };
+          }
+
+          const nextUse =
+            typeof body?.use_pre_meeting_doc === "boolean"
+              ? Boolean(body.use_pre_meeting_doc)
+              : true;
+          const nextLayout =
+            body?.pre_meeting_col_layout !== undefined
+              ? normalizePreMeetingColLayout(body.pre_meeting_col_layout)
+              : target.pre_meeting_col_layout ?? 0;
+          const nextCols = Array.isArray(body?.pre_meeting_columns)
+            ? sanitizePreMeetingColumnsInput(
+                body.pre_meeting_columns,
+                target.pre_meeting_columns,
+                true
+              )
+            : target.pre_meeting_columns || [];
+
+          list[idx] = {
+            ...target,
+            use_pre_meeting_doc: nextUse,
+            pre_meeting_col_layout: nextLayout,
+            pre_meeting_columns: nextCols,
+            updated_at: nowIso,
+          };
+
+          return {
+            nextPayload: { meetings: list },
+            result: { ok: true, meetings: list },
+          };
+        },
+        { legacyStoragePath: MEETINGS_STORAGE_PATH }
+      );
+
+      if (!outcome.ok) return apiFail(outcome.error, outcome.status);
+      return NextResponse.json({
+        success: true,
+        data: { meetings: outcome.meetings },
+      });
+    }
+
+    // 부서별 다단 사전 회의록: 특정 부서 단 1개 원자적 단독 저장 (타 부서 팀장 동시 작성 충돌 원천 차단)
+    if (action === "SAVE_PRE_MEETING_COLUMN") {
+      const id = String(body?.id || "").trim();
+      const deptId = String(body?.dept_id || "").trim();
+      const deptName = String(body?.dept_name || "").trim();
+      const content = typeof body?.content === "string" ? body.content : "";
+
+      if (!id || (!deptId && !deptName)) {
+        return apiFail("미팅 ID와 부서 단 정보가 필요합니다.");
+      }
+
+      // 호출자의 조직장(is_dept_head / org_assignments.is_leader / org_chart_nodes.leader_id) 여부 확인
+      const [{ data: myProf }, settingsBundle] = await Promise.all([
+        supabaseAdmin
+          .from("hq_member_profile")
+          .select("is_dept_head, profile_extra")
+          .eq("instructor_id", caller.userId)
+          .maybeSingle(),
+        readCompanySettingsServer(supabaseAdmin, {
+          tenantId: caller.workspaceTenantId,
+          isExternalHq: caller.isExternalHq,
+        }).catch(() => null),
+      ]);
+
+      const orgNodes =
+        settingsBundle?.settings?.extra_settings?.org_chart_nodes || [];
+      const profExtra = (myProf?.profile_extra || {}) as {
+        org_assignments?: Array<{ org_name?: string; is_leader?: boolean }>;
+      };
+
+      const colOutcome = await mutateHqKvPayload<
+        { meetings?: HqMeetingItem[] },
+        | { ok: true; meetings: HqMeetingItem[] }
+        | { ok: false; error: string; status: number }
+      >(
+        supabaseAdmin,
+        MEETINGS_SETTING_KEY,
+        (raw) => {
+          const list: HqMeetingItem[] = Array.isArray(raw?.meetings)
+            ? [...raw!.meetings]
+            : [];
+          const idx = list.findIndex((m) => m.id === id);
+          if (idx === -1) {
+            return {
+              nextPayload: { meetings: list },
+              result: { ok: false, error: "미팅을 찾을 수 없습니다.", status: 404 },
+              skipWrite: true,
+            };
+          }
+
+          const target = list[idx];
+          const cols: HqPreMeetingDeptColumn[] = Array.isArray(
+            target.pre_meeting_columns
+          )
+            ? [...target.pre_meeting_columns]
+            : [];
+          const colIdx = cols.findIndex(
+            (c) =>
+              (deptId && c.dept_id === deptId) ||
+              (deptName && c.dept_name.trim() === deptName)
+          );
+
+          if (colIdx === -1) {
+            return {
+              nextPayload: { meetings: list },
+              result: {
+                ok: false,
+                error: "해당 부서 단을 찾을 수 없습니다.",
+                status: 404,
+              },
+              skipWrite: true,
+            };
+          }
+
+          const col = cols[colIdx];
+          const targetDept = col.dept_name.trim();
+          const matchedNode = orgNodes.find(
+            (n) => n.id === col.dept_id || n.name.trim() === targetDept
+          );
+
+          const isSuperOrOrganizer =
+            caller.isHqAdmin ||
+            caller.isHrManager ||
+            (caller.rankLevel ?? 0) >= 5 ||
+            caller.rankCode === "CEO" ||
+            caller.rankCode === "SUPER_ADMIN" ||
+            target.organizer_id === caller.userId ||
+            target.organizer_name === caller.name;
+
+          const isDesignatedWriter =
+            (col.writer_member_id &&
+              String(col.writer_member_id) === caller.userId) ||
+            (!col.writer_member_id &&
+              col.writer_member_name &&
+              col.writer_member_name.trim() === caller.name);
+
+          const isNodeExplicitLeader = Boolean(
+            matchedNode?.leader_id &&
+              String(matchedNode.leader_id) === caller.userId
+          );
+
+          const isAssignedOrgLeader = Boolean(
+            (profExtra.org_assignments || []).some(
+              (a) =>
+                (a?.org_name || "").trim() === targetDept && Boolean(a?.is_leader)
+            )
+          );
+
+          const isPrimaryDeptLeader =
+            caller.department.trim() === targetDept &&
+            (Boolean(myProf?.is_dept_head) ||
+              caller.rankCode === "TEAM_LEAD" ||
+              caller.rankCode === "DIRECTOR");
+
+          if (
+            !isSuperOrOrganizer &&
+            !isDesignatedWriter &&
+            !isNodeExplicitLeader &&
+            !isAssignedOrgLeader &&
+            !isPrimaryDeptLeader
+          ) {
+            return {
+              nextPayload: { meetings: list },
+              result: {
+                ok: false,
+                error: `[${targetDept}] 단은 해당 부서의 조직장(또는 지정 작성자·주최자)만 작성할 수 있습니다.`,
+                status: 403,
+              },
+              skipWrite: true,
+            };
+          }
+
+          cols[colIdx] = {
+            ...col,
+            content,
+            updated_by_name: caller.name,
+            updated_at: nowIso,
+          };
+
+          list[idx] = {
+            ...target,
+            use_pre_meeting_doc: true,
+            pre_meeting_columns: cols,
+            updated_at: nowIso,
+          };
+
+          return {
+            nextPayload: { meetings: list },
+            result: { ok: true, meetings: list },
+          };
+        },
+        { legacyStoragePath: MEETINGS_STORAGE_PATH }
+      );
+
+      if (!colOutcome.ok) return apiFail(colOutcome.error, colOutcome.status);
+      return NextResponse.json({
+        success: true,
+        data: { meetings: colOutcome.meetings },
+      });
+    }
+
+    // 사전 회의록을 건드리지 않고 AI 회의록·결론(summary_notes)만 원자적으로 결합/수정
+    if (action === "SAVE_SUMMARY_NOTES") {
+      const id = String(body?.id || "").trim();
+      const incomingNotes = String(body?.summary_notes ?? "").trim();
+      const mode = String(body?.mode || "REPLACE").toUpperCase();
+      if (!id) return apiFail("미팅 ID가 필요합니다.");
+
+      const sumOutcome = await mutateHqKvPayload<
+        { meetings?: HqMeetingItem[] },
+        | { ok: true; meetings: HqMeetingItem[] }
+        | { ok: false; error: string; status: number }
+      >(
+        supabaseAdmin,
+        MEETINGS_SETTING_KEY,
+        (raw) => {
+          const list: HqMeetingItem[] = Array.isArray(raw?.meetings)
+            ? [...raw!.meetings]
+            : [];
+          const idx = list.findIndex((m) => m.id === id);
+          if (idx === -1) {
+            return {
+              nextPayload: { meetings: list },
+              result: { ok: false, error: "미팅을 찾을 수 없습니다.", status: 404 },
+              skipWrite: true,
+            };
+          }
+          const target = list[idx];
+          const nextSummary =
+            mode === "APPEND"
+              ? [target.summary_notes?.trim(), incomingNotes]
+                  .filter(Boolean)
+                  .join("\n\n────────────────────\n\n")
+              : incomingNotes;
+
+          list[idx] = {
+            ...target,
+            summary_notes: nextSummary,
+            updated_at: nowIso,
+          };
+          return {
+            nextPayload: { meetings: list },
+            result: { ok: true, meetings: list },
+          };
+        },
+        { legacyStoragePath: MEETINGS_STORAGE_PATH }
+      );
+
+      if (!sumOutcome.ok) return apiFail(sumOutcome.error, sumOutcome.status);
+      return NextResponse.json({
+        success: true,
+        data: { meetings: sumOutcome.meetings },
       });
     }
 

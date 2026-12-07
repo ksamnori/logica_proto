@@ -9,6 +9,7 @@ import type {
 import { useHqShell } from "@/components/hq/HqShellContext";
 import HqMeetingAttendeePicker from "@/components/hq/meetings/HqMeetingAttendeePicker";
 import HqMeetingSchedulePicker from "@/components/hq/meetings/HqMeetingSchedulePicker";
+import HqPreMeetingBoardModal from "@/components/hq/meetings/HqPreMeetingBoardModal";
 import { hqFetch } from "@/lib/hq/clientApi";
 import {
   dismissDeliveredMeetingNotifications,
@@ -346,6 +347,13 @@ export default function HqMobileCalendarTab({
   );
   const [aiTargetMeeting, setAiTargetMeeting] =
     useState<HqMeetingItem | null>(null);
+  const [preMeetingTargetId, setPreMeetingTargetId] = useState<string | null>(
+    null
+  );
+  const preMeetingTarget = useMemo(
+    () => meetings.find((m) => m.id === preMeetingTargetId) || null,
+    [meetings, preMeetingTargetId]
+  );
 
   const fetchCalendar = useCallback(async (yr: number, mo: number) => {
     try {
@@ -694,7 +702,7 @@ export default function HqMobileCalendarTab({
                 : "text-slate-500"
             }`}
           >
-            🤝 미팅 · AI 회의록 ({meetings.length})
+            🤝 미팅 · 회의 ({meetings.length})
           </button>
         </div>
       </div>
@@ -1369,11 +1377,26 @@ export default function HqMobileCalendarTab({
                       📍 {mtg.location_or_url || "장소 미정"} · 주최{" "}
                       {mtg.organizer_name}
                     </div>
-                    {mtg.summary_notes && (
-                      <div className="mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-brand text-[11.5px] font-extrabold">
-                        📝 회의록·요약 등록됨 (터치하여 열람)
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                      {(mtg.use_pre_meeting_doc ||
+                        (mtg.pre_meeting_columns &&
+                          mtg.pre_meeting_columns.length > 0)) && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 text-[11.5px] font-extrabold">
+                          📊 사전회의록 (
+                          {
+                            (mtg.pre_meeting_columns || []).filter((c) =>
+                              Boolean((c.content || "").trim())
+                            ).length
+                          }
+                          /{(mtg.pre_meeting_columns || []).length}단)
+                        </span>
+                      )}
+                      {mtg.summary_notes && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-brand text-[11.5px] font-extrabold">
+                          📝 AI·회의록 등록됨
+                        </span>
+                      )}
+                    </div>
                   </div>
 
                   <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
@@ -1397,16 +1420,25 @@ export default function HqMobileCalendarTab({
                       })}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAiTargetMeeting(mtg);
-                        setAiRecorderOpen(true);
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[12.5px] font-extrabold shrink-0"
-                    >
-                      🎙️ 녹음요약
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setPreMeetingTargetId(mtg.id)}
+                        className="px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200 text-sky-800 text-[12px] font-extrabold shrink-0"
+                      >
+                        📊 사전회의록
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAiTargetMeeting(mtg);
+                          setAiRecorderOpen(true);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[12px] font-extrabold shrink-0"
+                      >
+                        🎙️ 녹음
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -1688,6 +1720,58 @@ export default function HqMobileCalendarTab({
                 </div>
               )}
 
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-extrabold text-slate-800">
+                    부서별 사전 회의록
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const id = viewingMeeting.id;
+                      setViewingMeeting(null);
+                      setPreMeetingTargetId(id);
+                    }}
+                    className="text-[12.5px] font-extrabold text-sky-700"
+                  >
+                    📊 다단 보드 열기·작성 →
+                  </button>
+                </div>
+                {viewingMeeting.pre_meeting_columns &&
+                viewingMeeting.pre_meeting_columns.length > 0 ? (
+                  <div className="space-y-2">
+                    {viewingMeeting.pre_meeting_columns.map((col) => (
+                      <div
+                        key={col.dept_id}
+                        className="rounded-xl bg-sky-50/50 border border-sky-200 p-3 space-y-1"
+                      >
+                        <div className="flex items-center justify-between text-[12px] font-extrabold text-slate-800">
+                          <span>🏢 {col.dept_name}</span>
+                          {col.updated_by_name && (
+                            <span className="text-[11px] font-semibold text-slate-500">
+                              {col.updated_by_name} 작성
+                            </span>
+                          )}
+                        </div>
+                        {col.content?.trim() ? (
+                          <p className="text-[13px] text-slate-700 whitespace-pre-wrap leading-relaxed">
+                            {col.content}
+                          </p>
+                        ) : (
+                          <p className="text-[12px] text-slate-400">
+                            아직 작성 전입니다.
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[12.5px] text-slate-400">
+                    우측 상단 [다단 보드 열기·작성]에서 부서별 단을 구성하고 조직장이 사전 내용을 작성할 수 있습니다.
+                  </p>
+                )}
+              </div>
+
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
                   <span className="font-extrabold text-slate-800">
@@ -1811,6 +1895,22 @@ export default function HqMobileCalendarTab({
             </div>
           </form>
         </div>
+      )}
+
+      {/* 부서별 다단 사전 회의록 보드 */}
+      {preMeetingTarget && (
+        <HqPreMeetingBoardModal
+          meeting={preMeetingTarget}
+          onUpdatedMeetings={(updated) => {
+            setMeetings(updated);
+          }}
+          onOpenAiRecorder={(target) => {
+            setPreMeetingTargetId(null);
+            setAiTargetMeeting(target);
+            setAiRecorderOpen(true);
+          }}
+          onClose={() => setPreMeetingTargetId(null)}
+        />
       )}
 
       {/* AI 음성 회의록 시트 */}

@@ -172,7 +172,7 @@ export async function GET(req: NextRequest) {
             }
           : {
               is_custom_company: false,
-              company_name: "Enterprise Workspace",
+              company_name: "팀플로우",
               company_code: "",
               logo_image_url: null,
               workspace_subtitle:

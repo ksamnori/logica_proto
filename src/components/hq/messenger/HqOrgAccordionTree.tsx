@@ -85,6 +85,20 @@ function ChevronIcon({ expanded }: { expanded: boolean }) {
   );
 }
 
+function isExecutiveOrgName(name?: string | null): boolean {
+  const t = String(name || "").trim();
+  if (!t) return false;
+  return /^(대표|대표이사|대표실|대표원장|CEO|소장|회장)$/i.test(t) || t.startsWith("대표");
+}
+
+function shiftBranchDepth(branch: OrgTreeBranch, delta: number): OrgTreeBranch {
+  return {
+    ...branch,
+    depth: Math.max(0, branch.depth + delta),
+    children: branch.children.map((c) => shiftBranchDepth(c, delta)),
+  };
+}
+
 function resolveAcademyMemberDept(rawInst: any): string {
   const rawRole = String(rawInst?.role || "")
     .trim()
@@ -441,9 +455,32 @@ export default function HqOrgAccordionTree({
 
         rootOrgNodes.forEach((rn) => {
           const built = buildBranch(rn, 0);
-          if (built.branch) {
+          if (!built.branch) return;
+
+          built.uniqIds.forEach((id) => tenantUniqIds.add(id));
+
+          // 최상위 노드가 '대표'이고 그 아래에 일반 부서들이 매달려 있는 구조인 경우:
+          // '대표' 본인 행이 항상 펼쳐져 노출되지 않도록 '👑 대표' 단독 접힘 폴더와 산하 부서들을 분리 나열
+          if (
+            isExecutiveOrgName(built.branch.name) &&
+            built.branch.children.length > 0
+          ) {
+            if (built.branch.directMembers.length > 0 || (!q && built.branch.name)) {
+              branches.push({
+                ...built.branch,
+                key: `${built.branch.key}::exec-direct`,
+                children: [],
+                totalCount: built.branch.directMembers.length,
+                directCount: built.branch.directMembers.length,
+                isMyDirectDept: false,
+                containsMe: false,
+              });
+            }
+            built.branch.children.forEach((child) => {
+              branches.push(shiftBranchDepth(child, -1));
+            });
+          } else {
             branches.push(built.branch);
-            built.uniqIds.forEach((id) => tenantUniqIds.add(id));
           }
         });
 
@@ -499,7 +536,10 @@ export default function HqOrgAccordionTree({
         const collectKeys = (list: OrgTreeBranch[]) => {
           list.forEach((b) => {
             allBranchKeys.push(b.key);
-            if (b.containsMe) {
+            if (
+              !isExecutiveOrgName(b.name) &&
+              ((isMyTenant && expandAllMyTenantBranches) || b.containsMe)
+            ) {
               defaultOpenKeys.push(b.key);
             }
             collectKeys(b.children);
@@ -507,8 +547,12 @@ export default function HqOrgAccordionTree({
         };
         collectKeys(branches);
 
-        // 최상위 루트가 단일 노드(예: '대표')이면 루트 1단계는 기본 펼쳐서 산하 본부·팀 아코디언이 바로 보이도록 처리
-        if (branches.length === 1 && !defaultOpenKeys.includes(branches[0].key)) {
+        // 단일 최상위 일반 본부 노드인 경우에만 1단계를 펼치되, '대표' 노드는 절대 자동 펼치지 않음
+        if (
+          branches.length === 1 &&
+          !isExecutiveOrgName(branches[0].name) &&
+          !defaultOpenKeys.includes(branches[0].key)
+        ) {
           defaultOpenKeys.push(branches[0].key);
         }
 
@@ -560,7 +604,10 @@ export default function HqOrgAccordionTree({
               (x) => String(x.instructor_id) === String(myInstId)
             );
             allBranchKeys.push(key);
-            if ((isMyTenant && expandAllMyTenantBranches) || containsMe) {
+            if (
+              !isExecutiveOrgName(dName) &&
+              ((isMyTenant && expandAllMyTenantBranches) || containsMe)
+            ) {
               defaultOpenKeys.push(key);
             }
             return {
@@ -823,7 +870,7 @@ export default function HqOrgAccordionTree({
               </span>
             )}
             <span className="text-xs shrink-0">
-              {branch.name === "대표"
+              {isExecutiveOrgName(branch.name)
                 ? "👑"
                 : hasSubOrgs
                   ? isExpanded
