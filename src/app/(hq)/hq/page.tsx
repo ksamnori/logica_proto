@@ -23,6 +23,11 @@ import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import { useHqHref } from "@/lib/hq/hqRoutes";
 import { notifyHqMeetingsMutated } from "@/lib/hq/meetingsRealtime";
 import {
+  resolveHiddenOrgNodeInfo,
+  resolveVisibleMemberDepartment,
+} from "@/lib/hq/messengerOrgFilter";
+import { findOrgNodeLeader } from "@/lib/hq/orgTreeHelper";
+import {
   getLegalDepositInfo,
   stageIndex,
   validateIsbn13,
@@ -46,6 +51,7 @@ export default function HqHomeDashboardPage() {
   const {
     me,
     members,
+    companySettings,
     isHrManager,
     isHqAdmin,
     unsignedContractCount,
@@ -161,9 +167,24 @@ export default function HqHomeDashboardPage() {
     }
   }, [loadDashboardData, pendingApprovalCount]);
 
+  const { visibleNodes, hiddenOrgNames } = useMemo(
+    () =>
+      resolveHiddenOrgNodeInfo(
+        companySettings?.extra_settings?.org_chart_nodes
+      ),
+    [companySettings?.extra_settings?.org_chart_nodes]
+  );
+
+  // 숨김 부서에만 소속된 구성원(테스트 부서 등)은 재직 인원 및 부서 집계에서 제외
   const activeMembers = useMemo(
-    () => members.filter((m) => m.work_status === "재직"),
-    [members]
+    () =>
+      members.filter(
+        (m) =>
+          m.work_status === "재직" &&
+          !m.is_ghost &&
+          resolveVisibleMemberDepartment(m, hiddenOrgNames) !== null
+      ),
+    [hiddenOrgNames, members]
   );
 
   const myLevel = getRankLevel(me?.rank_code);
@@ -195,23 +216,47 @@ export default function HqHomeDashboardPage() {
       .slice(0, 6);
   }, [docs, me]);
 
-  // 부서별 재직 인원 요약
+  // 부서별 재직 인원 요약 (숨김 부서 제외)
   const deptSummary = useMemo(() => {
+    const visibleNodeByName = new Map(
+      visibleNodes.map((n) => [n.name.trim(), n])
+    );
     const map = new Map<
       string,
       { dept: string; count: number; headName: string | null }
     >();
     activeMembers.forEach((m) => {
-      const dept = m.department || "미지정";
+      const dept = resolveVisibleMemberDepartment(m, hiddenOrgNames);
+      if (!dept || hiddenOrgNames.has(dept)) return;
       const cur = map.get(dept) || { dept, count: 0, headName: null };
       cur.count += 1;
-      if (m.is_dept_head && !cur.headName) {
+      if (m.is_dept_head && (m.department || "").trim() === dept && !cur.headName) {
         cur.headName = `${m.name} ${m.job_title}`;
       }
       map.set(dept, cur);
     });
+
+    // 조직도에 지정된 리더(leader_id / 부서장) 보강
+    map.forEach((entry, deptName) => {
+      if (entry.headName || deptName === "미지정") return;
+      const node = visibleNodeByName.get(deptName);
+      const leader = findOrgNodeLeader(deptName, activeMembers, {
+        isRootNode: Boolean(node && !node.parent_id),
+        ceoNames: companySettings?.ceo_names || [],
+        explicitLeaderId: node?.leader_id || null,
+      });
+      if (leader) {
+        entry.headName = `${leader.name} ${leader.job_title}`;
+      }
+    });
+
     return Array.from(map.values()).sort((a, b) => b.count - a.count);
-  }, [activeMembers]);
+  }, [activeMembers, companySettings?.ceo_names, hiddenOrgNames, visibleNodes]);
+
+  const visibleDeptCount = useMemo(
+    () => deptSummary.filter((d) => d.dept !== "미지정").length,
+    [deptSummary]
+  );
 
   // 이번 달 비용 요약
   const expenseStats = useMemo(() => {
@@ -691,7 +736,7 @@ export default function HqHomeDashboardPage() {
                 {activeMembers.length}명
               </span>
               <span className="text-xs font-bold text-slate-500">
-                ({deptSummary.length}개 부서)
+                ({visibleDeptCount}개 부서)
               </span>
             </div>
             <p className="text-[11px] text-slate-400 mt-1.5 font-medium">
@@ -921,7 +966,7 @@ export default function HqHomeDashboardPage() {
                   🏢 부서별 조직 현황
                 </h3>
                 <span className="text-xs font-semibold text-slate-400">
-                  총 {deptSummary.length}개 부서
+                  총 {visibleDeptCount}개 부서
                 </span>
               </div>
 

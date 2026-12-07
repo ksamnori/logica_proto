@@ -7,6 +7,10 @@ import { useHqShell } from "@/components/hq/HqShellContext";
 import { hqFetch } from "@/lib/hq/clientApi";
 import { ATTENDANCE_MODES, PUB_STAGES } from "@/lib/hq/constants";
 import { useHqHref } from "@/lib/hq/hqRoutes";
+import {
+  resolveHiddenOrgNodeInfo,
+  resolveVisibleMemberDepartment,
+} from "@/lib/hq/messengerOrgFilter";
 import type { HqPublication, HqWorkMode } from "@/lib/hq/types";
 
 type InsightTab = "ALL" | "PEOPLE" | "COST" | "PUBLISHING";
@@ -73,7 +77,7 @@ function formatManwon(won: number): string {
 }
 
 export default function HqInsightsPage() {
-  const { members, canAccessMenu } = useHqShell();
+  const { members, companySettings, canAccessMenu } = useHqShell();
   const hqHref = useHqHref();
 
   const [tab, setTab] = useState<InsightTab>("ALL");
@@ -118,28 +122,49 @@ export default function HqInsightsPage() {
     loadInsights();
   }, [loadInsights]);
 
+  const { hiddenOrgNames } = useMemo(
+    () =>
+      resolveHiddenOrgNodeInfo(
+        companySettings?.extra_settings?.org_chart_nodes
+      ),
+    [companySettings?.extra_settings?.org_chart_nodes]
+  );
+
+  const visibleActiveMembers = useMemo(
+    () =>
+      members.filter(
+        (m) =>
+          m.work_status === "재직" &&
+          !m.is_ghost &&
+          resolveVisibleMemberDepartment(m, hiddenOrgNames) !== null
+      ),
+    [hiddenOrgNames, members]
+  );
+
   const departments = useMemo(
     () =>
       Array.from(
         new Set(
-          members
-            .filter((m) => m.work_status === "재직")
-            .map((m) => m.department)
-            .filter(Boolean)
+          visibleActiveMembers
+            .map((m) => resolveVisibleMemberDepartment(m, hiddenOrgNames))
+            .filter((d): d is string => Boolean(d) && d !== "미지정")
         )
       ).sort((a, b) => a.localeCompare(b, "ko")),
-    [members]
+    [hiddenOrgNames, visibleActiveMembers]
   );
 
   // =========================================================================
   // 1. 인력 · 근태 · 연차 지표 집계
   // =========================================================================
   const peopleStats = useMemo(() => {
-    const activeAll = members.filter((m) => m.work_status === "재직");
+    const activeAll = visibleActiveMembers;
     const active =
       deptFilter === "ALL"
         ? activeAll
-        : activeAll.filter((m) => m.department === deptFilter);
+        : activeAll.filter(
+            (m) =>
+              resolveVisibleMemberDepartment(m, hiddenOrgNames) === deptFilter
+          );
 
     const nowMs = Date.now();
     let tenureDaysSum = 0;
@@ -198,7 +223,8 @@ export default function HqInsightsPage() {
       { dept: string; headcount: number; leaveTotal: number; leaveUsed: number }
     >();
     activeAll.forEach((m) => {
-      const k = m.department || "미지정";
+      const k = resolveVisibleMemberDepartment(m, hiddenOrgNames) || "미지정";
+      if (hiddenOrgNames.has(k)) return;
       const cur = deptMap.get(k) || {
         dept: k,
         headcount: 0,
@@ -271,7 +297,13 @@ export default function HqInsightsPage() {
       lowLeaveMembers,
       workModeBreakdown,
     };
-  }, [members, deptFilter, departments.length, attendanceRows]);
+  }, [
+    visibleActiveMembers,
+    hiddenOrgNames,
+    deptFilter,
+    departments.length,
+    attendanceRows,
+  ]);
 
   // =========================================================================
   // 2. 인건비 · 외주/인세 · 경비 흐름 집계

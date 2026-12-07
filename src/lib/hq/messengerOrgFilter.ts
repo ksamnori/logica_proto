@@ -27,6 +27,9 @@ export function resolveHiddenOrgNodeInfo(
     let cur: HqOrgChartNode | undefined = node;
     while (cur && !visited.has(cur.id)) {
       visited.add(cur.id);
+      if (cur.id === "org-root-company" && cur !== node) {
+        break;
+      }
       if (Boolean(cur.is_hidden) || cur.name.trim() === "퇴직") {
         return true;
       }
@@ -66,6 +69,46 @@ export function sanitizeVisibleDeptName(
   if (!clean || clean === "미지정" || clean === "퇴직") return fallback;
   if (hiddenOrgNames && hiddenOrgNames.has(clean)) return fallback;
   return clean;
+}
+
+/**
+ * 재직 구성원의 노출 가능한 소속 부서명을 반환합니다.
+ * - 기본 부서가 숨김 부서가 아니면 해당 부서명을 반환합니다.
+ * - 기본 부서가 숨김 부서(또는 공란)이더라도 노출 부서 겸직 배정이 있다면 해당 노출 부서명을 반환합니다.
+ * - 숨김 부서에만 속한 구성원(예: 테스트용 숨김 부서 계정)이면 null을 반환하여 인원·부서 집계에서 제외합니다.
+ */
+export function resolveVisibleMemberDepartment(
+  member: {
+    department?: string | null;
+    profile_extra?: {
+      org_assignments?: OrgAssignmentLike[] | null;
+    } | null;
+  },
+  hiddenOrgNames?: Set<string>
+): string | null {
+  const hidden = hiddenOrgNames || new Set<string>();
+  const primary = String(member.department || "").trim();
+  const assignments = (member.profile_extra?.org_assignments || [])
+    .map((a) => String(a?.org_name || "").trim())
+    .filter((name) => Boolean(name) && name !== "퇴직");
+
+  if (primary && primary !== "퇴직" && !hidden.has(primary)) {
+    return primary;
+  }
+
+  const visibleAssignment = assignments.find((name) => !hidden.has(name));
+  if (visibleAssignment) {
+    return visibleAssignment;
+  }
+
+  if (
+    (primary && (primary === "퇴직" || hidden.has(primary))) ||
+    (assignments.length > 0 && assignments.every((name) => hidden.has(name)))
+  ) {
+    return null;
+  }
+
+  return "미지정";
 }
 
 /**
