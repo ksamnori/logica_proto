@@ -1,4 +1,4 @@
-/* public/sw-messenger.js — Logica · HQ 데스크톱 Web Push Service Worker (v3) */
+/* public/sw-messenger.js — Logica · 팀플로우 Web Push Service Worker (v4) */
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
@@ -20,8 +20,17 @@ self.addEventListener("push", (event) => {
 
   const title = payload.title || "💬 새 메시지 도착";
   const body = payload.body || "메신저에서 새 내용을 확인해 주세요.";
-  const icon = payload.icon || "/icon-teamflow-192-v2.png?v=2026120702";
-  const badge = payload.badge || "/icon-teamflow-192-v2.png?v=2026120702";
+  const MONO_BADGE = "/badge-teamflow-mono-v1.png?v=2026120704";
+  const icon = payload.icon || "/icon-teamflow-192-v2.png?v=2026120703";
+  // 안드로이드 상단 상태바(badge)는 불투명 배경 이미지를 넣으면 흰색 정사각형으로 뭉개지므로 투명 모노크롬 실루엣 아이콘 강제 사용
+  const rawBadge = String(payload.badge || "");
+  const badge =
+    !rawBadge ||
+    rawBadge.includes("favicon-hq") ||
+    rawBadge.includes("icon-teamflow-192") ||
+    rawBadge.includes("icon-hq")
+      ? MONO_BADGE
+      : rawBadge;
   const tag = payload.tag || `logica-push-${Date.now()}`;
   const targetUrl = payload.url || "/hq/messenger";
   const roomId = payload.roomId || "";

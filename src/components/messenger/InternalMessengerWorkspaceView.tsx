@@ -901,6 +901,7 @@ export default function InternalMessengerWorkspaceView({
                 <button
                   key={cand.key}
                   type="button"
+                  onMouseDown={(e) => e.preventDefault()}
                   onClick={() => applyMentionCandidate(cand)}
                   className={`w-full px-3 py-2 flex items-center justify-between text-left text-xs transition-colors ${
                     idx === engine.mentionState.cursor
@@ -929,7 +930,11 @@ export default function InternalMessengerWorkspaceView({
               </div>
               <button
                 type="button"
-                onClick={() => engine.setReplyTarget(null)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  engine.setReplyTarget(null);
+                  textareaRef.current?.focus({ preventScroll: true });
+                }}
                 className="text-slate-400 hover:text-slate-700 font-bold"
               >
                 &times;
@@ -976,9 +981,31 @@ export default function InternalMessengerWorkspaceView({
 
             <button
               type="button"
-              disabled={!engine.chatInput.trim() || engine.uploadingFile}
-              onClick={() => void engine.sendMessage()}
-              className="px-4 h-9 rounded-xl bg-brand hover:bg-brand-hover text-white text-xs font-extrabold shrink-0 disabled:opacity-40 transition-colors"
+              tabIndex={-1}
+              aria-disabled={!engine.chatInput.trim() || engine.uploadingFile}
+              onMouseDown={(e) => {
+                // 모바일 가상 키보드가 포커스 이동으로 내려가지 않도록 포커스 탈취 차단
+                e.preventDefault();
+              }}
+              onClick={() => {
+                if (!engine.chatInput.trim() || engine.uploadingFile) {
+                  textareaRef.current?.focus({ preventScroll: true });
+                  return;
+                }
+                void engine.sendMessage();
+                if (textareaRef.current) {
+                  textareaRef.current.value = "";
+                  textareaRef.current.focus({ preventScroll: true });
+                }
+                requestAnimationFrame(() => {
+                  textareaRef.current?.focus({ preventScroll: true });
+                });
+              }}
+              className={`px-4 h-9 rounded-xl bg-brand hover:bg-brand-hover text-white text-xs font-extrabold shrink-0 transition-colors ${
+                !engine.chatInput.trim() || engine.uploadingFile
+                  ? "opacity-40 cursor-not-allowed"
+                  : ""
+              }`}
             >
               전송
             </button>

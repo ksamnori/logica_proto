@@ -425,7 +425,11 @@ export function DesktopPushManager({
         const icon =
           portal === "academy"
             ? "/favicon.png"
-            : "/icon-teamflow-192-v2.png?v=2026120702";
+            : "/icon-teamflow-192-v2.png?v=2026120703";
+        const badge =
+          portal === "academy"
+            ? "/favicon.png"
+            : "/badge-teamflow-mono-v1.png?v=2026120704";
         const tag = `logica-msg-${msgId}`;
 
         // 5. 브라우저 알림 권한이 허용되어 있으면 OS 우측 하단 네이티브 토스트 즉시 표시!
@@ -443,7 +447,7 @@ export function DesktopPushManager({
               await reg.showNotification(title, {
                 body,
                 icon,
-                badge: icon,
+                badge,
                 tag,
                 silent: false,
                 data: { url, roomId: msg.room_id, roomName },

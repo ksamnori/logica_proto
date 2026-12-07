@@ -46,6 +46,8 @@ const nextConfig: NextConfig = {
       "/icon-teamflow-maskable-512-v2.png",
       "/icon-teamflow-512-v3.png",
       "/icon-teamflow-maskable-512-v3.png",
+      "/badge-teamflow-mono-v1.png",
+      "/sw-messenger.js",
       "/apple-icon-teamflow-v2.png",
       "/manifest-teamflow-v2.json",
     ].map((source) => ({ source, headers: noStaleHeaders }));

@@ -265,7 +265,11 @@ export async function sendWebPushToMembers(
         const icon =
           sub.portal === "academy"
             ? "/favicon.png"
-            : "/icon-teamflow-192-v2.png?v=2026120702";
+            : "/icon-teamflow-192-v2.png?v=2026120703";
+        const badge =
+          sub.portal === "academy"
+            ? "/favicon.png"
+            : "/badge-teamflow-mono-v1.png?v=2026120704";
 
         const deterministicTag =
           params.tag ||
@@ -277,7 +281,7 @@ export async function sendWebPushToMembers(
           title: params.title,
           body: params.body,
           icon,
-          badge: icon,
+          badge,
           tag: deterministicTag,
           url,
           roomId: params.roomId || "",
