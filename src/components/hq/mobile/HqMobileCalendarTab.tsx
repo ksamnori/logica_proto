@@ -293,6 +293,23 @@ function formatMeetingWhen(startIso?: string | null, endIso?: string | null) {
   return `${datePart} ${sh}~${eh}`;
 }
 
+function getMobileMeetingTimeState(
+  m: HqMeetingItem,
+  nowMs: number
+): "ENDED" | "LIVE" | "UPCOMING" | "UNSCHEDULED" {
+  if (!m.has_schedule || !m.start_at) return "UNSCHEDULED";
+  const startMs = new Date(m.start_at).getTime();
+  if (Number.isNaN(startMs)) return "UNSCHEDULED";
+  const rawEndMs = m.end_at ? new Date(m.end_at).getTime() : NaN;
+  const endMs =
+    !Number.isNaN(rawEndMs) && rawEndMs >= startMs
+      ? rawEndMs
+      : startMs + 60 * 60 * 1000;
+  if (nowMs >= endMs) return "ENDED";
+  if (nowMs >= startMs) return "LIVE";
+  return "UPCOMING";
+}
+
 export default function HqMobileCalendarTab({
   defaultSubView = "CALENDAR",
   defaultOpenAiRecorder = false,
@@ -363,6 +380,12 @@ export default function HqMobileCalendarTab({
   // 미팅 · RSVP · AI 녹음 상태
   const [meetings, setMeetings] = useState<HqMeetingItem[]>([]);
   const [loadingMeetings, setLoadingMeetings] = useState(true);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [viewingMeeting, setViewingMeeting] = useState<HqMeetingItem | null>(
     null
   );
@@ -1651,25 +1674,49 @@ export default function HqMobileCalendarTab({
               const attendingCount = mtg.attendees.filter(
                 (a) => a.rsvp === "ATTENDING"
               ).length;
+              const timeState = getMobileMeetingTimeState(mtg, nowMs);
+              const isEnded = timeState === "ENDED";
+              const isLive = timeState === "LIVE";
 
               return (
                 <div
                   key={mtg.id}
-                  className="bg-white rounded-2xl border border-slate-200 p-4 shadow-xs space-y-3"
+                  className={`rounded-2xl border p-4 shadow-xs space-y-3 ${
+                    isEnded
+                      ? "bg-slate-50/70 border-slate-200/85"
+                      : "bg-white border-slate-200"
+                  }`}
                 >
                   <div
                     onClick={() => setViewingMeeting(mtg)}
                     className="space-y-1 cursor-pointer"
                   >
                     <div className="flex items-center justify-between gap-2 text-[12.5px] font-bold text-slate-500">
-                      <span>
+                      <span className={isEnded ? "text-slate-400" : ""}>
                         📅 {formatMeetingWhen(mtg.start_at, mtg.end_at)}
                       </span>
                       <span>참석 {attendingCount}명</span>
                     </div>
-                    <h4 className="text-[15px] font-extrabold text-slate-900">
-                      {mtg.title}
-                    </h4>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {isEnded && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-600 border border-slate-300/80 text-[11px] font-extrabold shrink-0">
+                          종료됨
+                        </span>
+                      )}
+                      {isLive && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[11px] font-extrabold shrink-0">
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                          진행중
+                        </span>
+                      )}
+                      <h4
+                        className={`text-[15px] font-extrabold ${
+                          isEnded ? "text-slate-500" : "text-slate-900"
+                        }`}
+                      >
+                        {mtg.title}
+                      </h4>
+                    </div>
                     <div className="text-[12.5px] text-slate-500">
                       📍 {mtg.location_or_url || "장소 미정"} · 주최{" "}
                       {mtg.organizer_name}
@@ -1698,23 +1745,37 @@ export default function HqMobileCalendarTab({
 
                   <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1">
-                      {RSVP_BUTTONS.map((btn) => {
-                        const isMine = myAtt?.rsvp === btn.key;
-                        return (
-                          <button
-                            key={btn.key}
-                            type="button"
-                            onClick={() => handleRsvp(mtg.id, btn.key)}
-                            className={`px-2.5 py-1 rounded-lg border text-[12.5px] font-extrabold transition-colors ${
-                              isMine
-                                ? btn.activeClass
-                                : "bg-slate-50 text-slate-600 border-slate-200"
-                            }`}
-                          >
-                            {btn.label}
-                          </button>
-                        );
-                      })}
+                      {isEnded ? (
+                        <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-500 text-[12px] font-extrabold">
+                          {myAtt
+                            ? `${
+                                myAtt.rsvp === "ATTENDING"
+                                  ? "참석"
+                                  : myAtt.rsvp === "DECLINED"
+                                    ? "불참"
+                                    : "미정"
+                              } (종료)`
+                            : "종료된 회의"}
+                        </span>
+                      ) : (
+                        RSVP_BUTTONS.map((btn) => {
+                          const isMine = myAtt?.rsvp === btn.key;
+                          return (
+                            <button
+                              key={btn.key}
+                              type="button"
+                              onClick={() => handleRsvp(mtg.id, btn.key)}
+                              className={`px-2.5 py-1 rounded-lg border text-[12.5px] font-extrabold transition-colors ${
+                                isMine
+                                  ? btn.activeClass
+                                  : "bg-slate-50 text-slate-600 border-slate-200"
+                              }`}
+                            >
+                              {btn.label}
+                            </button>
+                          );
+                        })
+                      )}
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">

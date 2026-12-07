@@ -1,7 +1,7 @@
 // src/lib/hq/chatMessageHelper.ts
 import { useEffect, useRef, type RefObject } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { hqFetch } from "@/lib/hq/clientApi";
+import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import {
   isHqAndroidApk,
   isHqAppActivelyVisible,
@@ -229,11 +229,13 @@ export function resolveMessageSenderMeta(params: {
       hqMem?.job_title ||
       ""
   ).trim();
-  const profile_image_url =
+  const rawAvatar =
     rmInst?.profile_image_url ||
+    rmInst?.profile_image ||
     hqMem?.profile_image_url ||
     dirInst?.profile_image_url ||
     null;
+  const profile_image_url = resolveStoragePublicUrl(rawAvatar);
 
   return { name, position, chat_position: position, profile_image_url };
 }

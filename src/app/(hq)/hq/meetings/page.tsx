@@ -76,6 +76,23 @@ function getLocalTodayYmd(): string {
   )}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
+function getMeetingTimeState(
+  m: HqMeetingItem,
+  nowMs: number
+): "ENDED" | "LIVE" | "UPCOMING" | "UNSCHEDULED" {
+  if (!m.has_schedule || !m.start_at) return "UNSCHEDULED";
+  const startMs = new Date(m.start_at).getTime();
+  if (Number.isNaN(startMs)) return "UNSCHEDULED";
+  const rawEndMs = m.end_at ? new Date(m.end_at).getTime() : NaN;
+  const endMs =
+    !Number.isNaN(rawEndMs) && rawEndMs >= startMs
+      ? rawEndMs
+      : startMs + 60 * 60 * 1000;
+  if (nowMs >= endMs) return "ENDED";
+  if (nowMs >= startMs) return "LIVE";
+  return "UPCOMING";
+}
+
 export default function HqMeetingsPage() {
   const { me, members, isHrManager, isHqAdmin, companySettings } = useHqShell();
 
@@ -96,8 +113,14 @@ export default function HqMeetingsPage() {
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [keyword, setKeyword] = useState("");
-  const [sortAsc, setSortAsc] = useState(true);
+  const [sortAsc, setSortAsc] = useState(false);
   const [viewMode, setViewMode] = useState<ViewMode>("LIST");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   // 미팅 추가/수정 모달
   const [modalOpen, setModalOpen] = useState(false);
@@ -198,6 +221,7 @@ export default function HqMeetingsPage() {
     setOnlyMyAttendee(false);
     setDeptFilter("ALL");
     setKeyword("");
+    setSortAsc(false);
   };
 
   const filteredMeetings = useMemo(() => {
@@ -558,7 +582,11 @@ export default function HqMeetingsPage() {
           <button
             type="button"
             onClick={() => setSortAsc((prev) => !prev)}
-            title={sortAsc ? "일시 오름차순 정렬 중" : "일시 내림차순 정렬 중"}
+            title={
+              sortAsc
+                ? "과거순(오름차순) 정렬 중 — 클릭 시 최신순"
+                : "최신순(내림차순) 정렬 중 — 클릭 시 과거순"
+            }
             className="w-8 h-8 rounded-lg hover:bg-slate-100 text-slate-500 flex items-center justify-center text-sm font-bold transition-colors"
           >
             {sortAsc ? "↑↓" : "↓↑"}
@@ -812,11 +840,10 @@ export default function HqMeetingsPage() {
                     const isUnresponded = Boolean(
                       myAtt && myAtt.responded === false
                     );
-                    const hasStarted = Boolean(
-                      m.has_schedule &&
-                        m.start_at &&
-                        new Date(m.start_at).getTime() <= Date.now()
-                    );
+                    const timeState = getMeetingTimeState(m, nowMs);
+                    const isEnded = timeState === "ENDED";
+                    const isLive = timeState === "LIVE";
+                    const hasStarted = isEnded || isLive;
 
                     return (
                       <tr
@@ -827,11 +854,30 @@ export default function HqMeetingsPage() {
                             ? setPreBoardMeetingId(m.id)
                             : openEditModal(m)
                         }
-                        className="hover:bg-slate-50/80 cursor-pointer transition-colors"
+                        className={`hover:bg-slate-50/80 cursor-pointer transition-colors ${
+                          isEnded ? "bg-slate-50/35" : ""
+                        }`}
                       >
                         <td className="py-3.5 pl-8 pr-4">
-                          <div className="font-bold text-slate-900 text-[13px] flex items-center gap-1.5">
-                            <span>{m.title}</span>
+                          <div className="font-bold text-[13px] flex items-center gap-1.5 flex-wrap">
+                            {isEnded && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-600 border border-slate-300/80 text-[10.5px] font-extrabold shrink-0">
+                                종료됨
+                              </span>
+                            )}
+                            {isLive && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-extrabold shrink-0">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                진행중
+                              </span>
+                            )}
+                            <span
+                              className={
+                                isEnded ? "text-slate-500" : "text-slate-900"
+                              }
+                            >
+                              {m.title}
+                            </span>
                             {(m.schedule_version || 1) > 1 && (
                               <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-extrabold shrink-0">
                                 일시변경
@@ -844,7 +890,11 @@ export default function HqMeetingsPage() {
                             </div>
                           )}
                         </td>
-                        <td className="py-3.5 px-4 text-slate-700 font-semibold whitespace-nowrap">
+                        <td
+                          className={`py-3.5 px-4 font-semibold whitespace-nowrap ${
+                            isEnded ? "text-slate-400" : "text-slate-700"
+                          }`}
+                        >
                           {m.has_schedule
                             ? formatMeetingDateTime(m.start_at, m.end_at)
                             : "일정 없음"}
@@ -944,8 +994,10 @@ export default function HqMeetingsPage() {
                               }`}
                             >
                               {isUnresponded
-                                ? "미응답 (마감)"
-                                : `${RSVP_META[myRsvp].label} (마감)`}
+                                ? `미응답 (${isEnded ? "종료" : "마감"})`
+                                : `${RSVP_META[myRsvp].label} (${
+                                    isEnded ? "종료" : "마감"
+                                  })`}
                             </span>
                           ) : (
                             <select
@@ -988,7 +1040,11 @@ export default function HqMeetingsPage() {
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                {filteredMeetings.map((m) => (
+                {filteredMeetings.map((m) => {
+                  const timeState = getMeetingTimeState(m, nowMs);
+                  const isEnded = timeState === "ENDED";
+                  const isLive = timeState === "LIVE";
+                  return (
                   <div
                     key={m.id}
                     onClick={() =>
@@ -997,17 +1053,42 @@ export default function HqMeetingsPage() {
                         ? setPreBoardMeetingId(m.id)
                         : openEditModal(m)
                     }
-                    className="p-4 rounded-2xl border border-slate-200 hover:border-brand/50 hover:shadow-sm transition-all cursor-pointer bg-white space-y-2.5"
+                    className={`p-4 rounded-2xl border hover:border-brand/50 hover:shadow-sm transition-all cursor-pointer space-y-2.5 ${
+                      isEnded
+                        ? "border-slate-200/80 bg-slate-50/50"
+                        : "border-slate-200 bg-white"
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <h3 className="text-sm font-extrabold text-slate-900">
-                        {m.title}
-                      </h3>
+                      <div className="flex items-center gap-1.5 flex-wrap min-w-0">
+                        {isEnded && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-600 border border-slate-300/80 text-[10.5px] font-extrabold shrink-0">
+                            종료됨
+                          </span>
+                        )}
+                        {isLive && (
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-extrabold shrink-0">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                            진행중
+                          </span>
+                        )}
+                        <h3
+                          className={`text-sm font-extrabold ${
+                            isEnded ? "text-slate-500" : "text-slate-900"
+                          }`}
+                        >
+                          {m.title}
+                        </h3>
+                      </div>
                       <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-bold shrink-0">
                         {m.attendees.length}명
                       </span>
                     </div>
-                    <div className="text-xs font-semibold text-blue-600">
+                    <div
+                      className={`text-xs font-semibold ${
+                        isEnded ? "text-slate-400" : "text-blue-600"
+                      }`}
+                    >
                       {m.has_schedule
                         ? formatMeetingDateTime(m.start_at, m.end_at)
                         : "일정 없음 (상시 회의록)"}
@@ -1042,7 +1123,8 @@ export default function HqMeetingsPage() {
                       </button>
                     </div>
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

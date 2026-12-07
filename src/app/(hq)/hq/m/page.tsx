@@ -184,6 +184,9 @@ export default function HqMobileWorkspacePage() {
   } | null>(null);
   const [pushActionMsg, setPushActionMsg] = useState<string | null>(null);
   const fgBannerTimerRef = useRef<number | null>(null);
+  const backGuardDepthRef = useRef<number>(0);
+  const allowPwaExitRef = useRef<boolean>(false);
+  const pushGuardRef = useRef<((targetDepth: number) => void) | null>(null);
 
   const companyLogoUrl = resolveStoragePublicUrl(
     companySettings?.logo_image_url
@@ -749,6 +752,66 @@ export default function HqMobileWorkspacePage() {
   };
 
   useEffect(() => {
+    const handleUnifiedMobileBack = () => {
+      // 1순위: 이미지 원본 뷰어나 문서 미리보기 모달이 열려 있으면 먼저 닫기
+      if (consumeTopHqOverlayBack()) {
+        return;
+      }
+      const cur = stateRef.current;
+      if (cur.exitConfirmOpen) {
+        setExitConfirmOpen(false);
+        return;
+      }
+      if (cur.installModalOpen) {
+        setInstallModalOpen(false);
+        return;
+      }
+      if (cur.fontModalOpen) {
+        setFontModalOpen(false);
+        return;
+      }
+      if (cur.passwordModalOpen) {
+        setPasswordModalOpen(false);
+        return;
+      }
+      if (cur.autoReplyModalOpen) {
+        setAutoReplyModalOpen(false);
+        return;
+      }
+      if (cur.pushPrefsModalOpen) {
+        setPushPrefsModalOpen(false);
+        return;
+      }
+      if (cur.awayModalOpen) {
+        setAwayModalOpen(false);
+        return;
+      }
+      if (cur.pushModalOpen) {
+        setPushModalOpen(false);
+        return;
+      }
+      if (cur.settingsMenuOpen) {
+        setSettingsMenuOpen(false);
+        return;
+      }
+      if (cur.profileMenuOpen) {
+        setProfileMenuOpen(false);
+        return;
+      }
+      // 2순위: 메신저 대화방 내부라면 메신저 탭(대화방 목록)으로 복귀
+      if (cur.activeTab === "MESSENGER" && cur.isChatRoomOpen) {
+        window.dispatchEvent(new CustomEvent("hq:android-back"));
+        return;
+      }
+      // 3순위: 홈 탭이 아닌 나머지 4개 탭(결재·휴가/경비·일정/미팅·메신저)에서는 홈 탭으로 이동
+      if (cur.activeTab !== "HOME") {
+        setActiveTab("HOME");
+        return;
+      }
+      // 4순위: 홈 탭에서 뒤로가기를 누르면 앱 종료 확인 팝업 표시
+      setExitConfirmOpen(true);
+    };
+
     const cleanup = mountHqAndroidBridge({
       memberId: me?.instructor_id || null,
       onNavigateFromPush: navigateByPushPayload,
@@ -787,71 +850,80 @@ export default function HqMobileWorkspacePage() {
           setFgPushBanner(null);
         }, 5000);
       },
-      onHardwareBack: () => {
-        // 1순위: 이미지 원본 뷰어나 문서 미리보기 모달이 열려 있으면 먼저 닫기
-        if (consumeTopHqOverlayBack()) {
-          return;
-        }
-        const cur = stateRef.current;
-        if (cur.exitConfirmOpen) {
-          setExitConfirmOpen(false);
-          return;
-        }
-        if (cur.installModalOpen) {
-          setInstallModalOpen(false);
-          return;
-        }
-        if (cur.fontModalOpen) {
-          setFontModalOpen(false);
-          return;
-        }
-        if (cur.passwordModalOpen) {
-          setPasswordModalOpen(false);
-          return;
-        }
-        if (cur.autoReplyModalOpen) {
-          setAutoReplyModalOpen(false);
-          return;
-        }
-        if (cur.pushPrefsModalOpen) {
-          setPushPrefsModalOpen(false);
-          return;
-        }
-        if (cur.awayModalOpen) {
-          setAwayModalOpen(false);
-          return;
-        }
-        if (cur.pushModalOpen) {
-          setPushModalOpen(false);
-          return;
-        }
-        if (cur.settingsMenuOpen) {
-          setSettingsMenuOpen(false);
-          return;
-        }
-        if (cur.profileMenuOpen) {
-          setProfileMenuOpen(false);
-          return;
-        }
-        if (cur.activeTab === "MESSENGER" && cur.isChatRoomOpen) {
-          window.dispatchEvent(new CustomEvent("hq:android-back"));
-          return;
-        }
-        if (cur.activeTab !== "HOME") {
-          setActiveTab("HOME");
-          return;
-        }
-        // 홈 탭에서 뒤로가기를 누르면 종료 확인 팝업 표시
-        setExitConfirmOpen(true);
-      },
+      onHardwareBack: handleUnifiedMobileBack,
     });
+
+    // PWA 웹앱(홈 화면 추가) 및 모바일 브라우저에서의 휴대폰 물리/제스처 뒤로가기 가로채기
+    let cleanupBrowserBack: (() => void) | null = null;
+    if (typeof window !== "undefined" && !isHqAndroidApk()) {
+      const pushGuardSteps = (targetDepth: number) => {
+        if (allowPwaExitRef.current) return;
+        while (backGuardDepthRef.current < targetDepth) {
+          try {
+            window.history.pushState(
+              { __hqMobileBackGuard: backGuardDepthRef.current + 1 },
+              "",
+              window.location.href
+            );
+            backGuardDepthRef.current += 1;
+          } catch {
+            break;
+          }
+        }
+      };
+
+      pushGuardRef.current = pushGuardSteps;
+      pushGuardSteps(1);
+
+      // 사용자 터치 제스처 시점에 현재 화면 깊이에 맞춰 User-Activated 가드 보강
+      const onUserGesture = () => {
+        if (allowPwaExitRef.current) return;
+        const cur = stateRef.current;
+        const needed =
+          cur.activeTab === "MESSENGER" && cur.isChatRoomOpen
+            ? 3
+            : cur.activeTab !== "HOME"
+              ? 2
+              : 1;
+        pushGuardSteps(needed);
+      };
+
+      const onPopState = () => {
+        if (allowPwaExitRef.current) return;
+        backGuardDepthRef.current = Math.max(0, backGuardDepthRef.current - 1);
+        pushGuardSteps(1);
+        handleUnifiedMobileBack();
+      };
+
+      window.addEventListener("pointerdown", onUserGesture, { passive: true });
+      window.addEventListener("popstate", onPopState);
+      cleanupBrowserBack = () => {
+        window.removeEventListener("pointerdown", onUserGesture);
+        window.removeEventListener("popstate", onPopState);
+        pushGuardRef.current = null;
+      };
+    }
+
     return () => {
       cleanup();
+      cleanupBrowserBack?.();
       if (fgBannerTimerRef.current) {
         window.clearTimeout(fgBannerTimerRef.current);
       }
     };
   }, [me?.instructor_id, navigateByPushPayload]);
+
+  // 탭 전환·대화방 진입 시점(사용자 클릭 직후)에도 깊이에 맞춰 히스토리 가드 보강
+  useEffect(() => {
+    if (isHqAndroidApk()) return;
+    const needed =
+      activeTab === "MESSENGER" && isChatRoomOpen
+        ? 3
+        : activeTab !== "HOME"
+          ? 2
+          : 1;
+    pushGuardRef.current?.(needed);
+  }, [activeTab, isChatRoomOpen]);
 
   const currentFontLabel =
     MOBILE_FONT_SCALE_OPTIONS.find(
@@ -866,6 +938,7 @@ export default function HqMobileWorkspacePage() {
     } catch {
       // ignore
     }
+    allowPwaExitRef.current = true;
     router.push(hqHref("/hq"));
   };
 
@@ -1269,7 +1342,10 @@ export default function HqMobileWorkspacePage() {
             <div className="grid grid-cols-2 gap-2.5 pt-1">
               <button
                 type="button"
-                onClick={() => setExitConfirmOpen(false)}
+                onClick={() => {
+                  setExitConfirmOpen(false);
+                  pushGuardRef.current?.(1);
+                }}
                 className="py-2.5 rounded-2xl border border-slate-200 bg-slate-50 active:bg-slate-100 text-slate-700 text-[14px] font-extrabold cursor-pointer"
               >
                 취소
@@ -1278,7 +1354,19 @@ export default function HqMobileWorkspacePage() {
                 type="button"
                 onClick={() => {
                   setExitConfirmOpen(false);
-                  exitHqAndroidApp();
+                  if (isHqAndroidApk()) {
+                    exitHqAndroidApp();
+                    return;
+                  }
+                  allowPwaExitRef.current = true;
+                  try {
+                    window.close();
+                  } catch {
+                    // ignore
+                  }
+                  const stepsOut = backGuardDepthRef.current + 1;
+                  backGuardDepthRef.current = 0;
+                  window.history.go(-stepsOut);
                 }}
                 className="py-2.5 rounded-2xl bg-slate-900 active:bg-slate-950 text-white text-[14px] font-extrabold cursor-pointer"
               >

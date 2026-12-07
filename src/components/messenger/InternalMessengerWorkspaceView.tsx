@@ -85,6 +85,9 @@ export default function InternalMessengerWorkspaceView({
   const isCompact = layout === "drawer" || layout === "mobile";
   const [leftHubOpen, setLeftHubOpen] = useState(true);
   const [hubDrawerOpen, setHubDrawerOpen] = useState(false);
+  const [failedAvatarUrls, setFailedAvatarUrls] = useState<
+    Record<string, boolean>
+  >({});
   const [rightTab, setRightTab] = useState<"list" | "new">(
     layout === "desktop" && showHqLeftHub ? "new" : "list"
   );
@@ -104,6 +107,67 @@ export default function InternalMessengerWorkspaceView({
   useEffect(() => {
     onMobileRoomOpenChange?.(isInsideRoom);
   }, [isInsideRoom, onMobileRoomOpenChange]);
+
+  // 모바일 휴대폰 뒤로가기(PWA/브라우저/APK 공통) 입력 시 대화방 내부 모달 또는 대화방을 닫고 메신저 탭으로 복귀
+  const mobileRoomBackRef = useRef({
+    isInsideRoom,
+    hubDrawerOpen,
+    noticeModalOpen: engine.noticeModalOpen,
+    inviteModalOpen: engine.inviteModalOpen,
+    setNoticeModalOpen: engine.setNoticeModalOpen,
+    setInviteModalOpen: engine.setInviteModalOpen,
+    setActiveView: engine.setActiveView,
+    setActiveRoomId: engine.setActiveRoomId,
+  });
+  useEffect(() => {
+    mobileRoomBackRef.current = {
+      isInsideRoom,
+      hubDrawerOpen,
+      noticeModalOpen: engine.noticeModalOpen,
+      inviteModalOpen: engine.inviteModalOpen,
+      setNoticeModalOpen: engine.setNoticeModalOpen,
+      setInviteModalOpen: engine.setInviteModalOpen,
+      setActiveView: engine.setActiveView,
+      setActiveRoomId: engine.setActiveRoomId,
+    };
+  }, [
+    isInsideRoom,
+    hubDrawerOpen,
+    engine.noticeModalOpen,
+    engine.inviteModalOpen,
+    engine.setNoticeModalOpen,
+    engine.setInviteModalOpen,
+    engine.setActiveView,
+    engine.setActiveRoomId,
+  ]);
+
+  useEffect(() => {
+    if (layout !== "mobile") return;
+    const onMobileBack = () => {
+      const cur = mobileRoomBackRef.current;
+      if (cur.noticeModalOpen) {
+        cur.setNoticeModalOpen(false);
+        return;
+      }
+      if (cur.inviteModalOpen) {
+        cur.setInviteModalOpen(false);
+        return;
+      }
+      if (cur.hubDrawerOpen) {
+        setHubDrawerOpen(false);
+        return;
+      }
+      if (cur.isInsideRoom) {
+        setHubDrawerOpen(false);
+        cur.setActiveView("list");
+        cur.setActiveRoomId(null);
+      }
+    };
+    window.addEventListener("hq:android-back", onMobileBack);
+    return () => {
+      window.removeEventListener("hq:android-back", onMobileBack);
+    };
+  }, [layout]);
 
   useChatAutoScrollToBottom(
     messagesScrollRef,
@@ -635,10 +699,19 @@ export default function InternalMessengerWorkspaceView({
                     >
                       {!isMine && (
                         <div className="w-8 h-8 rounded-full bg-slate-200 border border-slate-300/70 flex items-center justify-center text-xs font-extrabold text-slate-700 shrink-0 overflow-hidden mt-0.5">
-                          {senderMeta.profile_image_url ? (
+                          {senderMeta.profile_image_url &&
+                          !failedAvatarUrls[senderMeta.profile_image_url] ? (
                             <img
                               src={senderMeta.profile_image_url}
                               alt={senderMeta.name}
+                              onError={() => {
+                                const url = senderMeta.profile_image_url;
+                                if (!url) return;
+                                setFailedAvatarUrls((prev) => ({
+                                  ...prev,
+                                  [url]: true,
+                                }));
+                              }}
                               className="w-full h-full object-cover"
                             />
                           ) : (
