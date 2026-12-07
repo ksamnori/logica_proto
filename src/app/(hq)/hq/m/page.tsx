@@ -2161,11 +2161,9 @@ export default function HqMobileWorkspacePage() {
         {activeTab === "MESSENGER" && (
           <HqMobileMessengerTab
             subTab={messengerSubTab}
-            onSubTabChange={(next: "new" | "list") => setMessengerSubTab(next)}
-            onChatRoomOpenChange={(open: boolean) => setIsChatRoomOpen(open)}
-            onActiveRoomIdChange={(rid: string | null) =>
-              setActiveChatRoomId(rid)
-            }
+            onSubTabChange={setMessengerSubTab}
+            onChatRoomOpenChange={setIsChatRoomOpen}
+            onActiveRoomIdChange={setActiveChatRoomId}
             initialOpenRoom={pendingChatRoom}
           />
         )}

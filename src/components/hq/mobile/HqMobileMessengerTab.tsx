@@ -39,6 +39,21 @@ export default function HqMobileMessengerTab({
 
   const instName = me?.name || "본부 구성원";
   const lastHandledSeqRef = useRef<number>(-1);
+  const onSubTabChangeRef = useRef(onSubTabChange);
+  const onChatRoomOpenChangeRef = useRef(onChatRoomOpenChange);
+  const onActiveRoomIdChangeRef = useRef(onActiveRoomIdChange);
+
+  useEffect(() => {
+    onSubTabChangeRef.current = onSubTabChange;
+  }, [onSubTabChange]);
+
+  useEffect(() => {
+    onChatRoomOpenChangeRef.current = onChatRoomOpenChange;
+  }, [onChatRoomOpenChange]);
+
+  useEffect(() => {
+    onActiveRoomIdChangeRef.current = onActiveRoomIdChange;
+  }, [onActiveRoomIdChange]);
 
   const engine = useInternalMessengerEngine({
     instId,
@@ -57,28 +72,40 @@ export default function HqMobileMessengerTab({
     },
   });
 
+  // 부모(subTab) ↔ 메신저 엔진(engine.activeView) 양방향 핑퐁 루프 방지:
+  // 실제로 값이 바뀐 한쪽 방향만 단방향으로 동기화합니다.
+  const prevSubTabRef = useRef<"new" | "list" | undefined>(subTab);
+  const prevEngineViewRef = useRef(engine.activeView);
+
   useEffect(() => {
-    if (
-      subTab &&
-      engine.activeView !== "room" &&
-      engine.activeView !== subTab
-    ) {
-      engine.setActiveView(subTab);
+    if (subTab && subTab !== prevSubTabRef.current) {
+      prevSubTabRef.current = subTab;
+      if (engine.activeView !== "room" && engine.activeView !== subTab) {
+        prevEngineViewRef.current = subTab;
+        engine.setActiveView(subTab);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [subTab]);
 
   useEffect(() => {
-    if (engine.activeView === "list" || engine.activeView === "new") {
-      onSubTabChange?.(engine.activeView);
+    if (engine.activeView !== prevEngineViewRef.current) {
+      prevEngineViewRef.current = engine.activeView;
+      if (
+        (engine.activeView === "list" || engine.activeView === "new") &&
+        engine.activeView !== prevSubTabRef.current
+      ) {
+        prevSubTabRef.current = engine.activeView;
+        onSubTabChangeRef.current?.(engine.activeView);
+      }
     }
-  }, [engine.activeView, onSubTabChange]);
+  }, [engine.activeView]);
 
   useEffect(() => {
-    onActiveRoomIdChange?.(
+    onActiveRoomIdChangeRef.current?.(
       engine.activeView === "room" ? engine.activeRoomId : null
     );
-  }, [engine.activeView, engine.activeRoomId, onActiveRoomIdChange]);
+  }, [engine.activeView, engine.activeRoomId]);
 
   useEffect(() => {
     if (
@@ -95,12 +122,13 @@ export default function HqMobileMessengerTab({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialOpenRoom, instId]);
 
+  // 실제 언마운트 시에만 상태 초기화 (부모 리렌더에 의한 오작동 차단)
   useEffect(() => {
     return () => {
-      onChatRoomOpenChange?.(false);
-      onActiveRoomIdChange?.(null);
+      onChatRoomOpenChangeRef.current?.(false);
+      onActiveRoomIdChangeRef.current?.(null);
     };
-  }, [onChatRoomOpenChange, onActiveRoomIdChange]);
+  }, []);
 
   return (
     <div className="flex-1 flex flex-col min-h-0 h-full overflow-hidden bg-white">
