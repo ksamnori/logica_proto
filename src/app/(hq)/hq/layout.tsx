@@ -60,6 +60,64 @@ function HqWorkspaceFrame({
   const routeAllowed = !me || canAccessMenu(canonicalPath);
   const isMobilePortalRoute =
     canonicalPath === "/hq/m" || canonicalPath.startsWith("/hq/m/");
+  const [redirectingToMobile, setRedirectingToMobile] = useState(false);
+
+  // 모바일 기기에서 푸시 알림 클릭 등으로 데스크톱 경로(/hq/messenger 등)가 열린 경우,
+  // 사용자가 명시적으로 'PC 데스크톱 버전 보기'를 선택한 상태가 아니라면 즉시 모바일 페이지(/hq/m) 해당 탭으로 전환
+  useEffect(() => {
+    if (isMobilePortalRoute || typeof window === "undefined") {
+      setRedirectingToMobile(false);
+      return;
+    }
+    const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(
+      navigator.userAgent || ""
+    );
+    if (!isMobileUa) return;
+    let preferDesktop = false;
+    try {
+      preferDesktop = localStorage.getItem("hq_prefer_desktop") === "1";
+    } catch {
+      preferDesktop = false;
+    }
+    if (preferDesktop) return;
+
+    setRedirectingToMobile(true);
+    const curParams = new URLSearchParams(window.location.search);
+    const nextParams = new URLSearchParams();
+    const roomId = curParams.get("roomId") || curParams.get("room") || "";
+    const roomName = curParams.get("roomName") || "";
+
+    if (canonicalPath.startsWith("/hq/messenger") || roomId) {
+      nextParams.set("tab", "MESSENGER");
+      if (roomId) nextParams.set("roomId", roomId);
+      if (roomName) nextParams.set("roomName", roomName);
+    } else if (canonicalPath.startsWith("/hq/approvals")) {
+      nextParams.set("tab", "APPROVALS");
+    } else if (canonicalPath.startsWith("/hq/meetings")) {
+      nextParams.set("tab", "CALENDAR");
+      nextParams.set("subView", "MEETINGS");
+    } else if (
+      canonicalPath.startsWith("/hq/leaves") ||
+      canonicalPath.startsWith("/hq/expenses")
+    ) {
+      nextParams.set("tab", "LEAVE_EXPENSE");
+    }
+
+    const baseMobile = hqHref("/hq/m");
+    const qs = nextParams.toString();
+    router.replace(qs ? `${baseMobile}?${qs}` : baseMobile);
+  }, [canonicalPath, hqHref, isMobilePortalRoute, router]);
+
+  if (redirectingToMobile && !isMobilePortalRoute) {
+    return (
+      <div className="h-[100dvh] w-full flex flex-col items-center justify-center gap-3 bg-[#F5F7FA] text-slate-400 px-6 text-center">
+        <div className="w-9 h-9 rounded-full border-3 border-slate-300 border-t-brand animate-spin" />
+        <p className="text-[14px] font-bold text-slate-500">
+          팀플로우 모바일 화면으로 이동 중입니다...
+        </p>
+      </div>
+    );
+  }
   const isWhiteSheetRoute =
     canonicalPath.startsWith("/hq/approvals") ||
     canonicalPath.startsWith("/hq/attendance") ||

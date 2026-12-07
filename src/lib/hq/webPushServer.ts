@@ -222,6 +222,8 @@ export async function sendWebPushToMembers(
     body: string;
     roomId?: string;
     roomName?: string;
+    targetTab?: string;
+    msgId?: string;
     eventType?: string;
     tag?: string;
   }
@@ -254,13 +256,41 @@ export async function sendWebPushToMembers(
 
     await Promise.all(
       targets.map(async (sub) => {
-        const url = params.roomId
-          ? sub.portal === "academy"
+        const isMobileSub = /Android|iOS|iPhone|iPad|iPod|Mobile/i.test(
+          String(sub.device_label || "")
+        );
+        const tabUpper = String(params.targetTab || "").toUpperCase();
+
+        let url: string;
+        if (sub.portal === "academy") {
+          url = params.roomId
             ? `/messenger?room=${encodeURIComponent(params.roomId)}`
-            : `/hq/messenger?roomId=${encodeURIComponent(params.roomId)}`
-          : sub.portal === "academy"
-            ? "/messenger"
-            : "/hq/messenger";
+            : "/messenger";
+        } else if (isMobileSub) {
+          const qp = new URLSearchParams();
+          if (params.roomId || tabUpper === "MESSENGER" || !tabUpper) {
+            qp.set("tab", "MESSENGER");
+            if (params.roomId) qp.set("roomId", params.roomId);
+            if (params.roomName) qp.set("roomName", params.roomName);
+          } else if (tabUpper === "APPROVALS") {
+            qp.set("tab", "APPROVALS");
+          } else if (tabUpper === "MEETINGS" || tabUpper === "CALENDAR") {
+            qp.set("tab", "CALENDAR");
+            if (tabUpper === "MEETINGS") qp.set("subView", "MEETINGS");
+          } else if (tabUpper === "LEAVE_EXPENSE") {
+            qp.set("tab", "LEAVE_EXPENSE");
+          }
+          const qs = qp.toString();
+          url = qs ? `/hq/m?${qs}` : "/hq/m";
+        } else {
+          url = params.roomId
+            ? `/hq/messenger?roomId=${encodeURIComponent(params.roomId)}`
+            : tabUpper === "APPROVALS"
+              ? "/hq/approvals"
+              : tabUpper === "MEETINGS"
+                ? "/hq/meetings"
+                : "/hq/messenger";
+        }
 
         const icon =
           sub.portal === "academy"
@@ -271,21 +301,24 @@ export async function sendWebPushToMembers(
             ? "/favicon.png"
             : "/badge-teamflow-mono-v1.png?v=2026120704";
 
-        const deterministicTag =
-          params.tag ||
-          (params.roomId
-            ? `logica-chat-${params.roomId}-${Date.now()}`
-            : `logica-web-push-${Date.now()}`);
+        const deterministicTag = isMobileSub
+          ? "teamflow-mobile-push"
+          : params.roomId
+            ? `hq_chat__${params.roomId}`
+            : params.tag || "teamflow-web-push";
 
         const payload = JSON.stringify({
           title: params.title,
           body: params.body,
+          portal: sub.portal,
           icon,
           badge,
           tag: deterministicTag,
           url,
+          targetTab: tabUpper,
           roomId: params.roomId || "",
           roomName: params.roomName || "",
+          msgId: params.msgId || "",
           eventType: params.eventType || "CHAT_MESSAGE",
         });
 

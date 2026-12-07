@@ -322,27 +322,20 @@ export async function sendHqPushToMembers(
             ? "hq_test_push"
             : `hq_notice__${targetTabStr || "HOME"}`;
 
-    const webPushTag = stringifiedData.messageId
-      ? `logica-msg-${stringifiedData.messageId}`
-      : `${notificationTag}-${Date.now()}`;
+    const webPushTag = notificationTag;
 
-    // 데스크톱 브라우저 Web Push(VAPID) 병렬 발송 (TEST_PUSH는 안드로이드 전용 테스트이므로 제외)
-    const webPushPromise = isTestPush
-      ? Promise.resolve({
-          targetedBrowsers: 0,
-          sentCount: 0,
-          prunedCount: 0,
-          errors: [] as string[],
-        })
-      : sendWebPushToMembers(supabaseAdmin, {
-          targetMemberIds: Array.from(targetSet),
-          title: options.title,
-          body: options.body,
-          roomId: stringifiedData.roomId,
-          roomName: stringifiedData.roomName,
-          eventType: eventTypeStr || "CHAT_MESSAGE",
-          tag: webPushTag,
-        });
+    // 브라우저·모바일 웹앱(PWA) Web Push(VAPID) 병렬 발송
+    const webPushPromise = sendWebPushToMembers(supabaseAdmin, {
+      targetMemberIds: Array.from(targetSet),
+      title: options.title,
+      body: options.body,
+      roomId: stringifiedData.roomId,
+      roomName: stringifiedData.roomName,
+      targetTab: targetTabStr,
+      msgId: stringifiedData.messageId,
+      eventType: eventTypeStr || "CHAT_MESSAGE",
+      tag: webPushTag,
+    });
 
     if (!creds) {
       const webRes = await webPushPromise;

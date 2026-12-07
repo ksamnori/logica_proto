@@ -168,9 +168,15 @@ export function DesktopPushManager({
   const shownMessageIdsRef = useRef<Set<string>>(new Set());
 
   const openChatRoom = useCallback(
-    (payload: { roomId?: string; roomName?: string; url?: string }) => {
+    (payload: {
+      roomId?: string;
+      roomName?: string;
+      targetTab?: string;
+      url?: string;
+    }) => {
       const roomId = String(payload.roomId || "").trim();
       const roomName = String(payload.roomName || "대화방").trim();
+      const targetTab = String(payload.targetTab || "").trim();
       if (portal === "hq") {
         const curPath =
           typeof window !== "undefined" ? window.location.pathname : "";
@@ -182,7 +188,7 @@ export function DesktopPushManager({
         if (onMobilePortal) {
           window.dispatchEvent(
             new CustomEvent("hq:mobile-open-chat-room", {
-              detail: { roomId, roomName },
+              detail: { roomId, roomName, targetTab },
             })
           );
           return;
@@ -418,10 +424,17 @@ export function DesktopPushManager({
         const body =
           isGroup && roomInfo.title ? `${senderShort}: ${preview}` : preview;
         const roomName = isGroup && roomInfo.title ? roomInfo.title : senderLabel;
+        const isMobileUa =
+          typeof navigator !== "undefined" &&
+          /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || "");
         const url =
           portal === "academy"
             ? `/messenger?room=${encodeURIComponent(msg.room_id)}`
-            : `/hq/messenger?roomId=${encodeURIComponent(msg.room_id)}`;
+            : isMobileUa
+              ? `${hqHref("/hq/m")}?tab=MESSENGER&roomId=${encodeURIComponent(
+                  msg.room_id
+                )}&roomName=${encodeURIComponent(roomName)}`
+              : `/hq/messenger?roomId=${encodeURIComponent(msg.room_id)}`;
         const icon =
           portal === "academy"
             ? "/favicon.png"
@@ -430,7 +443,9 @@ export function DesktopPushManager({
           portal === "academy"
             ? "/favicon.png"
             : "/badge-teamflow-mono-v1.png?v=2026120704";
-        const tag = `logica-msg-${msgId}`;
+        const tag = isMobileUa
+          ? "teamflow-mobile-push"
+          : `hq_chat__${msg.room_id}`;
 
         // 5. 브라우저 알림 권한이 허용되어 있으면 OS 우측 하단 네이티브 토스트 즉시 표시!
         if (
@@ -450,7 +465,15 @@ export function DesktopPushManager({
                 badge,
                 tag,
                 silent: false,
-                data: { url, roomId: msg.room_id, roomName },
+                data: {
+                  url,
+                  portal,
+                  targetTab: "MESSENGER",
+                  roomId: msg.room_id,
+                  roomName,
+                  lastMsgId: msgId,
+                  unreadCount: 1,
+                },
               });
               shownViaSw = true;
             }
