@@ -8,6 +8,7 @@ import { useInternalMessengerEngine } from "@/lib/messenger/useInternalMessenger
 
 interface Props {
   onChatRoomOpenChange?: (isOpen: boolean) => void;
+  onSubOverlayOpenChange?: (isOpen: boolean) => void;
   onActiveRoomIdChange?: (roomId: string | null) => void;
   initialOpenRoom?: { roomId: string; roomName?: string; seq: number } | null;
   subTab?: "new" | "list";
@@ -16,6 +17,7 @@ interface Props {
 
 export default function HqMobileMessengerTab({
   onChatRoomOpenChange,
+  onSubOverlayOpenChange,
   onActiveRoomIdChange,
   initialOpenRoom,
   subTab,
@@ -41,6 +43,7 @@ export default function HqMobileMessengerTab({
   const lastHandledSeqRef = useRef<number>(-1);
   const onSubTabChangeRef = useRef(onSubTabChange);
   const onChatRoomOpenChangeRef = useRef(onChatRoomOpenChange);
+  const onSubOverlayOpenChangeRef = useRef(onSubOverlayOpenChange);
   const onActiveRoomIdChangeRef = useRef(onActiveRoomIdChange);
 
   useEffect(() => {
@@ -50,6 +53,10 @@ export default function HqMobileMessengerTab({
   useEffect(() => {
     onChatRoomOpenChangeRef.current = onChatRoomOpenChange;
   }, [onChatRoomOpenChange]);
+
+  useEffect(() => {
+    onSubOverlayOpenChangeRef.current = onSubOverlayOpenChange;
+  }, [onSubOverlayOpenChange]);
 
   useEffect(() => {
     onActiveRoomIdChangeRef.current = onActiveRoomIdChange;
@@ -126,6 +133,7 @@ export default function HqMobileMessengerTab({
   useEffect(() => {
     return () => {
       onChatRoomOpenChangeRef.current?.(false);
+      onSubOverlayOpenChangeRef.current?.(false);
       onActiveRoomIdChangeRef.current?.(null);
     };
   }, []);
@@ -139,6 +147,7 @@ export default function HqMobileMessengerTab({
         myMember={me}
         layout="mobile"
         onMobileRoomOpenChange={onChatRoomOpenChange}
+        onMobileSubOverlayChange={onSubOverlayOpenChange}
       />
     </div>
   );

@@ -1,7 +1,13 @@
 // src/app/(hq)/hq/m/page.tsx
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useRouter } from "next/navigation";
 import {
   ensureServiceWorkerAndSubscribe,
@@ -33,7 +39,10 @@ import {
   syncSavedFcmTokenToServer,
   unregisterHqAndroidPushOnLogout,
 } from "@/lib/hq/hqAndroidBridge";
-import { consumeTopHqOverlayBack } from "@/lib/hq/overlayBackStack";
+import {
+  consumeTopHqOverlayBack,
+  getHqOverlayStackCount,
+} from "@/lib/hq/overlayBackStack";
 import { supabase } from "@/lib/supabase";
 import { useHqHref } from "@/lib/hq/hqRoutes";
 
@@ -56,6 +65,25 @@ interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: "accepted" | "dismissed"; platform: string }>;
 }
+
+interface BrowserCloseWatcher {
+  onclose: ((ev: Event) => void) | null;
+  oncancel: ((ev: Event) => void) | null;
+  requestClose: () => void;
+  close: () => void;
+  destroy: () => void;
+}
+
+type WindowWithCloseWatcher = Window & {
+  CloseWatcher?: new () => BrowserCloseWatcher;
+};
+
+type NavigatorWithUserActivation = Navigator & {
+  userActivation?: {
+    isActive: boolean;
+    hasBeenActive: boolean;
+  };
+};
 
 const MOBILE_FONT_SCALE_STORAGE_KEY = "hq_mobile_font_scale";
 
@@ -157,6 +185,8 @@ export default function HqMobileWorkspacePage() {
   const [openAiRecorder, setOpenAiRecorder] = useState(false);
   const [messengerSubTab, setMessengerSubTab] = useState<"new" | "list">("list");
   const [isChatRoomOpen, setIsChatRoomOpen] = useState(false);
+  const [isRoomSubOverlayOpen, setIsRoomSubOverlayOpen] = useState(false);
+  const [globalOverlayCount, setGlobalOverlayCount] = useState(0);
   const [activeChatRoomId, setActiveChatRoomId] = useState<string | null>(null);
   const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
   const [pwaExitToastOpen, setPwaExitToastOpen] = useState(false);
@@ -185,11 +215,10 @@ export default function HqMobileWorkspacePage() {
   } | null>(null);
   const [pushActionMsg, setPushActionMsg] = useState<string | null>(null);
   const fgBannerTimerRef = useRef<number | null>(null);
-  const guardArmedRef = useRef<boolean>(false);
-  const pwaExitArmedRef = useRef<boolean>(false);
+  const pwaExitToastOpenRef = useRef<boolean>(false);
   const pwaExitTimerRef = useRef<number | null>(null);
-  const allowPwaExitRef = useRef<boolean>(false);
-  const armSingleGuardRef = useRef<(() => void) | null>(null);
+  const desiredBackDepthRef = useRef<number>(1);
+  const syncBackDepthRef = useRef<((targetDepth: number) => void) | null>(null);
 
   const companyLogoUrl = resolveStoragePublicUrl(
     companySettings?.logo_image_url
@@ -768,9 +797,15 @@ export default function HqMobileWorkspacePage() {
       else if (tab === "MESSENGER") setActiveTab("MESSENGER");
     };
 
+    const onOverlayStackChange = () => {
+      setGlobalOverlayCount(getHqOverlayStackCount());
+    };
+    setGlobalOverlayCount(getHqOverlayStackCount());
+
     window.addEventListener("beforeinstallprompt", onBeforeInstallPrompt);
     window.addEventListener("appinstalled", onAppInstalled);
     window.addEventListener("hq:mobile-open-chat-room", onOpenMobileChatRoom);
+    window.addEventListener("hq:overlay-stack-change", onOverlayStackChange);
     window.addEventListener("focus", clearDeliveredWebPushIcons);
     document.addEventListener("visibilitychange", clearDeliveredWebPushIcons);
     return () => {
@@ -779,6 +814,10 @@ export default function HqMobileWorkspacePage() {
       window.removeEventListener(
         "hq:mobile-open-chat-room",
         onOpenMobileChatRoom
+      );
+      window.removeEventListener(
+        "hq:overlay-stack-change",
+        onOverlayStackChange
       );
       window.removeEventListener("focus", clearDeliveredWebPushIcons);
       document.removeEventListener(
@@ -843,71 +882,104 @@ export default function HqMobileWorkspacePage() {
     }
   };
 
-  useEffect(() => {
-    /**
-     * 단계별 모바일 뒤로가기 처리기
-     * @returns 홈 탭 최상위 상태에서 앱 종료 단계로 진입해야 하면 true, 내부 화면·탭 이동을 소비했으면 false
-     */
-    const consumeMobileBackHierarchy = (): boolean => {
-      // 1순위: 이미지 원본 뷰어나 문서 미리보기 모달이 열려 있으면 먼저 닫기
-      if (consumeTopHqOverlayBack()) {
-        return false;
-      }
-      const cur = stateRef.current;
-      if (cur.exitConfirmOpen) {
-        setExitConfirmOpen(false);
-        return false;
-      }
-      if (cur.installModalOpen) {
-        setInstallModalOpen(false);
-        return false;
-      }
-      if (cur.fontModalOpen) {
-        setFontModalOpen(false);
-        return false;
-      }
-      if (cur.passwordModalOpen) {
-        setPasswordModalOpen(false);
-        return false;
-      }
-      if (cur.autoReplyModalOpen) {
-        setAutoReplyModalOpen(false);
-        return false;
-      }
-      if (cur.pushPrefsModalOpen) {
-        setPushPrefsModalOpen(false);
-        return false;
-      }
-      if (cur.awayModalOpen) {
-        setAwayModalOpen(false);
-        return false;
-      }
-      if (cur.pushModalOpen) {
-        setPushModalOpen(false);
-        return false;
-      }
-      if (cur.settingsMenuOpen) {
-        setSettingsMenuOpen(false);
-        return false;
-      }
-      if (cur.profileMenuOpen) {
-        setProfileMenuOpen(false);
-        return false;
-      }
-      // 2순위: 메신저 대화방 내부라면 메신저 탭(대화방 목록)으로 복귀
-      if (cur.activeTab === "MESSENGER" && cur.isChatRoomOpen) {
-        window.dispatchEvent(new CustomEvent("hq:android-back"));
-        return false;
-      }
-      // 3순위: 홈 탭이 아닌 나머지 4개 탭(결재·휴가/경비·일정/미팅·메신저)에서는 홈 탭으로 이동
-      if (cur.activeTab !== "HOME") {
-        setActiveTab("HOME");
-        return false;
-      }
-      // 4순위: 홈 탭에서 뒤로가기
-      return true;
-    };
+  const hasTopShellModal =
+    exitConfirmOpen ||
+    installModalOpen ||
+    fontModalOpen ||
+    passwordModalOpen ||
+    autoReplyModalOpen ||
+    pushPrefsModalOpen ||
+    awayModalOpen ||
+    pushModalOpen ||
+    settingsMenuOpen ||
+    profileMenuOpen;
 
+  const baseBackDepth =
+    activeTab === "HOME"
+      ? 1
+      : activeTab === "MESSENGER" && isChatRoomOpen
+        ? 3
+        : 2;
+
+  const overlayBackDepth =
+    globalOverlayCount +
+    (activeTab === "MESSENGER" && isChatRoomOpen && isRoomSubOverlayOpen
+      ? 1
+      : 0) +
+    (hasTopShellModal ? 1 : 0);
+
+  const desiredBackDepth = pwaExitToastOpen
+    ? 0
+    : baseBackDepth + overlayBackDepth;
+  desiredBackDepthRef.current = desiredBackDepth;
+  pwaExitToastOpenRef.current = pwaExitToastOpen;
+
+  /**
+   * 단계별 모바일 뒤로가기 처리기
+   * @returns 홈 탭 최상위 상태에서 앱 종료 단계로 진입해야 하면 true, 내부 화면·탭 이동을 소비했으면 false
+   */
+  const consumeMobileBackHierarchy = useCallback((): boolean => {
+    // 1순위: 이미지 원본 뷰어나 문서 미리보기 모달이 열려 있으면 먼저 닫기
+    if (consumeTopHqOverlayBack()) {
+      return false;
+    }
+    const cur = stateRef.current;
+    if (cur.exitConfirmOpen) {
+      setExitConfirmOpen(false);
+      return false;
+    }
+    if (cur.installModalOpen) {
+      setInstallModalOpen(false);
+      return false;
+    }
+    if (cur.fontModalOpen) {
+      setFontModalOpen(false);
+      return false;
+    }
+    if (cur.passwordModalOpen) {
+      setPasswordModalOpen(false);
+      return false;
+    }
+    if (cur.autoReplyModalOpen) {
+      setAutoReplyModalOpen(false);
+      return false;
+    }
+    if (cur.pushPrefsModalOpen) {
+      setPushPrefsModalOpen(false);
+      return false;
+    }
+    if (cur.awayModalOpen) {
+      setAwayModalOpen(false);
+      return false;
+    }
+    if (cur.pushModalOpen) {
+      setPushModalOpen(false);
+      return false;
+    }
+    if (cur.settingsMenuOpen) {
+      setSettingsMenuOpen(false);
+      return false;
+    }
+    if (cur.profileMenuOpen) {
+      setProfileMenuOpen(false);
+      return false;
+    }
+    // 2순위: 메신저 대화방 내부(또는 대화방 내 서브 모달/드로어)라면 메신저 탭(대화방 목록)으로 복귀
+    if (cur.activeTab === "MESSENGER" && cur.isChatRoomOpen) {
+      window.dispatchEvent(new CustomEvent("hq:android-back"));
+      return false;
+    }
+    // 3순위: 홈 탭이 아닌 나머지 4개 탭(결재·휴가/경비·일정/미팅·메신저)에서는 홈 탭으로 이동
+    if (cur.activeTab !== "HOME") {
+      setActiveTab("HOME");
+      return false;
+    }
+    // 4순위: 홈 탭에서 뒤로가기
+    return true;
+  }, []);
+
+  // 네이티브 안드로이드 APK 브리지 마운트 (me?.instructor_id 변경 시에도 PWA 뒤로가기 스택이 리셋되지 않도록 분리)
+  useEffect(() => {
     const cleanup = mountHqAndroidBridge({
       memberId: me?.instructor_id || null,
       onNavigateFromPush: navigateByPushPayload,
@@ -955,93 +1027,264 @@ export default function HqMobileWorkspacePage() {
       },
     });
 
-    // PWA 웹앱(홈 화면 설치) 및 모바일 브라우저: 단일 가드([Root(0), Guard(1)]) + 홈에서 뒤로 2번 눌러 종료
-    // (브라우저 보안 정책상 JS 버튼 클릭으로는 PWA 창을 닫을 수 없고, Root(0) 상태에서 물리 뒤로가기를 눌러야 OS가 앱을 정상 종료함)
-    let cleanupBrowserBack: (() => void) | null = null;
-    if (typeof window !== "undefined" && !isHqAndroidApk()) {
-      const armSingleGuard = () => {
-        if (allowPwaExitRef.current) return;
+    return () => {
+      cleanup();
+      if (fgBannerTimerRef.current) {
+        window.clearTimeout(fgBannerTimerRef.current);
+      }
+    };
+  }, [me?.instructor_id, navigateByPushPayload, consumeMobileBackHierarchy]);
+
+  /**
+   * PWA 웹앱 및 모바일 브라우저 다단계 물리 뒤로가기 엔진
+   * - 1순위(Chrome Android 126+ / Samsung Internet 28+): 표준 CloseWatcher 스택으로
+   *   [1:홈 가드 -> 2:탭 가드 -> 3:대화방 가드 -> 4+:모달/오버레이] 각 계층을 사용자 탭 제스처 시점에
+   *   독립 그룹으로 생성하여 Chromium의 History Manipulation Intervention 스킵 현상을 원천 차단합니다.
+   * - 2순위(구형 브라우저 / iOS 폴백): 사용자 클릭 시점에만 계층 깊이(__hqBackDepth)를 pushState 하고,
+   *   popstate 내부에서는 절대 pushState를 재호출하지 않아 연속 뒤로가기 시 스킵되지 않도록 보장합니다.
+   */
+  useEffect(() => {
+    if (typeof window === "undefined" || isHqAndroidApk()) return;
+
+    const triggerHomeExitWindow = () => {
+      pwaExitToastOpenRef.current = true;
+      setPwaExitToastOpen(true);
+      if (pwaExitTimerRef.current) {
+        window.clearTimeout(pwaExitTimerRef.current);
+      }
+      pwaExitTimerRef.current = window.setTimeout(() => {
+        pwaExitTimerRef.current = null;
+        pwaExitToastOpenRef.current = false;
+        setPwaExitToastOpen(false);
+      }, 2500);
+    };
+
+    const clearHomeExitWindow = () => {
+      if (pwaExitTimerRef.current) {
+        window.clearTimeout(pwaExitTimerRef.current);
+        pwaExitTimerRef.current = null;
+      }
+      if (pwaExitToastOpenRef.current) {
+        pwaExitToastOpenRef.current = false;
+        setPwaExitToastOpen(false);
+      }
+    };
+
+    const CloseWatcherCtor = (window as WindowWithCloseWatcher).CloseWatcher;
+
+    // ── Engine A: Native CloseWatcher Stack (Android Chrome 126+ / Samsung Internet 28+) ──
+    if (typeof CloseWatcherCtor === "function") {
+      const stack: Array<{
+        watcher: BrowserCloseWatcher;
+        independent: boolean;
+      }> = [];
+      let closedInCurrentTurn = false;
+
+      const createWatcherSlot = () => {
+        const isFirstFreeSlot = stack.length === 0;
+        const hasActivation = Boolean(
+          (navigator as NavigatorWithUserActivation).userActivation?.isActive
+        );
+        const watcher = new CloseWatcherCtor();
+        const entry = {
+          watcher,
+          independent: isFirstFreeSlot || hasActivation,
+        };
+        watcher.onclose = () => {
+          const idx = stack.indexOf(entry);
+          if (idx !== -1) {
+            stack.splice(idx, 1);
+          }
+          // 푸시 알림 콜드 스타트 등 비활성 상태에서 묶인 그룹이 한꺼번에 닫힌 경우 1단계만 처리 후 즉시 무료 슬롯 재장전
+          if (closedInCurrentTurn) {
+            return;
+          }
+          closedInCurrentTurn = true;
+          queueMicrotask(() => {
+            closedInCurrentTurn = false;
+            if (stack.length === 0 && desiredBackDepthRef.current > 0) {
+              syncCloseWatcherDepth(desiredBackDepthRef.current);
+            }
+          });
+
+          const atHomeRoot = consumeMobileBackHierarchy();
+          if (atHomeRoot) {
+            triggerHomeExitWindow();
+          }
+        };
+        stack.push(entry);
+      };
+
+      const syncCloseWatcherDepth = (targetDepth: number) => {
+        const safeTarget = Math.max(0, targetDepth);
+        while (stack.length > safeTarget) {
+          const top = stack.pop();
+          try {
+            top?.watcher.destroy();
+          } catch {
+            // ignore
+          }
+        }
+        while (stack.length < safeTarget) {
+          try {
+            createWatcherSlot();
+          } catch {
+            break;
+          }
+        }
+      };
+
+      // 터치 시작(touchend 사용자 활성화 발생 직전)에 종료 토스트 상태라면 1번 무료 슬롯(홈 가드)을 먼저 장전하여
+      // 이어지는 클릭에서 생성될 탭 가드가 독립적인 2번 그룹을 부여받도록 보장
+      const onTouchPreArm = () => {
+        if (pwaExitToastOpenRef.current) {
+          clearHomeExitWindow();
+          syncCloseWatcherDepth(Math.max(1, desiredBackDepthRef.current));
+        }
+      };
+
+      // 콜드 스타트로 묶여 생성된 슬롯이 있다면 사용자의 첫 클릭/터치 시점에 독립 그룹으로 승격
+      const onUserActivationPromote = () => {
+        const unactivatedIdx = stack.findIndex((item) => !item.independent);
+        if (unactivatedIdx === -1) return;
+        const target = desiredBackDepthRef.current;
+        while (stack.length > unactivatedIdx) {
+          const popped = stack.pop();
+          try {
+            popped?.watcher.destroy();
+          } catch {
+            // ignore
+          }
+        }
+        syncCloseWatcherDepth(target);
+      };
+
+      syncBackDepthRef.current = syncCloseWatcherDepth;
+      syncCloseWatcherDepth(desiredBackDepthRef.current);
+
+      window.addEventListener("touchstart", onTouchPreArm, {
+        capture: true,
+        passive: true,
+      });
+      window.addEventListener("click", onUserActivationPromote, {
+        capture: true,
+        passive: true,
+      });
+
+      return () => {
+        window.removeEventListener("touchstart", onTouchPreArm, true);
+        window.removeEventListener("click", onUserActivationPromote, true);
         if (pwaExitTimerRef.current) {
           window.clearTimeout(pwaExitTimerRef.current);
           pwaExitTimerRef.current = null;
         }
-        if (pwaExitArmedRef.current) {
-          pwaExitArmedRef.current = false;
-          setPwaExitToastOpen(false);
-        }
-        if (!guardArmedRef.current) {
+        syncBackDepthRef.current = null;
+        while (stack.length > 0) {
+          const top = stack.pop();
           try {
-            window.history.pushState(
-              { __hqMobileSingleGuard: 1 },
-              "",
-              window.location.href
-            );
-            guardArmedRef.current = true;
+            top?.watcher.destroy();
           } catch {
             // ignore
           }
         }
       };
-
-      armSingleGuardRef.current = armSingleGuard;
-      armSingleGuard();
-
-      // 사용자가 화면을 터치하거나 다른 탭을 조작하면 종료 대기 상태를 즉시 해제하고 가드 재장전
-      const onUserGesture = () => {
-        if (allowPwaExitRef.current) return;
-        armSingleGuard();
-      };
-
-      const onPopState = () => {
-        if (allowPwaExitRef.current) return;
-        // 브라우저가 Guard(1) -> Root(0) 으로 한 칸 내려온 상태
-        guardArmedRef.current = false;
-
-        const atHomeRoot = consumeMobileBackHierarchy();
-        if (!atHomeRoot) {
-          // 대화방->메신저탭 또는 다른탭->홈탭 이동을 수행했으므로 즉시 Guard(1) 재장전
-          armSingleGuard();
-          return;
-        }
-
-        // 홈 탭에서 뒤로가기를 누른 경우: Root(0) 상태를 2.5초간 유지하여 한 번 더 뒤로가기를 누르면 OS가 즉시 앱을 종료하도록 함
-        pwaExitArmedRef.current = true;
-        setPwaExitToastOpen(true);
-        if (pwaExitTimerRef.current) {
-          window.clearTimeout(pwaExitTimerRef.current);
-        }
-        pwaExitTimerRef.current = window.setTimeout(() => {
-          armSingleGuard();
-        }, 2500);
-      };
-
-      window.addEventListener("pointerdown", onUserGesture, { passive: true });
-      window.addEventListener("popstate", onPopState);
-      cleanupBrowserBack = () => {
-        window.removeEventListener("pointerdown", onUserGesture);
-        window.removeEventListener("popstate", onPopState);
-        if (pwaExitTimerRef.current) {
-          window.clearTimeout(pwaExitTimerRef.current);
-          pwaExitTimerRef.current = null;
-        }
-        armSingleGuardRef.current = null;
-      };
     }
 
-    return () => {
-      cleanup();
-      cleanupBrowserBack?.();
-      if (fgBannerTimerRef.current) {
-        window.clearTimeout(fgBannerTimerRef.current);
+    // ── Engine B: User-Gesture Layered History Fallback (구형 브라우저 / iOS) ──
+    let currentHistoryDepth = 0;
+    let ignorePopStateCount = 0;
+
+    try {
+      const existingDepth = (
+        window.history.state as { __hqBackDepth?: unknown } | null
+      )?.__hqBackDepth;
+      if (typeof existingDepth === "number" && existingDepth >= 0) {
+        currentHistoryDepth = existingDepth;
+      } else {
+        window.history.replaceState({ __hqBackDepth: 0 }, "");
+        currentHistoryDepth = 0;
+      }
+    } catch {
+      currentHistoryDepth = 0;
+    }
+
+    const syncHistoryDepth = (targetDepth: number) => {
+      const safeTarget = Math.max(0, targetDepth);
+      if (safeTarget > currentHistoryDepth) {
+        while (currentHistoryDepth < safeTarget) {
+          const nextDepth = currentHistoryDepth + 1;
+          try {
+            window.history.pushState({ __hqBackDepth: nextDepth }, "");
+            currentHistoryDepth = nextDepth;
+          } catch {
+            break;
+          }
+        }
+      } else if (safeTarget < currentHistoryDepth) {
+        const delta = safeTarget - currentHistoryDepth;
+        ignorePopStateCount += 1;
+        currentHistoryDepth = safeTarget;
+        try {
+          window.history.go(delta);
+        } catch {
+          ignorePopStateCount = Math.max(0, ignorePopStateCount - 1);
+        }
       }
     };
-  }, [me?.instructor_id, navigateByPushPayload]);
 
-  // 탭 전환·대화방 진입 시 항상 단일 히스토리 가드가 장전되어 있도록 보장 (다른 탭에서 뒤로가기 시 종료되는 현상 원천 차단)
-  useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      const stateDepth = (e.state as { __hqBackDepth?: unknown } | null)
+        ?.__hqBackDepth;
+      if (ignorePopStateCount > 0) {
+        ignorePopStateCount -= 1;
+        if (typeof stateDepth === "number") {
+          currentHistoryDepth = stateDepth;
+        }
+        return;
+      }
+
+      currentHistoryDepth =
+        typeof stateDepth === "number"
+          ? stateDepth
+          : Math.max(0, currentHistoryDepth - 1);
+
+      const atHomeRoot = consumeMobileBackHierarchy();
+      if (atHomeRoot) {
+        triggerHomeExitWindow();
+      }
+    };
+
+    const onFallbackClickReArm = () => {
+      if (pwaExitToastOpenRef.current) {
+        clearHomeExitWindow();
+      }
+    };
+
+    syncBackDepthRef.current = syncHistoryDepth;
+    syncHistoryDepth(desiredBackDepthRef.current);
+
+    window.addEventListener("popstate", onPopState);
+    window.addEventListener("click", onFallbackClickReArm, {
+      capture: true,
+      passive: true,
+    });
+
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      window.removeEventListener("click", onFallbackClickReArm, true);
+      if (pwaExitTimerRef.current) {
+        window.clearTimeout(pwaExitTimerRef.current);
+        pwaExitTimerRef.current = null;
+      }
+      syncBackDepthRef.current = null;
+    };
+  }, [consumeMobileBackHierarchy]);
+
+  // 탭 전환·대화방 진입·모달 오픈이 발생한 클릭 커밋 즉시(useLayoutEffect 동기 스택) 계층 가드 동기화
+  useLayoutEffect(() => {
     if (isHqAndroidApk()) return;
-    armSingleGuardRef.current?.();
-  }, [activeTab, isChatRoomOpen]);
+    syncBackDepthRef.current?.(desiredBackDepth);
+  }, [desiredBackDepth]);
 
   const currentFontLabel =
     MOBILE_FONT_SCALE_OPTIONS.find(
@@ -1056,7 +1299,6 @@ export default function HqMobileWorkspacePage() {
     } catch {
       // ignore
     }
-    allowPwaExitRef.current = true;
     router.push(hqHref("/hq"));
   };
 
@@ -2365,6 +2607,7 @@ export default function HqMobileWorkspacePage() {
             subTab={messengerSubTab}
             onSubTabChange={setMessengerSubTab}
             onChatRoomOpenChange={setIsChatRoomOpen}
+            onSubOverlayOpenChange={setIsRoomSubOverlayOpen}
             onActiveRoomIdChange={setActiveChatRoomId}
             initialOpenRoom={pendingChatRoom}
           />

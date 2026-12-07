@@ -15,6 +15,11 @@ const stack: OverlayEntry[] = [];
  *   브라우저 History API 를 건드리지 않고 순수 인메모리 스택으로만 관리합니다.
  * - 안드로이드 APK 물리 뒤로가기 버튼은 consumeTopHqOverlayBack() 이 이 스택을 직접 소비합니다.
  */
+function notifyOverlayStackChanged(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new CustomEvent("hq:overlay-stack-change"));
+}
+
 export function pushHqOverlayBackHandler(onClose: () => void): () => void {
   if (typeof window === "undefined") {
     return () => {};
@@ -26,11 +31,13 @@ export function pushHqOverlayBackHandler(onClose: () => void): () => void {
     close: onClose,
   };
   stack.push(entry);
+  notifyOverlayStackChanged();
 
   return () => {
     const idx = stack.findIndex((item: OverlayEntry) => item.id === id);
     if (idx !== -1) {
       stack.splice(idx, 1);
+      notifyOverlayStackChanged();
     }
   };
 }
@@ -42,10 +49,15 @@ export function consumeTopHqOverlayBack(): boolean {
   if (stack.length === 0) return false;
   const top = stack.pop();
   if (!top) return false;
+  notifyOverlayStackChanged();
   top.close();
   return true;
 }
 
 export function hasOpenHqOverlay(): boolean {
   return stack.length > 0;
+}
+
+export function getHqOverlayStackCount(): number {
+  return stack.length;
 }

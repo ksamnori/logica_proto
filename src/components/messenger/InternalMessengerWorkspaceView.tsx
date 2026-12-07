@@ -1,7 +1,7 @@
 // src/components/messenger/InternalMessengerWorkspaceView.tsx
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import ChatBubbleBody from "@/components/hq/messenger/ChatBubbleBody";
 import ChatRoomInviteModal from "@/components/hq/messenger/ChatRoomInviteModal";
 import HqDraggableRoomList from "@/components/hq/messenger/HqDraggableRoomList";
@@ -36,6 +36,8 @@ export interface InternalMessengerWorkspaceProps {
   onExpandToFullPage?: (roomId: string | null, roomName: string) => void;
   /** 모바일 탭에서 대화방 진입 여부 상위 알림 (하단 탭바 숨김 등) */
   onMobileRoomOpenChange?: (isOpen: boolean) => void;
+  /** 모바일 대화방 내부 서브 모달/드로어 오픈 여부 상위 알림 (물리 뒤로가기 계층 분리) */
+  onMobileSubOverlayChange?: (isOpen: boolean) => void;
 }
 
 function formatMsgTime(iso?: string | null): string {
@@ -81,6 +83,7 @@ export default function InternalMessengerWorkspaceView({
   canAccessHqMenu = () => true,
   onExpandToFullPage,
   onMobileRoomOpenChange,
+  onMobileSubOverlayChange,
 }: InternalMessengerWorkspaceProps) {
   const isCompact = layout === "drawer" || layout === "mobile";
   const [leftHubOpen, setLeftHubOpen] = useState(true);
@@ -104,9 +107,17 @@ export default function InternalMessengerWorkspaceView({
     setHubDrawerOpen(false);
   }, [engine.activeRoomId, engine.isActiveTeamHub]);
 
-  useEffect(() => {
+  const hasMobileRoomSubOverlay =
+    isInsideRoom &&
+    Boolean(hubDrawerOpen || engine.noticeModalOpen || engine.inviteModalOpen);
+
+  useLayoutEffect(() => {
     onMobileRoomOpenChange?.(isInsideRoom);
   }, [isInsideRoom, onMobileRoomOpenChange]);
+
+  useLayoutEffect(() => {
+    onMobileSubOverlayChange?.(hasMobileRoomSubOverlay);
+  }, [hasMobileRoomSubOverlay, onMobileSubOverlayChange]);
 
   // 모바일 휴대폰 뒤로가기(PWA/브라우저/APK 공통) 입력 시 대화방 내부 모달 또는 대화방을 닫고 메신저 탭으로 복귀
   const mobileRoomBackRef = useRef({
