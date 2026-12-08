@@ -401,20 +401,27 @@ export async function loadAdmissionAssignCandidatesAction(
       (apps || []).map((a: any) => String(a.student_id)).filter(Boolean)
     );
 
-    const waitingTempList = (tempStus || []).map((s: any) => ({
-      id: String(s.id),
-      rawId: s.id,
-      student_name: s.student_name,
-      grade: s.grade || "미입력",
-      school_name: s.school_name || "",
-      contact: s.contact || "번호없음",
-      test_date: s.test_date,
-      created_at: s.created_at,
-      source: "temp" as const,
-    }));
+    const isTestDummyName = (name: any) => String(name || "").includes("테스트");
+
+    const waitingTempList = (tempStus || [])
+      .filter((s: any) => !isTestDummyName(s.student_name))
+      .map((s: any) => ({
+        id: String(s.id),
+        rawId: s.id,
+        student_name: s.student_name,
+        grade: s.grade || "미입력",
+        school_name: s.school_name || "",
+        contact: s.contact || "번호없음",
+        test_date: s.test_date,
+        created_at: s.created_at,
+        source: "temp" as const,
+      }));
 
     const waitingFormalList = (formalWaitingStus || [])
-      .filter((s: any) => !assignedIdSet.has(String(s.student_id)))
+      .filter(
+        (s: any) =>
+          !assignedIdSet.has(String(s.student_id)) && !isTestDummyName(s.name)
+      )
       .map((s: any) => {
         const pPhone = Array.isArray(s.parent)
           ? s.parent[0]?.phone
@@ -434,7 +441,10 @@ export async function loadAdmissionAssignCandidatesAction(
 
     const classNameSet = new Set<string>();
     const enrolledList = (activeEnrolledStus || [])
-      .filter((s: any) => !assignedIdSet.has(String(s.student_id)))
+      .filter(
+        (s: any) =>
+          !assignedIdSet.has(String(s.student_id)) && !isTestDummyName(s.name)
+      )
       .map((s: any) => {
         const pPhone = Array.isArray(s.parent)
           ? s.parent[0]?.phone

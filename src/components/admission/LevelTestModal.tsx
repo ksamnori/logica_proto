@@ -343,12 +343,16 @@ export default function LevelTestModal({ onClose, onSuccess, tenantId }: LevelTe
       
       if (sError) throw sError;
 
-      const waitingTempList = (tempStus || []).map((s: any) => ({
-        ...s,
-        isAssigned: false,
-        isAssignedOther: false,
-        source: 'temp'
-      }));
+      const isTestDummyName = (name: any) => String(name || "").includes("테스트");
+
+      const waitingTempList = (tempStus || [])
+        .filter((s: any) => !isTestDummyName(s.student_name))
+        .map((s: any) => ({
+          ...s,
+          isAssigned: false,
+          isAssignedOther: false,
+          source: 'temp'
+        }));
 
       const { data: formalStus, error: fError } = await supabase
         .from("student")
@@ -359,7 +363,7 @@ export default function LevelTestModal({ onClose, onSuccess, tenantId }: LevelTe
       if (fError) throw fError;
 
       const waitingFormalList = (formalStus || [])
-        .filter((s: any) => !studentIdsInSession.includes(s.student_id)) 
+        .filter((s: any) => !studentIdsInSession.includes(s.student_id) && !isTestDummyName(s.name)) 
         .map((s: any) => ({
           id: s.student_id, 
           student_id: s.student_id,
@@ -374,7 +378,11 @@ export default function LevelTestModal({ onClose, onSuccess, tenantId }: LevelTe
           source: 'student'
         }));
 
-      setWaitingStudents([...assignedList, ...waitingTempList, ...waitingFormalList]);
+      setWaitingStudents([
+        ...assignedList.filter((item: any) => !isTestDummyName(item.student_name)),
+        ...waitingTempList,
+        ...waitingFormalList
+      ]);
     } catch (e: any) { console.error("학생 로드 오류:", e.message); }
   };
 
