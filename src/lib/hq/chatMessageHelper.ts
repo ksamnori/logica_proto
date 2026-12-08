@@ -25,10 +25,12 @@ export async function hasValidSupabaseUserSession(): Promise<boolean> {
       data: { session },
     } = await supabase.auth.getSession();
     const nowSec = Math.floor(Date.now() / 1000);
+    // @supabase/auth-js 내부 EXPIRY_MARGIN_MS(90초)보다 넉넉히 95초 여유를 두어,
+    // 직후 실행되는 PostgREST 호출 시점에 토큰 자동 갱신 경합으로 anon 폴백이 발생하지 않도록 선제 갱신합니다.
     if (
       session?.access_token &&
       session.user?.id &&
-      (!session.expires_at || session.expires_at > nowSec + 15)
+      (!session.expires_at || session.expires_at > nowSec + 95)
     ) {
       noSessionCooldownUntil = 0;
       return true;
