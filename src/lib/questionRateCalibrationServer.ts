@@ -66,6 +66,7 @@ interface ServerCalibrationMemoryCache {
   priorsMap: Record<string, PriorSnapshotEntry>;
   hasAiPriorColumns: boolean | null;
   hasDbRpc: boolean | null;
+  hasDbTriggers: boolean | null;
   rpcRetryAfterMs: number;
   saHasWrongLogCol: boolean | null;
   saWrongLogRetryAfterMs: number;
@@ -103,6 +104,7 @@ function getMemoryState(): ServerCalibrationMemoryCache {
       priorsMap: {},
       hasAiPriorColumns: null,
       hasDbRpc: null,
+      hasDbTriggers: null,
       rpcRetryAfterMs: 0,
       saHasWrongLogCol: null,
       saWrongLogRetryAfterMs: 0,
@@ -430,6 +432,7 @@ function markWrongLogColState(
 function markRpcTemporarilyUnavailable(): void {
   const mem = getMemoryState();
   mem.hasDbRpc = false;
+  mem.hasDbTriggers = false;
   mem.rpcRetryAfterMs = Date.now() + SCHEMA_COOLDOWN_MS;
 }
 
@@ -456,11 +459,20 @@ async function queryAnswerTableSafe<T = any>(
 async function detectDbCapabilities(supabaseAdmin: SupabaseClient): Promise<{
   hasDbRpc: boolean;
   hasAiPriorColumns: boolean;
+  hasDbTriggers: boolean;
 }> {
   const mem = getMemoryState();
   const now = Date.now();
-  if (mem.hasDbRpc === true && mem.hasAiPriorColumns === true) {
-    return { hasDbRpc: true, hasAiPriorColumns: true };
+  if (
+    mem.hasDbRpc === true &&
+    mem.hasAiPriorColumns === true &&
+    mem.hasDbTriggers !== null
+  ) {
+    return {
+      hasDbRpc: true,
+      hasAiPriorColumns: true,
+      hasDbTriggers: mem.hasDbTriggers,
+    };
   }
 
   let hasAiPriorColumns = mem.hasAiPriorColumns === true;
@@ -475,12 +487,20 @@ async function detectDbCapabilities(supabaseAdmin: SupabaseClient): Promise<{
   }
 
   let hasDbRpc = false;
+  let hasDbTriggers = false;
   if (now >= mem.rpcRetryAfterMs) {
     const rpcCheck = await supabaseAdmin.rpc("recalibrate_questions_by_ids", {
       p_question_ids: [],
     });
     if (!rpcCheck.error) {
       hasDbRpc = true;
+      const trgCheck = await supabaseAdmin.rpc("qcal_are_triggers_installed");
+      if (!trgCheck.error && typeof trgCheck.data === "boolean") {
+        hasDbTriggers = trgCheck.data;
+      } else {
+        // 기존 question_rate_calibration.sql 적용 환경은 RPC와 실시간 트리거가 항상 함께 설치됨
+        hasDbTriggers = hasAiPriorColumns;
+      }
     } else {
       mem.rpcRetryAfterMs = now + SCHEMA_COOLDOWN_MS;
     }
@@ -488,7 +508,8 @@ async function detectDbCapabilities(supabaseAdmin: SupabaseClient): Promise<{
 
   mem.hasAiPriorColumns = hasAiPriorColumns;
   mem.hasDbRpc = hasDbRpc;
-  return { hasDbRpc, hasAiPriorColumns };
+  mem.hasDbTriggers = hasDbTriggers;
+  return { hasDbRpc, hasAiPriorColumns, hasDbTriggers };
 }
 
 export async function getCalibrationSystemStatus(
@@ -1062,6 +1083,22 @@ export async function runRealtimeQuestionCalibration(
   supabaseAdmin: SupabaseClient,
   input: RealtimeCalibrationTargetInput
 ): Promise<{ ok: true; engine: string; targetQuestionCount: number; updatedCount: number }> {
+  const { hasDbRpc, hasAiPriorColumns, hasDbTriggers } =
+    await detectDbCapabilities(supabaseAdmin);
+
+  // 🌟 DB 실시간 트리거(trg_sa_*, trg_sha_*, trg_sir_*)가 설치된 환경에서는
+  // 답안 INSERT/UPDATE/DELETE 시점에 DB 내부에서 이미 즉시 보정이 수행되므로,
+  // 웹 서버가 PostgREST RPC(refresh_student_ability_stats 등)를 중복 호출해 55P03 행 락 경합을 일으키지 않도록 즉시 종료합니다.
+  if (hasDbRpc && hasDbTriggers) {
+    invalidateFactoryStatsCache();
+    return {
+      ok: true,
+      engine: "db_trigger_delegated",
+      targetQuestionCount: 0,
+      updatedCount: 0,
+    };
+  }
+
   const qidSet = new Set<string>();
   const tqIdNums = new Set<number>();
   const studentIdSet = new Set<string>();
@@ -1195,10 +1232,7 @@ export async function runRealtimeQuestionCalibration(
     return { ok: true, engine: "noop", targetQuestionCount: 0, updatedCount: 0 };
   }
 
-  const { hasDbRpc, hasAiPriorColumns } = await detectDbCapabilities(supabaseAdmin);
-
-  // 1) PostgreSQL RPC 가 설치되어 있으면 초고속 단일 호출 처리
-  //    (단, DB 트리거가 방금 수 초 내에 이미 보정한 학생·문항은 중복 UPDATE 락(55P03) 방지를 위해 스킵)
+  // 1) PostgreSQL RPC 만 설치되고 트리거는 비활성화된 특수 환경일 때만 RPC 단일 호출 처리
   if (hasDbRpc) {
     const FRESH_SKIP_WINDOW_MS = 5000;
     const nowMs = Date.now();
