@@ -125,27 +125,28 @@ export default function TeacherDashboardPage() {
 
       const isUuid = (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
 
-      if (!isUuid(instId)) {
-        const { data: { session } } = await supabase.auth.getSession();
-        const uid = session?.user?.id || "";
-        if (isUuid(uid)) {
-          instId = uid;
-          localStorage.setItem("logica_instructor_id", uid);
-          const { data: instRow } = await supabase.from("instructor").select("*").eq("instructor_id", uid).maybeSingle();
-          if (instRow) {
-            name = instRow.name || name;
-            role = instRow.role || role;
-            position = instRow.position || position;
-            tId = instRow.tenant_id || tId;
-            localStorage.setItem("logica_instructor_name", name);
-            if (role) localStorage.setItem("logica_instructor_role", role);
-            if (position) localStorage.setItem("logica_instructor_position", position);
-            if (instRow.tenant_id) {
-              localStorage.setItem("logica_tenant_id", instRow.tenant_id);
-            }
+      const { data: { session } } = await supabase.auth.getSession();
+      const uid = session?.user?.id || "";
+      if (!session?.access_token || !isUuid(uid)) {
+        // 세션이 없거나 만료된 상태(anon 폴백)에서는 localStorage 캐시만으로 대시보드 조회를 진행하지 않음
+        return;
+      }
+
+      if (!isUuid(instId) || instId !== uid) {
+        instId = uid;
+        localStorage.setItem("logica_instructor_id", uid);
+        const { data: instRow } = await supabase.from("instructor").select("*").eq("instructor_id", uid).maybeSingle();
+        if (instRow) {
+          name = instRow.name || name;
+          role = instRow.role || role;
+          position = instRow.position || position;
+          tId = instRow.tenant_id || tId;
+          localStorage.setItem("logica_instructor_name", name);
+          if (role) localStorage.setItem("logica_instructor_role", role);
+          if (position) localStorage.setItem("logica_instructor_position", position);
+          if (instRow.tenant_id) {
+            localStorage.setItem("logica_tenant_id", instRow.tenant_id);
           }
-        } else {
-          instId = "";
         }
       }
 
@@ -213,6 +214,9 @@ export default function TeacherDashboardPage() {
   }, [selectedClassId, myClasses.length]);
 
   const fetchMyQueue = async () => {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session?.access_token) return;
+
     const myInstId = currentUser.instId || localStorage.getItem("logica_instructor_id") || "";
     const validTenantId = tenantId === 'hq' ? '1ff4299c-d72b-4d99-97b0-45fee08e3b73' : tenantId;
     if (!validTenantId) return;
@@ -656,6 +660,9 @@ export default function TeacherDashboardPage() {
   };
 
   const fetchAttendance = async (classId: string) => {
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session?.access_token) return;
+
     const today = getKSTDateStr();
     const yesterday = getKSTDateStr(-1);
 

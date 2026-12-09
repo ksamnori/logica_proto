@@ -8,11 +8,29 @@ import {
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://kfwlmbwornivkrvoeqdh.supabase.co';
 const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imtmd2xtYndvcm5pdmtydm9lcWRoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3NDUzNzQsImV4cCI6MjA5NTMyMTM3NH0.Kh9MPHzUxf9xLRYTH_UqoIhxOm4lybA_OL8Z60H9vqo';
 
-// anon 역할의 모든 권한이 REVOKE된 교직원·결제 전용 테이블:
+// anon 역할의 모든 권한이 REVOKE된 교직원·학부모·출결·결제 전용 테이블:
 // 세션 만료·로그아웃·토큰 갱신 경합 순간 @supabase/supabase-js가 Authorization 헤더를 anon 키로 자동 폴백해
 // PostgREST로 전송하면 DB 로그에 42501(permission denied)이 기록되므로 네트워크 전송 전에 로컬에서 즉시 차단합니다.
 const ANON_REVOKED_REST_TABLE_RE =
-  /\/rest\/v1\/(?:internal_chat_room|internal_chat_member|internal_chat_message|parent_payment_method)(?:[/?]|$)/;
+  /\/rest\/v1\/(?:internal_chat_room|internal_chat_member|internal_chat_message|parent_payment_method|parent|attendance)(?:[/?]|$)/;
+
+const ANON_REVOKED_EMBED_SELECT_RE =
+  /(?:^|[,(:])\s*(?:parent|attendance|parent_payment_method|internal_chat_room|internal_chat_member|internal_chat_message)\s*(?:![a-zA-Z0-9_]+)?\s*\(/;
+
+function targetsAnonRevokedResource(urlStr: string): boolean {
+  if (ANON_REVOKED_REST_TABLE_RE.test(urlStr)) return true;
+  if (!urlStr.includes('/rest/v1/')) return false;
+  try {
+    const parsed = new URL(urlStr, SUPABASE_URL);
+    const selectParam = parsed.searchParams.get('select');
+    if (selectParam && ANON_REVOKED_EMBED_SELECT_RE.test(selectParam)) {
+      return true;
+    }
+  } catch {
+    // URL 파싱 실패 시 정규식 폴백
+  }
+  return false;
+}
 
 const guardedBrowserFetch: typeof fetch = async (input, init) => {
   try {
@@ -23,7 +41,7 @@ const guardedBrowserFetch: typeof fetch = async (input, init) => {
           ? input.href
           : input.url;
 
-    if (ANON_REVOKED_REST_TABLE_RE.test(urlStr)) {
+    if (targetsAnonRevokedResource(urlStr)) {
       const headers =
         init?.headers instanceof Headers
           ? init.headers

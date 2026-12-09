@@ -4,6 +4,12 @@
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import {
+  ensureHashesAndRelinkExistingQuestions,
+  extractV2QuestionColumns,
+  stripV2QuestionColumns,
+  syncSeedMisconceptionsToDb,
+} from "@/lib/questionV2Utils";
 
 export default function QuestionDBUploadPage() {
   const router = useRouter();
@@ -24,6 +30,7 @@ export default function QuestionDBUploadPage() {
   const [isDragOver, setIsDragOver] = useState(false);
   // 🌟 기존 ID 문항에 대해 분류/난이도 메타만 부분 업데이트할지 여부 (기본값: true로 켜두어 이미지/정답 증발 방지)
   const [onlyUpdateTaxonomyForExisting, setOnlyUpdateTaxonomyForExisting] = useState(true);
+  const [autoRelinkByHash, setAutoRelinkByHash] = useState(true);
 
   useEffect(() => {
     const checkAccess = async () => {
@@ -170,8 +177,14 @@ export default function QuestionDBUploadPage() {
         addLog(`✅ 이미지 업로드 완료 (성공: ${imgSuccess} / 전체: ${imageFiles.length})`);
       }
 
-      addLog(`🚀 [2단계] 마스터 DB(question_db) 스마트 일괄 동기화 시작...`);
-      const incomingIds = fileData.map(q => q.question_id).filter(Boolean);
+      addLog(`🚀 [2단계] 지문 해시(content_hash) 검사 및 마스터 DB(question_db) 스마트 일괄 동기화 시작...`);
+      const { items: workingData, relinkedCount, hashSupported } =
+        await ensureHashesAndRelinkExistingQuestions(supabase, fileData, autoRelinkByHash);
+      if (autoRelinkByHash && hashSupported && relinkedCount > 0) {
+        addLog(`🔗 기존 DB 동일 문항 ${relinkedCount}건 자동 재연결 완료! (구판 크롭 이미지·IRT 통계 보존)`);
+      }
+
+      const incomingIds = workingData.map(q => q.question_id).filter(Boolean);
       
       // 🌟 [수정 포인트] 조회를 150개씩 쪼개서(Chunk) 통신 에러 방지
       const existingIdSet = new Set<string>();
@@ -263,7 +276,7 @@ export default function QuestionDBUploadPage() {
       const existingItemsToPatch: any[] = [];
       const newItemsToInsert: any[] = [];
 
-      fileData.forEach((q) => {
+      workingData.forEach((q) => {
         if (!q.question_id) return;
         if (existingIdSet.has(q.question_id)) {
           updateCount++;
@@ -286,6 +299,7 @@ export default function QuestionDBUploadPage() {
           const batch = existingItemsToPatch.slice(i, i + patchBatchSize);
           await Promise.all(
             batch.map(async (q) => {
+              const v2Cols = extractV2QuestionColumns(q, finalBookName);
               const patchPayload: Record<string, any> = {
                 taxonomy_id: sanitizeCurriculumId(q.taxonomy_id),
                 taxonomy_name: q.taxonomy_name ?? null,
@@ -299,6 +313,19 @@ export default function QuestionDBUploadPage() {
                 problem_type: sanitizeProblemType(q.problem_type),
                 updated_at: new Date().toISOString(),
               };
+              if (v2Cols.content_hash) patchPayload.content_hash = v2Cols.content_hash;
+              if (v2Cols.target_grade_code) patchPayload.target_grade_code = v2Cols.target_grade_code;
+              if (v2Cols.visual_desc) {
+                patchPayload.has_visual = true;
+                patchPayload.visual_type = v2Cols.visual_type;
+                patchPayload.visual_desc = v2Cols.visual_desc;
+              }
+              if (v2Cols.visual_spec) {
+                patchPayload.has_visual = true;
+                patchPayload.visual_type = v2Cols.visual_type;
+                patchPayload.visual_spec = v2Cols.visual_spec;
+              }
+              if (v2Cols.tutor_hints) patchPayload.tutor_hints = v2Cols.tutor_hints;
               // 업로드된 JSON에 유효한 이미지/정답 정보가 포함된 경우에는 누락되지 않도록 함께 업데이트 (null이면 기존 DB 값 보존)
               if (q.image_url && String(q.image_url).trim() !== "" && String(q.image_url) !== "null") {
                 patchPayload.image_url = q.image_url;
@@ -327,12 +354,22 @@ export default function QuestionDBUploadPage() {
                 .update(patchPayload)
                 .eq('question_id', q.question_id);
 
+              if (patchErr && patchErr.code !== '22001') {
+                const strippedPatch = stripV2QuestionColumns(patchPayload);
+                const retryStripped = await supabase
+                  .from('question_db')
+                  .update(strippedPatch)
+                  .eq('question_id', q.question_id);
+                patchErr = retryStripped.error;
+              }
+
               if (patchErr && patchErr.code === '22001') {
-                patchPayload.taxonomy_id = clampVarchar(patchPayload.taxonomy_id, 20, null);
-                patchPayload.sub_taxonomy_id = clampVarchar(patchPayload.sub_taxonomy_id, 20, null);
+                const strippedPatch = stripV2QuestionColumns(patchPayload);
+                strippedPatch.taxonomy_id = clampVarchar(strippedPatch.taxonomy_id, 20, null);
+                strippedPatch.sub_taxonomy_id = clampVarchar(strippedPatch.sub_taxonomy_id, 20, null);
                 const retryPatch = await supabase
                   .from('question_db')
-                  .update(patchPayload)
+                  .update(strippedPatch)
                   .eq('question_id', q.question_id);
                 patchErr = retryPatch.error;
               }
@@ -438,6 +475,7 @@ export default function QuestionDBUploadPage() {
           
           book_name: finalBookName || normalizeNfc(q.book_name),
           source_book_name: finalBookName || normalizeNfc(q.source_book_name) || normalizeNfc(q.book_name),
+          ...extractV2QuestionColumns(q, finalBookName),
           
           updated_at: new Date().toISOString()
         };
@@ -455,9 +493,17 @@ export default function QuestionDBUploadPage() {
           .from('question_db')
           .upsert(chunk, { onConflict: 'question_id' });
 
+        if (upsertErr && upsertErr.code !== '22001') {
+          const legacyChunk = chunk.map((row: any) => stripV2QuestionColumns(row));
+          const retryLegacy = await supabase
+            .from('question_db')
+            .upsert(legacyChunk, { onConflict: 'question_id' });
+          upsertErr = retryLegacy.error;
+        }
+
         if (upsertErr && upsertErr.code === '22001') {
           const safeChunk = chunk.map((row: any) => ({
-            ...row,
+            ...stripV2QuestionColumns(row),
             taxonomy_id: clampVarchar(row.taxonomy_id, 20, null),
             sub_taxonomy_id: clampVarchar(row.sub_taxonomy_id, 20, null),
           }));
@@ -482,6 +528,11 @@ export default function QuestionDBUploadPage() {
         sessionStorage.setItem("logica_pending_new_workbooks", JSON.stringify(nextPending));
         sessionStorage.removeItem("logica_factory_stats_cache_v1");
       } catch {}
+
+      const seededMisconceptions = await syncSeedMisconceptionsToDb(supabase, workingData);
+      if (seededMisconceptions > 0) {
+        addLog(`🧠 대표 오답 패턴 사전(question_misconception_pattern) 시드 ${seededMisconceptions}건 동기화 완료.`);
+      }
 
       const totalProcessed = (onlyUpdateTaxonomyForExisting ? existingItemsToPatch.length : 0) + processedCount;
       addLog(`🎉 모든 동기화 작업 최종 완료!`);
@@ -537,7 +588,18 @@ export default function QuestionDBUploadPage() {
                 className="mt-0.5 w-4 h-4 accent-indigo-600 rounded cursor-pointer"
               />
               <span className="text-xs text-slate-800 font-bold leading-relaxed">
-                🔒 이미 존재하는 <code className="text-indigo-700">question_id</code>는 기존 이미지·정답·문제 텍스트를 유지하고 <span className="text-indigo-700 underline">분류/난이도 10개 항목(taxonomy_id, taxonomy_name, sub_taxonomy_id, sub_taxonomy_name, thk_taxonomy_id, thk_taxonomy_name, difficulty, solving_probability, cognitive_level, problem_type)만 업데이트</span>하기
+                🔒 이미 존재하는 <code className="text-indigo-700">question_id</code>는 기존 이미지·정답·문제 텍스트를 유지하고 <span className="text-indigo-700 underline">분류/난이도 및 V2 도형·발문 메타만 업데이트</span>하기
+              </span>
+            </label>
+            <label className="mt-2.5 pt-2.5 border-t border-blue-200 flex items-start gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoRelinkByHash}
+                onChange={(e) => setAutoRelinkByHash(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-indigo-600 rounded cursor-pointer"
+              />
+              <span className="text-xs text-slate-800 font-bold leading-relaxed">
+                🔗 <span className="text-indigo-700">개편 이동 문항 자동 승계 (content_hash)</span>: 지문·정답이 동일한 기존 문항이 DB에 있으면 새 UUID 대신 기존 <code className="text-indigo-700">question_id</code>·크롭 이미지·IRT 통계를 자동 승계하기
               </span>
             </label>
           </div>

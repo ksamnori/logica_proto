@@ -779,7 +779,12 @@ export default function ClinicViewer() {
     setTimeout(() => { if ((window as any).MathJax) (window as any).MathJax.typesetPromise(); }, 100);
   };
 
-  const gradeHandwrittenAnswerWithGemini = async (dataUrl: string, correct: string, qText: string): Promise<any> => {
+  const gradeHandwrittenAnswerWithGemini = async (
+    dataUrl: string,
+    correct: string,
+    qText: string,
+    qMeta?: { question_id?: any; tq_id?: any }
+  ): Promise<any> => {
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 30000);
     const activeStudentId =
@@ -795,6 +800,8 @@ export default function ClinicViewer() {
           correct,
           questionText: qText,
           studentId: activeStudentId,
+          questionId: qMeta?.question_id ?? null,
+          tqId: qMeta?.tq_id ?? null,
         }) 
       });
       const rawText = await res.text();
@@ -816,15 +823,44 @@ export default function ClinicViewer() {
     }
   };
 
-  const generateAiHint = async (qText: string): Promise<string> => {
+  const reportTutorOutcome = (qMeta: any, resolutionCode: string) => {
+    const qid = qMeta?.question_id;
     const activeStudentId =
       studentInfo.id ||
       (typeof window !== 'undefined' ? localStorage.getItem('logica_student_id') || '' : '');
+    if (!qid || !activeStudentId || !['RO', 'TO', 'TX', 'TC'].includes(resolutionCode)) return;
+    void fetch('/api/clinic-hint', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        studentId: activeStudentId,
+        questionId: qid,
+        resolutionCode,
+      }),
+    }).catch(() => {});
+  };
+
+  const generateAiHint = async (
+    qText: string,
+    qMeta?: { question_id?: any; tq_id?: any },
+    wrongAns?: string | null
+  ): Promise<string> => {
+    const activeStudentId =
+      studentInfo.id ||
+      (typeof window !== 'undefined' ? localStorage.getItem('logica_student_id') || '' : '');
+    const safeWrong =
+      wrongAns && !String(wrongAns).startsWith('data:image') ? String(wrongAns).slice(0, 160) : null;
     try {
       const res = await fetch('/api/clinic-hint', { 
         method: 'POST', 
         headers: { 'Content-Type': 'application/json' }, 
-        body: JSON.stringify({ questionText: qText, studentId: activeStudentId }) 
+        body: JSON.stringify({
+          questionText: qText,
+          studentId: activeStudentId,
+          questionId: qMeta?.question_id ?? null,
+          tqId: qMeta?.tq_id ?? null,
+          lastWrongAnswer: safeWrong,
+        }) 
       });
       if (!res.ok) throw new Error('API 오류');
       const data = await res.json();
@@ -845,7 +881,7 @@ export default function ClinicViewer() {
     if (!qItem || !isSubj || mode !== 'pen' || !drawing) return Promise.resolve();
     const stageEl = (typeof document !== 'undefined' && idx === currentQIndex) ? document.getElementById('clinic-question-stage') : null;
     const p = captureCompositeQuestionImage(stageEl, drawing)
-      .then((compUrl) => gradeHandwrittenAnswerWithGemini(compUrl || drawing, qItem.answer, qItem.questionText))
+      .then((compUrl) => gradeHandwrittenAnswerWithGemini(compUrl || drawing, qItem.answer, qItem.questionText, qItem))
       .then((meta: any) => { penGradeCache.current[idx] = !!meta.is_correct; penGradeMetaCache.current[idx] = meta; })
       .catch(() => {})
       .finally(() => { delete penGradeInFlight.current[idx]; });
@@ -1133,8 +1169,9 @@ export default function ClinicViewer() {
 
       if (useAI) {
         try {
-          gradingMeta = await gradeHandwrittenAnswerWithGemini(aiCompositeAns, qItem.answer, qItem.questionText);
+          gradingMeta = await gradeHandwrittenAnswerWithGemini(aiCompositeAns, qItem.answer, qItem.questionText, qItem);
           isCorrect = !!gradingMeta.is_correct;
+          penGradeMetaCache.current[currentQIndex] = gradingMeta;
         } catch (err: any) {
           const safeMsg = String(err?.message || '잠시 후 다시 시도해주세요.')
             .replace(/AI\s*/gi, '')
@@ -1158,6 +1195,8 @@ export default function ClinicViewer() {
             await supabaseClient.from('student_incorrect_record').update({ status: 'TX' }).eq('record_id', qItem.record_id);
             await appendToExistingIncorrectPrint(qItem);
         }
+        const usedAiHintOnPen = !!(hintState.current[currentQIndex] && hintState.current[currentQIndex].revealed);
+        if (gotTaHint || usedAiHintOnPen) reportTutorOutcome(qItem, 'TX');
         recheckState.current[currentQIndex] = 'pending';
         const payload = {
           uid: qItem.uid, qNum: currentQIndex + 1,
@@ -1219,6 +1258,8 @@ export default function ClinicViewer() {
               if (!qItem.record_id && (qItem.tq_id || qItem.question_id)) { qItem.record_id = await upsertIncorrectRecord(qItem, gradingCode); await appendToExistingIncorrectPrint(qItem); }
           }
         }
+        const usedAiHintOnKey = !!(hintState.current[currentQIndex] && hintState.current[currentQIndex].revealed);
+        if (gotTaHint || usedAiHintOnKey) reportTutorOutcome(qItem, 'TX');
         setResultModal({ isCorrect: false, note: gotTaHint ? '선생님 힌트를 받았지만 아직 오답이에요. (TX로 기록됨)' : null, canRecheck: false });
       }
     } catch (err: any) {
@@ -1264,6 +1305,9 @@ export default function ClinicViewer() {
     const helped = taHintState.current[idx] || usedHint;
     const wasWrongBefore = currentStatus === 'wrong_red' || currentStatus === 'X' || currentStatus === 'TX' || currentStatus === 'B';
     const newStatus = explicitTaCode || (helped ? 'TO' : (wasWrongBefore || params.retry ? 'RO' : 'O'));
+    if (['RO', 'TO', 'TC'].includes(newStatus)) {
+      reportTutorOutcome(qItem, newStatus);
+    }
     
     // O, RO, TO, TC 모두 문항 마무리 완료 처리 (resolved_at 기록)
     const resolved = true;
@@ -1884,7 +1928,11 @@ export default function ClinicViewer() {
             
             let finalHintText = q.hintText;
             if (!finalHintText && q.needsAiHint) {
-              finalHintText = await generateAiHint(q.questionText);
+              const prevWrongAns =
+                penGradeMetaCache.current[currentQIndex]?.recognized_text ||
+                studentAnswers.current[currentQIndex] ||
+                null;
+              finalHintText = await generateAiHint(q.questionText, q, prevWrongAns);
             } else if (!finalHintText) {
               finalHintText = "등록된 힌트가 없습니다.";
             }

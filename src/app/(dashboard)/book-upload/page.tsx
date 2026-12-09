@@ -4,6 +4,12 @@
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
+import {
+  ensureHashesAndRelinkExistingQuestions,
+  extractV2QuestionColumns,
+  stripV2QuestionColumns,
+  syncSeedMisconceptionsToDb,
+} from "@/lib/questionV2Utils";
 
 interface ParsedQuestion {
   question_id: string;
@@ -32,6 +38,9 @@ interface TextbookQuestionInsert {
   book_id: string; 
   page_number: number;
   question_number: string;
+  sub_num?: number;
+  sub_sub_num?: number;
+  sort_order?: number;
   answer: string | null;
   question_category: string;
   problem_type: string | null;
@@ -54,6 +63,7 @@ export default function BookUploadPage() {
   const [bookTitle, setBookTitle] = useState("");
   const [bookType, setBookType] = useState("주교재");
   const [targetSessions, setTargetSessions] = useState(12);
+  const [editionCode, setEditionCode] = useState("2027_v1");
 
   const [fileData, setFileData] = useState<ParsedQuestion[] | null>(null);
   const [fileName, setFileName] = useState("");
@@ -63,8 +73,12 @@ export default function BookUploadPage() {
   const [uploadLogs, setUploadLogs] = useState<string[]>([]);
 
   const [isDragOver, setIsDragOver] = useState(false);
-  // 이미 존재하는 question_id에 대해 분류/난이도 메타데이터만 부분 업데이트할지 여부
+  // 이미 존재하는 question_id에 대해 분류/난이도(+신규 V2 도형/발문) 메타데이터만 부분 업데이트할지 여부
   const [onlyUpdateTaxonomyForExisting, setOnlyUpdateTaxonomyForExisting] = useState(true);
+  // 개편 교재: 동일 지문·정답 문항을 지문 해시(content_hash)로 기존 question_id 및 크롭 이미지에 자동 재연결
+  const [autoRelinkByHash, setAutoRelinkByHash] = useState(true);
+  // 개편 교재: 동일 교재명의 이전 판본(구판)을 덮어쓰지 않고 아카이브 동결 후 새 판본 book_id로 생성
+  const [archivePreviousEdition, setArchivePreviousEdition] = useState(true);
 
   useEffect(() => {
     const checkAccess = async () => {
@@ -184,9 +198,22 @@ export default function BookUploadPage() {
     setUploadProgress(0);
 
     try {
+      addLog(`🚀 [Step 0] 문항 지문 해시(content_hash) 산출 및 개편 이동 문항 매칭 검사 중...`);
+      const { items: workingData, relinkedCount, hashSupported } =
+        await ensureHashesAndRelinkExistingQuestions(supabase, fileData, autoRelinkByHash);
+      if (autoRelinkByHash) {
+        if (!hashSupported) {
+          addLog(`ℹ️ DB에 아직 V2 content_hash 컬럼이 없어 지문 매칭을 건너뛰고 기본 모드로 진행합니다.`);
+        } else if (relinkedCount > 0) {
+          addLog(`🔗 기존 DB 동일 문항 ${relinkedCount}건 자동 재연결 완료! (구판 크롭 이미지·IRT 정답률 통계 승계)`);
+        } else {
+          addLog(`✅ 지문 해시 검사 완료 (기존 DB 중복 이동 문항 0건).`);
+        }
+      }
+
       addLog(`🚀 [Step 1] 마스터 DB(question_db)에 데이터 안전 동기화 시작...`);
 
-      const allIds = fileData.map(q => q.question_id).filter(Boolean);
+      const allIds = workingData.map(q => q.question_id).filter(Boolean);
       const existingMasterIdSet = new Set<string>();
       const fetchChunkSize = 200;
 
@@ -203,7 +230,7 @@ export default function BookUploadPage() {
       const existingMasterToPatch: ParsedQuestion[] = [];
       const newMasterToUpsert: ParsedQuestion[] = [];
 
-      fileData.forEach((q) => {
+      workingData.forEach((q) => {
         if (!q.question_id) return;
         if (onlyUpdateTaxonomyForExisting && existingMasterIdSet.has(q.question_id)) {
           existingMasterToPatch.push(q);
@@ -217,12 +244,13 @@ export default function BookUploadPage() {
       const step1Total = existingMasterToPatch.length + newMasterToUpsert.length;
 
       if (onlyUpdateTaxonomyForExisting && existingMasterToPatch.length > 0) {
-        addLog(`🛠️ [Step 1] 마스터 DB 기존 문항 ${existingMasterToPatch.length}건: 본문·정답·이미지는 보존하고 분류/난이도 항목만 부분 업데이트 중...`);
+        addLog(`🛠️ [Step 1] 마스터 DB 기존 문항 ${existingMasterToPatch.length}건: 본문·정답·이미지는 보존하고 분류/난이도 및 V2 도형·발문 메타만 부분 업데이트 중...`);
         const patchBatchSize = 25;
         for (let i = 0; i < existingMasterToPatch.length; i += patchBatchSize) {
           const batch = existingMasterToPatch.slice(i, i + patchBatchSize);
           await Promise.all(
             batch.map(async (q) => {
+              const v2Cols = extractV2QuestionColumns(q, normalizedBookTitle);
               const patchPayload: Record<string, any> = {
                 taxonomy_id: q.taxonomy_id ?? null,
                 taxonomy_name: q.taxonomy_name ?? null,
@@ -236,6 +264,19 @@ export default function BookUploadPage() {
                 problem_type: q.problem_type ?? null,
                 updated_at: new Date().toISOString(),
               };
+              if (v2Cols.content_hash) patchPayload.content_hash = v2Cols.content_hash;
+              if (v2Cols.target_grade_code) patchPayload.target_grade_code = v2Cols.target_grade_code;
+              if (v2Cols.visual_desc) {
+                patchPayload.has_visual = true;
+                patchPayload.visual_type = v2Cols.visual_type;
+                patchPayload.visual_desc = v2Cols.visual_desc;
+              }
+              if (v2Cols.visual_spec) {
+                patchPayload.has_visual = true;
+                patchPayload.visual_type = v2Cols.visual_type;
+                patchPayload.visual_spec = v2Cols.visual_spec;
+              }
+              if (v2Cols.tutor_hints) patchPayload.tutor_hints = v2Cols.tutor_hints;
               if (q.image_url && String(q.image_url).trim() !== "" && String(q.image_url) !== "null") {
                 patchPayload.image_url = q.image_url;
               }
@@ -254,10 +295,19 @@ export default function BookUploadPage() {
                 patchPayload.answer_image_url = q.answer_image_url;
               }
 
-              const { error: patchErr } = await supabase
+              let { error: patchErr } = await supabase
                 .from('question_db')
                 .update(patchPayload)
                 .eq('question_id', q.question_id);
+
+              if (patchErr) {
+                const fallbackPatch = stripV2QuestionColumns(patchPayload);
+                const retry = await supabase
+                  .from('question_db')
+                  .update(fallbackPatch)
+                  .eq('question_id', q.question_id);
+                patchErr = retry.error;
+              }
 
               if (patchErr) throw new Error(`마스터 DB 부분 업데이트 오류 (${q.question_id}): ${patchErr.message}`);
             })
@@ -276,6 +326,7 @@ export default function BookUploadPage() {
           final_printed_page: q.final_printed_page ? String(q.final_printed_page) : null,
           question_number: q.question_number ? String(q.question_number) : null,
           sub_num: typeof q.sub_num === 'number' ? q.sub_num : 0,
+          sub_sub_num: typeof q.sub_sub_num === 'number' ? q.sub_sub_num : 0,
           problem_type: q.problem_type || null,
           difficulty: mapDifficulty(q.difficulty), 
           solving_probability: safeInteger(q.solving_probability),
@@ -303,51 +354,116 @@ export default function BookUploadPage() {
           thk_taxonomy_name: q.thk_taxonomy_name || null,
           book_name: normStr(q.book_name) || normalizedBookTitle,
           source_book_name: normStr(q.source_book_name) || normStr(q.book_name) || normalizedBookTitle,
+          ...extractV2QuestionColumns(q, normalizedBookTitle),
           updated_at: new Date().toISOString()
         }));
 
         for (let i = 0; i < masterDbData.length; i += chunkSize) {
           const chunk = masterDbData.slice(i, i + chunkSize);
-          const { error: upsertErr } = await supabase.from('question_db').upsert(chunk, { onConflict: 'question_id' });
+          let { error: upsertErr } = await supabase.from('question_db').upsert(chunk, { onConflict: 'question_id' });
+          if (upsertErr) {
+            const legacyChunk = chunk.map((row) => stripV2QuestionColumns(row));
+            const retry = await supabase.from('question_db').upsert(legacyChunk, { onConflict: 'question_id' });
+            upsertErr = retry.error;
+          }
           if (upsertErr) throw new Error(`마스터 DB 병합 오류: ${upsertErr.message}`);
           step1Processed += chunk.length;
           setUploadProgress(Math.round((step1Processed / (step1Total || 1)) * 40)); 
         }
       }
-      addLog(`✅ [Step 1 완료] 마스터 DB 업데이트 완료 (신규/전체병합 ${newMasterToUpsert.length}건, 분류 부분업데이트 ${existingMasterToPatch.length}건).`);
 
-      addLog(`🚀 [Step 2] 교재 골격(textbook) 확인 중...`);
+      const seededMisconceptions = await syncSeedMisconceptionsToDb(supabase, workingData);
+      if (seededMisconceptions > 0) {
+        addLog(`🧠 대표 오답 패턴 사전(question_misconception_pattern) 시드 ${seededMisconceptions}건 동기화 완료.`);
+      }
+      addLog(`✅ [Step 1 완료] 마스터 DB 업데이트 완료 (신규/전체병합 ${newMasterToUpsert.length}건, 부분업데이트 ${existingMasterToPatch.length}건).`);
+
+      addLog(`🚀 [Step 2] 교재 골격(textbook) 및 판본(${editionCode.trim() || '2026_v1'}) 확인 중...`);
+      const cleanEdition = editionCode.trim() || "2026_v1";
       let currentBookId: string; 
-      
-      const { data: existingBook, error: checkErr } = await supabase.from('textbook').select('book_id').eq('title', normalizedBookTitle).eq('book_type', bookType).maybeSingle();
-      if (checkErr) throw new Error("교재 중복 확인 오류");
-
       const existingTqMap: Record<string, number> = {};
 
-      if (existingBook) {
-        if (!confirm(`이미 '${bookTitle}' 교재가 존재합니다.\n기존 문항을 삭제하지 않고 변경사항은 덮어쓰며, 새 문항은 이어서 추가하시겠습니까?`)) { 
-          setIsUploading(false); return; 
+      // V2 판본 컬럼 지원 여부 확인 조회
+      const { data: sameTitleBooks, error: v2BookCheckErr } = await supabase
+        .from('textbook')
+        .select('book_id, edition_code, root_book_id, is_archived')
+        .eq('title', normalizedBookTitle)
+        .eq('book_type', bookType);
+
+      if (!v2BookCheckErr && Array.isArray(sameTitleBooks)) {
+        const exactEditionBook = sameTitleBooks.find((b: any) => String(b.edition_code || '2026_v1') === cleanEdition);
+        const olderBooks = sameTitleBooks.filter((b: any) => String(b.edition_code || '2026_v1') !== cleanEdition);
+
+        if (exactEditionBook) {
+          if (!confirm(`이미 '${normalizedBookTitle}' [${cleanEdition}] 판본이 존재합니다.\n해당 판본 내에서 변경사항을 갱신하고 새 문항을 추가하시겠습니까?`)) {
+            setIsUploading(false); return;
+          }
+          currentBookId = exactEditionBook.book_id;
+          const { data: existingQs } = await supabase.from('textbook_question').select('tq_id, question_id').eq('book_id', currentBookId);
+          existingQs?.forEach((q: any) => { if (q.question_id) existingTqMap[q.question_id] = q.tq_id; });
+          addLog(`✅ 동일 판본(${cleanEdition}) 감지됨. 기존 수록 문항 ${Object.keys(existingTqMap).length}개 로드 완료.`);
+        } else {
+          const rootId = olderBooks[0]?.root_book_id || olderBooks[0]?.book_id || null;
+          if (archivePreviousEdition && olderBooks.length > 0) {
+            const activeOldIds = olderBooks.filter((b: any) => !b.is_archived).map((b: any) => b.book_id);
+            if (activeOldIds.length > 0) {
+              await supabase
+                .from('textbook')
+                .update({ is_archived: true, archived_at: new Date().toISOString() })
+                .in('book_id', activeOldIds);
+              addLog(`📦 구판 교재 ${activeOldIds.length}건을 안전하게 아카이브 동결했습니다 (기존 학생 숙제·오답 이력 100% 보존).`);
+            }
+          }
+          const { data: newBook, error: insertBookErr } = await supabase
+            .from('textbook')
+            .insert({
+              title: normalizedBookTitle,
+              book_type: bookType,
+              target_sessions: targetSessions,
+              tenant_id: null,
+              edition_code: cleanEdition,
+              root_book_id: rootId ? String(rootId) : null,
+              is_archived: false,
+            })
+            .select('book_id')
+            .single();
+
+          if (insertBookErr || !newBook) throw new Error(`개편 교재 생성 실패: ${insertBookErr?.message}`);
+          currentBookId = newBook.book_id;
+          if (!rootId) {
+            await supabase.from('textbook').update({ root_book_id: String(currentBookId) }).eq('book_id', currentBookId);
+          }
+          addLog(`✅ [Step 2 완료] 새 판본(${cleanEdition}) 교재 골격 생성 완료!`);
         }
-        currentBookId = existingBook.book_id;
-        
-        const { data: existingQs } = await supabase.from('textbook_question').select('tq_id, question_id').eq('book_id', currentBookId);
-        if (existingQs) {
-          existingQs.forEach(q => {
-            if (q.question_id) existingTqMap[q.question_id] = q.tq_id;
-          });
-        }
-        addLog(`✅ 기존 교재 감지됨. 기존 문항 ${Object.keys(existingTqMap).length}개 로드 완료.`);
       } else {
-        const { data: newBook, error: insertBookErr } = await supabase.from('textbook').insert({
-            title: normalizedBookTitle, 
-            book_type: bookType, 
-            target_sessions: targetSessions, 
-            tenant_id: null 
-        }).select('book_id').single();
-        
-        if (insertBookErr || !newBook) throw new Error(`교재 생성 실패: ${insertBookErr?.message}`);
-        currentBookId = newBook.book_id;
-        addLog(`✅ [Step 2 완료] 전 지점 공용 교재 골격 새롭게 세팅 완료`);
+        // V2 SQL 미적용 환경 하위 호환 폴백
+        const { data: existingBook, error: checkErr } = await supabase.from('textbook').select('book_id').eq('title', normalizedBookTitle).eq('book_type', bookType).maybeSingle();
+        if (checkErr) throw new Error("교재 중복 확인 오류");
+
+        if (existingBook) {
+          if (!confirm(`이미 '${bookTitle}' 교재가 존재합니다.\n기존 문항을 삭제하지 않고 변경사항은 덮어쓰며, 새 문항은 이어서 추가하시겠습니까?`)) { 
+            setIsUploading(false); return; 
+          }
+          currentBookId = existingBook.book_id;
+          const { data: existingQs } = await supabase.from('textbook_question').select('tq_id, question_id').eq('book_id', currentBookId);
+          if (existingQs) {
+            existingQs.forEach(q => {
+              if (q.question_id) existingTqMap[q.question_id] = q.tq_id;
+            });
+          }
+          addLog(`✅ 기존 교재 감지됨. 기존 문항 ${Object.keys(existingTqMap).length}개 로드 완료.`);
+        } else {
+          const { data: newBook, error: insertBookErr } = await supabase.from('textbook').insert({
+              title: normalizedBookTitle, 
+              book_type: bookType, 
+              target_sessions: targetSessions, 
+              tenant_id: null 
+          }).select('book_id').single();
+          
+          if (insertBookErr || !newBook) throw new Error(`교재 생성 실패: ${insertBookErr?.message}`);
+          currentBookId = newBook.book_id;
+          addLog(`✅ [Step 2 완료] 전 지점 공용 교재 골격 새롭게 세팅 완료`);
+        }
       }
       
       setUploadProgress(50);
@@ -357,7 +473,7 @@ export default function BookUploadPage() {
       const toInsert: TextbookQuestionInsert[] = [];
       const toUpdate: (TextbookQuestionInsert & { tq_id: number })[] = [];
 
-      fileData.forEach((q) => {
+      workingData.forEach((q, idx) => {
         let pageNum = parseInt(String(q.final_printed_page) || "");
         if (isNaN(pageNum)) pageNum = q.detected_page_num || 0;
         const qNumberStr = q.question_number ? String(q.question_number) : '0';
@@ -366,6 +482,9 @@ export default function BookUploadPage() {
           book_id: currentBookId,
           page_number: pageNum,
           question_number: qNumberStr,
+          sub_num: typeof q.sub_num === 'number' ? q.sub_num : safeInteger(q.sub_num, 0) ?? 0,
+          sub_sub_num: typeof q.sub_sub_num === 'number' ? q.sub_sub_num : safeInteger(q.sub_sub_num, 0) ?? 0,
+          sort_order: (idx + 1) * 10,
           answer: q.answer || null,
           question_category: '일반',
           problem_type: q.problem_type || null,
@@ -437,7 +556,7 @@ export default function BookUploadPage() {
                 .eq('tq_id', tq_id);
 
               if (fullUpdateErr) {
-                const { taxonomy_name, sub_taxonomy_id, sub_taxonomy_name, thk_taxonomy_name, ...fallbackData } = updateData;
+                const { taxonomy_name, sub_taxonomy_id, sub_taxonomy_name, thk_taxonomy_name, sub_num, sub_sub_num, sort_order, ...fallbackData } = updateData;
                 await supabase.from('textbook_question').update(fallbackData).eq('tq_id', tq_id);
               }
             }
@@ -454,7 +573,7 @@ export default function BookUploadPage() {
           const { error: insertQErr } = await supabase.from('textbook_question').insert(chunk as any);
           if (insertQErr) {
             // 만약 textbook_question 테이블에 아직 신규 컬럼이 없는 경우 호환 컬럼만으로 재시도
-            const fallbackChunk = chunk.map(({ taxonomy_name, sub_taxonomy_id, sub_taxonomy_name, thk_taxonomy_name, ...rest }) => rest);
+            const fallbackChunk = chunk.map(({ taxonomy_name, sub_taxonomy_id, sub_taxonomy_name, thk_taxonomy_name, sub_num, sub_sub_num, sort_order, ...rest }) => rest);
             const { error: retryErr } = await supabase.from('textbook_question').insert(fallbackChunk as any);
             if (retryErr) throw new Error(`문항 이어붙이기 오류: ${retryErr.message}`);
           }
@@ -521,7 +640,29 @@ export default function BookUploadPage() {
                 className="mt-0.5 w-4 h-4 accent-indigo-600 rounded cursor-pointer"
               />
               <span className="text-xs text-slate-800 font-bold leading-relaxed">
-                🔒 이미 존재하는 <code className="text-indigo-700">question_id</code>는 기존 정답·문제 텍스트·페이지 정보를 유지하고 <span className="text-indigo-700 underline">교재/마스터 분류·난이도 항목(taxonomy_id, taxonomy_name, sub_taxonomy_id, sub_taxonomy_name, thk_taxonomy_id, thk_taxonomy_name, difficulty, problem_type 등)만 업데이트</span>하기
+                🔒 이미 존재하는 <code className="text-indigo-700">question_id</code>는 기존 정답·문제 텍스트·페이지 정보를 유지하고 <span className="text-indigo-700 underline">교재/마스터 분류·난이도 및 V2 도형(visual_spec)·발문(tutor_hints) 메타만 업데이트</span>하기
+              </span>
+            </label>
+            <label className="mt-2.5 pt-2.5 border-t border-blue-200 flex items-start gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoRelinkByHash}
+                onChange={(e) => setAutoRelinkByHash(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-indigo-600 rounded cursor-pointer"
+              />
+              <span className="text-xs text-slate-800 font-bold leading-relaxed">
+                🔗 <span className="text-indigo-700">개편 이동 문항 자동 승계 (content_hash)</span>: 다른 교재에서 섞여 들어와 페이지·번호만 바뀐 동일 문항은 새 UUID 대신 기존 <code className="text-indigo-700">question_id</code>·크롭 이미지·IRT 정답률을 그대로 이어받기
+              </span>
+            </label>
+            <label className="mt-2.5 pt-2.5 border-t border-blue-200 flex items-start gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={archivePreviousEdition}
+                onChange={(e) => setArchivePreviousEdition(e.target.checked)}
+                className="mt-0.5 w-4 h-4 accent-indigo-600 rounded cursor-pointer"
+              />
+              <span className="text-xs text-slate-800 font-bold leading-relaxed">
+                📦 <span className="text-indigo-700">구판 학생 이력 보호 (아카이브 분리)</span>: 같은 이름의 구판 교재가 있을 때 덮어쓰지 않고 구판을 동결(<code>is_archived=true</code>)한 뒤 새 판본(<code>edition_code</code>) 교재로 분리 생성하기
               </span>
             </label>
           </div>
@@ -572,6 +713,21 @@ export default function BookUploadPage() {
                 <input type="number" value={targetSessions} onChange={(e) => setTargetSessions(parseInt(e.target.value) || 1)} className="w-full px-4 py-3 rounded-xl border border-slate-300 font-bold text-slate-800 focus:outline-none focus:border-indigo-500 shadow-sm" />
                 <span className="absolute right-4 top-1/2 -translate-y-1/2 font-bold text-slate-400">회차</span>
               </div>
+            </div>
+
+            <div className="col-span-2">
+              <label className="block text-sm font-bold text-slate-700 mb-2">
+                교재 판본 코드 (<code>edition_code</code>)
+                <span className="text-xs bg-emerald-100 text-emerald-700 px-1.5 py-0.5 rounded ml-1.5 font-bold">개편 분리 관리</span>
+              </label>
+              <input
+                type="text"
+                value={editionCode}
+                onChange={(e) => setEditionCode(e.target.value)}
+                placeholder="예: 2027_v1"
+                className="w-full px-4 py-2.5 rounded-xl border border-slate-300 font-bold text-slate-800 focus:outline-none focus:border-indigo-500 shadow-sm"
+              />
+              <p className="text-xs text-slate-500 mt-1 ml-1">※ 기존 교재 기본 판본은 <code>2026_v1</code>이며, 개편 신판은 <code>2027_v1</code> 등으로 구분하면 기존 출제 이력과 섞이지 않습니다.</p>
             </div>
           </div>
 

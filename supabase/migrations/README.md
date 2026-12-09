@@ -8,7 +8,7 @@
 
 ---
 
-## 순차 마이그레이션 목록 (01 ~ 14)
+## 순차 마이그레이션 목록 (01 ~ 17)
 
 | 순서 | 마이그레이션 파일 (`supabase/migrations/`) | 핵심 역할 |
 | :--- | :--- | :--- |
@@ -26,6 +26,10 @@
 | 12 | `20261203124400_async_job_queue_setup.sql` | 시험지 PDF · 음성 회의록 · 비전 파싱용 비동기 작업 큐(`async_job_queue`) |
 | 13 | `20261203131800_hq_multitenant_and_group_isolation.sql` | 2계층 법인 그룹(`company_group_id`) 메신저 격리 & 외부 기업 본부 홈 분양 |
 | 14 | `20261203160000_board_sso_and_tenant_bridge.sql` | `logica_board ↔ logica-admin` 일회용 서명 SSO 논스 & 사업자번호 테넌트 브리지 |
+| 15 | `20261203220500_fix_42501_authenticated_grants.sql` | 인증 세션(`authenticated`) 누락 권한 보강 패치 |
+| 16 | `20261204084500_tc_grading_code_migration.sql` | `TC`(선생님과 고침) 채점 기호 신설 및 `is_completed` 정규화 |
+| 17 | `20261207161500_exam_lineage_archive_migration.sql` | 시험지 버전 계보(`root_exam_id`, `version_no`) 및 아카이브 스키마 |
+| 18 | `20261209150500_ai_tutor_and_edition_v2.sql` | 교재 개편 판본(`edition_code`) · 시각 도형 스펙(`visual_spec`) · 2계층 오답 사전 · 온톨로지 · 플레이북 |
 
 ---
 
@@ -47,7 +51,8 @@ SELECT
     SELECT 1 FROM information_schema.columns
      WHERE table_schema = 'public' AND table_name = 'academy_tenant' AND column_name = 'company_group_id'
   )                                                                                 AS m13_multitenant_applied,
-  to_regclass('public.bridge_sso_nonce') IS NOT NULL                                AS m14_board_bridge_applied;
+  to_regclass('public.bridge_sso_nonce') IS NOT NULL                                AS m14_board_bridge_applied,
+  to_regclass('public.tutor_playbook') IS NOT NULL                                  AS m18_ai_tutor_v2_applied;
 ```
 
 ---

@@ -105,6 +105,9 @@ export default function AttendanceControlPanel({ classStats, todayIso, onQueueMe
 
   const fetchAttendance = async (classId: string) => {
     if (!classId) return;
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session?.access_token) return;
+
     const today = getKSTDateStr();
     const yesterday = getKSTDateStr(-1);
     const tId = localStorage.getItem("logica_tenant_id");
@@ -131,6 +134,7 @@ export default function AttendanceControlPanel({ classStats, todayIso, onQueueMe
     const [stRes, clinicRes, attRes] = await Promise.all([stQuery, clinicQuery, attQuery]);
     
     if (stRes.error || !stRes.data) {
+      if (stRes.error?.code === "42501") return;
       console.error("데이터 로딩 오류:", stRes.error);
       setAttStudents([]);
       return;
