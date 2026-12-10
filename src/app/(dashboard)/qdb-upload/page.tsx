@@ -6,7 +6,9 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import {
   ensureHashesAndRelinkExistingQuestions,
+  buildV2PatchFields,
   extractV2QuestionColumns,
+  getOfficialAnswerOverride,
   stripV2QuestionColumns,
   syncSeedMisconceptionsToDb,
 } from "@/lib/questionV2Utils";
@@ -299,7 +301,6 @@ export default function QuestionDBUploadPage() {
           const batch = existingItemsToPatch.slice(i, i + patchBatchSize);
           await Promise.all(
             batch.map(async (q) => {
-              const v2Cols = extractV2QuestionColumns(q, finalBookName);
               const patchPayload: Record<string, any> = {
                 taxonomy_id: sanitizeCurriculumId(q.taxonomy_id),
                 taxonomy_name: q.taxonomy_name ?? null,
@@ -313,19 +314,7 @@ export default function QuestionDBUploadPage() {
                 problem_type: sanitizeProblemType(q.problem_type),
                 updated_at: new Date().toISOString(),
               };
-              if (v2Cols.content_hash) patchPayload.content_hash = v2Cols.content_hash;
-              if (v2Cols.target_grade_code) patchPayload.target_grade_code = v2Cols.target_grade_code;
-              if (v2Cols.visual_desc) {
-                patchPayload.has_visual = true;
-                patchPayload.visual_type = v2Cols.visual_type;
-                patchPayload.visual_desc = v2Cols.visual_desc;
-              }
-              if (v2Cols.visual_spec) {
-                patchPayload.has_visual = true;
-                patchPayload.visual_type = v2Cols.visual_type;
-                patchPayload.visual_spec = v2Cols.visual_spec;
-              }
-              if (v2Cols.tutor_hints) patchPayload.tutor_hints = v2Cols.tutor_hints;
+              Object.assign(patchPayload, buildV2PatchFields(q, finalBookName));
               // 업로드된 JSON에 유효한 이미지/정답 정보가 포함된 경우에는 누락되지 않도록 함께 업데이트 (null이면 기존 DB 값 보존)
               if (q.image_url && String(q.image_url).trim() !== "" && String(q.image_url) !== "null") {
                 patchPayload.image_url = q.image_url;
@@ -379,18 +368,23 @@ export default function QuestionDBUploadPage() {
               }
 
               // textbook_question 에 동일 question_id 가 존재하는 경우에도 분류/난이도 정보 동기화
+              const tqSyncPayload: Record<string, any> = {
+                taxonomy_id: q.taxonomy_id ?? null,
+                taxonomy_name: q.taxonomy_name ?? null,
+                sub_taxonomy_id: q.sub_taxonomy_id ?? null,
+                sub_taxonomy_name: q.sub_taxonomy_name ?? null,
+                thk_taxonomy_id: q.thk_taxonomy_id ?? null,
+                thk_taxonomy_name: q.thk_taxonomy_name ?? null,
+                difficulty: mapDifficulty(q.difficulty),
+                problem_type: q.problem_type ?? null,
+              };
+              // 공식 정답지로 교정된 정답은 교재 수록 문항에도 반영 (숙제 채점이 textbook_question.answer를 씁니다)
+              const officialTqAnswer = getOfficialAnswerOverride(q);
+              if (officialTqAnswer) tqSyncPayload.answer = officialTqAnswer;
+
               const { error: tqSyncErr } = await supabase
                 .from('textbook_question')
-                .update({
-                  taxonomy_id: q.taxonomy_id ?? null,
-                  taxonomy_name: q.taxonomy_name ?? null,
-                  sub_taxonomy_id: q.sub_taxonomy_id ?? null,
-                  sub_taxonomy_name: q.sub_taxonomy_name ?? null,
-                  thk_taxonomy_id: q.thk_taxonomy_id ?? null,
-                  thk_taxonomy_name: q.thk_taxonomy_name ?? null,
-                  difficulty: mapDifficulty(q.difficulty),
-                  problem_type: q.problem_type ?? null,
-                })
+                .update(tqSyncPayload)
                 .eq('question_id', q.question_id);
 
               if (tqSyncErr) {
@@ -475,7 +469,7 @@ export default function QuestionDBUploadPage() {
           
           book_name: finalBookName || normalizeNfc(q.book_name),
           source_book_name: finalBookName || normalizeNfc(q.source_book_name) || normalizeNfc(q.book_name),
-          ...extractV2QuestionColumns(q, finalBookName),
+          ...extractV2QuestionColumns(q, finalBookName, true),
           
           updated_at: new Date().toISOString()
         };

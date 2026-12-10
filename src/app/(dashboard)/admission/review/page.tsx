@@ -19,6 +19,7 @@ import {
   isIncompleteGradeCode,
   shouldPreferAnswerCandidate,
 } from "@/lib/gradingCodes";
+import QuestionIssueReportButton from "@/components/common/QuestionIssueReportButton";
 
 const isAdmissionExamType = (typeStr?: string | null): boolean =>
   Boolean(typeStr && (typeStr.includes("입학테스트") || typeStr.includes("진단평가")));
@@ -1846,9 +1847,17 @@ function ReviewContent() {
                   <h3 className="font-bold text-blue-800 border-b border-blue-200 pb-2 mb-3">정답 (Answer)</h3>
                   {modalQ.items.map((row: any, idx: number) => {
                     const q = row.question; const pre = modalQ.items.length > 1 ? `<b class="text-blue-600">(${idx + 1})</b> ` : '';
+                    const qidForReport = q?.real_question_id || q?.question_id || row?.question_id;
                     return (
-                      <div key={idx} className="mb-4">
-                        <div dangerouslySetInnerHTML={{ __html: pre + formatMathTextForWeb(q.answer) }} className="math-text text-blue-700 font-bold text-lg whitespace-pre-wrap" />
+                      <div key={idx} className="mb-4 flex flex-col gap-2">
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div dangerouslySetInnerHTML={{ __html: pre + formatMathTextForWeb(q.answer) }} className="math-text text-blue-700 font-bold text-lg whitespace-pre-wrap" />
+                          <QuestionIssueReportButton
+                            questionId={qidForReport}
+                            currentAnswer={q?.answer}
+                            studentId={contextIds.studentId || studentIdParam || null}
+                          />
+                        </div>
                         {getCleanUrl(q.answer_image_url) && <img src={getCleanUrl(q.answer_image_url)} className="max-w-xs mt-2 rounded border border-slate-200" alt="A" />}
                       </div>
                     );

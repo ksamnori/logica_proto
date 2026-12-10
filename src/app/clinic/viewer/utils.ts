@@ -189,6 +189,64 @@ export const combineDbHints = (step1: any, step2: any) => {
   return `<b>[개념]</b><br/>${s1 && s1 !== 'null' && s1 !== 'undefined' ? s1 : '생략됨'}<br/><br/><b>[접근법]</b><br/>${s2 && s2 !== 'null' && s2 !== 'undefined' ? s2 : '생략됨'}`;
 };
 
+const HINT_STAGE_KEYS = ['hint_1_nudge', 'hint_2_strategy', 'hint_3_scaffold'] as const;
+
+/** V2 3단계 발문(tutor_hints)을 [1단계, 2단계, 3단계] 문자열 배열로. 없으면 빈 배열. */
+export const parseTutorHintStages = (raw: any): string[] => {
+  if (!raw) return [];
+  let obj = raw;
+  if (typeof obj === 'string') {
+    try { obj = JSON.parse(obj); } catch { return []; }
+  }
+  if (!obj || typeof obj !== 'object') return [];
+  return HINT_STAGE_KEYS
+    .map((k) => String(obj[k] ?? '').trim())
+    .filter((s) => s && s !== 'null' && s !== 'undefined');
+};
+
+/**
+ * 해설·발문이 공식 정답과 맞는지 판정합니다.
+ * AI 정답이 공식 정답과 달랐는데(MISMATCH) 아직 공식 정답 기준으로 다시 만들지 않았다면 쓰지 않습니다.
+ */
+export const isSolutionTrusted = (status: any, grounded: any): boolean =>
+  String(status || 'UNVERIFIED') !== 'MISMATCH' || grounded === true || grounded === 'true';
+
+/**
+ * 클리닉 문항의 힌트 필드를 한 곳에서 결정합니다.
+ * - V2 3단계 발문이 있으면(개편 교재): 교재 종류와 상관없이 단계별 힌트 제공 (주교재·부교재 포함)
+ * - 없으면 기존 방식 유지: 주교재·부교재는 힌트 없음, 그 외는 해설 요약 또는 AI 생성
+ */
+export const resolveHintFields = (opts: {
+  row?: any;
+  raw?: any;
+  bookType?: string | null;
+  isTextbookItem?: boolean;
+}): { hasHint: boolean; needsAiHint: boolean; hintText: string | null; hintStages: string[] } => {
+  const pick = (k: string) => {
+    const v = opts.row?.[k];
+    return v !== undefined && v !== null && v !== '' ? v : opts.raw?.[k];
+  };
+  const trusted = isSolutionTrusted(pick('answer_verification_status'), pick('solution_grounded'));
+  const stages = trusted ? parseTutorHintStages(pick('tutor_hints')) : [];
+
+  if (stages.length > 0) {
+    // 서버(/api/clinic-hint)가 단계 발문을 바로 돌려주고(API 비용 0), 처음 보는 오답일 때만 맞춤 힌트를 생성합니다.
+    return { hasHint: true, needsAiHint: true, hintText: null, hintStages: stages };
+  }
+
+  const dbHint = trusted ? combineDbHints(pick('step_1_concept'), pick('step_2_approach')) : null;
+  if (opts.isTextbookItem) {
+    const tb = textbookHintFields(opts.bookType);
+    return {
+      hasHint: !!dbHint || tb.hasHint,
+      needsAiHint: !dbHint && tb.needsAiHint,
+      hintText: dbHint || tb.hintText,
+      hintStages: [],
+    };
+  }
+  return { hasHint: true, needsAiHint: !dbHint, hintText: dbHint, hintStages: [] };
+};
+
 /**
  * 🌟 학생이 문제(지문 텍스트 + 문제 이미지) 위에 펜으로 작성한 캔버스를
  * 화면상의 실제 렌더링 좌표(getBoundingClientRect) 그대로 하나의 이미지로 합성합니다.

@@ -6,7 +6,9 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import {
   ensureHashesAndRelinkExistingQuestions,
+  buildV2PatchFields,
   extractV2QuestionColumns,
+  getOfficialAnswerOverride,
   stripV2QuestionColumns,
   syncSeedMisconceptionsToDb,
 } from "@/lib/questionV2Utils";
@@ -250,7 +252,6 @@ export default function BookUploadPage() {
           const batch = existingMasterToPatch.slice(i, i + patchBatchSize);
           await Promise.all(
             batch.map(async (q) => {
-              const v2Cols = extractV2QuestionColumns(q, normalizedBookTitle);
               const patchPayload: Record<string, any> = {
                 taxonomy_id: q.taxonomy_id ?? null,
                 taxonomy_name: q.taxonomy_name ?? null,
@@ -264,19 +265,7 @@ export default function BookUploadPage() {
                 problem_type: q.problem_type ?? null,
                 updated_at: new Date().toISOString(),
               };
-              if (v2Cols.content_hash) patchPayload.content_hash = v2Cols.content_hash;
-              if (v2Cols.target_grade_code) patchPayload.target_grade_code = v2Cols.target_grade_code;
-              if (v2Cols.visual_desc) {
-                patchPayload.has_visual = true;
-                patchPayload.visual_type = v2Cols.visual_type;
-                patchPayload.visual_desc = v2Cols.visual_desc;
-              }
-              if (v2Cols.visual_spec) {
-                patchPayload.has_visual = true;
-                patchPayload.visual_type = v2Cols.visual_type;
-                patchPayload.visual_spec = v2Cols.visual_spec;
-              }
-              if (v2Cols.tutor_hints) patchPayload.tutor_hints = v2Cols.tutor_hints;
+              Object.assign(patchPayload, buildV2PatchFields(q, normalizedBookTitle));
               if (q.image_url && String(q.image_url).trim() !== "" && String(q.image_url) !== "null") {
                 patchPayload.image_url = q.image_url;
               }
@@ -354,7 +343,7 @@ export default function BookUploadPage() {
           thk_taxonomy_name: q.thk_taxonomy_name || null,
           book_name: normStr(q.book_name) || normalizedBookTitle,
           source_book_name: normStr(q.source_book_name) || normStr(q.book_name) || normalizedBookTitle,
-          ...extractV2QuestionColumns(q, normalizedBookTitle),
+          ...extractV2QuestionColumns(q, normalizedBookTitle, true),
           updated_at: new Date().toISOString()
         }));
 
@@ -522,7 +511,7 @@ export default function BookUploadPage() {
           await Promise.all(chunk.map(async (item) => {
             const { tq_id, ...updateData } = item;
             if (onlyUpdateTaxonomyForExisting) {
-              const partialTqPayload = {
+              const partialTqPayload: Record<string, any> = {
                 taxonomy_id: updateData.taxonomy_id,
                 taxonomy_name: updateData.taxonomy_name,
                 sub_taxonomy_id: updateData.sub_taxonomy_id,
@@ -532,6 +521,9 @@ export default function BookUploadPage() {
                 difficulty: updateData.difficulty,
                 problem_type: updateData.problem_type,
               };
+              // 공식 정답지로 교정된 정답은 교재 수록 문항(textbook_question.answer)에도 반영 (숙제 채점이 이 값을 씁니다)
+              const officialTqAnswer = getOfficialAnswerOverride(updateData.raw_metadata as Record<string, any>);
+              if (officialTqAnswer) partialTqPayload.answer = officialTqAnswer;
               const { error: tqUpdateErr } = await supabase
                 .from('textbook_question')
                 .update(partialTqPayload)

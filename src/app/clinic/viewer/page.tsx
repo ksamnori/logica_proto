@@ -843,13 +843,16 @@ export default function ClinicViewer() {
   const generateAiHint = async (
     qText: string,
     qMeta?: { question_id?: any; tq_id?: any },
-    wrongAns?: string | null
+    wrongAns?: string | null,
+    hintStage: number = 1,
+    fallbackText?: string | null
   ): Promise<string> => {
     const activeStudentId =
       studentInfo.id ||
       (typeof window !== 'undefined' ? localStorage.getItem('logica_student_id') || '' : '');
     const safeWrong =
       wrongAns && !String(wrongAns).startsWith('data:image') ? String(wrongAns).slice(0, 160) : null;
+    const genericFallback = fallbackText || '문제의 조건을 다시 한번 꼼꼼히 읽고 식을 세워보세요.';
     try {
       const res = await fetch('/api/clinic-hint', { 
         method: 'POST', 
@@ -860,12 +863,13 @@ export default function ClinicViewer() {
           questionId: qMeta?.question_id ?? null,
           tqId: qMeta?.tq_id ?? null,
           lastWrongAnswer: safeWrong,
+          hintStage,
         }) 
       });
       if (!res.ok) throw new Error('API 오류');
       const data = await res.json();
-      return (data.hint || '').trim() || '문제의 조건을 다시 한번 꼼꼼히 읽고 식을 세워보세요.';
-    } catch (e) { return '문제의 조건을 다시 한번 꼼꼼히 읽고 식을 세워보세요.'; }
+      return (data.hint || '').trim() || genericFallback;
+    } catch (e) { return genericFallback; }
   };
 
   const ensurePenGraded = useCallback((idx: number): Promise<void> => {
@@ -1800,15 +1804,28 @@ export default function ClinicViewer() {
                     </div>
                   )}
                   <div className="flex gap-3">
-                    {q.hasHint !== false && (
-                      <button 
-                        onClick={() => setHintModal({ cost: 30 })} 
-                        disabled={hintState.current[currentQIndex]?.revealed} 
-                        className={`flex-1 border text-base py-3 rounded-xl shadow-sm font-bold transition-colors ${hintState.current[currentQIndex]?.revealed ? 'bg-slate-100 text-slate-400 border-slate-200' : 'bg-white border-blue-200 hover:bg-blue-100 text-blue-700'}`}
-                      >
-                        {hintState.current[currentQIndex]?.revealed ? "💡 힌트 열람 완료" : "💡 힌트 열어보기 (-30 포인트)"}
-                      </button>
-                    )}
+                    {q.hasHint !== false && (() => {
+                      const hs = hintState.current[currentQIndex];
+                      const stages: string[] = Array.isArray(q.hintStages) ? q.hintStages : [];
+                      const shownStage = hs?.revealed ? (hs.stage || 1) : 0;
+                      const canOpenNext = !hs?.revealed || (stages.length > shownStage);
+                      const nextStage = shownStage + 1;
+                      const cost = shownStage === 0 ? 30 : 20;
+                      const label = !hs?.revealed
+                        ? (stages.length > 0 ? `💡 1단계 힌트 열어보기 (-${cost} 포인트)` : `💡 힌트 열어보기 (-${cost} 포인트)`)
+                        : canOpenNext
+                          ? `💡 ${nextStage}단계 힌트 보기 (-${cost} 포인트)`
+                          : '💡 힌트 열람 완료';
+                      return (
+                        <button 
+                          onClick={() => setHintModal({ cost, stage: nextStage })} 
+                          disabled={!canOpenNext} 
+                          className={`flex-1 border text-base py-3 rounded-xl shadow-sm font-bold transition-colors ${!canOpenNext ? 'bg-slate-100 text-slate-400 border-slate-200' : 'bg-white border-blue-200 hover:bg-blue-100 text-blue-700'}`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })()}
                     <button onClick={handleAwayToggle} disabled={awayCooldown.isActive || (!myAwayActive && Object.values(callState.current).some(v=>v))} className={`shrink-0 border text-base font-bold py-3 px-6 rounded-xl shadow-sm transition-colors ${myAwayActive ? 'bg-amber-500 border-amber-500 text-white' : 'bg-white border-slate-300 hover:bg-slate-100 text-slate-600 disabled:opacity-40 disabled:cursor-not-allowed'}`}>{awayCooldown.isActive ? `⏳ ${Math.ceil(awayCooldown.remainingMs / 1000)}초` : myAwayActive ? '↩️ 자리 복귀' : '🚶 화장실 다녀오기'}</button>
                   </div>
                   {q.hasHint !== false && hintState.current[currentQIndex]?.revealed && (
@@ -1923,15 +1940,27 @@ export default function ClinicViewer() {
           hintRequestInFlightRef.current = true;
           try {
             const cost = hintModal.cost;
-            if (hintState.current[currentQIndex]?.revealed) { setHintModal(null); return; }
+            const stages: string[] = Array.isArray(q.hintStages) ? q.hintStages : [];
+            const hqCur = hintState.current[currentQIndex];
+            const shownStage = hqCur?.revealed ? (hqCur.stage || 1) : 0;
+            const targetStage = Math.max(1, Number(hintModal.stage) || shownStage + 1);
+            const isStaged = stages.length > 0;
+            if (hqCur?.revealed && (!isStaged || targetStage <= shownStage || targetStage > stages.length)) {
+              setHintModal(null);
+              return;
+            }
             setHintModal((prev: any) => prev && { ...prev, loading: true });
-            
+
+            const prevWrongAns =
+              penGradeMetaCache.current[currentQIndex]?.recognized_text ||
+              studentAnswers.current[currentQIndex] ||
+              null;
+
             let finalHintText = q.hintText;
-            if (!finalHintText && q.needsAiHint) {
-              const prevWrongAns =
-                penGradeMetaCache.current[currentQIndex]?.recognized_text ||
-                studentAnswers.current[currentQIndex] ||
-                null;
+            if (isStaged) {
+              // 개편 교재: 서버가 검증된 단계 발문을 돌려주고, 처음 보는 오답이면 맞춤 힌트를 만듭니다.
+              finalHintText = await generateAiHint(q.questionText, q, prevWrongAns, targetStage, stages[targetStage - 1]);
+            } else if (!finalHintText && q.needsAiHint) {
               finalHintText = await generateAiHint(q.questionText, q, prevWrongAns);
             } else if (!finalHintText) {
               finalHintText = "등록된 힌트가 없습니다.";
@@ -1943,11 +1972,17 @@ export default function ClinicViewer() {
             
             const hq = hintState.current[currentQIndex] || { revealed: false, hintText: '' };
             hq.revealed = true; 
-            hq.hintText = finalHintText;
+            if (isStaged) {
+              const block = `<b>[${targetStage}단계 힌트]</b><br/>${finalHintText}`;
+              hq.hintText = hq.hintText ? `${hq.hintText}<br/><br/>${block}` : block;
+              hq.stage = targetStage;
+            } else {
+              hq.hintText = finalHintText;
+            }
             hintState.current[currentQIndex] = hq; 
             saveHintState(studentInfo.id, q, hq);
             setHintPanelExpanded(true);
-            sendAction('hint', { qNum: currentQIndex + 1, level: 1 });
+            sendAction('hint', { qNum: currentQIndex + 1, level: isStaged ? targetStage : 1 });
             setHintModal(null); 
             forceUpdate();
           } catch (err) {

@@ -9,8 +9,28 @@ import {
   fetchQuestionsWithFallback,
   resolveQuestionOrPlaceholder,
 } from '@/lib/examItemIntegrity';
-import { formatMathTextForWeb, getCleanUrl, safeParseOptions, combineDbHints, textbookHintFields, hydrateHintState } from '../utils';
+import { formatMathTextForWeb, getCleanUrl, safeParseOptions, resolveHintFields, hydrateHintState } from '../utils';
 import { shouldPreferAnswerCandidate } from '@/lib/gradingCodes';
+
+const FRESH_Q_BASE_COLS =
+  'question_id, question_2, image_2_url, step_1_concept, step_2_approach, final_printed_page, detected_page_num, question_number';
+const FRESH_Q_SELECT_TIERS = [
+  `${FRESH_Q_BASE_COLS}, tutor_hints, answer_verification_status, solution_grounded`,
+  `${FRESH_Q_BASE_COLS}, tutor_hints`,
+  FRESH_Q_BASE_COLS,
+];
+
+/**
+ * 과제 문항의 최신 question_db 값을 조회합니다.
+ * V2/V2.1 SQL 적용 전에는 없는 컬럼 때문에 조회가 실패하므로, 컬럼을 줄여 가며 다시 시도합니다.
+ */
+async function selectFreshQuestionRows(client: SupabaseClient, ids: any[]): Promise<{ data: any[] }> {
+  for (const cols of FRESH_Q_SELECT_TIERS) {
+    const { data, error } = await client.from('question_db').select(cols).in('question_id', ids);
+    if (!error) return { data: data || [] };
+  }
+  return { data: [] };
+}
 
 // 대문항(그룹) 기준 균등 배점 + 서브문항((1),(2) 등) 분할 배점 및 TO/RO 부분점수(score_ratio) 계산 유틸리티
 
@@ -390,7 +410,7 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
 
         if (targetQId && qDbMap.has(targetQId)) {
           const qItem = qDbMap.get(targetQId);
-          const dbHint = combineDbHints(qItem.step_1_concept, qItem.step_2_approach);
+          const hintFields = resolveHintFields({ row: qItem });
           const hideImg1 = isQuestionImageHidden(studentHiddenSet, qItem.question_id, 1);
           const hideImg2 = isQuestionImageHidden(studentHiddenSet, qItem.question_id, 2);
           mapped.push({
@@ -399,8 +419,8 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
             questionText2: qItem.question_2 ? formatMathTextForWeb(qItem.question_2) : '',
             imageUrl: hideImg1 ? '' : getCleanUrl(qItem.image_url), image2Url: hideImg2 ? '' : getCleanUrl(qItem.image_2_url), options: safeParseOptions(qItem.options),
             answer: String(qItem.answer || '').trim(), explanation: qItem.explanation || qItem.solution || '',
-            hintText: dbHint,
-            aiGradable: qItem.ai_gradable !== false, hasHint: true, needsAiHint: !dbHint,
+            ...hintFields,
+            aiGradable: qItem.ai_gradable !== false,
             pageNum: qItem.page_number || qItem.final_printed_page || qItem.detected_page_num,
             questionNum: qItem.question_number
           });
@@ -408,8 +428,7 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
           const tq = tqMap.get(r.tq_id);
           const raw = tq.raw_metadata || {};
           const freshQ: any = qDbMap.get(tq.question_id) || {};
-          const dbHint = combineDbHints(freshQ.step_1_concept || raw.step_1_concept, freshQ.step_2_approach || raw.step_2_approach);
-          const tbFields = textbookHintFields(tq.textbook?.book_type);
+          const hintFields = resolveHintFields({ row: freshQ, raw, bookType: tq.textbook?.book_type, isTextbookItem: true });
           
           const hideImg1 = isQuestionImageHidden(studentHiddenSet, tq.question_id, 1);
           const hideImg2 = isQuestionImageHidden(studentHiddenSet, tq.question_id, 2);
@@ -419,9 +438,7 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
             questionText2: (freshQ.question_2 || raw.question_2) ? formatMathTextForWeb(freshQ.question_2 || raw.question_2) : '',
             imageUrl: hideImg1 ? '' : getCleanUrl(raw.image_url || raw.imageUrl || tq.image_url), image2Url: hideImg2 ? '' : getCleanUrl(freshQ.image_2_url || raw.image_2_url), options: safeParseOptions(raw.options),
             answer: String(tq.answer || '').trim(), explanation: raw.explanation || raw.solution || '',
-            hintText: dbHint || tbFields.hintText,
-            hasHint: !!dbHint || tbFields.hasHint,
-            needsAiHint: !dbHint && tbFields.needsAiHint,
+            ...hintFields,
             bookId: tq.book_id, bookType: tq.textbook?.book_type, bookTitle: tq.textbook?.title,
             aiGradable: tq.ai_gradable !== false,
             pageNum: tq.page_number || freshQ.final_printed_page || freshQ.detected_page_num || raw.page_number || raw.detected_page_num,
@@ -569,7 +586,7 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
       const hiddenImageSet = extractHiddenImageSet(matchedMaster?.layout_settings);
 
       const mapped = validItems.map((it:any, i:number) => {
-        const dbHint = combineDbHints(it.question_db.step_1_concept, it.question_db.step_2_approach);
+        const hintFields = resolveHintFields({ row: it.question_db });
         const qId = it.question_db.question_id;
         const hideImg1 = isQuestionImageHidden(hiddenImageSet, qId, 1);
         const hideImg2 = isQuestionImageHidden(hiddenImageSet, qId, 2);
@@ -583,8 +600,8 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
           image2Url: hideImg2 ? '' : getCleanUrl(it.question_db.image_2_url),
           options: safeParseOptions(it.question_db.options),
           answer: String(it.question_db.answer || '').trim(), explanation: it.question_db.explanation || it.question_db.solution || '',
-          hintText: dbHint,
-          aiGradable: it.question_db.ai_gradable !== false, hasHint: true, needsAiHint: !dbHint,
+          ...hintFields,
+          aiGradable: it.question_db.ai_gradable !== false,
           pageNum: it.question_db.page_number || it.question_db.final_printed_page || it.question_db.detected_page_num,
           questionNum: it.question_db.question_number
         };
@@ -650,7 +667,7 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
     const hiddenImageSet = extractHiddenImageSet(master?.layout_settings);
     
     const rows = validItems.map((it: any) => {
-      const dbHint = combineDbHints(it.question_db.step_1_concept, it.question_db.step_2_approach);
+      const hintFields = resolveHintFields({ row: it.question_db });
       const qId = it.question_db.question_id;
       const hideImg1 = isQuestionImageHidden(hiddenImageSet, qId, 1);
       const hideImg2 = isQuestionImageHidden(hiddenImageSet, qId, 2);
@@ -664,8 +681,8 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
         image2Url: hideImg2 ? '' : getCleanUrl(it.question_db.image_2_url),
         options: safeParseOptions(it.question_db.options),
         answer: String(it.question_db.answer || '').trim(), explanation: it.question_db.explanation || it.question_db.solution || '',
-        hintText: dbHint,
-        aiGradable: it.question_db.ai_gradable !== false, hasHint: true, needsAiHint: !dbHint,
+        ...hintFields,
+        aiGradable: it.question_db.ai_gradable !== false,
         pageNum: it.question_db.page_number || it.question_db.final_printed_page || it.question_db.detected_page_num,
         questionNum: it.question_db.question_number
       };
@@ -704,15 +721,14 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
 
       const hwQIds = qs.map((qItem: any) => qItem.question_id).filter(Boolean);
       const { data: freshQDb } = hwQIds.length > 0 
-        ? await supabaseClient.from('question_db').select('question_id, question_2, image_2_url, step_1_concept, step_2_approach, final_printed_page, detected_page_num, question_number').in('question_id', hwQIds)
+        ? await selectFreshQuestionRows(supabaseClient, hwQIds)
         : { data: [] };
       const freshQDbMap = new Map((freshQDb || []).map((qItem: any) => [qItem.question_id, qItem]));
 
       const mappedHw = qs.map((qItem:any, i:number) => {
         const raw = qItem.raw_metadata || {};
         const freshQ: any = freshQDbMap.get(qItem.question_id) || {};
-        const dbHint = combineDbHints(freshQ.step_1_concept || raw.step_1_concept, freshQ.step_2_approach || raw.step_2_approach);
-        const tbFields = textbookHintFields(qItem.bookType);
+        const hintFields = resolveHintFields({ row: freshQ, raw, bookType: qItem.bookType, isTextbookItem: true });
 
         return {
           index: i, uid: 'rq' + i + '_' + Date.now(), homework_id: qItem.homeworkId, tq_id: qItem.tq_id, question_id: qItem.question_id,
@@ -720,9 +736,7 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
           questionText2: (freshQ.question_2 || raw.question_2) ? formatMathTextForWeb(freshQ.question_2 || raw.question_2) : '',
           imageUrl: getCleanUrl(raw.image_url || raw.imageUrl || qItem.image_url), image2Url: getCleanUrl(freshQ.image_2_url || raw.image_2_url), options: safeParseOptions(raw.options),
           answer: String(qItem.answer || '').trim(), explanation: raw.explanation || raw.solution || '', 
-          hintText: dbHint || tbFields.hintText,
-          hasHint: !!dbHint || tbFields.hasHint,
-          needsAiHint: !dbHint && tbFields.needsAiHint,
+          ...hintFields,
           bookId: qItem.book_id, bookType: qItem.bookType, bookTitle: qItem.bookTitle,
           aiGradable: qItem.ai_gradable !== false,
           pageNum: qItem.page_number || freshQ.final_printed_page || freshQ.detected_page_num || raw.page_number || raw.detected_page_num,
@@ -760,7 +774,7 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
       
       const mapped = records.filter((r:any) => r.question_db && !isConfidentialIncorrectRecord(r)).map((r:any, i:number) => {
         const qItem = r.question_db;
-        const dbHint = combineDbHints(qItem.step_1_concept, qItem.step_2_approach);
+        const hintFields = resolveHintFields({ row: qItem });
         const hideImg1 = isQuestionImageHidden(studentHiddenSet, qItem.question_id, 1);
         const hideImg2 = isQuestionImageHidden(studentHiddenSet, qItem.question_id, 2);
         return {
@@ -769,8 +783,8 @@ export function useClinicDataFetch({ supabaseClient, studentInfo, params, forceU
           questionText2: qItem.question_2 ? formatMathTextForWeb(qItem.question_2) : '',
           imageUrl: hideImg1 ? '' : getCleanUrl(qItem.image_url), image2Url: hideImg2 ? '' : getCleanUrl(qItem.image_2_url), options: safeParseOptions(qItem.options),
           answer: String(qItem.answer || '').trim(), explanation: qItem.explanation || qItem.solution || '', 
-          hintText: dbHint,
-          aiGradable: qItem.ai_gradable !== false, hasHint: true, needsAiHint: !dbHint,
+          ...hintFields,
+          aiGradable: qItem.ai_gradable !== false,
           pageNum: qItem.page_number || qItem.final_printed_page || qItem.detected_page_num,
           questionNum: qItem.question_number
         };

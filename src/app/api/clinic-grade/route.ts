@@ -1,26 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
 import {
   checkDistributedRateLimit,
   getClientIpFromRequest,
   verifyClinicApiCaller,
 } from '@/lib/clinicApiGuard';
+import {
+  getClinicReaderClient,
+  getClinicServiceClient,
+  resolveTrustedStudentId,
+} from '@/lib/clinicServerClients';
 
 const MAX_IMAGE_DATA_URL_LEN = 8_000_000; // ~6MB base64 상한
 const MAX_QUESTION_TEXT_LEN = 8_000;
 const MAX_CORRECT_TEXT_LEN = 1_000;
-
-function getSupabaseServerClient() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    '';
-  if (!url || !key) return null;
-  return createClient(url, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-}
 
 export async function POST(req: NextRequest) {
   try {
@@ -94,13 +86,15 @@ export async function POST(req: NextRequest) {
       .slice(0, MAX_QUESTION_TEXT_LEN);
     const safeCorrect = String(correct ?? '').slice(0, MAX_CORRECT_TEXT_LEN);
 
-    const supabaseAdmin = getSupabaseServerClient();
+    const readerClient = getClinicReaderClient();
+    const serviceClient = getClinicServiceClient();
+    const trustedStudentId = resolveTrustedStudentId(caller.actorKey, studentId);
     let visualContextLine = '';
     const cleanQuestionId = questionId ? String(questionId).trim() : '';
 
-    if (supabaseAdmin && cleanQuestionId) {
+    if (readerClient && cleanQuestionId) {
       try {
-        const { data: qMeta } = await supabaseAdmin
+        const { data: qMeta } = await readerClient
           .from('question_db')
           .select('visual_desc')
           .eq('question_id', cleanQuestionId)
@@ -201,8 +195,8 @@ export async function POST(req: NextRequest) {
     if (
       parsed &&
       parsed.is_correct === false &&
-      supabaseAdmin &&
-      studentId &&
+      serviceClient &&
+      trustedStudentId &&
       cleanQuestionId &&
       String(parsed.recognized_text || '').trim() !== ''
     ) {
@@ -211,10 +205,10 @@ export async function POST(req: NextRequest) {
           tqId !== undefined && tqId !== null && !Number.isNaN(Number(tqId))
             ? Number(tqId)
             : null;
-        const { data: logResult } = await supabaseAdmin.rpc(
+        const { data: logResult } = await serviceClient.rpc(
           'log_student_mistake_and_match_pattern',
           {
-            p_student_id: String(studentId).trim(),
+            p_student_id: trustedStudentId,
             p_question_id: cleanQuestionId,
             p_recognized_answer: String(parsed.recognized_text || '').trim(),
             p_recognized_work_steps: String(parsed.recognized_work_steps || '').trim() || null,

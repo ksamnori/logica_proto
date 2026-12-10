@@ -6,6 +6,7 @@ import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import StudentEditModal from "@/components/student/StudentEditModal";
 import ConsultModal from "@/components/student/ConsultModal";
+import StudentDiagnosisProfileTab from "@/components/student/StudentDiagnosisProfileTab";
 import { BillingModal, PaymentModal } from "@/components/student/BillingModals";
 import { deleteConsultLog as deleteConsultLogAction } from "@/app/actions/consultation";
 import { deleteStudentCompletely } from "@/app/actions/consultation";
@@ -444,6 +445,7 @@ export default function StudentDetailPage() {
   };
   const [isNotFound, setIsNotFound] = useState(false);
   const [allowedActions, setAllowedActions] = useState<string[]>([]);
+  const [isPermLoaded, setIsPermLoaded] = useState(false);
 
   // 데이터 상태
   const [student, setStudent] = useState<any>(null);
@@ -554,22 +556,64 @@ export default function StudentDetailPage() {
   }, [selectedDate, attendances]);
 
   const loadPermissions = async () => {
-    const role = localStorage.getItem("logica_instructor_role") || "TEACHER";
-    const pos = localStorage.getItem("logica_instructor_position") || "";
-    const tId = localStorage.getItem("logica_tenant_id");
-    const isSA = role === 'SUPER_ADMIN' || pos.includes('최고관리자');
-    const isPrin = role === 'ADMIN' || pos.includes('원장');
+    try {
+      const role = localStorage.getItem("logica_instructor_role") || "TEACHER";
+      const pos = localStorage.getItem("logica_instructor_position") || "";
+      const tId = localStorage.getItem("logica_tenant_id");
+      const isTeacherMode = role === "TEACHER";
+      const isSA =
+        !isTeacherMode &&
+        (role === "SUPER_ADMIN" || pos.includes("최고관리자") || pos.includes("대장"));
+      const isPrin =
+        !isTeacherMode &&
+        (role === "ADMIN" || (pos.includes("원장") && !pos.includes("부원장")));
 
-    if (isSA || isPrin) {
-      setAllowedActions(["action_view_consult", "action_view_exam", "action_view_clinic", "action_edit_attend"]);
-      return;
-    }
+      if (isSA) {
+        setAllowedActions([
+          "action_view_consult",
+          "action_view_exam",
+          "action_view_clinic",
+          "action_edit_attend",
+          "action_view_diagnosis_profile",
+        ]);
+        return;
+      }
 
-    if (tId) {
-      const { data } = await supabase.from('tenant_role_permissions').select('allowed_menus').eq('tenant_id', tId).eq('role_name', role).maybeSingle();
-      if (data && data.allowed_menus) setAllowedActions(data.allowed_menus);
+      const baseActions = isPrin
+        ? ["action_view_consult", "action_view_exam", "action_view_clinic", "action_edit_attend"]
+        : [];
+
+      if (tId) {
+        const { data } = await supabase
+          .from("tenant_role_permissions")
+          .select("allowed_menus")
+          .eq("tenant_id", tId)
+          .eq("role_name", role)
+          .maybeSingle();
+        const dbMenus: string[] = Array.isArray(data?.allowed_menus) ? data.allowed_menus : [];
+        if (isPrin) {
+          // 원장도 학습 프로필 진단(action_view_diagnosis_profile)은 최고관리자가 권한 관리에서 명시적으로 허용했을 때만 열람 가능
+          const merged = new Set(baseActions);
+          if (dbMenus.includes("action_view_diagnosis_profile")) {
+            merged.add("action_view_diagnosis_profile");
+          }
+          setAllowedActions(Array.from(merged));
+        } else {
+          setAllowedActions(dbMenus);
+        }
+      } else if (isPrin) {
+        setAllowedActions(baseActions);
+      }
+    } finally {
+      setIsPermLoaded(true);
     }
   };
+
+  useEffect(() => {
+    if (isPermLoaded && activeTab === "profile" && !allowedActions.includes("action_view_diagnosis_profile")) {
+      setActiveTab("info");
+    }
+  }, [isPermLoaded, activeTab, allowedActions]);
 
   const loadInitialData = async () => {
     try {
@@ -1599,6 +1643,7 @@ export default function StudentDetailPage() {
     { id: 'progress', name: '진도 기록' },
     ...(allowedActions.includes('action_view_exam') ? [{ id: 'exam', name: '테스트 성적' }] : []),
     { id: 'hw', name: '과제 현황' },
+    ...(allowedActions.includes('action_view_diagnosis_profile') ? [{ id: 'profile', name: '🩺 학습 프로필 진단' }] : []),
     { id: 'lesson_log', name: '수업일지' },
     { id: 'makeup', name: '보강 이력' },
     { id: 'billing', name: '수납/청구' },
@@ -1650,6 +1695,13 @@ export default function StudentDetailPage() {
             {(student.status === "휴원" || student.status === "퇴원") && (
               <button onClick={() => setIsReEnrollModalOpen(true)} className="px-4 py-2 bg-emerald-600 text-white font-bold rounded-lg shadow-sm hover:bg-emerald-700 text-xs animate-pulse">🔄 복귀/재등록</button>
             )}
+            {allowedActions.includes("action_view_diagnosis_profile") && (
+              <button
+                onClick={() => handleSelectTab("profile")}
+                className="px-3.5 py-2 bg-indigo-50 text-indigo-700 font-bold rounded-lg border border-indigo-200 shadow-sm hover:bg-indigo-100 text-xs"
+                title="기존 채점 데이터 기반 유형 숙달도·오답 습관·힌트 의존도를 확인하고 검증합니다"
+              >🩺 학습 진단 검증</button>
+            )}
             <button
               onClick={() => window.open(`/print/monthly-report?student_id=${studentId}`, "_blank")}
               className="px-4 py-2 bg-white text-slate-700 font-bold rounded-lg border border-slate-300 shadow-sm hover:bg-slate-50 text-xs"
@@ -1687,6 +1739,9 @@ export default function StudentDetailPage() {
               />
             )}
             {activeTab === "hw" && <HwTab hwList={hwList} />}
+            {activeTab === "profile" && allowedActions.includes("action_view_diagnosis_profile") && (
+              <StudentDiagnosisProfileTab studentId={studentId} studentName={student.name} />
+            )}
             {activeTab === "lesson_log" && <LessonLogTab lessonLogList={lessonLogList} isLoading={isLessonLogLoading} studentName={student.name} />}
             {activeTab === "makeup" && <MakeupTab makeupList={makeupList} />}
             {activeTab === "billing" && <BillingTab billingList={billingList} setIsBillingModalOpen={setIsBillingModalOpen} setPayFormInit={setPayFormInit} setIsPaymentModalOpen={setIsPaymentModalOpen} />}

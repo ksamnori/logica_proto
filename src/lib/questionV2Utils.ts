@@ -117,7 +117,8 @@ export function inferTargetGradeCode(
 
 export function extractV2QuestionColumns(
   q: Record<string, any>,
-  fallbackBookName?: string
+  fallbackBookName?: string,
+  forInsert: boolean = false
 ): Record<string, any> {
   const visualSpec =
     parseJsonObjectSafe(q.visual_spec) || parseJsonObjectSafe(q.visual_spec_json);
@@ -138,15 +139,17 @@ export function extractV2QuestionColumns(
     hasImage;
 
   const rawVisType = String(q.visual_type ?? "").trim().toUpperCase();
-  const visualType = hasVisual
-    ? VALID_VISUAL_TYPES.has(rawVisType) && rawVisType !== "NONE"
+  const specKind =
+    visualSpec && typeof visualSpec.kind === "string" ? String(visualSpec.kind).trim().toUpperCase() : "";
+  // 이미지만 있고 도형 유형 정보가 없는 문항은 추측하지 않고 미분류(null)로 둡니다.
+  // (예전에는 PLANE_GEOMETRY로 기본 지정해 그래프·표·입체 문항까지 잘못 분류되던 문제 수정)
+  const visualType: string | null = !hasVisual
+    ? "NONE"
+    : VALID_VISUAL_TYPES.has(rawVisType) && rawVisType !== "NONE"
       ? rawVisType
-      : visualSpec && typeof visualSpec.kind === "string" && VALID_VISUAL_TYPES.has(visualSpec.kind.toUpperCase())
-        ? visualSpec.kind.toUpperCase()
-        : hasImage
-          ? "PLANE_GEOMETRY"
-          : "NONE"
-    : "NONE";
+      : VALID_VISUAL_TYPES.has(specKind) && specKind !== "NONE"
+        ? specKind
+        : null;
 
   let tutorHints = parseJsonObjectSafe(q.tutor_hints);
   if (!tutorHints && (q.hint_1_nudge || q.hint_2_strategy || q.hint_3_scaffold)) {
@@ -175,7 +178,16 @@ export function extractV2QuestionColumns(
     q.book_name || q.source_book_name || fallbackBookName || q.pdf_source
   );
 
-  return {
+  const cleanText = (v: unknown): string | null => {
+    if (v === null || v === undefined) return null;
+    const s = String(v).normalize("NFC").trim();
+    return s && s.toLowerCase() !== "null" ? s : null;
+  };
+
+  const rawStatus = String(q.answer_verification_status ?? "").trim().toUpperCase();
+  const rawSource = String(q.answer_source ?? "").trim().toUpperCase();
+
+  const result: Record<string, any> = {
     content_hash: contentHash,
     origin_question_id: originQid,
     target_grade_code: targetGradeCode,
@@ -185,7 +197,101 @@ export function extractV2QuestionColumns(
     visual_spec: visualSpec,
     tutor_hints: tutorHints,
   };
+
+  // 공식 정답지 대조 결과 (JSON에 값이 있을 때만 포함 → 기존 검수 결과를 빈 값으로 덮어쓰지 않음)
+  const officialAnswer = cleanText(q.official_answer);
+  const aiAnswer = cleanText(q.ai_answer);
+  if (officialAnswer) result.official_answer = officialAnswer;
+  if (aiAnswer) result.ai_answer = aiAnswer;
+  if (VALID_ANSWER_SOURCES.has(rawSource)) result.answer_source = rawSource;
+  if (VALID_VERIFICATION_STATUSES.has(rawStatus)) result.answer_verification_status = rawStatus;
+  const verifNote = cleanText(q.answer_verification_note);
+  if (verifNote) result.answer_verification_note = verifNote;
+  if (q.solution_grounded === true || q.solution_grounded === "true") result.solution_grounded = true;
+
+  // 신규 삽입 시 NOT NULL 기본값 보장 (일괄 upsert에서 누락 키가 null로 들어가는 것 방지)
+  if (forInsert) {
+    if (!result.answer_verification_status) result.answer_verification_status = "UNVERIFIED";
+    if (result.solution_grounded !== true) result.solution_grounded = false;
+  }
+
+  return result;
 }
+
+/**
+ * 이미 DB에 있는 문항을 "부분 업데이트"할 때 추가로 반영할 V2 필드를 만듭니다.
+ * - 도형·발문·학년 코드·지문 해시: 값이 있을 때만
+ * - 공식 정답지 대조 결과: 값이 있을 때만
+ * - answer: 정답 출처가 공식 정답지(OFFICIAL_KEY)일 때만 교체 (AI 정답으로 기존 정답을 덮지 않음)
+ * - 해설 4단계: 공식 정답 기준으로 재생성(solution_grounded)된 경우에만 교체
+ */
+export function buildV2PatchFields(
+  q: Record<string, any>,
+  fallbackBookName?: string
+): Record<string, any> {
+  const v2 = extractV2QuestionColumns(q, fallbackBookName, false);
+  const patch: Record<string, any> = {};
+
+  if (v2.content_hash) patch.content_hash = v2.content_hash;
+  if (v2.target_grade_code) patch.target_grade_code = v2.target_grade_code;
+  if (v2.visual_desc || v2.visual_spec) {
+    patch.has_visual = true;
+    if (v2.visual_type) patch.visual_type = v2.visual_type;
+    if (v2.visual_desc) patch.visual_desc = v2.visual_desc;
+    if (v2.visual_spec) patch.visual_spec = v2.visual_spec;
+  }
+  if (v2.tutor_hints) patch.tutor_hints = v2.tutor_hints;
+
+  for (const k of [
+    "official_answer",
+    "ai_answer",
+    "answer_source",
+    "answer_verification_status",
+    "answer_verification_note",
+    "solution_grounded",
+  ]) {
+    if (v2[k] !== undefined) patch[k] = v2[k];
+  }
+
+  const officialAnswerToApply = getOfficialAnswerOverride(q);
+  if (officialAnswerToApply) patch.answer = officialAnswerToApply;
+
+  if (v2.solution_grounded === true) {
+    for (const k of ["step_1_concept", "step_2_approach", "step_3_process", "step_4_conclusion"]) {
+      const val = q[k];
+      if (typeof val === "string" && val.trim() !== "" && val !== "null") patch[k] = val;
+    }
+  }
+
+  if (Object.keys(patch).length > 0 && (patch.official_answer || patch.answer_verification_status)) {
+    patch.answer_verified_at = new Date().toISOString();
+  }
+
+  return patch;
+}
+
+/**
+ * 공식 정답지 기준 정답으로 교체해야 하는 경우 그 값을 반환합니다. (아니면 null)
+ * textbook_question.answer 동기화에도 같은 규칙을 씁니다.
+ */
+export function getOfficialAnswerOverride(q: Record<string, any>): string | null {
+  const source = String(q.answer_source ?? "").trim().toUpperCase();
+  if (source !== "OFFICIAL_KEY") return null;
+  const ans = String(q.answer ?? q.official_answer ?? "").normalize("NFC").trim();
+  return ans && ans.toLowerCase() !== "null" ? ans : null;
+}
+
+const VALID_VERIFICATION_STATUSES = new Set([
+  "UNVERIFIED",
+  "MATCH_EXACT",
+  "MATCH_EQUIVALENT",
+  "MISMATCH",
+  "NEEDS_HUMAN",
+  "NO_OFFICIAL",
+  "HUMAN_RESOLVED",
+]);
+
+const VALID_ANSWER_SOURCES = new Set(["OFFICIAL_KEY", "AI", "TEACHER"]);
 
 export const V2_QUESTION_DB_COLUMN_KEYS = [
   "content_hash",
@@ -196,6 +302,12 @@ export const V2_QUESTION_DB_COLUMN_KEYS = [
   "visual_desc",
   "visual_spec",
   "tutor_hints",
+  "official_answer",
+  "ai_answer",
+  "answer_source",
+  "answer_verification_status",
+  "answer_verification_note",
+  "solution_grounded",
 ] as const;
 
 export function stripV2QuestionColumns<T extends Record<string, any>>(row: T): Partial<T> {

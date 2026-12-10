@@ -60,7 +60,8 @@ ALTER TABLE public.question_db
   ADD COLUMN IF NOT EXISTS visual_spec jsonb,
   ADD COLUMN IF NOT EXISTS tutor_hints jsonb;
 
--- pgvector가 활성화된 경우 question_db.embedding vector(768) 및 HNSW 인덱스 추가
+-- pgvector가 활성화된 경우 문항 임베딩은 별도 테이블(question_embedding)에 저장
+-- (question_db에 직접 넣으면 기존 select('*') 조회마다 768차원 벡터가 함께 전송되어 클리닉 로딩이 무거워짐)
 DO $$
 DECLARE
   v_vec_schema text;
@@ -73,16 +74,21 @@ BEGIN
    ORDER BY CASE WHEN n.nspname = 'public' THEN 0 ELSE 1 END
    LIMIT 1;
 
-  IF v_vec_schema IS NOT NULL THEN
-    IF NOT EXISTS (
-      SELECT 1
-        FROM information_schema.columns
-       WHERE table_schema = 'public'
-         AND table_name = 'question_db'
-         AND column_name = 'embedding'
-    ) THEN
-      EXECUTE format('ALTER TABLE public.question_db ADD COLUMN embedding %I.vector(768)', v_vec_schema);
-    END IF;
+  IF v_vec_schema IS NOT NULL AND to_regclass('public.question_embedding') IS NULL THEN
+    EXECUTE format(
+      'CREATE TABLE public.question_embedding (
+         question_id text PRIMARY KEY,
+         embedding %I.vector(768) NOT NULL,
+         source_text_hash text,
+         embed_model text,
+         updated_at timestamptz NOT NULL DEFAULT now()
+       )',
+      v_vec_schema
+    );
+    EXECUTE 'ALTER TABLE public.question_embedding ENABLE ROW LEVEL SECURITY';
+    EXECUTE 'GRANT SELECT ON public.question_embedding TO authenticated, service_role';
+    EXECUTE 'GRANT INSERT, UPDATE, DELETE ON public.question_embedding TO service_role';
+    EXECUTE 'CREATE POLICY question_embedding_select_auth ON public.question_embedding FOR SELECT TO authenticated USING (true)';
   END IF;
 END $$;
 
@@ -710,8 +716,11 @@ GRANT INSERT, UPDATE, DELETE ON public.student_mistake_log TO authenticated, ser
 GRANT EXECUTE ON FUNCTION public.compute_question_content_hash(text, text) TO anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.infer_grade_code_from_taxonomy(text, text) TO anon, authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.normalize_math_answer_key(text) TO anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.log_student_mistake_and_match_pattern(text, text, text, text, text, text, bigint, text) TO anon, authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.record_tutor_outcome(text, text, text) TO anon, authenticated, service_role;
+-- 오답 기록·보상 환류 RPC는 서버(service_role) 전용: 학생 패드의 anon 키로 위조·도배 불가
+REVOKE ALL ON FUNCTION public.log_student_mistake_and_match_pattern(text, text, text, text, text, text, bigint, text) FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON FUNCTION public.record_tutor_outcome(text, text, text) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.log_student_mistake_and_match_pattern(text, text, text, text, text, text, bigint, text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.record_tutor_outcome(text, text, text) TO service_role;
 
 -- 읽기 정책 (정책/온톨로지/플레이북)
 DO $$

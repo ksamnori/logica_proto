@@ -8,7 +8,7 @@
 
 ---
 
-## 순차 마이그레이션 목록 (01 ~ 17)
+## 순차 마이그레이션 목록 (01 ~ 20)
 
 | 순서 | 마이그레이션 파일 (`supabase/migrations/`) | 핵심 역할 |
 | :--- | :--- | :--- |
@@ -29,7 +29,9 @@
 | 15 | `20261203220500_fix_42501_authenticated_grants.sql` | 인증 세션(`authenticated`) 누락 권한 보강 패치 |
 | 16 | `20261204084500_tc_grading_code_migration.sql` | `TC`(선생님과 고침) 채점 기호 신설 및 `is_completed` 정규화 |
 | 17 | `20261207161500_exam_lineage_archive_migration.sql` | 시험지 버전 계보(`root_exam_id`, `version_no`) 및 아카이브 스키마 |
-| 18 | `20261209150500_ai_tutor_and_edition_v2.sql` | 교재 개편 판본(`edition_code`) · 시각 도형 스펙(`visual_spec`) · 2계층 오답 사전 · 온톨로지 · 플레이북 |
+| 18 | `20261209150500_ai_tutor_and_edition_v2.sql` | 교재 개편 판본(`edition_code`) · 시각 도형 스펙(`visual_spec`) · 임베딩 분리(`question_embedding`) · 2계층 오답 사전 · 온톨로지 · 플레이북 |
+| 19 | `20261210090000_v2_security_and_answer_verification.sql` | 오답·보상 RPC `service_role` 전용 잠금 · 원자적 힌트 연결 RPC · 공식 정답지 대조 검증 컬럼 및 검수 대기열 뷰(`answer_verification_queue`) |
+| 20 | `20261210100000_stage0_student_profile_diagnosis.sql` | 0단계 학생 학습 프로필·유형 숙달도 순수 SQL 집계 RPC · 선생님 진단 검증(`student_diagnosis_feedback`) · 현장 문항 오류 제보 원장 |
 
 ---
 
@@ -52,7 +54,9 @@ SELECT
      WHERE table_schema = 'public' AND table_name = 'academy_tenant' AND column_name = 'company_group_id'
   )                                                                                 AS m13_multitenant_applied,
   to_regclass('public.bridge_sso_nonce') IS NOT NULL                                AS m14_board_bridge_applied,
-  to_regclass('public.tutor_playbook') IS NOT NULL                                  AS m18_ai_tutor_v2_applied;
+  to_regclass('public.tutor_playbook') IS NOT NULL                                  AS m18_ai_tutor_v2_applied,
+  to_regclass('public.answer_key_batch') IS NOT NULL                                AS m19_answer_verification_applied,
+  to_regclass('public.student_profile_summary') IS NOT NULL                         AS m20_stage0_profile_applied;
 ```
 
 ---

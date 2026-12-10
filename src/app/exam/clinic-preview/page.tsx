@@ -24,6 +24,7 @@ import {
   isObjectiveQuestion,
   safeParseOptions,
   combineDbHints,
+  resolveHintFields,
   getCleanUrl,
   captureCompositeQuestionImage,
   measureStageDimensions,
@@ -304,7 +305,7 @@ export default function ExamClinicPreviewPage() {
   const qBoxStatus = useRef<Record<number, string>>({});
   const callState = useRef<Record<number, boolean>>({});
   const recheckState = useRef<Record<number, "pending" | null>>({});
-  const hintState = useRef<Record<number, { revealed: boolean; hintText: string }>>({});
+  const hintState = useRef<Record<number, { revealed: boolean; hintText: string; stage?: number }>>({});
   const taHintState = useRef<Record<number, boolean>>({});
   const correctSolvedCountRef = useRef<number>(0);
   const lastGradingContextRef = useRef<any>(null);
@@ -513,7 +514,7 @@ export default function ExamClinicPreviewPage() {
 
       const mapped = validItems.map((it: any, i: number) => {
         const qdb = it.question_db;
-        const dbHint = combineDbHints(qdb.step_1_concept, qdb.step_2_approach);
+        const hintFields = resolveHintFields({ row: qdb });
         const qId = qdb.question_id;
         const hideImg1 = isQuestionImageHidden(hiddenImageSet, qId, 1);
         const hideImg2 = isQuestionImageHidden(hiddenImageSet, qId, 2);
@@ -534,10 +535,8 @@ export default function ExamClinicPreviewPage() {
           options: safeParseOptions(qdb.options),
           answer: String(qdb.answer || "").trim(),
           explanation: qdb.explanation || qdb.solution || "",
-          hintText: dbHint,
           aiGradable: qdb.ai_gradable !== false,
-          hasHint: true,
-          needsAiHint: !dbHint,
+          ...hintFields,
           pageNum:
             qdb.page_number || qdb.final_printed_page || qdb.detected_page_num,
           questionNum: qdb.question_number,
@@ -868,22 +867,37 @@ export default function ExamClinicPreviewPage() {
     return data;
   };
 
-  const generateAiHint = async (qText: string): Promise<string> => {
+  const generateAiHint = async (
+    qText: string,
+    qItem?: any,
+    lastWrongAnswer?: string | null,
+    hintStage: number = 1,
+    fallbackText?: string
+  ): Promise<string> => {
     try {
       const headers = await buildPreviewAuthHeaders();
       const res = await fetch("/api/clinic-hint", {
         method: "POST",
         headers,
-        body: JSON.stringify({ questionText: qText }),
+        body: JSON.stringify({
+          questionText: qText,
+          questionId: qItem?.question_id || undefined,
+          hintStage,
+          lastWrongAnswer:
+            lastWrongAnswer && !String(lastWrongAnswer).startsWith("data:image")
+              ? String(lastWrongAnswer)
+              : undefined,
+        }),
       });
       if (!res.ok) throw new Error("API 오류");
       const data = await res.json();
       return (
         (data.hint || "").trim() ||
+        fallbackText ||
         "문제의 조건을 다시 한번 꼼꼼히 읽고 식을 세워보세요."
       );
     } catch {
-      return "문제의 조건을 다시 한번 꼼꼼히 읽고 식을 세워보세요.";
+      return fallbackText || "문제의 조건을 다시 한번 꼼꼼히 읽고 식을 세워보세요.";
     }
   };
 
@@ -2484,21 +2498,34 @@ export default function ExamClinicPreviewPage() {
                             </div>
                           )}
                         <div className="flex gap-2.5">
-                          {q.hasHint !== false && (
-                            <button
-                              onClick={() => setHintModal({ cost: 30 })}
-                              disabled={hintState.current[currentQIndex]?.revealed}
-                              className={`flex-1 border text-sm py-2.5 rounded-xl shadow-sm font-bold transition-colors ${
-                                hintState.current[currentQIndex]?.revealed
-                                  ? "bg-slate-100 text-slate-400 border-slate-200"
-                                  : "bg-white border-blue-200 hover:bg-blue-100 text-blue-700"
-                              }`}
-                            >
-                              {hintState.current[currentQIndex]?.revealed
-                                ? "💡 힌트 열람 완료"
-                                : "💡 힌트 열어보기 (-30 포인트)"}
-                            </button>
-                          )}
+                          {q.hasHint !== false && (() => {
+                            const hs = hintState.current[currentQIndex];
+                            const stages: string[] = Array.isArray(q.hintStages) ? q.hintStages : [];
+                            const shownStage = hs?.revealed ? (hs.stage || 1) : 0;
+                            const canOpenNext = !hs?.revealed || stages.length > shownStage;
+                            const nextStage = shownStage + 1;
+                            const cost = shownStage === 0 ? 30 : 20;
+                            const label = !hs?.revealed
+                              ? stages.length > 0
+                                ? `💡 1단계 힌트 열어보기 (-${cost} 포인트)`
+                                : `💡 힌트 열어보기 (-${cost} 포인트)`
+                              : canOpenNext
+                              ? `💡 ${nextStage}단계 힌트 보기 (-${cost} 포인트)`
+                              : "💡 힌트 열람 완료";
+                            return (
+                              <button
+                                onClick={() => setHintModal({ cost, stage: nextStage })}
+                                disabled={!canOpenNext}
+                                className={`flex-1 border text-sm py-2.5 rounded-xl shadow-sm font-bold transition-colors ${
+                                  !canOpenNext
+                                    ? "bg-slate-100 text-slate-400 border-slate-200"
+                                    : "bg-white border-blue-200 hover:bg-blue-100 text-blue-700"
+                                }`}
+                              >
+                                {label}
+                              </button>
+                            );
+                          })()}
                           <button
                             onClick={handleAwayToggle}
                             className={`shrink-0 border text-sm font-bold py-2.5 px-5 rounded-xl shadow-sm transition-colors ${
@@ -2764,23 +2791,55 @@ export default function ExamClinicPreviewPage() {
               setHintModal={setHintModal}
               onConfirmHint={async () => {
                 const cost = hintModal.cost || 30;
+                const stages: string[] = Array.isArray(q?.hintStages) ? q.hintStages : [];
+                const hqCur = hintState.current[currentQIndex];
+                const shownStage = hqCur?.revealed ? (hqCur.stage || 1) : 0;
+                const targetStage = Math.max(1, Number(hintModal.stage) || shownStage + 1);
+                const isStaged = stages.length > 0;
+                if (
+                  hqCur?.revealed &&
+                  (!isStaged || targetStage <= shownStage || targetStage > stages.length)
+                ) {
+                  setHintModal(null);
+                  return;
+                }
                 if (points < cost) {
                   setHintModal(null);
                   alert("포인트가 부족합니다.");
                   return;
                 }
                 setHintModal((prev: any) => prev && { ...prev, loading: true });
+
+                const prevWrongAns =
+                  penGradeMetaCache.current[currentQIndex]?.recognized_text ||
+                  studentAnswers.current[currentQIndex] ||
+                  null;
+
                 let finalHintText = q?.hintText;
-                if (!finalHintText && q?.needsAiHint) {
-                  finalHintText = await generateAiHint(q.questionText);
+                if (isStaged) {
+                  finalHintText = await generateAiHint(
+                    q.questionText,
+                    q,
+                    prevWrongAns,
+                    targetStage,
+                    stages[targetStage - 1]
+                  );
+                } else if (!finalHintText && q?.needsAiHint) {
+                  finalHintText = await generateAiHint(q.questionText, q, prevWrongAns);
                 } else if (!finalHintText) {
                   finalHintText = "등록된 힌트가 없습니다.";
                 }
                 setPoints((p) => p - cost);
-                hintState.current[currentQIndex] = {
-                  revealed: true,
-                  hintText: finalHintText,
-                };
+                const hq = hintState.current[currentQIndex] || { revealed: false, hintText: "" };
+                hq.revealed = true;
+                if (isStaged) {
+                  const block = `<b>[${targetStage}단계 힌트]</b><br/>${finalHintText}`;
+                  hq.hintText = hq.hintText ? `${hq.hintText}<br/><br/>${block}` : block;
+                  hq.stage = targetStage;
+                } else {
+                  hq.hintText = finalHintText;
+                }
+                hintState.current[currentQIndex] = hq;
                 setHintPanelExpanded(true);
                 setVirtualSeatStudent((prev: any) => ({
                   ...prev,
@@ -2792,7 +2851,7 @@ export default function ExamClinicPreviewPage() {
                   "bg-amber-50 text-amber-700",
                   "힌트열람",
                   `[${SEAT_NO}] ${TEST_STUDENT_NAME} 힌트 사용`,
-                  `${currentQIndex + 1}번 문항 힌트를 열람했습니다 (-${cost}P)`
+                  `${currentQIndex + 1}번 문항 ${isStaged ? `${targetStage}단계 ` : ""}힌트를 열람했습니다 (-${cost}P)`
                 );
                 setTimeout(() => {
                   setVirtualSeatStudent((prev: any) =>

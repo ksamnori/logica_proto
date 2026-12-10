@@ -1,31 +1,42 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
 import {
   checkDistributedRateLimit,
   getClientIpFromRequest,
   verifyClinicApiCaller,
 } from '@/lib/clinicApiGuard';
+import {
+  getClinicReaderClient,
+  getClinicServiceClient,
+  resolveTrustedStudentId,
+} from '@/lib/clinicServerClients';
 import { inferTargetGradeCode } from '@/lib/questionV2Utils';
 
 const MAX_QUESTION_TEXT_LEN = 8_000;
-
-function getSupabaseServerClient() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL || '';
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
-    '';
-  if (!url || !key) return null;
-  return createClient(url, key, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-}
+const STAGE_KEYS = ['hint_1_nudge', 'hint_2_strategy', 'hint_3_scaffold'] as const;
 
 function normalizeAnswerKey(raw: unknown): string {
   return String(raw ?? '')
     .replace(/[\$\\\s]/g, '')
     .replace(/^\+|^0+(?=[0-9])/, '')
     .toLowerCase();
+}
+
+function clampStage(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 1;
+  return Math.min(3, Math.max(1, Math.round(n)));
+}
+
+/**
+ * 문항의 해설·3단계 발문을 신뢰할 수 있는지 판정합니다.
+ * AI 정답이 공식 정답과 달랐는데(MISMATCH) 해설을 공식 정답 기준으로 다시 만들지 않았다면,
+ * 기존 해설·발문은 틀린 답을 향해 유도할 수 있으므로 사용하지 않습니다.
+ */
+function isSolutionTrustworthy(qRow: any): boolean {
+  if (!qRow) return false;
+  const status = String(qRow.answer_verification_status || 'UNVERIFIED');
+  if (status === 'MISMATCH' && qRow.solution_grounded !== true) return false;
+  return true;
 }
 
 export async function POST(req: NextRequest) {
@@ -56,23 +67,23 @@ export async function POST(req: NextRequest) {
       checkDistributedRateLimit(`hint-ip:${ip}`, 200, 60_000),
     ]);
     if (!actorLimit.allowed || !ipLimit.allowed) {
-      const retryAfter = Math.max(
-        actorLimit.retryAfterSec,
-        ipLimit.retryAfterSec
-      );
+      const retryAfter = Math.max(actorLimit.retryAfterSec, ipLimit.retryAfterSec);
       return NextResponse.json(
         { hint: null, error: '요청이 너무 많습니다.' },
         { status: 429, headers: { 'Retry-After': String(retryAfter) } }
       );
     }
 
-    const supabaseAdmin = getSupabaseServerClient();
+    const stage = clampStage(hintStage);
+    const reader = getClinicReaderClient();
+    const service = getClinicServiceClient();
+    const trustedStudentId = resolveTrustedStudentId(caller.actorKey, studentId);
     let resolvedQid = questionId ? String(questionId).trim() : '';
 
     // tqId만 넘어온 경우 question_id 역추적
-    if (!resolvedQid && tqId && supabaseAdmin && !Number.isNaN(Number(tqId))) {
+    if (!resolvedQid && tqId && reader && !Number.isNaN(Number(tqId))) {
       try {
-        const { data: tqRow } = await supabaseAdmin
+        const { data: tqRow } = await reader
           .from('textbook_question')
           .select('question_id')
           .eq('tq_id', Number(tqId))
@@ -81,7 +92,6 @@ export async function POST(req: NextRequest) {
       } catch {}
     }
 
-    // V2 컨텍스트 수집 (문항 풀이법 RAG + 시각 도형 설명 + 학년 가드레일 + 온톨로지 + 플레이북 + 오답 메모리)
     let qRow: any = null;
     let guardrail: any = null;
     let playbook: any = null;
@@ -90,42 +100,33 @@ export async function POST(req: NextRequest) {
     let recentMistakeLog: any = null;
     let studentTheta: number | null = null;
 
-    if (supabaseAdmin && resolvedQid) {
-      try {
-        const { data: qData } = await supabaseAdmin
-          .from('question_db')
-          .select(
-            'question_id, question, answer, step_1_concept, step_2_approach, step_3_process, taxonomy_id, taxonomy_name, thk_taxonomy_id, thk_taxonomy_name, book_name, target_grade_code, visual_desc, tutor_hints'
-          )
-          .eq('question_id', resolvedQid)
-          .maybeSingle();
-        if (qData) {
-          qRow = qData;
-        } else {
-          // V2 마이그레이션 전 컬럼 폴백 조회
-          const { data: qLegacy } = await supabaseAdmin
+    if (reader && resolvedQid) {
+      // 1) 문항 본체 (V2.1 → V2 → 기존 컬럼 순으로 안전 폴백)
+      const selectCandidates = [
+        'question_id, question, answer, official_answer, answer_verification_status, solution_grounded, step_1_concept, step_2_approach, taxonomy_id, thk_taxonomy_id, book_name, target_grade_code, visual_desc, tutor_hints',
+        'question_id, question, answer, step_1_concept, step_2_approach, taxonomy_id, thk_taxonomy_id, book_name, target_grade_code, visual_desc, tutor_hints',
+        'question_id, question, answer, step_1_concept, step_2_approach, taxonomy_id, thk_taxonomy_id, book_name',
+      ];
+      for (const cols of selectCandidates) {
+        try {
+          const { data, error } = await reader
             .from('question_db')
-            .select(
-              'question_id, question, answer, step_1_concept, step_2_approach, step_3_process, taxonomy_id, taxonomy_name, thk_taxonomy_id, thk_taxonomy_name, book_name'
-            )
+            .select(cols)
             .eq('question_id', resolvedQid)
             .maybeSingle();
-          qRow = qLegacy;
-        }
-      } catch {}
-
-      const cleanSid = studentId ? String(studentId).trim() : '';
+          if (!error) {
+            qRow = data;
+            break;
+          }
+        } catch {}
+      }
 
       await Promise.all([
-        // 1) 학년 가드레일 조회 (1. rule)
+        // 2) 학년 가드레일 (공개 정책 테이블)
         (async () => {
-          const gradeCode = inferTargetGradeCode(
-            qRow?.target_grade_code,
-            qRow?.taxonomy_id,
-            qRow?.book_name
-          );
+          const gradeCode = inferTargetGradeCode(qRow?.target_grade_code, qRow?.taxonomy_id, qRow?.book_name);
           if (!gradeCode) return;
-          const { data } = await supabaseAdmin
+          const { data } = await reader
             .from('grade_guardrail_policy')
             .select('display_name, allowed_tools, forbidden_concepts, tone_guideline, max_sentence_count')
             .eq('grade_code', gradeCode)
@@ -133,93 +134,110 @@ export async function POST(req: NextRequest) {
           if (data) guardrail = data;
         })().catch(() => {}),
 
-        // 2) 유형별 플레이북 & 선수 개념 온톨로지 조회 (ontology + playbook)
+        // 3) 유형별 플레이북 & 선수 개념 (공개 테이블)
         (async () => {
-          const candidateNodes = [qRow?.thk_taxonomy_id, qRow?.taxonomy_id]
+          const nodes = [qRow?.thk_taxonomy_id, qRow?.taxonomy_id]
             .map((x) => String(x || '').trim())
             .filter(Boolean);
-          if (candidateNodes.length === 0) return;
-
-          const { data: pbRows } = await supabaseAdmin
+          if (nodes.length === 0) return;
+          const { data: pbRows } = await reader
             .from('tutor_playbook')
-            .select('playbook_id, node_id, core_metaphor, step_prompts, must_not_do, common_pitfall_guide, total_trials')
-            .in('node_id', candidateNodes)
+            .select('playbook_id, core_metaphor, must_not_do, common_pitfall_guide')
+            .in('node_id', nodes)
             .eq('is_active', true)
             .order('version_no', { ascending: false })
             .limit(1);
           if (pbRows && pbRows[0]) playbook = pbRows[0];
 
-          const { data: edges } = await supabaseAdmin
+          const { data: edges } = await reader
             .from('math_ontology_edge')
             .select('from_node_id')
-            .in('to_node_id', candidateNodes)
+            .in('to_node_id', nodes)
             .eq('relation_type', 'PREREQUISITE')
             .limit(3);
           const fromIds = (edges || []).map((e: any) => e.from_node_id).filter(Boolean);
           if (fromIds.length > 0) {
-            const { data: nodes } = await supabaseAdmin
+            const { data: nodeRows } = await reader
               .from('math_ontology_node')
               .select('title')
               .in('node_id', fromIds);
-            prereqTitles = (nodes || []).map((n: any) => String(n.title || '')).filter(Boolean);
+            prereqTitles = (nodeRows || []).map((n: any) => String(n.title || '')).filter(Boolean);
           }
         })().catch(() => {}),
 
-        // 3) 학생 실력 지수(theta) + 방금 틀린 손글씨 로그 & 대표 오답 패턴 매칭 (memory & personalization)
+        // 4) 학생 개인 데이터 (service_role 전용: 실력 지수, 최근 손글씨 오답, 오답 패턴 사전)
         (async () => {
-          if (cleanSid) {
-            const { data: stat } = await supabaseAdmin
+          if (!service) return;
+          if (trustedStudentId) {
+            const { data: stat } = await service
               .from('student_ability_stat')
               .select('theta_logit')
-              .eq('student_id', cleanSid)
+              .eq('student_id', trustedStudentId)
               .maybeSingle();
-            if (stat && typeof stat.theta_logit === 'number') {
-              studentTheta = stat.theta_logit;
-            }
+            if (stat && typeof stat.theta_logit === 'number') studentTheta = stat.theta_logit;
 
-            const { data: mLogs } = await supabaseAdmin
+            const { data: mLogs } = await service
               .from('student_mistake_log')
-              .select('mistake_id, recognized_answer, recognized_work_steps, error_category, matched_pattern_id')
-              .eq('student_id', cleanSid)
+              .select('mistake_id, recognized_answer, recognized_work_steps, error_category')
+              .eq('student_id', trustedStudentId)
               .eq('question_id', resolvedQid)
               .order('created_at', { ascending: false })
               .limit(1);
             if (mLogs && mLogs[0]) recentMistakeLog = mLogs[0];
           }
 
-          const effectiveWrongAns = normalizeAnswerKey(
-            lastWrongAnswer || recentMistakeLog?.recognized_answer || ''
-          );
-          if (effectiveWrongAns) {
-            const { data: patterns } = await supabaseAdmin
+          const wrongKey = normalizeAnswerKey(lastWrongAnswer || recentMistakeLog?.recognized_answer || '');
+          if (wrongKey) {
+            const { data: patterns } = await service
               .from('question_misconception_pattern')
               .select('pattern_id, canonical_wrong_answer, wrong_process_signature, custom_nudge_hint')
               .eq('question_id', resolvedQid);
             matchedMisconception = (patterns || []).find(
-              (p: any) => normalizeAnswerKey(p.canonical_wrong_answer) === effectiveWrongAns
+              (p: any) => normalizeAnswerKey(p.canonical_wrong_answer) === wrongKey
             );
           }
         })().catch(() => {}),
       ]);
 
-      // 플레이북 시행 횟수(total_trials) 및 오답 로그에 사용된 플레이북 ID 비차단 기록
-      if (playbook?.playbook_id) {
-        void supabaseAdmin
-          .from('tutor_playbook')
-          .update({ total_trials: (Number(playbook.total_trials) || 0) + 1 })
-          .eq('playbook_id', playbook.playbook_id)
-          .then(() => {});
-        if (recentMistakeLog?.mistake_id) {
-          void supabaseAdmin
-            .from('student_mistake_log')
-            .update({
-              playbook_id_used: playbook.playbook_id,
-              hint_stage_shown: Math.max(1, Number(hintStage) || 1),
-            })
-            .eq('mistake_id', recentMistakeLog.mistake_id)
-            .then(() => {});
-        }
+      // 5) 힌트 제공 기록 (실제 학생 세션일 때만 플레이북 시행 +1 및 최근 오답 로그 연결) — 원자적 RPC, 비차단
+      if (service && trustedStudentId) {
+        void service
+          .rpc('attach_hint_to_latest_mistake', {
+            p_student_id: trustedStudentId,
+            p_question_id: resolvedQid,
+            p_playbook_id: playbook?.playbook_id || null,
+            p_hint_stage: stage,
+          })
+          .then(() => {}, () => {});
       }
+    }
+
+    const trustworthy = isSolutionTrustworthy(qRow);
+    const tutorHints =
+      trustworthy && qRow?.tutor_hints && typeof qRow.tutor_hints === 'object' ? qRow.tutor_hints : null;
+    const stagedHints: string[] = tutorHints
+      ? STAGE_KEYS.map((k) => String(tutorHints[k] || '').trim()).filter(Boolean)
+      : [];
+    const maxStage = stagedHints.length;
+
+    const rawWrong = String(lastWrongAnswer || recentMistakeLog?.recognized_answer || '').trim();
+    const wrongAnsText = rawWrong.startsWith('data:image') ? '' : rawWrong;
+
+    // ⚡ 경로 A (API 호출 0회): 검증된 3단계 발문이 있고, 처리하지 못한 오답 맥락이 없을 때
+    //    - 대표 오답 패턴과 일치하면: 맞춤 교정 발문 + 해당 단계 발문
+    //    - 오답 맥락이 없으면: 요청 단계 발문 그대로
+    if (maxStage > 0 && (!wrongAnsText || matchedMisconception)) {
+      const stageText = stagedHints[Math.min(stage, maxStage) - 1];
+      const hint = matchedMisconception?.custom_nudge_hint
+        ? `${String(matchedMisconception.custom_nudge_hint).trim()}<br/><br/>${stageText}`
+        : stageText;
+      return NextResponse.json({
+        hint,
+        stage: Math.min(stage, maxStage),
+        maxStage,
+        source: matchedMisconception ? 'misconception+staged' : 'staged',
+        playbookId: playbook?.playbook_id || null,
+      });
     }
 
     const cleanQuestion = String(questionText || qRow?.question || '')
@@ -230,128 +248,108 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ hint: null }, { status: 400 });
     }
 
-    // ⚡ [고속 0토큰 경로] 학생의 오답이 검증된 대표 오답 패턴 사전에 정확히 일치하고 사전 발문이 준비된 경우
-    //    추가 V2 발문(hint_1_nudge)과 결합해 할루시네이션 0%, API 비용 0원으로 즉시 응답 가능
-    const tutorHintsObj =
-      qRow?.tutor_hints && typeof qRow.tutor_hints === 'object' ? qRow.tutor_hints : null;
-
-    if (matchedMisconception?.custom_nudge_hint && !process.env.GEMINI_API_KEY) {
+    const apiKey = process.env.GEMINI_API_KEY;
+    const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
+    if (!apiKey) {
       return NextResponse.json({
-        hint: String(matchedMisconception.custom_nudge_hint).trim(),
-        source: 'misconception_pattern',
+        hint: matchedMisconception?.custom_nudge_hint || stagedHints[0] || null,
+        stage: 1,
+        maxStage,
       });
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    const model = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
-
-    if (!apiKey) {
-      const fallbackDbHint =
-        matchedMisconception?.custom_nudge_hint ||
-        tutorHintsObj?.hint_1_nudge ||
-        tutorHintsObj?.hint_2_strategy ||
-        null;
-      return NextResponse.json({ hint: fallbackDbHint });
-    }
-
-    // 🌟 로지카 V2 컨텍스트 조립 (RAG 풀이법 + 시각 설명 + 학년 가드레일 + 플레이북 + 학생 오답 메모리)
-    const contextBlocks: string[] = [`[문제 발문]\n${cleanQuestion}`];
+    // 경로 B: 처음 보는 오답이거나 발문이 없는 문항 → 컨텍스트를 조립해 생성
+    const referenceAnswer = String(qRow?.official_answer || qRow?.answer || '').trim();
+    const blocks: string[] = [`[문제 발문]\n${cleanQuestion}`];
 
     if (qRow?.visual_desc) {
-      contextBlocks.push(`[그림/도형 상세 구조]\n${String(qRow.visual_desc).slice(0, 1800)}`);
+      blocks.push(`[그림/도형 상세 구조]\n${String(qRow.visual_desc).slice(0, 1800)}`);
     }
 
-    if (qRow?.step_1_concept || qRow?.step_2_approach || tutorHintsObj) {
-      const refLines: string[] = [];
-      if (qRow?.step_1_concept) refLines.push(`- 핵심 개념: ${qRow.step_1_concept}`);
-      if (qRow?.step_2_approach) refLines.push(`- 공식 접근 전략: ${qRow.step_2_approach}`);
-      if (tutorHintsObj?.hint_1_nudge) refLines.push(`- 1단계 기준 발문: ${tutorHintsObj.hint_1_nudge}`);
-      if (tutorHintsObj?.hint_2_strategy) refLines.push(`- 2단계 전략 발문: ${tutorHintsObj.hint_2_strategy}`);
-      if (qRow?.answer) refLines.push(`- 실제 정답(절대 학생에게 노출 금지!): ${qRow.answer}`);
-      contextBlocks.push(`[출판사 공식 풀이 기준 (내부 참고 전용)]\n${refLines.join('\n')}`);
+    const refLines: string[] = [];
+    if (trustworthy && qRow?.step_1_concept) refLines.push(`- 핵심 개념: ${qRow.step_1_concept}`);
+    if (trustworthy && qRow?.step_2_approach) refLines.push(`- 접근 전략: ${qRow.step_2_approach}`);
+    stagedHints.forEach((h, i) => refLines.push(`- ${i + 1}단계 기준 발문: ${h}`));
+    if (referenceAnswer) refLines.push(`- 정답(절대 학생에게 노출 금지): ${referenceAnswer}`);
+    if (refLines.length > 0) {
+      blocks.push(`[출판사 풀이 기준 (내부 참고 전용)]\n${refLines.join('\n')}`);
     }
 
     if (guardrail) {
-      contextBlocks.push(
-        `[학년 눈높이 가드레일 (${guardrail.display_name}) - 필수 준수!]\n` +
+      blocks.push(
+        `[학년 눈높이 가드레일 (${guardrail.display_name}) - 필수 준수]\n` +
           `- 허용 풀이 도구: ${(guardrail.allowed_tools || []).join(', ')}\n` +
           `- 절대 사용 금지 선행 개념: ${(guardrail.forbidden_concepts || []).join(', ')}\n` +
-          `- 말투/분량 지침: ${guardrail.tone_guideline} (최대 ${guardrail.max_sentence_count || 3}문장 이내)`
+          `- 말투/분량: ${guardrail.tone_guideline}`
       );
     }
 
     if (playbook) {
-      const pbLines: string[] = [];
-      if (playbook.core_metaphor) pbLines.push(`- 핵심 비유/시각화: ${playbook.core_metaphor}`);
+      const pb: string[] = [];
+      if (playbook.core_metaphor) pb.push(`- 핵심 비유: ${playbook.core_metaphor}`);
       if (Array.isArray(playbook.must_not_do) && playbook.must_not_do.length > 0) {
-        pbLines.push(`- 유형 특화 금지사항: ${playbook.must_not_do.join(', ')}`);
+        pb.push(`- 금지사항: ${playbook.must_not_do.join(', ')}`);
       }
-      if (playbook.common_pitfall_guide) {
-        pbLines.push(`- 흔한 함정 코칭: ${playbook.common_pitfall_guide}`);
-      }
-      contextBlocks.push(`[로지카 유형별 티칭 플레이북]\n${pbLines.join('\n')}`);
+      if (playbook.common_pitfall_guide) pb.push(`- 흔한 함정: ${playbook.common_pitfall_guide}`);
+      blocks.push(`[유형별 티칭 플레이북]\n${pb.join('\n')}`);
     }
 
-    const wrongAnsText = String(lastWrongAnswer || recentMistakeLog?.recognized_answer || '').trim();
-    if (wrongAnsText || studentTheta !== null || prereqTitles.length > 0) {
-      const memLines: string[] = [];
-      if (studentTheta !== null) {
-        const levelDesc =
+    const mem: string[] = [];
+    if (studentTheta !== null) {
+      mem.push(
+        `- 학생 특성: ${
           studentTheta < -0.4
-            ? '기초 개념부터 차근차근 확인이 필요한 학생'
+            ? '기초부터 차근차근 확인이 필요한 학생'
             : studentTheta > 0.5
-              ? '실력이 우수하여 핵심 단서만 짚어주면 스스로 추론 가능한 학생'
-              : '표준 수준 학생';
-        memLines.push(`- 학생 현재 성취 특성: ${levelDesc}`);
-      }
-      if (wrongAnsText && !wrongAnsText.startsWith('data:image')) {
-        memLines.push(`- 학생이 방금 제출해 틀린 오답: "${wrongAnsText.slice(0, 120)}"`);
-      }
-      if (recentMistakeLog?.recognized_work_steps) {
-        memLines.push(`- 학생의 손글씨 중간 식: "${recentMistakeLog.recognized_work_steps}"`);
-      }
-      if (matchedMisconception) {
-        memLines.push(`- 진단된 오답 원인: ${matchedMisconception.wrong_process_signature || ''}`);
-        memLines.push(`- 권장 교정 발문: ${matchedMisconception.custom_nudge_hint}`);
-      }
-      if (prereqTitles.length > 0) {
-        memLines.push(`- 연관 선수 디딤돌 개념: ${prereqTitles.join(', ')}`);
-      }
-      if (memLines.length > 0) {
-        contextBlocks.push(`[학생 개인화 풀이 맥락]\n${memLines.join('\n')}`);
-      }
+              ? '핵심 단서만 주면 스스로 추론하는 학생'
+              : '표준 수준 학생'
+        }`
+      );
     }
+    if (wrongAnsText) mem.push(`- 학생이 방금 낸 오답: "${wrongAnsText.slice(0, 120)}"`);
+    if (recentMistakeLog?.recognized_work_steps) {
+      mem.push(`- 학생의 손글씨 중간 식: "${String(recentMistakeLog.recognized_work_steps).slice(0, 300)}"`);
+    }
+    if (prereqTitles.length > 0) mem.push(`- 연관 선수 개념: ${prereqTitles.join(', ')}`);
+    if (mem.length > 0) blocks.push(`[학생 맥락]\n${mem.join('\n')}`);
 
+    const stageGuide =
+      stage === 1
+        ? '1단계(관찰): 문제나 그림에서 가장 먼저 봐야 할 단서만 짚어 주세요.'
+        : stage === 2
+          ? '2단계(전략): 어떤 방법이나 식으로 접근할지 떠올리게 해 주세요.'
+          : '3단계(징검다리): 정답 직전까지 구체적으로 안내하되 최종 값은 비워 두세요.';
     const maxSentences = guardrail?.max_sentence_count || 3;
-    const prompt = `당신은 로지카 수학 전문 튜터 선생님입니다. 아래 문항 기준과 학년 가드레일, 플레이북을 엄격히 지켜 학생이 스스로 정답을 깨우치도록 힌트를 주세요.
 
-${contextBlocks.join('\n\n')}
+    const prompt = `당신은 로지카 수학 튜터 선생님입니다. 아래 기준을 지켜 학생이 스스로 정답에 이르도록 힌트를 주세요.
 
-[최종 출력 규칙]
-1. 정답 숫자나 최종 식의 계산 결과를 절대 직접 말하지 마세요.
-2. [학년 눈높이 가드레일]의 '절대 사용 금지 선행 개념'은 단 한 단어도 쓰지 마세요.
-3. 학생이 방금 틀린 오답 정보가 있다면, 무엇을 잘했고 어디서 실수했는지 다정하게 짚어준 뒤 질문형 발문으로 마무리하세요.
-4. 수식은 달러($) LaTeX 형식을 사용하고, 전체 길이는 ${maxSentences}문장 이내로 짧고 명확하게 작성하세요. ("AI"나 "인공지능"이라는 표현은 절대 쓰지 마세요.)`;
+${blocks.join('\n\n')}
 
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.35 },
-        }),
-      }
-    );
+[출력 규칙]
+1. 이번 힌트 단계: ${stageGuide}
+2. 정답 숫자나 최종 계산 결과를 절대 말하지 마세요.
+3. 학년 가드레일의 '절대 사용 금지 선행 개념'은 쓰지 마세요.
+4. 학생 오답이 있다면, 잘한 점과 실수한 지점을 다정하게 짚은 뒤 질문으로 마무리하세요.
+5. 수식은 $ LaTeX, ${maxSentences}문장 이내. "AI", "인공지능"이라는 표현은 쓰지 마세요.`;
 
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: { temperature: 0.35 },
+      }),
+    });
     if (!res.ok) throw new Error('API 오류');
 
     const data = await res.json();
     const text = (data.candidates?.[0]?.content?.parts?.[0]?.text || '').trim();
 
     return NextResponse.json({
-      hint: text || matchedMisconception?.custom_nudge_hint || tutorHintsObj?.hint_1_nudge || null,
+      hint: text || matchedMisconception?.custom_nudge_hint || stagedHints[0] || null,
+      stage,
+      maxStage: Math.max(maxStage, 3),
+      source: 'generated',
       playbookId: playbook?.playbook_id || null,
     });
   } catch {
@@ -360,14 +358,14 @@ ${contextBlocks.join('\n\n')}
 }
 
 /**
- * 학생이 문항을 TO(힌트 후 정답) / TX(힌트 후 오답) / TC(선생님과 고침)로 마무리했을 때
- * 플레이북(tutor_playbook)과 오답 패턴 사전(question_misconception_pattern)에 승패 보상을 환류합니다.
+ * 문항을 RO/TO/TX/TC로 마무리했을 때 플레이북·오답 패턴 사전에 결과를 환류합니다.
+ * 학생 세션이면 요청 본문의 studentId 대신 세션의 학생 ID만 사용합니다.
  */
 export async function PATCH(req: NextRequest) {
   try {
     const body = await req.json();
     const { studentId, questionId, resolutionCode } = body || {};
-    if (!studentId || !questionId || !resolutionCode) {
+    if (!questionId || !resolutionCode) {
       return NextResponse.json({ updated: false }, { status: 400 });
     }
 
@@ -376,20 +374,18 @@ export async function PATCH(req: NextRequest) {
       return NextResponse.json({ updated: false }, { status: 401 });
     }
 
-    const supabaseAdmin = getSupabaseServerClient();
-    if (!supabaseAdmin) {
+    const trustedStudentId = resolveTrustedStudentId(caller.actorKey, studentId);
+    const service = getClinicServiceClient();
+    if (!service || !trustedStudentId) {
       return NextResponse.json({ updated: false });
     }
 
-    const { data, error } = await supabaseAdmin.rpc('record_tutor_outcome', {
-      p_student_id: String(studentId).trim(),
+    const { data, error } = await service.rpc('record_tutor_outcome', {
+      p_student_id: trustedStudentId,
       p_question_id: String(questionId).trim(),
       p_resolution_code: String(resolutionCode).trim().toUpperCase(),
     });
-
-    if (error) {
-      return NextResponse.json({ updated: false });
-    }
+    if (error) return NextResponse.json({ updated: false });
     return NextResponse.json(data || { updated: true });
   } catch {
     return NextResponse.json({ updated: false });

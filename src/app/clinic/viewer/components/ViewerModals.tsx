@@ -48,7 +48,7 @@ export function ViewerModals({
             <div className="text-4xl mb-3">💡</div>
             <h3 className="text-lg font-bold text-slate-800 mb-2">포인트 차감 안내</h3>
             <p className="text-sm text-slate-600 mb-6 font-medium leading-relaxed">
-              힌트(개념 및 접근법)를 열람하시겠습니까?<br/>보유 포인트에서 <span className="font-bold text-rose-500">{hintModal.cost}P</span>가 차감됩니다.
+              {hintModal.stage && hintModal.stage > 1 ? `${hintModal.stage}단계 힌트를` : '힌트를'} 열람하시겠습니까?<br/>보유 포인트에서 <span className="font-bold text-rose-500">{hintModal.cost}P</span>가 차감됩니다.
             </p>
             <div className="flex gap-2">
               <button disabled={hintModal.loading} onClick={() => setHintModal(null)} className="flex-1 bg-slate-100 text-slate-600 font-bold py-3 rounded-lg hover:bg-slate-200 transition-colors disabled:opacity-40">취소</button>

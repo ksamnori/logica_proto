@@ -19,6 +19,7 @@ import {
   isScoreCorrectGradeCode,
   shouldPreferAnswerCandidate,
 } from "@/lib/gradingCodes";
+import QuestionIssueReportButton from "@/components/common/QuestionIssueReportButton";
 // 대문항(그룹) 기준 균등 배점 + 서브문항((1),(2) 등) 분할 배점 및 TO/RO 부분점수(score_ratio) 계산 유틸리티
 
 /**
@@ -1501,9 +1502,16 @@ function HomeworkReviewContent() {
               </div>
               
               <div className="bg-blue-50 p-5 rounded-xl border border-blue-100 shadow-sm">
-                <h3 className="font-bold text-blue-800 border-b border-blue-200 pb-2 mb-3 flex items-center gap-2">
-                  <span className="bg-blue-200 text-blue-800 px-2 py-0.5 rounded text-xs">정답</span>
-                </h3>
+                <div className="border-b border-blue-200 pb-2 mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-bold text-blue-800 flex items-center gap-2">
+                    <span className="bg-blue-200 text-blue-800 px-2 py-0.5 rounded text-xs">정답</span>
+                  </h3>
+                  <QuestionIssueReportButton
+                    questionId={modalQ.real_question_id || modalQ.question_id || modalQ.tq_id}
+                    currentAnswer={modalQ.answer}
+                    studentId={studentId}
+                  />
+                </div>
                 <MathText isDiv className="math-text text-blue-700 font-bold text-lg whitespace-pre-wrap" html={`$ ${formatMathTextForWeb(modalQ.answer || '-')} $`} />
               </div>
 

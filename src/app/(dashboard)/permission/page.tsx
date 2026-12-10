@@ -118,6 +118,7 @@ const PERMISSION_GROUPS = [
       { id: "/competency-mapper", label: "교과 역량 매핑 (유형별 역량 AI 매핑·검수)" },
       { id: "/book-upload", label: "교재 구조 (textbook) 일괄 업로드" },
       { id: "/qdb-upload", label: "문제 DB (question_db) 수동 업로드" },
+      { id: "/question-disputes", label: "문항 오류 제보 관리 (현장 정답·오탈자 제보 검수 및 완료 처리)" },
       { id: "/contest-db", label: "사고력·문장제 문제 DB (조회·AI 한글 번역)" },
     ]
   },
@@ -138,6 +139,7 @@ const PERMISSION_GROUPS = [
       { id: "action_view_consult", label: "↳ [권한] 학생 상담 기록 열람", isAction: true },
       { id: "action_view_exam", label: "↳ [권한] 학생 시험 성적 열람", isAction: true },
       { id: "action_view_clinic", label: "↳ [권한] 학생 클리닉 분석 열람", isAction: true },
+      { id: "action_view_diagnosis_profile", label: "↳ [권한] 🩺 학생 학습 프로필 진단 (0단계 검증) 열람", isAction: true, superAdminOnly: true },
       { id: "action_edit_attend", label: "↳ [권한] 학생 출결 기록 수정", isAction: true },
     ]
   },
@@ -164,6 +166,7 @@ export default function PermissionPage() {
   const router = useRouter();
   
   const [isAuthorized, setIsAuthorized] = useState<boolean | null>(null);
+  const [isStrictSuperAdmin, setIsStrictSuperAdmin] = useState<boolean>(false);
 
   const [tenantId, setTenantId] = useState("");
   const [activeRole, setActiveRole] = useState(ROLES[0]);
@@ -229,6 +232,9 @@ export default function PermissionPage() {
     const pos = localStorage.getItem("logica_instructor_position") || "";
     const tId = localStorage.getItem("logica_tenant_id");
 
+    const strictSA =
+      role.toUpperCase() === "SUPER_ADMIN" ||
+      ["최고관리자", "대장"].some((p) => pos.includes(p));
     const adminFlag = ["SUPER_ADMIN", "ADMIN", "GUEST"].includes(role.toUpperCase()) || 
                       ["최고관리자", "대장", "원장"].some(p => pos.includes(p));
 
@@ -244,6 +250,7 @@ export default function PermissionPage() {
       return;
     }
     
+    setIsStrictSuperAdmin(strictSA);
     setIsAuthorized(true);
     setTenantId(tId);
     loadPermissions(tId);
@@ -327,7 +334,9 @@ export default function PermissionPage() {
   };
 
   const toggleGroupAll = (groupItems: any[]) => {
-    const toggleableItems = groupItems.filter(i => !i.isRequired);
+    const toggleableItems = groupItems.filter(
+      (i) => !i.isRequired && (!i.superAdminOnly || isStrictSuperAdmin)
+    );
     if (toggleableItems.length === 0) return;
 
     setRolePermissions(prev => {
@@ -630,7 +639,9 @@ export default function PermissionPage() {
           <div className="flex-1 overflow-y-auto custom-scroll p-6 lg:p-8 bg-slate-50/30">
             <div className="max-w-4xl mx-auto flex flex-col gap-5 pb-10">
               {PERMISSION_GROUPS.map((group, gIdx) => {
-                const toggleableItems = group.items.filter((i: any) => !i.isRequired);
+                const toggleableItems = group.items.filter(
+                  (i: any) => !i.isRequired && (!i.superAdminOnly || isStrictSuperAdmin)
+                );
                 const hasToggleable = toggleableItems.length > 0;
                 const isGroupAllChecked = hasToggleable && toggleableItems.every(item => currentPermissions.includes(item.id));
                 const isGroupPartiallyChecked = !isGroupAllChecked && toggleableItems.some(item => currentPermissions.includes(item.id));
@@ -655,11 +666,19 @@ export default function PermissionPage() {
                     <div className="flex flex-col divide-y divide-slate-100">
                       {group.items.map((item: any) => {
                         const isChecked = item.isRequired ? true : currentPermissions.includes(item.id);
-                        const isDisabled = item.isRequired;
+                        const lockedBySuperAdmin = Boolean(item.superAdminOnly && !isStrictSuperAdmin);
+                        const isDisabled = Boolean(item.isRequired || lockedBySuperAdmin);
                         return (
                           <label key={item.id} className={`flex justify-between items-center py-2.5 transition-colors group ${isDisabled ? 'cursor-not-allowed bg-slate-50/50 px-5' : (item.isAction ? 'cursor-pointer hover:bg-rose-50/50 bg-slate-50/30 pl-10 pr-5' : 'cursor-pointer hover:bg-indigo-50/30 px-5')}`}>
                             <div className="flex flex-col">
-                              <span className={`text-[12px] font-bold transition-colors ${isDisabled ? 'text-slate-400' : (item.isAction ? 'text-rose-600' : 'text-slate-700 group-hover:text-indigo-800')}`}>{item.label}</span>
+                              <span className={`text-[12px] font-bold transition-colors flex items-center gap-1.5 ${isDisabled ? 'text-slate-400' : (item.isAction ? 'text-rose-600' : 'text-slate-700 group-hover:text-indigo-800')}`}>
+                                {item.label}
+                                {item.superAdminOnly && (
+                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 border border-indigo-200">
+                                    최고관리자 승인 항목
+                                  </span>
+                                )}
+                              </span>
                               {!item.isAction && <span className="text-xs text-slate-400 font-mono mt-0.5">{item.id}</span>}
                             </div>
                             <div className="flex items-center">
