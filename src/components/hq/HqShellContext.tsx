@@ -984,6 +984,14 @@ export function HqShellProvider({
         return false;
       }
       if (
+        canonicalPath.startsWith("/hq/manuscript-review") ||
+        canonicalPath.startsWith("/hq/board-preview")
+      ) {
+        if (isExternalHq) return false;
+        if (enabledModules?.editorial === false) return false;
+        return myPermissions.canAccessRoute("/hq/editorial");
+      }
+      if (
         canonicalPath.startsWith("/hq/editorial") &&
         enabledModules?.editorial === false
       ) {
@@ -1006,7 +1014,7 @@ export function HqShellProvider({
       }
       return myPermissions.canAccessRoute(canonicalPath);
     },
-    [enabledModules, effectiveIsDevSuperAdmin, myPermissions]
+    [enabledModules, effectiveIsDevSuperAdmin, isExternalHq, myPermissions]
   );
 
   const switchWorkspace = useCallback(

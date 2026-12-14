@@ -6,6 +6,10 @@ import { getDiffLabelByRate, smartSplitTaxonomy, getDepth5Name, getDepth6Name, e
 import { DIAGNOSTIC_SEMESTERS, QUARTERLY_SEMESTERS, getDiagnosticQuarterInfo, matchDiagnosticSemester, filterQuarterlyQuestionsByLevel } from "../step1/useStep1Data";
 import { normalizeMasterCategories, normalizeMasterCategoryRow } from "../../../lib/normalize";
 import { isConfidentialQuestionObj } from "../../../lib/confidentialExamGuard";
+import {
+  fetchSupersededLineageInfo,
+  filterLatestQuestionsAcrossPool,
+} from "@/lib/questionLatestVersionFilter";
 import { sanitizeExamItemsAction } from "@/app/actions/clinicActions";
 import {
   dedupeExamItems,
@@ -617,7 +621,10 @@ export function useExamData() {
       });
       allData = Array.from(uniqueDataMap.values());
 
-      const mainExclusion = !isFixedPresetExamMode ? await fetchMainTextbookExclusionSet(supabase) : null;
+      const [mainExclusion, lineageInfo] = await Promise.all([
+        !isFixedPresetExamMode ? fetchMainTextbookExclusionSet(supabase) : Promise.resolve(null),
+        fetchSupersededLineageInfo(supabase),
+      ]);
       const isPageFilterActive = !isFixedPresetExamMode && (pageStart !== "" || pageEnd !== "");
       const minPage = pageStart ? parseInt(pageStart, 10) : 0;
       const maxPage = pageEnd ? parseInt(pageEnd, 10) : 999999;
@@ -699,15 +706,31 @@ export function useExamData() {
         return router.push("/exam/step1");
       }
 
+      // 🌟 최신 버전 문항만 남기고 구판·초안 고아·재업로드 구버전 중복 문항을 자동 배제
+      const latestFilteredData = isFixedPresetExamMode
+        ? filteredData
+        : filterLatestQuestionsAcrossPool(filteredData, {
+            allowOldEdition: kwBook1.includes("구판") || kwBook2.includes("구판"),
+            lineage: lineageInfo,
+          });
+
+      if (latestFilteredData.length === 0) {
+        alert(`선택한 조건에 맞는 최신 버전 문제가 없습니다. Step 1으로 돌아갑니다.`);
+        return router.push("/exam/step1");
+      }
+
       // 🌟 1) 서브문항이 있는 문항이 불려왔을 때 같은 묶음의 모든 서브문항((1), (2) 등)을 빠짐없이 함께 확보
       // 진단평가·분기평가 고정 시험지 모드에서는 이미 해당 학기·레벨·버전의 전체 문항이 filteredData에 모두 포함되어 있으므로,
       // 폴백 조회 시 allData에 담긴 타 학기·타 레벨 문항이 섞여 들어오지 않도록 filteredData로 엄격히 제한합니다.
       const completeFilteredData = isFixedPresetExamMode
-        ? filteredData
+        ? latestFilteredData
         : await ensureCompleteSubQuestionBundles(
             supabase,
-            filteredData,
-            allData,
+            latestFilteredData,
+            filterLatestQuestionsAcrossPool(allData, {
+              allowOldEdition: kwBook1.includes("구판") || kwBook2.includes("구판"),
+              lineage: lineageInfo,
+            }),
             false
           );
 
@@ -1134,7 +1157,10 @@ export function useExamData() {
         return null;
       };
 
-      const mainExclusion = await fetchMainTextbookExclusionSet(supabase);
+      const [mainExclusion, twinLineage] = await Promise.all([
+        fetchMainTextbookExclusionSet(supabase),
+        fetchSupersededLineageInfo(supabase),
+      ]);
       let twinSourceCategories = { excludeMain: true, excludeWorkbook: true };
       try {
         const scStr = sessionStorage.getItem("sourceCategories");
@@ -1163,17 +1189,20 @@ export function useExamData() {
         }
       });
 
-      const baseCandidates = Array.from(uniqueDataMap.values()).filter((item: any) => {
-        const iid = toRealQId(item.question_id);
-        if (existingIds.has(iid)) return false;
-        if (item.is_hidden === true || item.is_hidden === "Y" || item.is_hidden === "true") return false;
-        if (isConfidentialQuestionObj(item)) return false;
-        const role = getRelationRole(item);
-        if (role === "PARENT" || role === "SIBLING") {
-          item._relationRole = role;
-        }
-        return true;
-      });
+      const baseCandidates = filterLatestQuestionsAcrossPool(
+        Array.from(uniqueDataMap.values()).filter((item: any) => {
+          const iid = toRealQId(item.question_id);
+          if (existingIds.has(iid)) return false;
+          if (item.is_hidden === true || item.is_hidden === "Y" || item.is_hidden === "true") return false;
+          if (isConfidentialQuestionObj(item)) return false;
+          const role = getRelationRole(item);
+          if (role === "PARENT" || role === "SIBLING") {
+            item._relationRole = role;
+          }
+          return true;
+        }),
+        { lineage: twinLineage }
+      );
 
       let filteredData = baseCandidates.filter((item: any) => {
         // 🌟 부모문제(PARENT)와 형제문제(SIBLING)는 주교재/워크북 제외 필터와 무관하게 무조건 표시!

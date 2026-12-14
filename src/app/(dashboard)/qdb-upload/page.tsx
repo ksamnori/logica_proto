@@ -12,6 +12,18 @@ import {
   stripV2QuestionColumns,
   syncSeedMisconceptionsToDb,
 } from "@/lib/questionV2Utils";
+import {
+  extractV3Fingerprints,
+  isLockedQuestionError,
+  isMissingV3ColumnError,
+  stripV3QuestionColumns,
+} from "@/lib/questionDbRow";
+
+interface LockedConflict {
+  question_id: string;
+  record: Record<string, any>;
+  reason: string;
+}
 
 export default function QuestionDBUploadPage() {
   const router = useRouter();
@@ -33,6 +45,10 @@ export default function QuestionDBUploadPage() {
   // 🌟 기존 ID 문항에 대해 분류/난이도 메타만 부분 업데이트할지 여부 (기본값: true로 켜두어 이미지/정답 증발 방지)
   const [onlyUpdateTaxonomyForExisting, setOnlyUpdateTaxonomyForExisting] = useState(true);
   const [autoRelinkByHash, setAutoRelinkByHash] = useState(true);
+  // 잠긴 문항(학생 기록·출간본 연결)에 본문/정답 변경을 시도한 항목 → 개편 문항으로 새로 만들지 선택
+  const [lockedConflicts, setLockedConflicts] = useState<LockedConflict[]>([]);
+  const [conflictBookName, setConflictBookName] = useState("");
+  const [isCreatingRevisions, setIsCreatingRevisions] = useState(false);
 
   useEffect(() => {
     const checkAccess = async () => {
@@ -203,6 +219,30 @@ export default function QuestionDBUploadPage() {
         
         existingQs?.forEach(q => existingIdSet.add(q.question_id));
       }
+
+      // 잠긴 문항 조회 (V3 마이그레이션 전이면 컨럼이 없어 조용히 건너뜀)
+      const lockedInfo = new Map<string, { question: string | null; answer: string | null }>();
+      const existingIdList = Array.from(existingIdSet);
+      for (let i = 0; i < existingIdList.length; i += fetchChunkSize) {
+        const chunkIds = existingIdList.slice(i, i + fetchChunkSize);
+        const { data: lockRows, error: lockErr } = await supabase
+          .from('question_db')
+          .select('question_id, question, answer')
+          .in('question_id', chunkIds)
+          .eq('content_locked', true);
+        if (lockErr) break;
+        lockRows?.forEach((r: any) => lockedInfo.set(String(r.question_id), { question: r.question ?? null, answer: r.answer ?? null }));
+      }
+      const normForCompare = (v: any) => String(v ?? '').normalize('NFC').replace(/\s+/g, '');
+      const conflicts: LockedConflict[] = [];
+      const pushConflict = (q: any, reason: string) => {
+        if (!conflicts.some((c) => c.question_id === String(q.question_id))) {
+          conflicts.push({ question_id: String(q.question_id), record: q, reason });
+        }
+      };
+      if (lockedInfo.size > 0) {
+        addLog(`🔒 학생 기록·출간본에 연결된 잠긴 문항 ${lockedInfo.size}건 감지: 본문·정답은 바꾸지 않고 분류/메타만 갱신합니다.`);
+      }
       
       let updateCount = 0;
       let insertCount = 0;
@@ -282,6 +322,18 @@ export default function QuestionDBUploadPage() {
         if (!q.question_id) return;
         if (existingIdSet.has(q.question_id)) {
           updateCount++;
+          const lk = lockedInfo.get(String(q.question_id));
+          if (lk) {
+            const incomingQ = normForCompare(q.question);
+            const incomingA = normForCompare(q.answer);
+            const qChanged = incomingQ !== '' && incomingQ !== normForCompare(lk.question);
+            const aChanged = incomingA !== '' && incomingA !== normForCompare(lk.answer);
+            if (qChanged || aChanged) {
+              pushConflict(q, qChanged && aChanged ? '본문·정답 변경' : qChanged ? '본문 변경' : '정답 변경');
+            }
+            existingItemsToPatch.push(q);
+            return;
+          }
           if (onlyUpdateTaxonomyForExisting) {
             existingItemsToPatch.push(q);
             return;
@@ -292,7 +344,7 @@ export default function QuestionDBUploadPage() {
         newItemsToInsert.push(q);
       });
 
-      if (onlyUpdateTaxonomyForExisting && existingItemsToPatch.length > 0) {
+      if (existingItemsToPatch.length > 0) {
         addLog(`🛠️ 기존 문항 ${existingItemsToPatch.length}건: 이미지·정답·본문은 보존하고 분류/난이도 10개 항목만 부분 업데이트 시작...`);
         let patchedCount = 0;
         const patchBatchSize = 25;
@@ -338,13 +390,40 @@ export default function QuestionDBUploadPage() {
               }
               if (q.answer_image_box) patchPayload.answer_image_box = safeJsonb(q.answer_image_box);
 
+              const isLockedRow = lockedInfo.has(String(q.question_id));
+              if (isLockedRow) {
+                // 잠긴 문항: 본문·정답·보기는 절대 보내지 않음 (DB 트리거도 거부함)
+                delete patchPayload.question;
+                delete patchPayload.question_2;
+                delete patchPayload.answer;
+                delete patchPayload.options;
+              }
+              // 매칭용 지문 (이미지 교체 시 그림 지문을 함께 보내야 잠긴 문항의 '같은 그림' 여부를 DB가 판단)
+              const v3fp = extractV3Fingerprints(q);
+              if (v3fp.source_fingerprint) patchPayload.source_fingerprint = v3fp.source_fingerprint;
+              if (v3fp.visual_fingerprint && (patchPayload.image_url || patchPayload.image_2_url || !isLockedRow)) {
+                patchPayload.visual_fingerprint = v3fp.visual_fingerprint;
+              }
+
               let { error: patchErr } = await supabase
                 .from('question_db')
                 .update(patchPayload)
                 .eq('question_id', q.question_id);
 
+              if (patchErr && isLockedQuestionError(patchErr)) {
+                pushConflict(q, patchErr.message.includes('그림') ? '그림 구성 변경' : '잠긴 문항 수정 거부');
+                return;
+              }
+              if (patchErr && isMissingV3ColumnError(patchErr)) {
+                const retryV3 = await supabase
+                  .from('question_db')
+                  .update(stripV3QuestionColumns(patchPayload))
+                  .eq('question_id', q.question_id);
+                patchErr = retryV3.error;
+              }
+
               if (patchErr && patchErr.code !== '22001') {
-                const strippedPatch = stripV2QuestionColumns(patchPayload);
+                const strippedPatch = stripV2QuestionColumns(stripV3QuestionColumns(patchPayload));
                 const retryStripped = await supabase
                   .from('question_db')
                   .update(strippedPatch)
@@ -353,7 +432,7 @@ export default function QuestionDBUploadPage() {
               }
 
               if (patchErr && patchErr.code === '22001') {
-                const strippedPatch = stripV2QuestionColumns(patchPayload);
+                const strippedPatch = stripV2QuestionColumns(stripV3QuestionColumns(patchPayload));
                 strippedPatch.taxonomy_id = clampVarchar(strippedPatch.taxonomy_id, 20, null);
                 strippedPatch.sub_taxonomy_id = clampVarchar(strippedPatch.sub_taxonomy_id, 20, null);
                 const retryPatch = await supabase
@@ -380,7 +459,7 @@ export default function QuestionDBUploadPage() {
               };
               // 공식 정답지로 교정된 정답은 교재 수록 문항에도 반영 (숙제 채점이 textbook_question.answer를 씁니다)
               const officialTqAnswer = getOfficialAnswerOverride(q);
-              if (officialTqAnswer) tqSyncPayload.answer = officialTqAnswer;
+              if (officialTqAnswer && !isLockedRow) tqSyncPayload.answer = officialTqAnswer;
 
               const { error: tqSyncErr } = await supabase
                 .from('textbook_question')
@@ -470,6 +549,7 @@ export default function QuestionDBUploadPage() {
           book_name: finalBookName || normalizeNfc(q.book_name),
           source_book_name: finalBookName || normalizeNfc(q.source_book_name) || normalizeNfc(q.book_name),
           ...extractV2QuestionColumns(q, finalBookName, true),
+          ...extractV3Fingerprints(q),
           
           updated_at: new Date().toISOString()
         };
@@ -487,8 +567,29 @@ export default function QuestionDBUploadPage() {
           .from('question_db')
           .upsert(chunk, { onConflict: 'question_id' });
 
+        // 동시에 다른 곳에서 문항이 잠긴 경우: 해당 행만 충돌 목록으로 빼고 나머지는 한 행씩 반영
+        if (upsertErr && isLockedQuestionError(upsertErr)) {
+          let rowErr: any = null;
+          for (const row of chunk) {
+            const { error: oneErr } = await supabase.from('question_db').upsert(row, { onConflict: 'question_id' });
+            if (oneErr && isLockedQuestionError(oneErr)) {
+              const src = newItemsToInsert.find((x: any) => String(x.question_id) === String(row.question_id)) || row;
+              pushConflict(src, '잠긴 문항 수정 거부');
+            } else if (oneErr) {
+              rowErr = oneErr;
+            }
+          }
+          upsertErr = rowErr;
+        }
+        if (upsertErr && isMissingV3ColumnError(upsertErr)) {
+          const retryV3 = await supabase
+            .from('question_db')
+            .upsert(chunk.map((row: any) => stripV3QuestionColumns(row)), { onConflict: 'question_id' });
+          upsertErr = retryV3.error;
+        }
+
         if (upsertErr && upsertErr.code !== '22001') {
-          const legacyChunk = chunk.map((row: any) => stripV2QuestionColumns(row));
+          const legacyChunk = chunk.map((row: any) => stripV2QuestionColumns(stripV3QuestionColumns(row)));
           const retryLegacy = await supabase
             .from('question_db')
             .upsert(legacyChunk, { onConflict: 'question_id' });
@@ -497,7 +598,7 @@ export default function QuestionDBUploadPage() {
 
         if (upsertErr && upsertErr.code === '22001') {
           const safeChunk = chunk.map((row: any) => ({
-            ...stripV2QuestionColumns(row),
+            ...stripV2QuestionColumns(stripV3QuestionColumns(row)),
             taxonomy_id: clampVarchar(row.taxonomy_id, 20, null),
             sub_taxonomy_id: clampVarchar(row.sub_taxonomy_id, 20, null),
           }));
@@ -528,9 +629,14 @@ export default function QuestionDBUploadPage() {
         addLog(`🧠 대표 오답 패턴 사전(question_misconception_pattern) 시드 ${seededMisconceptions}건 동기화 완료.`);
       }
 
-      const totalProcessed = (onlyUpdateTaxonomyForExisting ? existingItemsToPatch.length : 0) + processedCount;
+      const totalProcessed = existingItemsToPatch.length + processedCount;
+      setLockedConflicts(conflicts);
+      setConflictBookName(finalBookName);
+      if (conflicts.length > 0) {
+        addLog(`⚠️ 잠긴 문항 ${conflicts.length}건은 본문·정답을 바꾸지 않았습니다. 아래 [개편 문항으로 새로 등록]에서 처리하세요.`);
+      }
       addLog(`🎉 모든 동기화 작업 최종 완료!`);
-      alert(`✅ 문제은행 처리 및 이미지 업로드가 완료되었습니다!\n\n[처리 문항]\n총 ${totalProcessed}개 (신규 ${insertCount} / 업데이트 ${updateCount}${onlyUpdateTaxonomyForExisting && updateCount > 0 ? ' - 분류·난이도 10개 항목만 부분 업데이트' : ''})\n\n[이미지]\n총 ${imageFiles.length}개 안전하게 덮어쓰기 완료\n\n적용된 교재명: ${finalBookName}`);
+      alert(`✅ 문제은행 처리 및 이미지 업로드가 완료되었습니다!\n\n[처리 문항]\n총 ${totalProcessed}개 (신규 ${insertCount} / 업데이트 ${updateCount}${onlyUpdateTaxonomyForExisting && updateCount > 0 ? ' - 분류·난이도 10개 항목만 부분 업데이트' : ''})${conflicts.length > 0 ? `\n\n🔒 잠긴 문항 충돌 ${conflicts.length}건 (본문·정답 미반영 → 하단에서 개편 문항 등록)` : ''}\n\n[이미지]\n총 ${imageFiles.length}개 안전하게 덮어쓰기 완료\n\n적용된 교재명: ${finalBookName}`);
 
       setFileData(null);
       setFileName("");
@@ -548,6 +654,46 @@ export default function QuestionDBUploadPage() {
       setIsUploading(false);
       setUploadProgress(0);
       setImageUploadProgress(0);
+    }
+  };
+
+  const createRevisionsForConflicts = async () => {
+    if (lockedConflicts.length === 0) return;
+    const bookName = conflictBookName.normalize("NFC").trim();
+    if (!confirm(`잠긴 문항 ${lockedConflicts.length}건을 기존 문항은 그대로 두고 새 문항(개편본)으로 등록합니다.\n\n· 기존 문항의 학생 기록은 그대로 보존됩니다.\n· 새 문항은 '개편본(REVISION_OF)'으로 연결됩니다.\n· 교재 수록 연결은 교재 DB 업로드/원고 검수에서 진행합니다.\n\n진행할까요?`)) return;
+
+    setIsCreatingRevisions(true);
+    try {
+      const headers: Record<string, string> = { "Content-Type": "application/json" };
+      const { data } = await supabase.auth.getSession();
+      if (data.session?.access_token) headers.Authorization = `Bearer ${data.session.access_token}`;
+
+      const res = await fetch("/api/question-bank/revision", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          book_name: bookName,
+          reason: "문제 DB 업로드 중 잠긴 문항 변경 요청",
+          items: lockedConflicts.map((c) => ({ legacy_question_id: c.question_id, record: c.record })),
+        }),
+      });
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok && !Array.isArray(json?.created)) {
+        throw new Error(json?.error || `서버 오류 (${res.status})`);
+      }
+      const created: Array<{ legacy_question_id: string; new_question_id: string }> = json.created || [];
+      const failed: Array<{ legacy_question_id: string; error: string }> = json.failed || [];
+      created.forEach((c) => addLog(`🆕 개편 문항 생성: ${c.legacy_question_id.slice(0, 8)}… → ${c.new_question_id.slice(0, 8)}…`));
+      failed.forEach((f) => addLog(`❌ 개편 문항 생성 실패 (${f.legacy_question_id}): ${f.error}`));
+      const failedIds = new Set(failed.map((f) => f.legacy_question_id));
+      setLockedConflicts((prev) => prev.filter((c) => failedIds.has(c.question_id)));
+      alert(`개편 문항 ${created.length}건 생성 완료${failed.length > 0 ? `, 실패 ${failed.length}건(로그 확인)` : ""}`);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : "알 수 없는 오류";
+      addLog(`❌ 개편 문항 생성 실패: ${msg}`);
+      alert(`개편 문항 생성 실패:\n${msg}`);
+    } finally {
+      setIsCreatingRevisions(false);
     }
   };
 
@@ -660,6 +806,49 @@ export default function QuestionDBUploadPage() {
               ))
             )}
           </div>
+
+          {lockedConflicts.length > 0 && (
+            <div className="p-4 bg-amber-50 border border-amber-300 rounded-xl space-y-3">
+              <div>
+                <h3 className="text-amber-900 font-bold text-sm">🔒 잠긴 문항 {lockedConflicts.length}건: 본문·정답을 바꾸지 않았습니다</h3>
+                <p className="text-xs text-amber-800 mt-1 leading-relaxed">
+                  학생 풀이 기록이나 출간된 교재에 연결된 문항이라 직접 수정하면 과거 채점 근거가 바뀝니다.
+                  내용이 바뀐 문항이면 <b>개편 문항(새 ID)</b>으로 등록하세요. 단순 오탈자·정답 오류는 [문항 오류 제보]에서 정정합니다.
+                </p>
+              </div>
+              <ul className="max-h-32 overflow-y-auto text-xs font-mono text-amber-900 space-y-0.5">
+                {lockedConflicts.map((c) => (
+                  <li key={c.question_id}>
+                    {c.question_id.slice(0, 8)}… · {String(c.record?.final_printed_page ?? "-")}쪽 {String(c.record?.question_number ?? "")}
+                    {c.record?.sub_num ? `(${c.record.sub_num})` : ""} · {c.reason}
+                  </li>
+                ))}
+              </ul>
+              <div className="flex gap-2 items-center">
+                <input
+                  type="text"
+                  value={conflictBookName}
+                  onChange={(e) => setConflictBookName(e.target.value)}
+                  placeholder="새 문항에 기록할 교재 이름"
+                  className="flex-1 px-3 py-2 rounded-lg border border-amber-300 text-xs font-bold text-slate-800 bg-white"
+                />
+                <button
+                  onClick={createRevisionsForConflicts}
+                  disabled={isCreatingRevisions}
+                  className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold disabled:opacity-60"
+                >
+                  {isCreatingRevisions ? "생성 중..." : `개편 문항으로 새로 등록 (${lockedConflicts.length}건)`}
+                </button>
+                <button
+                  onClick={() => setLockedConflicts([])}
+                  disabled={isCreatingRevisions}
+                  className="px-3 py-2 rounded-lg border border-amber-400 text-amber-800 text-xs font-bold bg-white"
+                >
+                  무시
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="p-6 bg-slate-50 border-t border-slate-200 shrink-0">

@@ -35,10 +35,12 @@ export class HqSignupVerifyError extends Error {
   }
 }
 
+import { getCleanSupabaseServiceRoleKey } from "../supabaseEnvSanitizer";
+
 function getSigningSecret(): string {
   const secret =
     process.env.SUPABASE_JWT_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    getCleanSupabaseServiceRoleKey() ||
     "";
   if (!secret) {
     throw new HqSignupVerifyError(

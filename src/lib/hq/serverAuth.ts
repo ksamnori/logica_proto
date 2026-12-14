@@ -30,12 +30,21 @@ import {
   type RawTenantRow,
 } from "./tenantScopeServer";
 import type { HqRankCode, HqSecuritySettings } from "./types";
+import {
+  ensureCleanSupabaseServerEnv,
+  getCleanSupabaseServiceRoleKey,
+  getCleanSupabaseUrl,
+} from "../supabaseEnvSanitizer";
+
+ensureCleanSupabaseServerEnv();
 
 export function getSupabaseAdmin(): SupabaseClient {
   return createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || "",
-    process.env.SUPABASE_SERVICE_ROLE_KEY || "",
-    { auth: { persistSession: false, autoRefreshToken: false } }
+    getCleanSupabaseUrl(),
+    getCleanSupabaseServiceRoleKey(),
+    {
+      auth: { persistSession: false, autoRefreshToken: false },
+    }
   );
 }
 

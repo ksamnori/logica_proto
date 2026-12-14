@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { getClinicServiceClient } from "@/lib/clinicServerClients";
 import { fetchQuestionsWithFallback } from "@/lib/examItemIntegrity";
+import { isLockedQuestionError } from "@/lib/questionDbRow";
 import {
   isMissingStage0SchemaError,
   type FieldIssueType,
@@ -382,7 +383,21 @@ export async function PATCH(req: NextRequest) {
         .update(v21Patch)
         .eq("question_id", questionId);
 
-      if (updV21.error) {
+      if (updV21.error && isLockedQuestionError(updV21.error)) {
+        // 학생 기록·출간본에 연결된 잠긴 문항: 정식 정정 함수로만 고침 (변경 이력 기록)
+        const { error: corrErr } = await staff.db.rpc("correct_locked_question", {
+          p_question_id: questionId,
+          p_patch: basePatch,
+          p_reason: resolutionMemo || `현장 제보 반영 (제보 ${reportId})`,
+          p_changed_by: staff.name,
+        });
+        if (corrErr) {
+          throw new Error(`잠긴 문항 정정 실패: ${corrErr.message}`);
+        }
+        // 본문·정답이 아닌 검증 메타는 일반 업데이트로 반영 (실패해도 정정 자체는 완료)
+        const { answer: _a, question: _q, ...metaOnly } = v21Patch;
+        await staff.db.from("question_db").update(metaOnly).eq("question_id", questionId);
+      } else if (updV21.error) {
         const updBase = await staff.db
           .from("question_db")
           .update(basePatch)

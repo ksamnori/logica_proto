@@ -74,7 +74,13 @@ export default function Sidebar() {
           setAllowedMenus(permData.allowed_menus);
         } else {
           // DB에 데이터가 없을 때의 기본 폴백 (팩토리 메뉴 제외됨)
-          setAllowedMenus(['/home', '/student', '/class', '/lesson', '/progress', '/learning', '/class-report', '/makeup', '/minutes', '/task', '/cs', '/supply', '/exam-list', '/admission']);
+          if (role === 'TA') {
+            setAllowedMenus(['/home']);
+          } else {
+            const fallbackMenus = ['/home', '/student', '/class', '/lesson', '/progress', '/learning', '/class-report', '/makeup', '/minutes', '/task', '/cs', '/supply', '/exam-list', '/admission'];
+            if (role === 'MANAGER') fallbackMenus.push('/supervisor');
+            setAllowedMenus(fallbackMenus);
+          }
         }
       }
       setIsLoadingPerms(false);
@@ -109,6 +115,11 @@ export default function Sidebar() {
   // 🌟 핵심 로직 변경: 팩토리 메뉴의 강제 하드 블락을 해제하고 DB 권한 설정에 완벽히 동기화
   const canAccess = (path: string) => {
     if (displayRole === 'GUEST' && path === '/ta-tools') return false;
+
+    // 최고관리자(SUPER_ADMIN) 전용 메뉴: 원장·부원장·게스트 포함 타 직급 원천 차단
+    if (path === '/manuscript-review' || path === '/board-preview') {
+      return strictSuperAdmin;
+    }
     
     // 원장, 최고관리자, 게스트(뷰어)는 프리패스
     if (strictSuperAdmin || isPrincipal || displayRole === 'GUEST') return true;
@@ -116,11 +127,7 @@ export default function Sidebar() {
     // 조교 전용 페이지
     if (path === '/ta-tools' && displayRole === 'TA') return true;
 
-    // 조교(TA)는 팩토리 영역(DB 건드리는 메뉴) 원천 차단
-    const factoryPaths = ['/factory-dashboard', '/pdf-parser', '/mapper', '/taxonomy-editor', '/twin-manager', '/qdb-upload', '/book-upload', '/competency-mapper', '/contest-db', '/question-disputes'];
-    if (factoryPaths.includes(path) && displayRole === 'TA') return false;
-
-    // 🌟 그 외 모든 직급(파트강사 포함)은 오직 DB(권한 관리 페이지) 설정값에 따릅니다.
+    // 🌟 그 외 모든 직급(실장·강사·파트강사·조교 포함)은 오직 DB(권한 관리 페이지) 설정값에 따릅니다.
     if (isLoadingPerms) return false;
     if (path === '/messenger') {
       return allowedMenus.includes('/messenger') || allowedMenus.includes('action_use_chat');
@@ -131,7 +138,7 @@ export default function Sidebar() {
   const MenuItem = ({ path, linkTo, label, desc, full = false }: { path: string, linkTo?: string, label: string, desc?: string, full?: boolean }) => {
     const active = pathname === (linkTo || path) || pathname.startsWith((linkTo || path) + "/");
     const disabled = !canAccess(path);
-    const isFactory = ['/factory-dashboard', '/pdf-parser', '/mapper', '/taxonomy-editor', '/twin-manager', '/qdb-upload', '/book-upload', '/competency-mapper', '/contest-db', '/question-disputes'].includes(path);
+    const isFactory = ['/factory-dashboard', '/pdf-parser', '/mapper', '/taxonomy-editor', '/twin-manager', '/qdb-upload', '/manuscript-review', '/board-preview', '/book-upload', '/competency-mapper', '/contest-db', '/question-disputes'].includes(path);
 
     const baseClass = `flex flex-col items-center justify-center px-1.5 py-2 rounded-xl transition-all border relative overflow-hidden whitespace-nowrap ${full ? 'col-span-2' : 'col-span-1'}`;
 
@@ -212,7 +219,7 @@ export default function Sidebar() {
     exam: ['/exam-list', '/admission'],
     desk: ['/admin-dashboard', '/consultation', '/supervisor', '/billing', '/unpaid', '/shop-admin', '/print-center'],
     ta: ['/clinic/ta'],
-    factory: ['/factory-dashboard', '/pdf-parser', '/taxonomy-editor', '/twin-manager', '/mapper', '/competency-mapper', '/book-upload', '/qdb-upload', '/contest-db', '/question-disputes'],
+    factory: ['/factory-dashboard', '/pdf-parser', '/taxonomy-editor', '/twin-manager', '/mapper', '/competency-mapper', '/book-upload', '/qdb-upload', '/manuscript-review', '/board-preview', '/contest-db', '/question-disputes'],
     owner: ['/seat-layout-editor', '/clinic-pad-registry', '/permission', '/instructor', '/academy-info'],
   };
   const sectionHasCurrent = (id: string) => (SECTION_PATHS[id] || []).some(p => pathname === p || pathname.startsWith(p + "/"));
@@ -313,7 +320,7 @@ export default function Sidebar() {
           <MenuItem path="/ta-tools" linkTo="/clinic/ta/pad" label="조교 전용 페이지로 이동" full />
         </>)}
 
-        {renderSection("factory", "LOGICA Factory", 10, <>
+        {renderSection("factory", "LOGICA Factory", strictSuperAdmin ? 11 : 9, <>
           <MenuItem path="/factory-dashboard" label="DB 통계 대시보드" full />
           <MenuItem path="/question-disputes" label="🚩 문항 오류 제보 관리" full />
           <MenuItem path="/pdf-parser" label="PDF 문항 추출기" full />
@@ -323,6 +330,12 @@ export default function Sidebar() {
           <MenuItem path="/competency-mapper" label="교과 역량 매핑" full />
           <MenuItem path="/book-upload" label="교재 DB 업로드" />
           <MenuItem path="/qdb-upload" label="문제 DB 업로드" />
+          {strictSuperAdmin && (
+            <>
+              <MenuItem path="/manuscript-review" label="집필 원고 검수" />
+              <MenuItem path="/board-preview" label="🖥️ 전자칠판 가로 재배치 (임시)" full />
+            </>
+          )}
           
         </>, "factory")}
 

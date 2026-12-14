@@ -2,6 +2,13 @@
 import crypto from "crypto";
 import { createClient } from "@supabase/supabase-js";
 import { SignJWT, jwtVerify } from "jose";
+import {
+  ensureCleanSupabaseServerEnv,
+  getCleanSupabaseServiceRoleKey,
+  getCleanSupabaseUrl,
+} from "./supabaseEnvSanitizer";
+
+ensureCleanSupabaseServerEnv();
 
 export const STAFF_SESSION_COOKIE = "logica_staff_session";
 export const SB_ACCESS_COOKIE = "sb-access-token";
@@ -54,7 +61,7 @@ export interface VerifiedStaffSession {
 function getStaffSigningKey(): Uint8Array {
   const rawSecret =
     process.env.SESSION_SECRET_KEY ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    getCleanSupabaseServiceRoleKey() ||
     "logica-local-dev-staff-secret";
   const derived = crypto
     .createHmac("sha256", rawSecret)
@@ -65,8 +72,8 @@ function getStaffSigningKey(): Uint8Array {
 
 function getSupabaseAdmin() {
   return createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || "",
-    process.env.SUPABASE_SERVICE_ROLE_KEY || "",
+    getCleanSupabaseUrl(),
+    getCleanSupabaseServiceRoleKey(),
     { auth: { persistSession: false, autoRefreshToken: false } }
   );
 }

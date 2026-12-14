@@ -5,6 +5,12 @@ import React, { useState, useEffect, useRef } from "react";
 import { supabase } from "@/lib/supabase";
 import { executeInteractiveQuestionDelete } from "@/lib/questionSafeDeleteClient";
 import { isConfidentialExamText, isConfidentialQuestionObj } from "@/lib/confidentialExamGuard";
+import {
+  fetchSupersededLineageInfo,
+  filterLatestQuestionsForBook,
+  isHiddenQuestionRow,
+  resolveCanonicalBookBundle,
+} from "@/lib/questionLatestVersionFilter";
 
 // ==========================================
 // 1. 코어 유틸리티
@@ -150,13 +156,13 @@ export default function TwinManagerPage() {
   const loadWorkbooks = async () => {
     try {
       const tbData = await fetchAllRows('textbook', 'title');
-      const qbData = await fetchAllRows('question_db', 'source_book_name, book_name, pdf_source');
+      const qbData = await fetchAllRows('question_db', 'source_book_name, book_name, pdf_source, is_hidden');
       const titles = tbData.map(t => t.title).filter((t: any) => t && !isConfidentialExamText(t));
       const sources: string[] = [];
       qbData.forEach((q: any) => {
-        if (isConfidentialQuestionObj(q)) return;
-        if (q.source_book_name && !isConfidentialExamText(q.source_book_name)) sources.push(q.source_book_name);
-        if (q.book_name && !isConfidentialExamText(q.book_name)) sources.push(q.book_name);
+        if (!q || isHiddenQuestionRow(q) || isConfidentialQuestionObj(q)) return;
+        const canonical = resolveCanonicalBookBundle(q);
+        if (canonical && !isConfidentialExamText(canonical)) sources.push(canonical);
       });
       
       const uniqueList = Array.from(new Set([...titles, ...sources])).filter(Boolean).sort(taxSort);
@@ -183,6 +189,7 @@ export default function TwinManagerPage() {
     setIsLoading(true);
     try {
       const qidSet = new Set<string>();
+      const placedQidSet = new Set<string>();
 
       let from1 = 0;
       while(true) {
@@ -196,7 +203,10 @@ export default function TwinManagerPage() {
         from1 += 1000;
       }
 
-      const { data: tb } = await supabase.from('textbook').select('book_id').eq('title', targetBookName).maybeSingle();
+      const [{ data: tb }, lineageInfo] = await Promise.all([
+        supabase.from('textbook').select('book_id, edition_status').eq('title', targetBookName).maybeSingle(),
+        fetchSupersededLineageInfo(supabase),
+      ]);
       if (tb) {
         let from2 = 0;
         while(true) {
@@ -205,7 +215,15 @@ export default function TwinManagerPage() {
             .eq('book_id', tb.book_id)
             .range(from2, from2 + 999);
           if (error) throw error;
-          if (data) data.forEach(d => qidSet.add(String(d.question_id).trim()));
+          if (data) {
+            data.forEach(d => {
+              const id = String(d.question_id || "").trim();
+              if (id) {
+                qidSet.add(id);
+                placedQidSet.add(id.toLowerCase());
+              }
+            });
+          }
           if (!data || data.length < 1000) break;
           from2 += 1000;
         }
@@ -220,7 +238,17 @@ export default function TwinManagerPage() {
         if (data) fetchedQuestions.push(...data.filter((q: any) => !isConfidentialQuestionObj(q)));
       }
 
-      newCols[colIndex].questions = sortQuestionsList(fetchedQuestions);
+      const isManagedDraft = Boolean(
+        String(tb?.edition_status || "").toUpperCase() === "DRAFT" && placedQidSet.size > 0
+      );
+      const { latestRows } = filterLatestQuestionsForBook(fetchedQuestions, {
+        targetBook: targetBookName,
+        placedQidSet,
+        isManagedDraft,
+        supersededIds: lineageInfo.publishedSupersededIds,
+      });
+
+      newCols[colIndex].questions = sortQuestionsList(latestRows);
       setColumns(newCols);
       forceMathJaxRender();
     } catch (e: any) {
@@ -332,8 +360,11 @@ export default function TwinManagerPage() {
             'Authorization': `Bearer ${session?.access_token}` // 🌟 열쇠 삽입!
           },
           body: JSON.stringify({ 
+            questionId: q.question_id,
             originalQuestion: q.question, 
+            originalQuestion2: q.question_2 || '',
             originalAnswer: q.answer, 
+            visualDesc: q.visual_desc || '',
             taxonomyStr: taxStr,
             step1Concept: q.step_1_concept || '',
             step2Approach: q.step_2_approach || '',

@@ -3,6 +3,10 @@ import React, { useState, useMemo, useEffect } from "react";
 import { supabase } from "../../../lib/supabase";
 import { getDiffLabelByRate, getTypeName, getDepth5Name, getDepth6Name, getSubDepth6Name, formatText, getCleanUrl, renderParentRelations, compareSubQuestions, compareQuestionsBySource, fetchMainTextbookExclusionSet, isMainTextbookQuestion, hydrateMissingQuestionImages, ensureCompleteSubQuestionBundles, matchesSourceCategoryFilter } from "./examUtils";
 import { isConfidentialQuestionObj } from "../../../lib/confidentialExamGuard";
+import {
+  fetchSupersededLineageInfo,
+  filterLatestQuestionsAcrossPool,
+} from "@/lib/questionLatestVersionFilter";
 
 const parseId = (id: string) => {
   if (!id) return null;
@@ -512,20 +516,29 @@ export default function LeftPanel({ examData }: { examData: any }) {
         });
       }
 
-      const mainExclusion = await fetchMainTextbookExclusionSet(supabase);
+      const [mainExclusion, lineageInfo] = await Promise.all([
+        fetchMainTextbookExclusionSet(supabase),
+        fetchSupersededLineageInfo(supabase),
+      ]);
       const existingIds = new Set(questions.reduce((acc: string[], g: any) => acc.concat(g.items.map((i:any) => i.question_id)), []));
       const uniqueSearchedMap = new Map<string, any>();
       allSearched.forEach((q: any) => {
         if (q && q.question_id) uniqueSearchedMap.set(String(q.question_id), q);
       });
-      let newQs = Array.from(uniqueSearchedMap.values()).filter(
-        q =>
-          !existingIds.has(q.question_id) &&
-          !q.is_hidden &&
-          q.is_hidden !== 'Y' &&
-          q.is_hidden !== 'true' &&
-          !isConfidentialQuestionObj(q) &&
-          matchesSourceCategoryFilter(q, addSourceCategories, mainExclusion)
+      let newQs = filterLatestQuestionsAcrossPool(
+        Array.from(uniqueSearchedMap.values()).filter(
+          q =>
+            !existingIds.has(q.question_id) &&
+            !q.is_hidden &&
+            q.is_hidden !== 'Y' &&
+            q.is_hidden !== 'true' &&
+            !isConfidentialQuestionObj(q) &&
+            matchesSourceCategoryFilter(q, addSourceCategories, mainExclusion)
+        ),
+        {
+          allowOldEdition: kw1.includes("구판") || kw2.includes("구판"),
+          lineage: lineageInfo,
+        }
       );
       
       // 랜덤하게 50개만 보여주기

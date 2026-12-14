@@ -56,10 +56,18 @@ export interface AsyncJobExecutionHelpers {
 const QUEUE_UNAVAILABLE_COOLDOWN_MS = 60_000;
 let queueTableUnavailableUntil = 0;
 
+import {
+  ensureCleanSupabaseServerEnv,
+  getCleanSupabaseServiceRoleKey,
+  getCleanSupabaseUrl,
+} from "./supabaseEnvSanitizer";
+
+ensureCleanSupabaseServerEnv();
+
 export function getAsyncQueueSupabaseAdmin(): SupabaseClient {
   return createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || "",
-    process.env.SUPABASE_SERVICE_ROLE_KEY || "",
+    getCleanSupabaseUrl(),
+    getCleanSupabaseServiceRoleKey(),
     { auth: { persistSession: false, autoRefreshToken: false } }
   );
 }

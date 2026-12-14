@@ -1,10 +1,16 @@
 // src/lib/questionDuplicateAnalyzer.ts
 import { isConfidentialExamText, isConfidentialQuestionObj } from "./confidentialExamGuard";
+import {
+  filterLatestQuestionsForBook,
+  isOldEditionBookName,
+  resolveCanonicalBookBundle,
+} from "./questionLatestVersionFilter";
 
 export interface WorkbookDuplicateSummary {
   count: number;
   inQuestionDb: boolean;
   hasSourceOnlyRows?: boolean;
+  hiddenLegacyCount?: number;
   internalDupCount: number;
   internalDupGroups: number;
   aliasBook?: string;
@@ -97,7 +103,8 @@ const getQuestionDupFingerprints = (
 
   let textKey: string | null = null;
   // 본문 지문이 충분히 구체적(공백 제외 18자 이상)이고 서브번호·정답까지 완전히 동일한 경우 -> 페이지 오인식과 무관하게 확실한 중복
-  if (stemLen >= 18 && (normAns.length > 0 || rawQNum !== "")) {
+  // (단, 단원 말미 공통 회고 문항인 question_number='Q' + 정답 없음 행은 서로 다른 단원 페이지마다 반복되므로 텍스트 단독 중복에서 제외)
+  if (stemLen >= 18 && (normAns.length > 0 || (rawQNum !== "" && rawQNum.toUpperCase() !== "Q"))) {
     textKey = `TXT::${roleKey}::${subSlot}::${combinedStem}::${normAns}`;
   }
 
@@ -226,7 +233,7 @@ const taxSortLocal = (a: string, b: string) => {
  */
 export function buildWorkbookIndexAndDuplicates(
   qbRows: any[],
-  tbRowsOrTitles: Array<string | { book_id?: any; title?: any }>,
+  tbRowsOrTitles: Array<string | { book_id?: any; title?: any; edition_status?: any }>,
   tqRows?: Array<{ book_id?: any; question_id?: any }>,
   options?: { skipDeepFingerprints?: boolean }
 ): {
@@ -236,6 +243,7 @@ export function buildWorkbookIndexAndDuplicates(
 } {
   const skipDeep = Boolean(options?.skipDeepFingerprints);
   const bookIdToTitle = new Map<string, string>();
+  const draftTitleSet = new Set<string>();
   const cleanTitles: string[] = [];
 
   for (const item of tbRowsOrTitles || []) {
@@ -248,13 +256,18 @@ export function buildWorkbookIndexAndDuplicates(
         cleanTitles.push(t);
         const bid = String(item.book_id ?? "").trim();
         if (bid) bookIdToTitle.set(bid, t);
+        if (String(item.edition_status || "").toUpperCase() === "DRAFT") {
+          draftTitleSet.add(t);
+        }
       }
     }
   }
 
   // bundleName -> Map<qid, row>
   const bundleRowsMap = new Map<string, Map<string, any>>();
-  // question_db의 source_book_name 또는 book_name에 직접 등장한 묶음 집합
+  // textbook_question 수록 ID 집합 (bundleName -> Set<qidLower>)
+  const placedQidsByBundle = new Map<string, Set<string>>();
+  // question_db에 실제 존재하는 대표 묶음 집합
   const directQdbBookSet = new Set<string>();
   // book_name 없이(또는 다르게) source_book_name으로만 매칭되는 행이 있는 묶음 집합
   const sourceOnlyBookSet = new Set<string>();
@@ -301,16 +314,17 @@ export function buildWorkbookIndexAndDuplicates(
     if (sb && sb !== bn && !isConfidentialExamText(sb)) {
       sourceOnlyBookSet.add(sb);
     }
-
-    const names: string[] = [];
-    if (sb && !isConfidentialExamText(sb)) names.push(sb);
-    if (bn && bn !== sb && !isConfidentialExamText(bn)) names.push(bn);
-    if (names.length === 0) continue;
-
-    for (const bName of names) {
-      directQdbBookSet.add(bName);
-      registerRowToBundle(bName, qid, q);
+    if (bn && sb && bn !== sb && !isConfidentialExamText(bn)) {
+      // 구버전 source_book_name 스캔 여부 판단을 위해 양쪽 기록 유지
+      sourceOnlyBookSet.add(bn);
     }
+
+    // '(구판)' 행이나 별도 세부 묶음으로 이동된 행이 신판 묶음에 2중으로 섞이지 않도록 단일 대표 묶음에만 등록
+    const canonicalName = resolveCanonicalBookBundle(q);
+    if (!canonicalName || isConfidentialExamText(canonicalName)) continue;
+
+    directQdbBookSet.add(canonicalName);
+    registerRowToBundle(canonicalName, qid, q);
   }
 
   // textbook_question 매핑으로 연결된 문항도 해당 교재 묶음 수량·중복 분석에 빠짐없이 편입
@@ -323,9 +337,17 @@ export function buildWorkbookIndexAndDuplicates(
       if (!bid || !rawQid) continue;
       const bTitle = bookIdToTitle.get(bid);
       if (!bTitle) continue;
+      let pSet = placedQidsByBundle.get(bTitle);
+      if (!pSet) {
+        pSet = new Set<string>();
+        placedQidsByBundle.set(bTitle, pSet);
+      }
+      pSet.add(rawQid.toLowerCase());
+
       const qRow = validRowByQid.get(rawQid) || validRowByQid.get(rawQid.toLowerCase());
       if (!qRow) continue;
       const canonicalQid = String(qRow.question_id || rawQid).trim();
+      pSet.add(canonicalQid.toLowerCase());
       registerRowToBundle(bTitle, canonicalQid, qRow);
     }
   }
@@ -351,25 +373,51 @@ export function buildWorkbookIndexAndDuplicates(
   const hashToBooks = new Map<number, Map<string, string>>();
   const bundleHashSetMap = new Map<string, Map<number, string>>();
 
-  // 1) 각 묶음의 활성 문항 수 및 (정밀모드 시) 내부 2중 중복 계산
+  // 1) 각 묶음의 최신 버전 활성 문항 수 및 (정밀모드 시) 내부 2중 중복 계산
   bundleRowsMap.forEach((qMap, bName) => {
     const summary = metaByBook[bName];
     if (!summary) return;
 
+    const placedSet = placedQidsByBundle.get(bName) || null;
+    const isManagedDraft = Boolean(draftTitleSet.has(bName) && placedSet && placedSet.size > 0);
+
     if (skipDeep) {
       let activeCnt = 0;
+      let withBnCnt = 0;
+      let nullBnCnt = 0;
       qMap.forEach((row) => {
-        if (!isHiddenRow(row)) activeCnt++;
+        if (isHiddenRow(row)) return;
+        const qidLower = String(row.question_id || "").trim().toLowerCase();
+        if (isManagedDraft && placedSet && !placedSet.has(qidLower)) return;
+        activeCnt++;
+        const bn = String(row.book_name || "").normalize("NFC").trim();
+        const sb = String(row.source_book_name || "").normalize("NFC").trim();
+        if (bn === bName) withBnCnt++;
+        else if (!bn && sb === bName) nullBnCnt++;
       });
-      summary.count = activeCnt;
+      // 통째 재업로드 교재(예: pull up C1 ①/②권) 고속 스캔 시에도 최신 판본 수량으로 정확히 표시
+      if (withBnCnt >= 40 && nullBnCnt >= 40 && withBnCnt >= nullBnCnt * 0.7) {
+        summary.count = activeCnt - nullBnCnt;
+        summary.hiddenLegacyCount = nullBnCnt;
+      } else {
+        summary.count = activeCnt;
+      }
       return;
     }
 
-    const activeRows: any[] = [];
+    const rawActiveRows: any[] = [];
     qMap.forEach((row) => {
-      if (!isHiddenRow(row)) activeRows.push(row);
+      if (!isHiddenRow(row)) rawActiveRows.push(row);
     });
+
+    const filtered = filterLatestQuestionsForBook(rawActiveRows, {
+      targetBook: bName,
+      placedQidSet: placedSet,
+      isManagedDraft,
+    });
+    const activeRows = filtered.latestRows;
     summary.count = activeRows.length;
+    summary.hiddenLegacyCount = filtered.hiddenCount;
 
     const textSeen = new Map<string, number>();
     const slotSeen = new Map<string, number>();
@@ -470,6 +518,8 @@ export function buildWorkbookIndexAndDuplicates(
       if (!others || others.size < 2) return;
       others.forEach((otherQid, otherBook) => {
         if (otherBook === bName) return;
+        // 구판 아카이브 묶음과 현행 판본 간의 정상적인 판본 분리는 복제 중복 경고에서 제외
+        if (isOldEditionBookName(otherBook) !== isOldEditionBookName(bName)) return;
         // 동일 question_id는 이미 aliasBook에서 다루므로, 서로 다른 question_id로 2중 생성된 경우만 카운트
         if (otherQid === myQid) return;
         overlapCounts.set(otherBook, (overlapCounts.get(otherBook) || 0) + 1);

@@ -9,6 +9,10 @@ import {
   filterNonConfidentialQids,
   isConfidentialQuestionObj,
 } from "@/lib/confidentialExamGuard";
+import {
+  fetchSupersededLineageInfo,
+  filterLatestQuestionsAcrossPool,
+} from "@/lib/questionLatestVersionFilter";
 
 const ENDED_ENROLLMENT_STATUSES = new Set(["수강종료", "종료", "퇴원", "취소"]);
 
@@ -156,9 +160,10 @@ export async function GET(req: NextRequest) {
       let qQuery = supabaseAdmin
         .from("question_db")
         .select(
-          "question_id, item_id, taxonomy_id, sub_taxonomy_id, thk_taxonomy_id, difficulty, solving_probability, pdf_source, final_printed_page, detected_page_num, question_number, question_1, image_1_url, answer_1, step_1_concept, step_2_approach, step_3_solution"
+          "question_id, origin_question_id, book_name, source_book_name, item_id, taxonomy_id, sub_taxonomy_id, thk_taxonomy_id, difficulty, solving_probability, pdf_source, final_printed_page, detected_page_num, question_number, sub_num, sub_sub_num, question_1, image_1_url, answer_1, step_1_concept, step_2_approach, step_3_solution, created_at, is_hidden"
         )
-        .limit(limit);
+        .or("is_hidden.is.null,is_hidden.eq.false")
+        .limit(Math.min(limit * 3, 300));
 
       if (pdfSource) {
         qQuery = qQuery.ilike("pdf_source", `%${pdfSource}%`);
@@ -172,8 +177,17 @@ export async function GET(req: NextRequest) {
         qQuery = qQuery.eq("thk_taxonomy_id", thkCategoryId);
       }
 
-      const { data } = await qQuery;
-      const candidates = (data || []).filter((q) => !isConfidentialQuestionObj(q));
+      const [{ data }, lineageInfo] = await Promise.all([
+        qQuery,
+        fetchSupersededLineageInfo(supabaseAdmin),
+      ]);
+      const candidates = filterLatestQuestionsAcrossPool(
+        (data || []).filter((q) => !isConfidentialQuestionObj(q)),
+        {
+          allowOldEdition: pdfSource.includes("구판"),
+          lineage: lineageInfo,
+        }
+      ).slice(0, limit);
       const safeIds = new Set(
         await filterNonConfidentialQids(
           supabaseAdmin,

@@ -88,12 +88,32 @@ export function useLearningFetch() {
       const pos = localStorage.getItem('logica_instructor_position') || '';
       const tenantId = localStorage.getItem('logica_tenant_id') || '';
       
-      const isTeacherMode = role === 'TEACHER';
-      const isAdmin = !isTeacherMode && (['SUPER_ADMIN', 'ADMIN', 'MANAGER', 'PRINCIPAL'].includes(role.toUpperCase()) || pos.includes('원장') || pos.includes('실장') || pos.includes('최고관리자'));
+      const upperRole = role.toUpperCase();
+      const isTeacherMode = upperRole === 'TEACHER';
+      const isAdmin = !isTeacherMode && (['SUPER_ADMIN', 'ADMIN', 'VICE_ADMIN', 'MANAGER', 'PRINCIPAL'].includes(upperRole) || pos.includes('원장') || pos.includes('실장') || pos.includes('최고관리자') || pos.includes('대장'));
+
+      let canViewAllClasses = isAdmin;
+      if (!canViewAllClasses && tenantId && upperRole) {
+        const { data: permRow } = await supabase
+          .from('tenant_role_permissions')
+          .select('allowed_menus')
+          .eq('tenant_id', tenantId)
+          .eq('role_name', upperRole)
+          .maybeSingle();
+        const menus: string[] = Array.isArray(permRow?.allowed_menus) ? permRow!.allowed_menus : [];
+        // 전체 수강반 열람 권한이 있거나, 담당 반이 없는 조교(TA)에게 학습관리가 허용된 경우 지점 전체 반 열람 허용
+        if (
+          menus.includes('ALL') ||
+          menus.includes('action_view_all_classes') ||
+          (upperRole === 'TA' && menus.includes('/learning'))
+        ) {
+          canViewAllClasses = true;
+        }
+      }
 
       let classQuery = supabase.from('class').select('class_id, name, level_name').order('name');
       if (tenantId && tenantId !== 'hq') classQuery = classQuery.eq('tenant_id', tenantId);
-      if (!isAdmin) classQuery = classQuery.eq('instructor_id', instId);
+      if (!canViewAllClasses) classQuery = classQuery.eq('instructor_id', instId);
 
       const { data: classes, error: classErr } = await classQuery;
       if (classErr) throw classErr;

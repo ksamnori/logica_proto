@@ -1,5 +1,7 @@
 // src/app/exam/step2/examUtils.tsx
 import React from "react";
+import { filterLatestQuestionsAcrossPool } from "@/lib/questionLatestVersionFilter";
+import { applyInlineColorHighlightHtml } from "@/utils/examRenderUtils";
 
 export const getCleanUrl = (url: string) => {
   if (!url || url === 'null' || url === 'undefined') return '';
@@ -743,6 +745,7 @@ export const formatText = (str: string) => {
   }
   t = t.replace(/\\text\s*\{([^{}]*[가-힣]+[^{}]*)\}/g, '$1');
   t = t.replace(/\\bigcirc/g, '\\circ').replace(/\^{?[○◯]}?/g, '^{\\circ}').replace(/([0-9]+)\s*[○◯]/g, '$1^{\\circ}');
+  t = applyInlineColorHighlightHtml(t, false);
   return t;
 };
 
@@ -1363,8 +1366,11 @@ export const ensureCompleteSubQuestionBundles = async (
           .limit(2000);
 
         if (Array.isArray(siblingRows) && siblingRows.length > 0) {
+          const cleanSiblings = isDiagnosticMode
+            ? siblingRows
+            : filterLatestQuestionsAcrossPool(siblingRows);
           const snapshot = Array.from(resultMap.values());
-          siblingRows.forEach((row: any) => {
+          cleanSiblings.forEach((row: any) => {
             if (!row || !row.question_id) return;
             if (row.is_hidden === true || row.is_hidden === "Y" || row.is_hidden === "true") return;
             const rid = String(row.question_id);
@@ -1384,7 +1390,8 @@ export const ensureCompleteSubQuestionBundles = async (
     } catch (e) {}
   }
 
-  return Array.from(resultMap.values());
+  const combinedResults = Array.from(resultMap.values());
+  return isDiagnosticMode ? combinedResults : filterLatestQuestionsAcrossPool(combinedResults);
 };
 
 export const buildMergedQuestionGroups = (rawQuestions: any[], isDiagnosticMode: boolean = false, preserveOrder: boolean = false): any[] => {

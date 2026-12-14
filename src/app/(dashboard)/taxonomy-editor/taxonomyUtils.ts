@@ -65,19 +65,32 @@ export const compareNatural = (strA: string, strB: string) => {
 export const sortQuestionsList = (data: any[]) => {
   return [...data].sort((a, b) => {
     const parsePage = (p1: any, p2: any) => {
-      const v1 = parseInt(String(p1));
+      const v1 = parseInt(String(p1 ?? "").replace(/\D/g, ""), 10);
       if (!isNaN(v1) && v1 > 0) return v1;
-      const v2 = parseInt(String(p2));
+      const v2 = parseInt(String(p2 ?? ""), 10);
       if (!isNaN(v2) && v2 > 0) return v2;
       return 99999;
     };
-    const pageA = parsePage(a.final_printed_page, a.detected_page_num);
-    const pageB = parsePage(b.final_printed_page, b.detected_page_num);
+    const pageA = parsePage(a._tq_page_number ?? a.final_printed_page, a.detected_page_num);
+    const pageB = parsePage(b._tq_page_number ?? b.final_printed_page, b.detected_page_num);
     if (pageA !== pageB) return pageA - pageB;
 
-    const dispA = formatQNum(a.question_number, a.sub_num);
-    const dispB = formatQNum(b.question_number, b.sub_num);
-    return compareNatural(dispA, dispB);
+    const soA = Number(a._tq_sort_order ?? a.sort_order ?? 0);
+    const soB = Number(b._tq_sort_order ?? b.sort_order ?? 0);
+    if (soA > 0 && soB > 0 && soA !== soB) return soA - soB;
+
+    const qA = String(a._tq_question_number ?? a.question_number ?? "").trim().replace(/-0$/, "");
+    const qB = String(b._tq_question_number ?? b.question_number ?? "").trim().replace(/-0$/, "");
+    const qCmp = compareNatural(qA, qB);
+    if (qCmp !== 0) return qCmp;
+
+    const subA = parseInt(String(a._tq_sub_num ?? a.sub_num ?? "0").replace(/\D/g, ""), 10) || 0;
+    const subB = parseInt(String(b._tq_sub_num ?? b.sub_num ?? "0").replace(/\D/g, ""), 10) || 0;
+    if (subA !== subB) return subA - subB;
+
+    const ssubA = parseInt(String(a._tq_sub_sub_num ?? a.sub_sub_num ?? "0").replace(/\D/g, ""), 10) || 0;
+    const ssubB = parseInt(String(b._tq_sub_sub_num ?? b.sub_sub_num ?? "0").replace(/\D/g, ""), 10) || 0;
+    return ssubA - ssubB;
   });
 };
 

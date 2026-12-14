@@ -1,4 +1,7 @@
 import type { NextConfig } from "next";
+import { ensureCleanSupabaseServerEnv } from "./src/lib/supabaseEnvSanitizer";
+
+ensureCleanSupabaseServerEnv();
 
 const nextConfig: NextConfig = {
   // 🌟 개발 환경에서 127.0.0.1, 0.0.0.0 로컬 HMR 차단 해제 (Puppeteer PDF 생성용)

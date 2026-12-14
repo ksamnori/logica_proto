@@ -5,6 +5,12 @@ import React, { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { isConfidentialExamText, isConfidentialQuestionObj } from "@/lib/confidentialExamGuard";
+import {
+  fetchSupersededLineageInfo,
+  filterLatestQuestionsForBook,
+  isHiddenQuestionRow,
+  resolveCanonicalBookBundle,
+} from "@/lib/questionLatestVersionFilter";
 
 const fetchAllRows = async (tableName: string, selectQuery: string = '*') => {
   let allData: any[] = [];
@@ -187,13 +193,13 @@ export default function VisualMapperPage() {
       );
     }
 
-    const qbData = await fetchAllRows('question_db', 'source_book_name, book_name, pdf_source');
+    const qbData = await fetchAllRows('question_db', 'source_book_name, book_name, pdf_source, is_hidden');
     if (qbData) {
       const uniqueList = Array.from(
         new Set(
           qbData
-            .filter((q: any) => !isConfidentialQuestionObj(q))
-            .map((q: any) => q.source_book_name)
+            .filter((q: any) => q && !isHiddenQuestionRow(q) && !isConfidentialQuestionObj(q))
+            .map((q: any) => resolveCanonicalBookBundle(q))
             .filter((s: any) => s && !isConfidentialExamText(s))
         )
       ).sort((a: any, b: any) => a.localeCompare(b, 'ko', { numeric: true }));
@@ -243,9 +249,43 @@ export default function VisualMapperPage() {
     }
     setIsLoading(true);
     try {
-      const { data: wbData } = await supabase.from("question_db").select("*").eq("source_book_name", source);
+      const [{ data: wbBySrc }, { data: wbByBook }, { data: tb }, lineageInfo] = await Promise.all([
+        supabase.from("question_db").select("*").eq("source_book_name", source),
+        supabase.from("question_db").select("*").eq("book_name", source),
+        supabase.from("textbook").select("book_id, edition_status").eq("title", source).maybeSingle(),
+        fetchSupersededLineageInfo(supabase),
+      ]);
 
-      const sortedWbData = (wbData || []).filter((q: any) => !isConfidentialQuestionObj(q)).sort((a, b) => {
+      const byId = new Map<string, any>();
+      for (const q of [...(wbByBook || []), ...(wbBySrc || [])]) {
+        if (q?.question_id && !isConfidentialQuestionObj(q)) {
+          byId.set(String(q.question_id).trim(), q);
+        }
+      }
+
+      const placedQidSet = new Set<string>();
+      if (tb?.book_id) {
+        const { data: tqRows } = await supabase
+          .from("textbook_question")
+          .select("question_id")
+          .eq("book_id", tb.book_id)
+          .limit(2000);
+        for (const r of tqRows || []) {
+          if (r?.question_id) placedQidSet.add(String(r.question_id).trim().toLowerCase());
+        }
+      }
+
+      const isManagedDraft = Boolean(
+        String(tb?.edition_status || "").toUpperCase() === "DRAFT" && placedQidSet.size > 0
+      );
+      const { latestRows } = filterLatestQuestionsForBook(Array.from(byId.values()), {
+        targetBook: source,
+        placedQidSet,
+        isManagedDraft,
+        supersededIds: lineageInfo.publishedSupersededIds,
+      });
+
+      const sortedWbData = latestRows.sort((a, b) => {
         const parsePage = (p1: any, p2: any) => {
           const v1 = parseInt(String(p1));
           if (!isNaN(v1) && v1 > 0) return v1;

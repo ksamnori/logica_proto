@@ -131,10 +131,32 @@ export default function PublishPanel({ examId, layoutType, initialTargetGrade, o
       const instId = localStorage.getItem('logica_instructor_id');
       const role = localStorage.getItem('logica_instructor_role') || '';
       const pos = localStorage.getItem('logica_instructor_position') || '';
-      const isAdmin = ['SUPER_ADMIN', 'ADMIN', 'MANAGER', 'PRINCIPAL'].includes(role.toUpperCase()) || pos.includes('최고관리자') || pos.includes('원장') || pos.includes('실장');
+      const tenantId = localStorage.getItem('logica_tenant_id') || '';
+      const upperRole = role.toUpperCase();
+      let canViewAllClasses =
+        ['SUPER_ADMIN', 'ADMIN', 'VICE_ADMIN', 'MANAGER', 'PRINCIPAL'].includes(upperRole) ||
+        pos.includes('최고관리자') || pos.includes('대장') || pos.includes('원장') || pos.includes('실장');
+
+      if (!canViewAllClasses && tenantId && upperRole) {
+        const { data: permRow } = await supabase
+          .from('tenant_role_permissions')
+          .select('allowed_menus')
+          .eq('tenant_id', tenantId)
+          .eq('role_name', upperRole)
+          .maybeSingle();
+        const menus: string[] = Array.isArray(permRow?.allowed_menus) ? permRow!.allowed_menus : [];
+        if (
+          menus.includes('ALL') ||
+          menus.includes('action_view_all_classes') ||
+          (upperRole === 'TA' && menus.includes('/exam-list'))
+        ) {
+          canViewAllClasses = true;
+        }
+      }
 
       let classQuery = supabase.from('class').select('class_id, name, enrollment(student_id, status, end_date, student(status))');
-      if (!isAdmin) classQuery = classQuery.eq('instructor_id', instId);
+      if (tenantId && tenantId !== 'hq') classQuery = classQuery.eq('tenant_id', tenantId);
+      if (!canViewAllClasses) classQuery = classQuery.eq('instructor_id', instId);
 
       const { data: classesData, error } = await classQuery;
       if (error) throw error;

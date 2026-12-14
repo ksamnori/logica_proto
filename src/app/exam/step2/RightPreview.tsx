@@ -534,9 +534,11 @@ export default function RightPreview({ examData }: { examData: any }) {
           Authorization: `Bearer ${session?.access_token}`,
         },
         body: JSON.stringify({
+          questionId: targetQ.question_id,
           originalQuestion: targetQ.question,
           originalQuestion2: targetQ.question_2 || "",
           originalAnswer: targetQ.answer,
+          visualDesc: targetQ.visual_desc || "",
           taxonomyStr: taxStr,
           step1Concept: targetQ.step_1_concept || "",
           step2Approach: targetQ.step_2_approach || "",

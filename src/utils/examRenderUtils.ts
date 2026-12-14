@@ -42,6 +42,32 @@ export const getCleanUrl = (url: string) => {
   return validUrl;
 };
 
+export const applyInlineColorHighlightHtml = (input: string, dark = false): string => {
+  let s = input;
+  const orangeStyle = dark
+    ? "display:inline-block;background:#fb923c;color:#0f172a;padding:0 0.2em;margin:0 0.03em;border-radius:4px;font-weight:900;line-height:1.25;"
+    : "display:inline-block;background:#fdba74;color:#0f172a;padding:0 0.2em;margin:0 0.03em;border-radius:4px;font-weight:900;line-height:1.25;";
+  const yellowStyle =
+    "display:inline-block;background:#fde047;color:#0f172a;padding:0 0.2em;margin:0 0.03em;border-radius:4px;font-weight:900;line-height:1.25;";
+
+  s = s.replace(/==([^=\n]+)==/g, (_m, inner: string) => `<mark style="${orangeStyle}">${inner}</mark>`);
+  s = s.replace(/\[(?:색칠|주황):([^\[\]\n]+)\]/g, (_m, inner: string) => `<mark style="${orangeStyle}">${inner}</mark>`);
+  s = s.replace(/\[노랑:([^\[\]\n]+)\]/g, (_m, inner: string) => `<mark style="${yellowStyle}">${inner}</mark>`);
+  s = s.replace(
+    /\[빨강:([^\[\]\n]+)\]/g,
+    (_m, inner: string) => `<span style="color:${dark ? "#f87171" : "#dc2626"};font-weight:800;">${inner}</span>`
+  );
+  s = s.replace(
+    /\[파랑:([^\[\]\n]+)\]/g,
+    (_m, inner: string) => `<span style="color:${dark ? "#60a5fa" : "#2563eb"};font-weight:800;">${inner}</span>`
+  );
+  s = s.replace(
+    /\[초록:([^\[\]\n]+)\]/g,
+    (_m, inner: string) => `<span style="color:${dark ? "#34d399" : "#059669"};font-weight:800;">${inner}</span>`
+  );
+  return s;
+};
+
 export const formatQText = (str: string) => {
   if (!str) return ''; str = String(str);
   str = str.replace(/</g, ' &lt; ').replace(/>/g, ' &gt; ').replace(/\n/g, '<br>');
@@ -51,6 +77,7 @@ export const formatQText = (str: string) => {
   str = str.replace(/\\bigcirc/g, '\\circ').replace(/\^{?[○◯]}?/g, '^{\\circ}').replace(/([0-9]+)\s*[○◯]/g, '$1^{\\circ}');
   str = str.replace(/[◀◁]\s*\|?\s*[▶▷]/g, '□').replace(/◁\|▷/g, '□').replace(/◀\|▶/g, '□');
   str = str.replace(/\\overset\s*\{\s*([^}]+)\s*\}\s*\{\s*\\square\s*\}/g, ' $1 ').replace(/\\overset\s*\{\s*([^}]+)\s*\}\s*\{\s*□\s*\}/g, ' $1 '); 
+  str = applyInlineColorHighlightHtml(str, false);
   return str;
 };
 

@@ -5,11 +5,15 @@ import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { resolveVerifiedStaffCaller } from "@/lib/serverTenant";
 import { invalidateStaffActiveStatusCache } from "@/lib/staffSessionServer";
 import { runRealtimeQuestionCalibration } from "@/lib/questionRateCalibrationServer";
+import {
+  getCleanSupabaseServiceRoleKey,
+  getCleanSupabaseUrl,
+} from "@/lib/supabaseEnvSanitizer";
 
 const getAdminClient = () =>
   createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || "",
-    process.env.SUPABASE_SERVICE_ROLE_KEY || "",
+    getCleanSupabaseUrl(),
+    getCleanSupabaseServiceRoleKey(),
     { auth: { persistSession: false, autoRefreshToken: false } }
   );
 

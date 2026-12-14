@@ -85,6 +85,7 @@ const PERMISSION_GROUPS = [
     desc: "매출 통계 및 수납/행정 지표 권한입니다.",
     items: [
       { id: "/admin-dashboard", label: "운영 대시보드 (KPI/통계)" },
+      { id: "/supervisor", label: "클리닉 관제탑 (실시간 좌석·출결·채점 검수)" },
       { id: "/billing", label: "수납 및 청구서 발행" },
       { id: "/unpaid", label: "미납자 특별 관리" },
       { id: "/shop-admin", label: "포인트 상점 관리" },
@@ -118,6 +119,7 @@ const PERMISSION_GROUPS = [
       { id: "/competency-mapper", label: "교과 역량 매핑 (유형별 역량 AI 매핑·검수)" },
       { id: "/book-upload", label: "교재 구조 (textbook) 일괄 업로드" },
       { id: "/qdb-upload", label: "문제 DB (question_db) 수동 업로드" },
+      { id: "action_upload_manuscript", label: "↳ [권한] 집필 원고 업로드만 (집필자 업로더용, 검수·반영 불가)", isAction: true, superAdminOnly: true },
       { id: "/question-disputes", label: "문항 오류 제보 관리 (현장 정답·오탈자 제보 검수 및 완료 처리)" },
       { id: "/contest-db", label: "사고력·문장제 문제 DB (조회·AI 한글 번역)" },
     ]

@@ -3,6 +3,13 @@ import { NextRequest } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { jwtVerify } from "jose";
 import { isBlockedStaffStatus } from "@/lib/staffSessionServer";
+import {
+  ensureCleanSupabaseServerEnv,
+  getCleanSupabaseServiceRoleKey,
+  getCleanSupabaseUrl,
+} from "@/lib/supabaseEnvSanitizer";
+
+ensureCleanSupabaseServerEnv();
 
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -170,8 +177,8 @@ export async function checkDistributedRateLimit(
   }
 
   // 2. Supabase PostgreSQL UNLOGGED 테이블 원자적 RPC
-  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  const supabaseUrl = getCleanSupabaseUrl();
+  const serviceKey = getCleanSupabaseServiceRoleKey();
   if (supabaseUrl && serviceKey && now >= state.dbRateLimitRetryAt) {
     try {
       const supabaseAdmin = createClient(supabaseUrl, serviceKey, {
@@ -329,7 +336,7 @@ export async function verifyClinicApiCaller(
           error,
         } = await supabase.auth.getUser(sbToken);
         if (!error && user?.id) {
-          const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+          const serviceKey = getCleanSupabaseServiceRoleKey();
           if (serviceKey) {
             const supabaseAdmin = createClient(supabaseUrl, serviceKey, {
               auth: { persistSession: false, autoRefreshToken: false },
@@ -371,8 +378,8 @@ export async function verifyClinicApiCaller(
       return { authorized: true, actorKey: cached.actorKey };
     }
 
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-    const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+    const supabaseUrl = getCleanSupabaseUrl();
+    const serviceKey = getCleanSupabaseServiceRoleKey();
     if (supabaseUrl && serviceKey) {
       try {
         const supabaseAdmin = createClient(supabaseUrl, serviceKey, {

@@ -8,14 +8,22 @@
 //   service_role 키가 있으면 그것을, 없으면 익명 키를 사용합니다.
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import {
+  ensureCleanSupabaseServerEnv,
+  getCleanSupabaseAnonKey,
+  getCleanSupabaseServiceRoleKey,
+  getCleanSupabaseUrl,
+} from "./supabaseEnvSanitizer";
+
+ensureCleanSupabaseServerEnv();
 
 const clientOptions = {
   auth: { persistSession: false, autoRefreshToken: false },
 } as const;
 
 export function getClinicServiceClient(): SupabaseClient | null {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY || "";
+  const url = getCleanSupabaseUrl();
+  const serviceKey = getCleanSupabaseServiceRoleKey();
   if (!url || !serviceKey) return null;
   return createClient(url, serviceKey, clientOptions);
 }
@@ -23,8 +31,8 @@ export function getClinicServiceClient(): SupabaseClient | null {
 export function getClinicReaderClient(): SupabaseClient | null {
   const service = getClinicServiceClient();
   if (service) return service;
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
+  const url = getCleanSupabaseUrl();
+  const anonKey = getCleanSupabaseAnonKey();
   if (!url || !anonKey) return null;
   return createClient(url, anonKey, clientOptions);
 }

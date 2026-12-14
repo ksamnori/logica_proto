@@ -8,6 +8,7 @@ import { listPadDevicesByTenant } from '@/app/actions/clinicPadDevice';
 import { Seat, SEAT_LAYOUT_UPDATED_EVENT, DEFAULT_CANVAS_W, DEFAULT_CANVAS_H, DEFAULT_SEAT_CARD_W, DEFAULT_SEAT_CARD_H } from '@/lib/clinicSeatLayout';
 import { resolvePositionLabel } from '@/app/clinic/ta/taAccess';
 import { forceSignOutBlockedInstructor, isResignedInstructor } from '@/lib/session';
+import { checkSupervisorAccess } from '@/lib/supervisorAccess';
 import { triggerRealtimeQuestionCalibration } from '@/lib/questionRateCalibrationClient';
 
 // 대문항(그룹) 기준 균등 배점 + 서브문항((1),(2) 등) 분할 배점 및 TO/RO 부분점수(score_ratio) 계산 유틸리티
@@ -307,6 +308,10 @@ export function useSupervisorData() {
                 return;
             }
 
+            let resolvedRole = role;
+            let resolvedPosition = position;
+            let resolvedTenantId = localStorage.getItem('logica_tenant_id') || '';
+
             try {
                 const { data: inst } = await supabaseClient
                     .from('instructor')
@@ -319,17 +324,27 @@ export function useSupervisorData() {
                     await forceSignOutBlockedInstructor();
                     return;
                 }
+                if (inst) {
+                    if (inst.role) resolvedRole = String(inst.role);
+                    if (inst.position) resolvedPosition = String(inst.position);
+                    if (inst.tenant_id) resolvedTenantId = String(inst.tenant_id);
+                }
             } catch {
                 // 네트워크 일시 오류 시 로컬 권한 판정 유지
             }
 
-            if (
-                role === 'ADMIN' || role === 'MANAGER' || role === 'PRINCIPAL' || role === 'SUPER_ADMIN' ||
-                position.includes('원장') || position.includes('실장') || position.includes('최고관리자') || position.includes('대장')
-            ) {
+            const allowed = await checkSupervisorAccess(supabaseClient, {
+                role: resolvedRole,
+                position: resolvedPosition,
+                tenantId: resolvedTenantId,
+            });
+
+            if (allowed) {
                 setIsAuthorized(true);
             } else {
-                setAuthMessage(`접근 불가: [${position || '미지정'}] 권한입니다. 원장 또는 실장만 접속 가능합니다.`);
+                setAuthMessage(
+                    `접근 불가: [${resolvedPosition || resolvedRole || '미지정'}] 직급에는 클리닉 관제탑 권한이 허용되어 있지 않습니다.`
+                );
                 setIsAuthorized(false);
             }
         };

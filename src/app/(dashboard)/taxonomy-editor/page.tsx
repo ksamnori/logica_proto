@@ -35,6 +35,7 @@ export default function TaxonomyEditorPage() {
     isFetchingQuestions, fetchStepMessage, loadWorkbooks,
     workbooks, questionDbBookSet, workbookMetaMap, duplicateQuestionMap,
     selectedBook, questions, selectedQuestion, isLoading,
+    showLegacyDuplicates, setShowLegacyDuplicates, hiddenLegacyCount,
     isEditingContent, editForm, cropImageSrc, cropTargetField, hasCropArea, imgRef, selectionBoxRef,
     selD1, selD2, selD3, selD4, selD5, selD6, selD7, selD8,
     isGeneratingTwins, generatedTwins, isTwinModalOpen, isCloneModalOpen, cloneForm, twinTargetBook, similarTargetBook,
@@ -1224,7 +1225,27 @@ export default function TaxonomyEditorPage() {
               <h2 className="font-bold text-slate-800 text-sm">
                 📋 전체 문항 리스트 ({questionTextFilter.trim() || onlyDupQuestions ? `${renderGroups.length}/${questions.length}` : `${questions.length}`}개)
               </h2>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {hiddenLegacyCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setShowLegacyDuplicates((prev: boolean) => !prev)}
+                    className={`text-[11px] px-2 py-1 rounded font-bold border transition-colors ${
+                      showLegacyDuplicates
+                        ? "bg-amber-600 text-white border-amber-600 shadow-sm"
+                        : "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100"
+                    }`}
+                    title={
+                      showLegacyDuplicates
+                        ? "구버전·구판·중복·숨김 보관 문항을 다시 숨기고 최신 버전만 표시합니다."
+                        : `구판·재업로드 이전 버전·초안 고아·보관 문항 ${hiddenLegacyCount}건이 자동 숨김 처리되어 최신 버전만 표시 중입니다. 클릭 시 구버전을 함께 봅니다.`
+                    }
+                  >
+                    {showLegacyDuplicates
+                      ? `최신 버전만 보기 (구버전 ${hiddenLegacyCount}건 표시중)`
+                      : `✨ 최신만 (구버전 ${hiddenLegacyCount}건 숨김)`}
+                  </button>
+                )}
                 {duplicateQuestionMap && duplicateQuestionMap.size > 0 && (
                   <button
                     type="button"

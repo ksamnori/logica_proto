@@ -10,6 +10,10 @@ import {
   type QuestionDuplicateFlag,
   type WorkbookDuplicateSummary,
 } from "@/lib/questionDuplicateAnalyzer";
+import {
+  fetchSupersededLineageInfo,
+  filterLatestQuestionsForBook,
+} from "@/lib/questionLatestVersionFilter";
 import { executeInteractiveQuestionDelete } from "@/lib/questionSafeDeleteClient";
 import { taxSort, generateUUID, sortQuestionsList, fetchAllRows, getCleanUrl } from "./taxonomyUtils";
 import { hydrateMissingQuestionImages } from "../../exam/step2/examUtils";
@@ -102,11 +106,15 @@ async function syncTextbookRawMetadataImagesClient(
             meta[f] = val === "" ? null : val;
             if (f === "image_url") {
               meta.imageUrl = val === "" ? null : val;
-              meta.image_deleted = !val || String(val).trim() === "";
+              const isDeleted = !val || String(val).trim() === "";
+              meta.image_deleted = isDeleted;
+              if (!isDeleted) meta._dropped_images = false;
             }
             if (f === "image_2_url") {
               meta.image2Url = val === "" ? null : val;
-              meta.image_2_deleted = !val || String(val).trim() === "";
+              const isDeleted2 = !val || String(val).trim() === "";
+              meta.image_2_deleted = isDeleted2;
+              if (!isDeleted2) meta._dropped_images = false;
             }
             if (f === "answer_image_url") {
               meta.answerImageUrl = val === "" ? null : val;
@@ -168,8 +176,12 @@ export const isExcludedDiagnosticQuestionRow = (q: any): boolean => {
 
 // 🌟 탭 내 페이지 이동 및 재방문 시 재다운로드(수만 건 풀스캔) 방지를 위한 다계층 캐시
 const MASTER_TAXONOMY_TTL_MS = 60 * 60 * 1000;
-const WORKBOOKS_CACHE_KEY = "logica_taxonomy_workbooks_v6";
-const LEGACY_WORKBOOKS_CACHE_KEYS = ["logica_taxonomy_workbooks_v4", "logica_taxonomy_workbooks_v5"];
+const WORKBOOKS_CACHE_KEY = "logica_taxonomy_workbooks_v7";
+const LEGACY_WORKBOOKS_CACHE_KEYS = [
+  "logica_taxonomy_workbooks_v4",
+  "logica_taxonomy_workbooks_v5",
+  "logica_taxonomy_workbooks_v6",
+];
 const PERMS_CACHE_KEY = "logica_taxonomy_perms_v1";
 const WORKBOOKS_TTL_MS = 2 * 60 * 60 * 1000; // 2시간 로컬 캐시 (Stale-While-Revalidate)
 
@@ -262,7 +274,19 @@ export function useTaxonomy() {
   const fetchSeqRef = useRef<number>(0);
 
   const [selectedBook, setSelectedBook] = useState<string>("");
-  const [questions, setQuestions] = useState<any[]>([]);
+  const [rawQuestions, setQuestions] = useState<any[]>([]);
+  const [showLegacyDuplicates, setShowLegacyDuplicates] = useState<boolean>(false);
+  const [bookVersionContext, setBookVersionContext] = useState<{
+    targetBook: string;
+    placedQids: Set<string>;
+    isManagedDraft: boolean;
+    supersededIds: Set<string>;
+  }>({
+    targetBook: "",
+    placedQids: new Set(),
+    isManagedDraft: false,
+    supersededIds: new Set(),
+  });
   const [selectedQuestion, setSelectedQuestion] = useState<any | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isFetchingQuestions, setIsFetchingQuestions] = useState(false);
@@ -684,12 +708,12 @@ export function useTaxonomy() {
         ["e0000000-0000-0000-0000-000000000000", null],
       ];
       const cols: string = deep
-        ? "question_id, source_book_name, book_name, pdf_source, final_printed_page, detected_page_num, question_number, sub_num, answer, taxonomy_id, derivation_type, parent_question_id, is_hidden"
+        ? "question_id, origin_question_id, source_book_name, book_name, pdf_source, final_printed_page, detected_page_num, question_number, sub_num, sub_sub_num, question, question_2, answer, image_url, taxonomy_id, derivation_type, parent_question_id, created_at, is_hidden"
         : "question_id, source_book_name, book_name, pdf_source, is_hidden";
 
       let doneShards = 0;
       const [{ data: tbData }, shardArrays] = await Promise.all([
-        supabase.from("textbook").select("book_id, title").limit(2000),
+        supabase.from("textbook").select("book_id, title, edition_status").limit(2000),
         Promise.all(
           clientShards.map(async ([lo, hi]) => {
             const arr: any[] = [];
@@ -888,7 +912,7 @@ export function useTaxonomy() {
             .range(fromBook, fromBook + 999);
           if (data && data.length > 0) {
             for (const d of data) {
-              if (!isExcludedDiagnosticQuestionRow(d) && d?.question_id) {
+              if (!d?.is_hidden && !isExcludedDiagnosticQuestionRow(d) && d?.question_id) {
                 byId.set(String(d.question_id).trim(), d);
               }
             }
@@ -923,37 +947,90 @@ export function useTaxonomy() {
         return Array.from(byId.values());
       };
 
-      const fetchTextbookLinkedIds = async () => {
-        const ids: string[] = [];
-        const { data: tb } = await supabase.from('textbook').select('book_id').eq('title', targetBook).maybeSingle();
-        if (tb?.book_id) {
+      const fetchTextbookPlacements = async () => {
+        const placementsByQid = new Map<string, any>();
+        const { data: tbRows } = await supabase
+          .from("textbook")
+          .select("book_id, edition_status")
+          .eq("title", targetBook);
+        const bookIds = (tbRows || []).map((t: any) => t?.book_id).filter(Boolean);
+        const hasDraftBook = (tbRows || []).some(
+          (t: any) => String(t?.edition_status || "").toUpperCase() === "DRAFT"
+        );
+        if (bookIds.length > 0) {
           let from2 = 0;
           while (true) {
             const { data } = await supabase
-              .from('textbook_question')
-              .select('question_id')
-              .eq('book_id', tb.book_id)
+              .from("textbook_question")
+              .select("question_id, page_number, question_number, sub_num, sub_sub_num, sort_order, corner_name, raw_metadata")
+              .in("book_id", bookIds)
               .range(from2, from2 + 999);
             if (data) {
               for (const d of data) {
-                if (d.question_id) ids.push(String(d.question_id).trim());
+                if (d.question_id) {
+                  placementsByQid.set(String(d.question_id).trim().toLowerCase(), d);
+                }
               }
             }
             if (!data || data.length < 1000) break;
             from2 += 1000;
           }
         }
-        return ids;
+        return {
+          placementsByQid,
+          isManagedDraft: Boolean(hasDraftBook && placementsByQid.size > 0),
+        };
       };
 
-      const [directRows, tbLinkedIds] = await Promise.all([
+      const [directRows, placementBundle, lineageInfo] = await Promise.all([
         fetchDirectQuestions(),
-        fetchTextbookLinkedIds(),
+        fetchTextbookPlacements(),
+        fetchSupersededLineageInfo(supabase),
       ]);
+      const { placementsByQid, isManagedDraft } = placementBundle;
       if (fetchSeqRef.current !== mySeq) return;
 
+      const applyPlacementMeta = (q: any) => {
+        if (!q?.question_id) return;
+        const pl = placementsByQid.get(String(q.question_id).trim().toLowerCase());
+        if (!pl) return;
+        if (Number(pl.sort_order) > 0) q._tq_sort_order = Number(pl.sort_order);
+        if (Number(pl.page_number) > 0) q._tq_page_number = Number(pl.page_number);
+        if (pl.question_number != null) q._tq_question_number = pl.question_number;
+        if (pl.sub_num != null) q._tq_sub_num = pl.sub_num;
+        if (pl.sub_sub_num != null) q._tq_sub_sub_num = pl.sub_sub_num;
+        // 타 교재에서 기존 문항 연결(LINK_EXISTING)로 수록된 문항은 현재 선택 교재의 쪽·번호 기준으로 표시
+        if (q.book_name && String(q.book_name).normalize("NFC").trim() !== normTarget) {
+          if (Number(pl.page_number) > 0) q.final_printed_page = String(pl.page_number);
+          if (pl.question_number != null) q.question_number = String(pl.question_number);
+          if (pl.sub_num != null) q.sub_num = Number(pl.sub_num) || 0;
+          if (pl.sub_sub_num != null) q.sub_sub_num = Number(pl.sub_sub_num) || 0;
+        }
+        // 새로 크롭된 300dpi 원고 이미지(ingest/*)가 수록 메타데이터에 있으면 구버전 저해상도 이미지보다 우선 표시
+        const rm = pl.raw_metadata && typeof pl.raw_metadata === "object" ? pl.raw_metadata : null;
+        if (
+          rm &&
+          !rm._dropped_images &&
+          !rm.image_deleted &&
+          typeof rm.image_url === "string" &&
+          rm.image_url.trim().includes("ingest/") &&
+          !String(q.image_url || "").includes("ingest/")
+        ) {
+          q.image_url = rm.image_url.trim();
+          q.image_2_url =
+            !rm.image_2_deleted && typeof rm.image_2_url === "string" && rm.image_2_url.trim()
+              ? rm.image_2_url.trim()
+              : null;
+          if (rm.image_box) q.image_box = rm.image_box;
+          if (rm.image_2_box) q.image_2_box = rm.image_2_box;
+        }
+      };
+
       directRows.forEach((r: any) => {
-        if (r) r._linkedToSelectedBook = true;
+        if (r) {
+          r._linkedToSelectedBook = true;
+          applyPlacementMeta(r);
+        }
       });
 
       const fetchedQuestions: any[] = [...directRows];
@@ -961,7 +1038,9 @@ export function useTaxonomy() {
 
       // URL 길이 한도(16KB)를 넘지 않도록 120개 단위 청크 조회
       const ID_CHUNK_SIZE = 120;
-      const extraTbIds = Array.from(new Set(tbLinkedIds)).filter(id => id && !currentQids.has(id.toLowerCase()));
+      const extraTbIds = Array.from(placementsByQid.values())
+        .map((pl: any) => String(pl.question_id || "").trim())
+        .filter((id) => id && !currentQids.has(id.toLowerCase()));
       if (extraTbIds.length > 0) {
         const extraPromises: PromiseLike<any>[] = [];
         for (let i = 0; i < extraTbIds.length; i += ID_CHUNK_SIZE) {
@@ -971,8 +1050,9 @@ export function useTaxonomy() {
         const extraResults = await Promise.all(extraPromises);
         extraResults.forEach(({ data }: any) => {
           (data || []).forEach((q: any) => {
-            if (isExcludedDiagnosticQuestionRow(q)) return;
+            if (q?.is_hidden || isExcludedDiagnosticQuestionRow(q)) return;
             q._linkedToSelectedBook = true;
+            applyPlacementMeta(q);
             const k = String(q.question_id).trim().toLowerCase();
             if (!currentQids.has(k)) {
               currentQids.add(k);
@@ -983,26 +1063,43 @@ export function useTaxonomy() {
       }
       if (fetchSeqRef.current !== mySeq) return;
 
-      // 🌟 2단계: 본교재/묶음 자체 문항을 즉시 화면에 먼저 렌더링하여 대기 시간 제로화!
-      await hydrateMissingQuestionImages(supabase, fetchedQuestions);
+      // 🌟 2단계: 최신 버전 문항만 선별하여 이미지를 복원하고 즉시 화면에 렌더링
+      const placedQidsSet = new Set<string>(Array.from(placementsByQid.keys()));
+      const stage2Filtered = filterLatestQuestionsForBook(fetchedQuestions, {
+        targetBook: normTarget,
+        placedQidSet: placedQidsSet,
+        isManagedDraft,
+        supersededIds: lineageInfo.publishedSupersededIds,
+      });
+
+      await hydrateMissingQuestionImages(supabase, stage2Filtered.latestRows);
       if (fetchSeqRef.current !== mySeq) return;
 
-      const ownActiveCount = fetchedQuestions.filter((q: any) => {
-        if (!q || q.is_hidden === true || q.is_hidden === "Y" || q.is_hidden === "true") return false;
-        return true;
-      }).length;
+      const ownActiveCount = stage2Filtered.latestRows.length;
+      const remainInternalDups = analyzeBookInternalDuplicates(
+        stage2Filtered.latestRows,
+        normTarget
+      ).size;
 
       setWorkbookMetaMap((prev) => {
         const prevEntry = prev[normTarget];
-        if (prevEntry && prevEntry.count === ownActiveCount) return prev;
+        if (
+          prevEntry &&
+          prevEntry.count === ownActiveCount &&
+          prevEntry.hiddenLegacyCount === stage2Filtered.hiddenCount &&
+          prevEntry.internalDupCount === remainInternalDups
+        ) {
+          return prev;
+        }
         const updated: Record<string, WorkbookDuplicateSummary> = {
           ...prev,
           [normTarget]: {
             count: ownActiveCount,
             inQuestionDb: prevEntry?.inQuestionDb ?? directRows.length > 0,
             hasSourceOnlyRows: prevEntry?.hasSourceOnlyRows,
-            internalDupCount: prevEntry?.internalDupCount ?? 0,
-            internalDupGroups: prevEntry?.internalDupGroups ?? 0,
+            hiddenLegacyCount: stage2Filtered.hiddenCount,
+            internalDupCount: remainInternalDups,
+            internalDupGroups: remainInternalDups > 0 ? Math.ceil(remainInternalDups / 2) : 0,
             ...(prevEntry?.aliasBook ? { aliasBook: prevEntry.aliasBook, aliasSharedPct: prevEntry.aliasSharedPct } : {}),
             ...(prevEntry?.crossDupBook ? { crossDupBook: prevEntry.crossDupBook, crossDupPct: prevEntry.crossDupPct } : {}),
           },
@@ -1016,6 +1113,13 @@ export function useTaxonomy() {
         return updated;
       });
 
+      setShowLegacyDuplicates(false);
+      setBookVersionContext({
+        targetBook: normTarget,
+        placedQids: placedQidsSet,
+        isManagedDraft,
+        supersededIds: lineageInfo.publishedSupersededIds,
+      });
       setQuestions(sortQuestionsList(fetchedQuestions));
       setSelectedQuestion(null);
       setIsEditingContent(false);
@@ -1023,10 +1127,14 @@ export function useTaxonomy() {
       setFetchStepMessage("");
       setIsLoading(false);
 
-      // 🌟 3단계: 연결된 부모·쌍둥이/유사 파생 트리는 UI 블로킹 없이 백그라운드에서 보강
+      // 🌟 3단계: 최신 버전 문항들에 연결된 부모·쌍둥이/유사 파생 트리는 UI 블로킹 없이 백그라운드에서 보강
       void (async () => {
         try {
-          const allTreeItems = [...fetchedQuestions];
+          const allTreeItems = [...stage2Filtered.latestRows];
+          const externalItems: any[] = [];
+          const activeCurrentQids = new Set(
+            stage2Filtered.latestRows.map((q) => String(q.question_id).trim().toLowerCase())
+          );
           let addedExternal = false;
 
           while (fetchSeqRef.current === mySeq) {
@@ -1034,10 +1142,15 @@ export function useTaxonomy() {
               .map((q) => q.parent_question_id)
               .filter((id) => id && String(id).trim().toLowerCase() !== "null");
             const uniqueCleanPids = Array.from(new Set(pids.map((id) => String(id).trim())));
-            const missingPids = uniqueCleanPids.filter((pid) => !currentQids.has(pid.toLowerCase()));
+            const missingPids = uniqueCleanPids.filter(
+              (pid) => !activeCurrentQids.has(pid.toLowerCase()) && !currentQids.has(pid.toLowerCase())
+            );
 
             if (missingPids.length === 0) break;
-            missingPids.forEach((pid) => currentQids.add(pid.toLowerCase()));
+            missingPids.forEach((pid) => {
+              activeCurrentQids.add(pid.toLowerCase());
+              currentQids.add(pid.toLowerCase());
+            });
 
             const parentPromises: PromiseLike<any>[] = [];
             for (let i = 0; i < missingPids.length; i += ID_CHUNK_SIZE) {
@@ -1050,6 +1163,7 @@ export function useTaxonomy() {
               (data || []).forEach((p: any) => {
                 if (!isExcludedDiagnosticQuestionRow(p)) {
                   allTreeItems.push(p);
+                  externalItems.push(p);
                   addedExternal = true;
                 }
               });
@@ -1076,9 +1190,11 @@ export function useTaxonomy() {
               (data || []).forEach((c: any) => {
                 if (isExcludedDiagnosticQuestionRow(c)) return;
                 const k = String(c.question_id).trim().toLowerCase();
-                if (!currentQids.has(k)) {
+                if (!activeCurrentQids.has(k) && !currentQids.has(k)) {
+                  activeCurrentQids.add(k);
                   currentQids.add(k);
                   allTreeItems.push(c);
+                  externalItems.push(c);
                   addedInWave = true;
                   addedExternal = true;
                 }
@@ -1088,14 +1204,14 @@ export function useTaxonomy() {
           }
 
           if (addedExternal && fetchSeqRef.current === mySeq) {
+            await hydrateMissingQuestionImages(supabase, externalItems);
             const finalMap = new Map<string, any>();
-            allTreeItems.forEach((q: any) => {
+            [...fetchedQuestions, ...externalItems].forEach((q: any) => {
               if (!isExcludedDiagnosticQuestionRow(q) && q?.question_id) {
                 finalMap.set(q.question_id, q);
               }
             });
             const mergedList = Array.from(finalMap.values());
-            await hydrateMissingQuestionImages(supabase, mergedList);
             if (fetchSeqRef.current === mySeq) {
               setQuestions(sortQuestionsList(mergedList));
             }
@@ -1294,11 +1410,16 @@ export function useTaxonomy() {
             q.question_id === targetId ? { ...q, is_hidden: true } : q
           )
         );
-        setSelectedQuestion((prev: any) =>
-          prev && prev.question_id === targetId
-            ? { ...prev, is_hidden: true }
-            : prev
-        );
+        if (showLegacyDuplicates) {
+          setSelectedQuestion((prev: any) =>
+            prev && prev.question_id === targetId
+              ? { ...prev, is_hidden: true }
+              : prev
+          );
+        } else {
+          setSelectedQuestion(null);
+          setIsEditingContent(false);
+        }
         alert(
           "📦 학생 오답·성적 이력을 보존한 채 시험지 출제 숨김(보관) 처리되었습니다."
         );
@@ -1808,9 +1929,11 @@ export function useTaxonomy() {
           'Authorization': `Bearer ${session?.access_token}`
         },
         body: JSON.stringify({ 
+          questionId: selectedQuestion.question_id,
           originalQuestion: selectedQuestion.question,
           originalQuestion2: selectedQuestion.question_2 || '',
           originalAnswer: selectedQuestion.answer, 
+          visualDesc: selectedQuestion.visual_desc || '',
           taxonomyStr: taxStr,
           step1Concept: selectedQuestion.step_1_concept || '',
           step2Approach: selectedQuestion.step_2_approach || '',
@@ -2110,6 +2233,36 @@ export function useTaxonomy() {
     setGeneratedTwins(updated);
   };
 
+  const latestFilterOutcome = useMemo(
+    () =>
+      filterLatestQuestionsForBook(rawQuestions, {
+        targetBook: bookVersionContext.targetBook || selectedBook,
+        placedQidSet: bookVersionContext.placedQids,
+        isManagedDraft: bookVersionContext.isManagedDraft,
+        supersededIds: bookVersionContext.supersededIds,
+      }),
+    [rawQuestions, bookVersionContext, selectedBook]
+  );
+
+  const questions = useMemo(
+    () => (showLegacyDuplicates ? rawQuestions : latestFilterOutcome.latestRows),
+    [showLegacyDuplicates, rawQuestions, latestFilterOutcome]
+  );
+
+  const hiddenLegacyCount = latestFilterOutcome.hiddenCount;
+
+  useEffect(() => {
+    if (!showLegacyDuplicates && selectedQuestion?.question_id) {
+      const activeSet = new Set(
+        latestFilterOutcome.latestRows.map((q) => String(q.question_id).trim())
+      );
+      if (!activeSet.has(String(selectedQuestion.question_id).trim())) {
+        setSelectedQuestion(null);
+        setIsEditingContent(false);
+      }
+    }
+  }, [showLegacyDuplicates, latestFilterOutcome, selectedQuestion]);
+
   const allQMap = useMemo(() => new Map(questions.map(q => [String(q.question_id).trim().toLowerCase(), q])), [questions]);
 
   const activeParentQuestion = useMemo(() => {
@@ -2181,6 +2334,7 @@ export function useTaxonomy() {
     isFetchingQuestions, fetchStepMessage, loadWorkbooks,
     workbooks, questionDbBookSet, workbookMetaMap, duplicateQuestionMap,
     selectedBook, questions, selectedQuestion, isLoading,
+    showLegacyDuplicates, setShowLegacyDuplicates, hiddenLegacyCount,
     isEditingContent, editForm, cropImageSrc, cropTargetField, hasCropArea, imgRef, selectionBoxRef,
     selD1, selD2, selD3, selD4, selD5, selD6, selD7, selD8,
     isGeneratingTwins, generatedTwins, isTwinModalOpen, isCloneModalOpen, cloneForm,

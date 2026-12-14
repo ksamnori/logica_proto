@@ -63,20 +63,35 @@ export default function PublishModal({ isOpen, examId, title, onClose, onSuccess
       const pos = localStorage.getItem('logica_instructor_position') || '';
       const tenantId = localStorage.getItem('logica_tenant_id');
       
-      // 🌟 [수정됨] 권한 범위 확장: 원장급 뿐만 아니라 강사(TEACHER)도 전체 반 열람 가능
-      const isTeacherOrAdmin = ['SUPER_ADMIN', 'ADMIN', 'MANAGER', 'PRINCIPAL', 'TEACHER'].includes(role.toUpperCase()) || 
-                               pos.includes('최고관리자') || pos.includes('원장') || pos.includes('실장') || pos.includes('강사');
+      const upperRole = role.toUpperCase();
+      // 🌟 권한 범위: 강사·관리자 또는 권한 관리에서 전체 반 열람 / 조교 문제지관리 허용 시 지점 전체 반 열람 가능
+      let canViewAllClasses =
+        ['SUPER_ADMIN', 'ADMIN', 'VICE_ADMIN', 'MANAGER', 'PRINCIPAL', 'TEACHER', 'PART_TEACHER'].includes(upperRole) ||
+        pos.includes('최고관리자') || pos.includes('대장') || pos.includes('원장') || pos.includes('실장') || pos.includes('강사');
+
+      if (!canViewAllClasses && tenantId && upperRole) {
+        const { data: permRow } = await supabase
+          .from('tenant_role_permissions')
+          .select('allowed_menus')
+          .eq('tenant_id', tenantId)
+          .eq('role_name', upperRole)
+          .maybeSingle();
+        const menus: string[] = Array.isArray(permRow?.allowed_menus) ? permRow!.allowed_menus : [];
+        if (
+          menus.includes('ALL') ||
+          menus.includes('action_view_all_classes') ||
+          (upperRole === 'TA' && menus.includes('/exam-list'))
+        ) {
+          canViewAllClasses = true;
+        }
+      }
 
       // 반 목록 쿼리 세팅 (지점 전체 반 불러오기 vs 본인 반만 불러오기)
       let classQuery = supabase.from('class').select('*, instructor(name)');
-      
-      if (isTeacherOrAdmin) {
-        // 강사 이상: 지점 전체 반 허용 (단, 지점이 세팅되어 있으면 지점으로 한정)
-        if (tenantId && tenantId !== 'hq') {
-          classQuery = classQuery.eq('tenant_id', tenantId);
-        }
-      } else {
-        // 조교 등 제한된 권한: 본인 반만
+      if (tenantId && tenantId !== 'hq') {
+        classQuery = classQuery.eq('tenant_id', tenantId);
+      }
+      if (!canViewAllClasses) {
         classQuery = classQuery.eq('instructor_id', instId);
       }
 

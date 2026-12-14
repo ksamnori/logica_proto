@@ -48,17 +48,17 @@ const FACTORY_STATS_CACHE_TTL_MS = 30 * 60 * 1000; // 30분 서버 캐시
 
 function getWorkbookServerCacheHolder(): ServerWorkbookCacheHolder {
   const g = globalThis as unknown as {
-    __logicaTaxonomyWorkbookServerCacheV3?: ServerWorkbookCacheHolder;
+    __logicaTaxonomyWorkbookServerCacheV4?: ServerWorkbookCacheHolder;
   };
-  if (!g.__logicaTaxonomyWorkbookServerCacheV3) {
-    g.__logicaTaxonomyWorkbookServerCacheV3 = {
+  if (!g.__logicaTaxonomyWorkbookServerCacheV4) {
+    g.__logicaTaxonomyWorkbookServerCacheV4 = {
       fastCache: null,
       deepCache: null,
       fastInflight: null,
       deepInflight: null,
     };
   }
-  return g.__logicaTaxonomyWorkbookServerCacheV3;
+  return g.__logicaTaxonomyWorkbookServerCacheV4;
 }
 
 function getFactoryStatsCacheHolder(): ServerFactoryStatsHolder {
@@ -164,7 +164,7 @@ async function fetchTextbooksSimple(supabaseReader: SupabaseClient): Promise<any
   while (true) {
     let q = supabaseReader
       .from("textbook")
-      .select("book_id, title")
+      .select("book_id, title, edition_status")
       .order("book_id", { ascending: true })
       .limit(step);
     if (cursor !== null) q = q.gt("book_id", cursor);
@@ -197,8 +197,10 @@ async function fetchMissingTextbookQuestionLinks(
   for (const tb of tbRows) {
     const title = String(tb?.title || "").normalize("NFC").trim();
     const bid = String(tb?.book_id ?? "").trim();
+    const isDraft = String(tb?.edition_status || "").toUpperCase() === "DRAFT";
     if (!title || !bid || isConfidentialExamText(title)) continue;
-    if (!qdbNames.has(title)) {
+    // 초안(DRAFT) 교재는 textbook_question 수록 목록을 단일 정본 기준으로 삼기 위해 항상 링크 조회에 포함
+    if (!qdbNames.has(title) || isDraft) {
       unmatchedBookIds.push(bid);
     }
   }
@@ -260,7 +262,7 @@ async function getServerWorkbookIndex(
           fetchTextbooksSimple(supabaseReader),
           fetchQuestionDbUuidShards(
             supabaseReader,
-            "question_id, source_book_name, book_name, pdf_source, final_printed_page, detected_page_num, question_number, sub_num, answer, taxonomy_id, derivation_type, parent_question_id, is_hidden"
+            "question_id, origin_question_id, source_book_name, book_name, pdf_source, final_printed_page, detected_page_num, question_number, sub_num, sub_sub_num, question, question_2, answer, image_url, taxonomy_id, derivation_type, parent_question_id, created_at, is_hidden"
           ),
         ]);
         const tqRows = await fetchMissingTextbookQuestionLinks(supabaseReader, tbRows, qbRows);
@@ -530,9 +532,11 @@ export async function POST(req: NextRequest) {
     // ----------------------------------------------------
     const body = await req.json();
     const {
+      questionId,
       originalQuestion,
       originalQuestion2,
       originalAnswer,
+      visualDesc,
       taxonomyStr,
       step1Concept,
       step2Approach,
@@ -543,6 +547,28 @@ export async function POST(req: NextRequest) {
       answerImageUrl,
       modelName,
     } = body;
+
+    let effectiveVisualDesc = typeof visualDesc === "string" ? visualDesc.trim() : "";
+    if (!effectiveVisualDesc && questionId) {
+      try {
+        const readerKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
+        if (readerKey) {
+          const sbReader = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, readerKey, {
+            auth: { persistSession: false, autoRefreshToken: false },
+          });
+          const { data: qRow } = await sbReader
+            .from("question_db")
+            .select("visual_desc")
+            .eq("question_id", String(questionId))
+            .maybeSingle();
+          if (typeof qRow?.visual_desc === "string" && qRow.visual_desc.trim()) {
+            effectiveVisualDesc = qRow.visual_desc.trim();
+          }
+        }
+      } catch {
+        // visual_desc 조회 실패 시 기존 입력만으로 계속 진행
+      }
+    }
 
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
@@ -653,6 +679,7 @@ export async function POST(req: NextRequest) {
       - 문항 분류(Taxonomy): ${taxonomyStr || "미분류"}
       - 원본 문제 상단 텍스트(question): ${originalQuestion || ""}
       - 원본 문제 하단 추가 발문(question_2): ${originalQuestion2 || "(없음)"}
+      - 원본 그림/표 내부 텍스트(visual_desc — 학생 화면 비노출, 출제 참고 전용): ${effectiveVisualDesc || "(없음)"}
       - 원본 정답(answer): ${originalAnswer || "제공되지 않음"}
       - 원본 해설 참고:
         * 개념: ${step1Concept || ""}
@@ -671,6 +698,7 @@ export async function POST(req: NextRequest) {
       1. 분류 코드(Taxonomy)나 문제 수준이 초등 저·중학년(예: 초3 E3...)인 경우, 고학년 공식(밑변×높이÷2 등)을 쓰지 말고 '온전한 모눈 칸의 개수와 나누어진 조각(반 칸 등)을 합쳐서 세는 방법'으로 해당 학년 눈높이에 맞게 해설을 정확히 작성하십시오.
       2. 수식 포맷: 달러 기호($)를 사용한 LaTeX 형식을 유지하십시오. (예: $\\square$, $\\frac{1}{2}$, $18\\text{cm}$)
       3. 원본에 \`question_2\`(이미지 아래에 나오는 질문)가 있었다면 생성되는 문항도 상단 도입부는 \`question\`에, 이미지 아래 질문은 \`question_2\`에 나누어 담으십시오. 원본에 \`question_2\`가 없었다면 \`question_2\`는 ""(빈 문자열)로 두십시오.
+      4. 이미지(\`svg_code\`)를 함께 생성하는 문항의 경우, 그림/표 내부에 그려 넣은 라벨·수치·선잇기 보기를 상단 발문(\`question\`)에 중복으로 나열하지 마십시오. (\`question\`에는 깔끔한 지시 발문만 적고, 도식 내부 텍스트는 \`svg_code\` 안에만 그리십시오.)
       ${imageInstructions}
     `;
 
@@ -1011,11 +1039,15 @@ export async function PUT(req: NextRequest) {
                 meta[f] = val === "" ? null : val;
                 if (f === "image_url") {
                   meta.imageUrl = val === "" ? null : val;
-                  meta.image_deleted = !val || String(val).trim() === "";
+                  const isDeleted = !val || String(val).trim() === "";
+                  meta.image_deleted = isDeleted;
+                  if (!isDeleted) meta._dropped_images = false;
                 }
                 if (f === "image_2_url") {
                   meta.image2Url = val === "" ? null : val;
-                  meta.image_2_deleted = !val || String(val).trim() === "";
+                  const isDeleted2 = !val || String(val).trim() === "";
+                  meta.image_2_deleted = isDeleted2;
+                  if (!isDeleted2) meta._dropped_images = false;
                 }
                 if (f === "answer_image_url") {
                   meta.answerImageUrl = val === "" ? null : val;

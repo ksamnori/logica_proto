@@ -81,10 +81,19 @@ const ABILITY_CACHE_TTL_MS = 15 * 60 * 1000; // 15분 캐시
 const PRE_TEST_STATUSES = new Set(["응시전", "미응시", "예정", "대기"]);
 const DUMMY_STUDENT_REGEX = /(테스트|선생님)/;
 
+import {
+  ensureCleanSupabaseServerEnv,
+  getCleanSupabaseAnonKey,
+  getCleanSupabaseServiceRoleKey,
+  getCleanSupabaseUrl,
+} from "./supabaseEnvSanitizer";
+
+ensureCleanSupabaseServerEnv();
+
 export function getSupabaseAdminForCalibration(): SupabaseClient {
   return createClient(
-    process.env.NEXT_PUBLIC_SUPABASE_URL || "",
-    process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "",
+    getCleanSupabaseUrl(),
+    getCleanSupabaseServiceRoleKey() || getCleanSupabaseAnonKey(),
     { auth: { persistSession: false, autoRefreshToken: false } }
   );
 }

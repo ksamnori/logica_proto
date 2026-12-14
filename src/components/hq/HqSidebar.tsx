@@ -116,6 +116,8 @@ export default function HqSidebar() {
       { href: "/hq/insights", icon: "📈", label: "인사이트" },
       { href: "/hq/publishing", icon: "📚", label: "출판 공정 · ISBN 보드" },
       { href: "/hq/editorial", icon: "🧭", label: "집필 · 문항 분류 스튜디오" },
+      { href: "/hq/manuscript-review", icon: "📝", label: "집필 원고 검수" },
+      { href: "/hq/board-preview", icon: "🖥️", label: "전자칠판 가로 재배치" },
       { href: "/hq/analytics", icon: "📊", label: "진단평가 분석" },
       { href: "/hq/contest-db", icon: "📐", label: "사고력·문장제 문제 DB" },
       { href: "/hq/messenger", icon: "💬", label: "사내 메신저" },
@@ -589,6 +591,30 @@ export default function HqSidebar() {
                   <span className="flex items-center gap-2.5 truncate">
                     <span>🧭</span>
                     <span className="truncate">집필 · 문항 분류 스튜디오</span>
+                  </span>
+                </Link>
+              )}
+
+              {canAccessMenu("/hq/manuscript-review") && (
+                <Link
+                  href={hqHref("/hq/manuscript-review")}
+                  className={navItemClass("/hq/manuscript-review")}
+                >
+                  <span className="flex items-center gap-2.5 truncate">
+                    <span>📝</span>
+                    <span className="truncate">집필 원고 검수</span>
+                  </span>
+                </Link>
+              )}
+
+              {canAccessMenu("/hq/board-preview") && (
+                <Link
+                  href={hqHref("/hq/board-preview")}
+                  className={navItemClass("/hq/board-preview")}
+                >
+                  <span className="flex items-center gap-2.5 truncate">
+                    <span>🖥️</span>
+                    <span className="truncate">전자칠판 가로 재배치 (임시)</span>
                   </span>
                 </Link>
               )}

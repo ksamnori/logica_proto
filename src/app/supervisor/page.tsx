@@ -36,7 +36,7 @@ export default function SupervisorDashboard() {
         pendingVerifications
     } = supervisorData;
 
-    const [instructorInfo, setInstructorInfo] = useState({ name: '', position: '' });
+    const [instructorInfo, setInstructorInfo] = useState({ name: '', position: '', role: '' });
     
     const [isVerificationListOpen, setIsVerificationListOpen] = useState(false);
     const [verifyingExam, setVerifyingExam] = useState<any | null>(null);
@@ -68,8 +68,9 @@ export default function SupervisorDashboard() {
 
     useEffect(() => {
         setInstructorInfo({
-            name: localStorage.getItem('logica_instructor_name') || '원장/실장',
-            position: localStorage.getItem('logica_instructor_position') || '관리자'
+            name: localStorage.getItem('logica_instructor_name') || '관리자',
+            position: localStorage.getItem('logica_instructor_position') || '',
+            role: (localStorage.getItem('logica_instructor_role') || '').toUpperCase(),
         });
     }, []);
 
@@ -276,7 +277,7 @@ export default function SupervisorDashboard() {
                     <div className="text-5xl mb-4">⛔</div>
                     <h2 className="text-2xl font-bold text-rose-600 mb-2">접근 권한 없음</h2>
                     <p className="text-sm text-slate-600 mb-6 font-bold leading-relaxed">{authMessage}</p>
-                    <p className="text-xs text-slate-400 mb-6">수퍼바이저 대시보드는 <span className="text-brand font-bold">최고관리자</span>, <span className="text-brand font-bold">원장</span> 및 <span className="text-brand font-bold">실장</span> 권한만 접속할 수 있습니다.</p>
+                    <p className="text-xs text-slate-400 mb-6">클리닉 관제탑은 <span className="text-brand font-bold">원장·최고관리자</span> 또는 지점 <span className="text-brand font-bold">권한 관리</span>에서 <code className="px-1 py-0.5 bg-slate-100 rounded text-slate-600">/supervisor</code>가 허용된 직급만 접속할 수 있습니다.</p>
                     <button onClick={() => window.history.back()} className="w-full bg-slate-800 hover:bg-slate-900 text-white font-bold py-3 rounded-lg shadow-md transition-colors">이전 화면으로 돌아가기</button>
                 </div>
             </div>
@@ -589,9 +590,20 @@ export default function SupervisorDashboard() {
                     </div>
 
                     <div className="flex items-center gap-3 pl-2">
-                        <button onClick={() => router.push('/admin-dashboard')} className="group flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white px-3.5 py-2 rounded-lg text-xs font-bold transition-all shadow-md hover:shadow-indigo-500/20">
-                            <span className="group-hover:scale-110 transition-transform">⚙️</span> 운영 홈
-                        </button>
+                        {(() => {
+                            const isDeskAdmin =
+                                ['SUPER_ADMIN', 'ADMIN', 'VICE_ADMIN', 'MANAGER', 'PRINCIPAL'].includes(instructorInfo.role) ||
+                                ['최고관리자', '대장', '원장', '부원장', '실장'].some((p) => instructorInfo.position.includes(p));
+                            const isTaRole = instructorInfo.role === 'TA';
+                            const targetPath = isDeskAdmin ? '/admin-dashboard' : isTaRole ? '/clinic/ta' : '/home';
+                            const targetLabel = isDeskAdmin ? '운영 홈' : isTaRole ? '조교 허브' : '메인 홈';
+                            const targetIcon = isDeskAdmin ? '⚙️' : isTaRole ? '🧑‍🏫' : '🏠';
+                            return (
+                                <button onClick={() => router.push(targetPath)} className="group flex items-center gap-2 bg-indigo-600 hover:bg-indigo-500 text-white px-3.5 py-2 rounded-lg text-xs font-bold transition-all shadow-md hover:shadow-indigo-500/20">
+                                    <span className="group-hover:scale-110 transition-transform">{targetIcon}</span> {targetLabel}
+                                </button>
+                            );
+                        })()}
                         <div className="w-px h-8 bg-slate-700 mx-1 hidden sm:block"></div>
                         <div className="text-right hidden sm:block leading-tight">
                             <div className="text-xs font-bold text-slate-200">{instructorInfo.name}</div>

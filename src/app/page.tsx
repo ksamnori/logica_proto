@@ -14,6 +14,7 @@ import {
   isResignedInstructor,
 } from "@/lib/session";
 import { signInWithVirtualId } from "@/lib/virtualEmail";
+import { checkSupervisorAccess } from "@/lib/supervisorAccess";
 
 export default function LoginPage() {
   const router = useRouter(); 
@@ -345,22 +346,18 @@ export default function LoginPage() {
         }
       }
 
-      const isAdmin = instructorData.role === 'SUPER_ADMIN' ||
-                instructorData.role === 'ADMIN' ||
-                instructorData.role === 'VICE_ADMIN' ||
-                instructorData.role === 'MANAGER' ||
-                instructorData.role === 'PRINCIPAL' ||
-                String(instructorData.position).includes('최고관리자') ||
-                String(instructorData.position).includes('원장') ||
-                String(instructorData.position).includes('부원장') ||
-                String(instructorData.position).includes('실장') ||
-                String(instructorData.position).includes('대장'); 
+      const canAccessSupervisor = await checkSupervisorAccess(supabase, {
+        role: instructorData.role,
+        position: instructorData.position,
+        tenantId: instructorData.tenant_id,
+      });
 
-      if (isAdmin) {
+      if (canAccessSupervisor) {
         localStorage.setItem("logica_instructor_id", instructorData.instructor_id);
         localStorage.setItem("logica_instructor_name", instructorData.name);
-        localStorage.setItem("logica_instructor_role", instructorData.role || 'ADMIN');
-        localStorage.setItem("logica_instructor_position", instructorData.position || '실장');
+        localStorage.setItem("logica_instructor_role", instructorData.role || "TEACHER");
+        localStorage.setItem("logica_instructor_position", instructorData.position || "");
+        localStorage.setItem("logica_ta_name", instructorData.name);
         
         if (instructorData.tenant_id) {
           localStorage.setItem("logica_tenant_id", instructorData.tenant_id);
@@ -387,7 +384,7 @@ export default function LoginPage() {
           router.replace('/supervisor');
         }
       } else {
-        alert(`[접근 불가] 현재 DB에서 가져온 직급: "${instructorData.position}"\n클리닉 관리자(실장/부원장/원장)로 인식되지 않았습니다.`);
+        alert(`[접근 불가] 현재 직급("${instructorData.position || instructorData.role || '미지정'}")에는 클리닉 관제탑 접근 권한이 없습니다.\n원장님께 [권한 관리 > 클리닉 관제탑(/supervisor)] 허용을 요청해 주세요.`);
         await supabase.auth.signOut();
       }
     } catch (error) {
