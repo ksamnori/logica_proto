@@ -127,7 +127,8 @@ export default function TopHeader({
 
   const handleLaunchBoardSso = useCallback(async () => {
     if (isGuest || isLaunchingBoard) return;
-    const popup = window.open("about:blank", "_blank");
+    const popupTargetName = `logica_board_sso_${Date.now()}`;
+    const popup = window.open("about:blank", popupTargetName);
     setIsLaunchingBoard(true);
     try {
       const {
@@ -142,10 +143,15 @@ export default function TopHeader({
             ? { Authorization: `Bearer ${session.access_token}` }
             : {}),
         },
-        body: JSON.stringify({ tenantId }),
+        body: JSON.stringify({ tenantId, returnPath: "/my" }),
       });
       const json = await res.json();
-      if (!res.ok || !json?.success || !json?.launchUrl) {
+      const callbackUrl: string | undefined =
+        json?.callbackUrl ||
+        (typeof json?.boardBaseUrl === "string" && json.boardBaseUrl
+          ? `${json.boardBaseUrl.replace(/\/+$/, "")}/api/sso/callback`
+          : undefined);
+      if (!res.ok || !json?.success || (!callbackUrl && !json?.launchUrl)) {
         if (popup && !popup.closed) popup.close();
         alert(
           json?.error ||
@@ -153,6 +159,47 @@ export default function TopHeader({
         );
         return;
       }
+
+      // 주소창·히스토리·리퍼러에 JWT(eyJ...) 토큰이 전혀 노출되지 않도록 POST 폼으로 전송
+      if (callbackUrl && json?.token) {
+        const submitPostForm = (doc: Document, target?: string) => {
+          const form = doc.createElement("form");
+          form.method = "POST";
+          form.action = callbackUrl;
+          if (target) form.target = target;
+          form.style.display = "none";
+
+          const tokenInput = doc.createElement("input");
+          tokenInput.type = "hidden";
+          tokenInput.name = "token";
+          tokenInput.value = String(json.token);
+          form.appendChild(tokenInput);
+
+          const nextInput = doc.createElement("input");
+          nextInput.type = "hidden";
+          nextInput.name = "next";
+          nextInput.value = String(json.returnPath || "/my");
+          form.appendChild(nextInput);
+
+          doc.body.appendChild(form);
+          form.submit();
+          setTimeout(() => {
+            try {
+              form.remove();
+            } catch {
+              /* ignore */
+            }
+          }, 1000);
+        };
+
+        if (popup && !popup.closed && popup.document?.body) {
+          submitPostForm(popup.document);
+        } else {
+          submitPostForm(document, popup && !popup.closed ? popupTargetName : "_blank");
+        }
+        return;
+      }
+
       if (popup && !popup.closed) {
         popup.location.href = json.launchUrl;
       } else {

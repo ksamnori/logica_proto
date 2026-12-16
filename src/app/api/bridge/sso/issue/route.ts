@@ -35,11 +35,13 @@ export async function POST(req: NextRequest) {
     staff: auth.staff,
     secret: secretRes.secret,
     clientIp: auth.clientIp,
-    returnPath: body.returnPath || "/",
+    returnPath: body.returnPath || "/my",
   });
 
   return NextResponse.json({
     success: true,
+    callbackUrl: handoff.callbackUrl,
+    returnPath: handoff.returnPath,
     launchUrl: handoff.launchUrl,
     token: handoff.token,
     boardBaseUrl: handoff.boardBaseUrl,

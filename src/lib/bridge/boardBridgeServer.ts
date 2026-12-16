@@ -114,15 +114,40 @@ export function getBridgeSharedSecret(): {
   return { ok: true, secret };
 }
 
+const DEFAULT_LOGICA_BOARD_URL = "https://logica-board.vercel.app";
+
+function sanitizeBoardBaseUrlCandidate(raw: string | undefined | null): string | null {
+  const trimmed = String(raw || "").trim().replace(/\/+$/, "");
+  if (!trimmed) return null;
+  // 실수로 JWT/API 키(eyJ..., sb_...)가 URL 환경변수에 들어간 경우 즉시 차단하여 외부 노출 원천 방지
+  if (/^(?:eyJ|sb_(?:secret|publishable)_)/i.test(trimmed)) return null;
+  if (!/^https?:\/\/[\x21-\x7E]+$/i.test(trimmed)) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (!host || /^(?:eyj|sb_)/i.test(host)) return null;
+    // 과거 오타(local-board.vercel.app) 및 미연결 도메인(board.logicamath.com)은 실제 운영 보드 주소로 자동 교정
+    if (host === "local-board.vercel.app" || host === "board.logicamath.com") {
+      return DEFAULT_LOGICA_BOARD_URL;
+    }
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`.replace(/\/+$/, "");
+  } catch {
+    return null;
+  }
+}
+
 export function getBoardBaseUrl(): string {
-  const raw = String(
-    process.env.NEXT_PUBLIC_LOGICA_BOARD_URL ||
-      process.env.LOGICA_BOARD_URL ||
-      readDotEnvFallbackValue("NEXT_PUBLIC_LOGICA_BOARD_URL") ||
-      readDotEnvFallbackValue("LOGICA_BOARD_URL") ||
-      "https://board.logicamath.com"
-  ).trim();
-  return raw.replace(/\/+$/, "");
+  const candidates = [
+    process.env.NEXT_PUBLIC_LOGICA_BOARD_URL,
+    process.env.LOGICA_BOARD_URL,
+    readDotEnvFallbackValue("NEXT_PUBLIC_LOGICA_BOARD_URL"),
+    readDotEnvFallbackValue("LOGICA_BOARD_URL"),
+  ];
+  for (const cand of candidates) {
+    const clean = sanitizeBoardBaseUrlCandidate(cand);
+    if (clean) return clean;
+  }
+  return DEFAULT_LOGICA_BOARD_URL;
 }
 
 function constantTimeStringEqual(a: string, b: string): boolean {
@@ -486,6 +511,8 @@ export async function issueBoardSsoHandoff(params: {
   returnPath?: string | null;
 }): Promise<{
   token: string;
+  callbackUrl: string;
+  returnPath: string;
   launchUrl: string;
   boardBaseUrl: string;
   expiresAt: string;
@@ -537,9 +564,10 @@ export async function issueBoardSsoHandoff(params: {
   const cleanReturnPath =
     returnPath && returnPath.startsWith("/") && !returnPath.startsWith("//")
       ? returnPath
-      : "/";
+      : "/my";
 
-  const url = new URL(`${boardBaseUrl}/api/sso/callback`);
+  const callbackUrl = `${boardBaseUrl}/api/sso/callback`;
+  const url = new URL(callbackUrl);
   url.searchParams.set("token", token);
   if (cleanReturnPath !== "/") {
     url.searchParams.set("next", cleanReturnPath);
@@ -555,11 +583,14 @@ export async function issueBoardSsoHandoff(params: {
       jti,
       noncePersisted,
       returnPath: cleanReturnPath,
+      boardBaseUrl,
     },
   });
 
   return {
     token,
+    callbackUrl,
+    returnPath: cleanReturnPath,
     launchUrl: url.toString(),
     boardBaseUrl,
     expiresAt,
