@@ -26,6 +26,8 @@ import {
   QueueCategory,
   parseQueueMeta,
   getDisplayStatusLabel,
+  isAttendanceQueueRow,
+  formatQueueDateTime,
 } from "@/lib/alimtalkQueueMeta";
 
 const unwrap = <T,>(obj: T | T[] | undefined | null): T | undefined => {
@@ -263,7 +265,7 @@ export default function AdminDashboardPage() {
     const raw = data || [];
     const uniqueMap = new Map();
     raw.forEach((item: any) => {
-        const key = item.template_id === 'KA01TP260921034958500GAtQOl600yJ' ? `${item.student_id}_${item.parent_phone}_ATT` : item.queue_id;
+        const key = isAttendanceQueueRow(item) ? `${item.student_id}_${item.parent_phone}_ATT` : item.queue_id;
         if (!uniqueMap.has(key)) {
           const cleanedParent = formatParentDisplayName(item.parent_name, "학부모", item.student_name);
           const cleanedDesc = typeof item.preview_desc === "string"
@@ -1557,7 +1559,7 @@ export default function AdminDashboardPage() {
                               <span className="text-[11px] font-bold text-indigo-500 bg-indigo-50 px-1.5 py-0.5 rounded border border-indigo-100 opacity-0 group-hover:opacity-100 transition-opacity">
                                 미리보기
                               </span>
-                              <span className="text-xs font-bold text-slate-400">{msg.time_string || ""}</span>
+                              <span className="text-xs font-bold text-slate-400 tabular-nums whitespace-nowrap">{formatQueueDateTime(msg)}</span>
                             </div>
                             <button
                               onClick={async (e) => {
@@ -1578,7 +1580,7 @@ export default function AdminDashboardPage() {
                             </button>
                           </div>
 
-                          {msg.template_id !== "KA01TP260921034958500GAtQOl600yJ" && msg.details && (
+                          {!isAttendanceQueueRow(msg) && msg.details && (
                             <div className="mt-0.5 bg-slate-50 px-2 py-1 rounded text-xs text-slate-600 border border-slate-100 line-clamp-1 leading-snug" title={msg.details}>
                               {msg.details}
                             </div>
@@ -1968,7 +1970,7 @@ export default function AdminDashboardPage() {
         const meta = msg.__meta || parseQueueMeta(msg);
         const safeAttLabel = getDisplayStatusLabel(msg);
         const isGeneralSms = msg.template_id === "GENERAL_SMS";
-        const isAttendance = msg.template_id === "KA01TP260921034958500GAtQOl600yJ";
+        const isAttendance = isAttendanceQueueRow(msg);
         const isSchedule = msg.template_id === "KA01TP260921035109788D7zIQYMgqvp";
         const isMakeup = msg.template_id === "KA01TP26092103514300371OMrxorSxG";
         const isTestResult = Boolean(msg.test_name || String(msg.preview_title || "").includes("학습결과"));
@@ -2049,7 +2051,7 @@ export default function AdminDashboardPage() {
 
                     <div className="p-4 text-xs text-slate-800 space-y-2.5 leading-relaxed font-medium whitespace-pre-wrap">
                       {isAttendance && (
-                        `[로지카대치본원학원] 출결 안내\n\n${displayParentName} 학부모님,\n${msg.student_name || ""} 학생의 출결 상태를 안내해 드립니다.\n\n■ 학생명 : ${msg.student_name || "-"}\n■ 출결상태 : ${safeAttLabel || String(msg.preview_title || "").replace("[출결] ", "")}\n■ 일시 : ${msg.time_string || "-"}\n\n문의: 02-555-8875`
+                        `[로지카대치본원학원] 출결 안내\n\n${displayParentName} 학부모님,\n${msg.student_name || ""} 학생의 출결 상태를 안내해 드립니다.\n\n■ 학생명 : ${msg.student_name || "-"}\n■ 출결상태 : ${safeAttLabel || String(msg.preview_title || "").replace("[출결] ", "")}\n■ 일시 : ${formatQueueDateTime(msg) || msg.time_string || "-"}\n\n문의: 02-555-8875`
                       )}
                       {isSchedule && scheduleAlimtalkText}
                       {isMakeup && makeupAlimtalkText}

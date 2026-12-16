@@ -11,6 +11,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { applyInlineColorHighlightHtml, getCleanUrl } from "@/utils/examRenderUtils";
+import { ensureAdminMathJaxLoaded, typesetAdminMathInElement } from "@/lib/mathJaxFontConfig";
 
 type SplitMode = "auto_band" | "band_2" | "band_3" | "focus_1";
 type SeriesThemeKey = "PRO" | "MAX" | "CHALK_DARK";
@@ -50,6 +51,8 @@ interface PreviewProblem {
   thk_taxonomy_name: string | null;
   image_url: string | null;
   image_2_url: string | null;
+  is_shared_stem?: boolean;
+  is_shared_stem_2?: boolean;
   visual_desc: string | null;
   book_name: string | null;
 }
@@ -130,7 +133,7 @@ type LogicalUnit =
       subTopicRibbon: string | null;
       inquiryLead: string | null;
       commonStem: string;
-      sharedImage: string | null;
+      sharedImages: string[];
       members: Array<{
         prob: PreviewProblem;
         subPrompt: string;
@@ -145,6 +148,7 @@ type LogicalUnit =
       np: PreviewNonProblem;
       sortOrder: number;
       goalRibbon: string | null;
+      goalBadgeQnum?: string | null;
       weight: number;
     };
 
@@ -154,6 +158,7 @@ interface LandscapeSlide {
   bandLabel: string;
   pageNumber: number;
   units: LogicalUnit[];
+  itemKeys: string[];
 }
 
 interface StrokePath {
@@ -248,10 +253,36 @@ async function authHeaders(): Promise<Record<string, string>> {
     : { "Content-Type": "application/json" };
 }
 
+function normalizeImageScaleKey(rawSrc: string): string {
+  const clean = getCleanUrl(rawSrc).split("?")[0].trim();
+  const marker = "/question_images/";
+  const idx = clean.indexOf(marker);
+  if (idx >= 0) {
+    try {
+      return decodeURIComponent(clean.slice(idx + marker.length));
+    } catch {
+      return clean.slice(idx + marker.length);
+    }
+  }
+  return clean;
+}
+
+interface BoardImageScaleContextValue {
+  scales: Record<string, number>;
+  interactive: boolean;
+  onCommitScale?: (imageKey: string, nextValue: number | null) => void;
+}
+
+const BoardImageScaleContext = React.createContext<BoardImageScaleContextValue>({
+  scales: {},
+  interactive: false,
+});
+
 /**
  * 300dpi 크롭 PNG 이미지를 원본 인디자인 포인트(pt) 비례 크기(기본 1pt ≈ 2.5px, 11pt 본문 ≈ 27px)로
- * 자동 확대 렌더링하되, 구버전 저해상도(96~144dpi) 레거시 이미지가 들어와도 작게 축소되지 않도록 보정하고,
- * 한 슬라이드(16:9) 높이를 넘겨 불필요한 세로 스크롤이 생기지 않도록 maxHeight 를 함께 제어합니다.
+ * 자동 확대 렌더링하되, 구버전 저해상도(96~144dpi) 레거시 이미지가 들어와도 작게 축소되지 않도록 보정합니다.
+ * - 세로로 긴 이미지에서 CSS maxHeight + objectFit: contain 때문에 오른쪽에 빈 흰 박스가 남거나 확대가 막히던 문제를 해결했습니다.
+ * - 각 이미지 위에서 [➖ / ➕ / ↔ 가로 최대 / ↺] 버튼 또는 우하단 드래그 핸들(↘)로 개별 강제 확대·축소 후 DB에 영구 저장할 수 있습니다.
  */
 function SmartCropImg({
   src,
@@ -259,33 +290,119 @@ function SmartCropImg({
   maxHeightVh = 54,
   className = "",
   alt = "",
+  disableResizeControls = false,
 }: {
   src: string;
   scale?: number;
   maxHeightVh?: number;
   className?: string;
   alt?: string;
+  disableResizeControls?: boolean;
 }) {
   const [naturalDim, setNaturalDim] = useState<{ w: number; h: number } | null>(null);
+  const [dragScale, setDragScale] = useState<number | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const ctx = React.useContext(BoardImageScaleContext);
+
   const cleanSrc = getCleanUrl(src);
+  const imageKey = useMemo(() => normalizeImageScaleKey(src), [src]);
   const isHiDpiIngest = cleanSrc.includes("/ingest/");
 
-  const targetCssWidth = useMemo(() => {
+  const savedCustom = ctx.scales[imageKey];
+  const hasSavedCustom = typeof savedCustom === "number" && Number.isFinite(savedCustom);
+  const activeCustom: number | null = dragScale !== null ? dragScale : hasSavedCustom ? savedCustom : null;
+  const isFitFullWidth = activeCustom === -1 || scale >= 2.3;
+
+  const baseUnscaledWidth = useMemo(() => {
     if (!naturalDim || naturalDim.w <= 0) return undefined;
     if (isHiDpiIngest) {
-      // 300dpi(4.167px/pt) 기준: 0.62 배율이면 그림 속 11pt 글자가 칠판 26~28px 발문과 동일한 실물 비율로 큼직하게 표시됨
-      // 단, 수 카드([9][8][4][6])처럼 높이가 얇은 단일 행 조각(naturalH <= 125px)은 가독성을 위해 1.16배 추가 확대
       const thinStripBoost = naturalDim.h > 0 && naturalDim.h <= 125 ? 1.16 : 1.0;
-      return Math.round(naturalDim.w * 0.62 * thinStripBoost * scale);
+      return Math.max(80, Math.round(naturalDim.w * 0.62 * thinStripBoost));
     }
-    // 구버전 Colab/수동 크롭(보통 96~144dpi) 레거시 이미지: 0.59를 곱해 축소하지 않고 1.45배 확대해 칠판에서 선명히 보이게 보정
     const tinyLegacyBoost = naturalDim.w < 360 ? 1.75 : 1.42;
-    return Math.round(naturalDim.w * tinyLegacyBoost * scale);
-  }, [naturalDim, isHiDpiIngest, scale]);
+    return Math.max(80, Math.round(naturalDim.w * tinyLegacyBoost));
+  }, [naturalDim, isHiDpiIngest]);
 
-  return (
+  const targetCssWidth = useMemo(() => {
+    if (!baseUnscaledWidth || !naturalDim || isFitFullWidth) return undefined;
+    // 개별 수동 배율(activeCustom > 0)이거나 상단 전체 배율이 '그림 최대(1.35)' 이상이면 세로 높이 제한(54vh)을 완전히 해제하여 강제 확대!
+    if (activeCustom !== null && activeCustom > 0) {
+      return Math.round(baseUnscaledWidth * activeCustom);
+    }
+    const desiredW = Math.round(baseUnscaledWidth * scale);
+    if (scale >= 1.32) {
+      return desiredW;
+    }
+    // 기본 자동 모드에서도 CSS objectFit: contain 대신 실제 가로폭을 비율대로 계산하여 오른쪽 빈 흰 여백 박스가 절대 생기지 않게 하고,
+    // 생각 열기처럼 폭이 넓은 통문서 이미지(baseUnscaledWidth >= 650)는 기본 세로 허용치를 72vh로 넉넉히 부여
+    const effVh =
+      (baseUnscaledWidth >= 650 ? Math.max(maxHeightVh, 72) : maxHeightVh) * Math.min(1, scale / 1.15);
+    const vhPx = ((typeof window !== "undefined" ? window.innerHeight : 900) * effVh) / 100;
+    const projectedH = (desiredW * naturalDim.h) / Math.max(1, naturalDim.w);
+    if (projectedH > vhPx && naturalDim.h > 0) {
+      return Math.max(160, Math.round((vhPx * naturalDim.w) / naturalDim.h));
+    }
+    return desiredW;
+  }, [baseUnscaledWidth, naturalDim, activeCustom, scale, maxHeightVh, isFitFullWidth]);
+
+  const canResize = Boolean(ctx.interactive && ctx.onCommitScale && !disableResizeControls && imageKey);
+
+  const getCurrentRenderedRatio = (): number => {
+    const base = baseUnscaledWidth || 400;
+    if (activeCustom !== null && activeCustom > 0) return activeCustom;
+    const rectW = imgRef.current?.getBoundingClientRect().width;
+    if (rectW && rectW > 20) {
+      return Math.min(4.5, Math.max(0.3, rectW / base));
+    }
+    return scale;
+  };
+
+  const handleStepZoom = (delta: number) => {
+    if (!ctx.onCommitScale) return;
+    const cur = getCurrentRenderedRatio();
+    const next = Math.round(Math.min(4.5, Math.max(0.3, cur + delta)) * 100) / 100;
+    ctx.onCommitScale(imageKey, next);
+  };
+
+  const handleToggleFitWidth = () => {
+    if (!ctx.onCommitScale) return;
+    ctx.onCommitScale(imageKey, activeCustom === -1 ? null : -1);
+  };
+
+  const handleResetScale = () => {
+    if (!ctx.onCommitScale) return;
+    ctx.onCommitScale(imageKey, null);
+  };
+
+  const handleResizeDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!canResize || !ctx.onCommitScale) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const startW = imgRef.current?.getBoundingClientRect().width || targetCssWidth || 360;
+    const base = baseUnscaledWidth || Math.max(160, startW);
+    let latestRatio = Math.round(Math.min(4.5, Math.max(0.3, startW / base)) * 100) / 100;
+    setDragScale(latestRatio);
+
+    const onMove = (ev: PointerEvent) => {
+      const nextW = Math.max(110, startW + (ev.clientX - startX));
+      latestRatio = Math.round(Math.min(4.5, Math.max(0.3, nextW / base)) * 100) / 100;
+      setDragScale(latestRatio);
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      setDragScale(null);
+      ctx.onCommitScale?.(imageKey, latestRatio);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const imgEl = (
     // eslint-disable-next-line @next/next/no-img-element
     <img
+      ref={imgRef}
       src={cleanSrc}
       alt={alt}
       onLoad={(e) => {
@@ -294,25 +411,113 @@ function SmartCropImg({
         if (w > 0 && h > 0) setNaturalDim({ w, h });
       }}
       style={
-        targetCssWidth
+        isFitFullWidth
           ? {
-              width: `${targetCssWidth}px`,
+              width: "100%",
               maxWidth: "100%",
-              maxHeight: `${maxHeightVh}vh`,
               height: "auto",
-              objectFit: "contain",
-              objectPosition: "left top",
+              display: "block",
             }
-          : {
-              maxWidth: "100%",
-              maxHeight: `${maxHeightVh}vh`,
-              height: "auto",
-              objectFit: "contain",
-              objectPosition: "left top",
-            }
+          : targetCssWidth
+            ? {
+                width: `${targetCssWidth}px`,
+                maxWidth: "100%",
+                height: "auto",
+                display: "block",
+              }
+            : {
+                maxWidth: "100%",
+                maxHeight: `${Math.round(maxHeightVh * Math.min(1, scale / 1.15))}vh`,
+                height: "auto",
+                display: "block",
+              }
       }
       className={className}
     />
+  );
+
+  if (!canResize) {
+    return imgEl;
+  }
+
+  const badgeLabel =
+    activeCustom === -1
+      ? "가로 100%"
+      : activeCustom !== null
+        ? `${Math.round(activeCustom * 100)}%`
+        : null;
+
+  return (
+    <div
+      className={`relative group/crop align-top max-w-full ${
+        isFitFullWidth ? "block w-full" : "inline-block w-fit"
+      }`}
+    >
+      {imgEl}
+
+      {/* 마우스 오버 시(또는 수동 배율 적용 중) 우상단 개별 이미지 강제 크기 조절 미니 툴바 */}
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className={`absolute top-1.5 right-1.5 z-10 flex items-center gap-1 rounded-full bg-slate-900/85 text-white px-2 py-0.5 text-[11px] font-extrabold shadow-md backdrop-blur-2xs transition-opacity ${
+          dragScale !== null
+            ? "opacity-100"
+            : activeCustom !== null
+              ? "opacity-85 group-hover/crop:opacity-100"
+              : "opacity-0 group-hover/crop:opacity-100"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => handleStepZoom(-0.2)}
+          className="px-1.5 py-0.5 rounded hover:bg-white/20 leading-none"
+          title="이 이미지 축소 (-20%)"
+        >
+          ➖
+        </button>
+        <span className="px-1 text-[10.5px] text-sky-300 select-none">
+          {badgeLabel || "크기"}
+        </span>
+        <button
+          type="button"
+          onClick={() => handleStepZoom(0.25)}
+          className="px-1.5 py-0.5 rounded hover:bg-white/20 leading-none"
+          title="이 이미지 강제 확대 (+25%, 세로 제한 해제)"
+        >
+          ➕
+        </button>
+        <button
+          type="button"
+          onClick={handleToggleFitWidth}
+          className={`px-1.5 py-0.5 rounded leading-none ${
+            activeCustom === -1 ? "bg-amber-400 text-slate-950" : "hover:bg-white/20 text-amber-300"
+          }`}
+          title="칠판 카드 가로 폭 100%에 맞춰 강제 최대 확대"
+        >
+          ↔ 가로최대
+        </button>
+        {activeCustom !== null && (
+          <button
+            type="button"
+            onClick={handleResetScale}
+            className="px-1.5 py-0.5 rounded hover:bg-rose-500/40 text-slate-300 hover:text-white leading-none"
+            title="수동 배율을 해제하고 기본 크기로 되돌립니다"
+          >
+            ↺
+          </button>
+        )}
+      </div>
+
+      {/* 우하단 모서리 드래그 리사이즈 핸들 */}
+      <div
+        onPointerDown={handleResizeDragStart}
+        title="모서리를 잡고 좌우로 드래그하여 이미지 크기를 자유롭게 늘리거나 줄입니다 (자동 저장)"
+        className={`absolute bottom-1 right-1 z-10 w-5 h-5 rounded-md bg-slate-900/80 hover:bg-sky-500 text-white hover:text-slate-950 flex items-center justify-center text-[11px] font-black cursor-nwse-resize shadow-xs select-none transition-opacity ${
+          dragScale !== null ? "opacity-100 bg-sky-400 text-slate-950" : "opacity-0 group-hover/crop:opacity-100"
+        }`}
+      >
+        ↘
+      </div>
+    </div>
   );
 }
 
@@ -366,7 +571,7 @@ function replaceBalancedTableBlocks(input: string, dark: boolean): string {
       cells.forEach((c) => {
         const bg = rIdx === 0 ? headBg : cellBg;
         const fw = rIdx === 0 ? "800" : "600";
-        const disp = c === "□" ? "[[BLANK_1]]" : c;
+        const disp = c === "□" ? "@@BLANK_1@@" : c;
         tableHtml += `<td style="border:1.5px solid ${borderCol};background:${bg};padding:6px 14px;text-align:center;font-weight:${fw};min-width:2.4em;">${disp}</td>`;
       });
       tableHtml += "</tr>";
@@ -378,27 +583,267 @@ function replaceBalancedTableBlocks(input: string, dark: boolean): string {
   return out;
 }
 
+const CIRCLED_NUMS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳";
+const CIRCLED_JAMO_KEYS = "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ";
+const CIRCLED_JAMO_VALS = "㉠㉡㉢㉣㉤㉥㉦㉧㉨㉩㉪㉫㉬㉭";
+const CIRCLED_SYLL_KEYS = "가나다라마바사아자차카타파하";
+const CIRCLED_SYLL_VALS = "㉮㉯㉰㉱㉲㉳㉴㉵㉶㉷㉸㉹㉺㉻";
+
+function convertCircledToken(rawInner: string): string {
+  const t = String(rawInner || "").trim();
+  if (!t) return "○";
+  if (/^\d+$/.test(t)) {
+    const n = parseInt(t, 10);
+    if (n === 0) return "⓪";
+    if (n >= 1 && n <= 20) return CIRCLED_NUMS[n - 1];
+  }
+  if (t.length === 1) {
+    const jIdx = CIRCLED_JAMO_KEYS.indexOf(t);
+    if (jIdx >= 0) return CIRCLED_JAMO_VALS[jIdx];
+    const sIdx = CIRCLED_SYLL_KEYS.indexOf(t);
+    if (sIdx >= 0) return CIRCLED_SYLL_VALS[sIdx];
+    const code = t.charCodeAt(0);
+    if (code >= 65 && code <= 90) return String.fromCodePoint(0x24b6 + (code - 65));
+    if (code >= 97 && code <= 122) return String.fromCodePoint(0x24d0 + (code - 97));
+  }
+  return `(${t})`;
+}
+
+function stripEmptyPairedDollarSpans(input: string): string {
+  if (!input.includes("$")) return input;
+  let out = "";
+  let i = 0;
+  const n = input.length;
+  while (i < n) {
+    if (input[i] === "\\" && i + 1 < n && input[i + 1] === "$") {
+      out += "\\$";
+      i += 2;
+      continue;
+    }
+    if (input[i] === "$") {
+      if (i + 1 < n && input[i + 1] === "$") {
+        const closeDisp = input.indexOf("$$", i + 2);
+        if (closeDisp >= 0) {
+          const inner = input.slice(i + 2, closeDisp);
+          out += inner.trim().length > 0 ? input.slice(i, closeDisp + 2) : " ";
+          i = closeDisp + 2;
+          continue;
+        }
+      }
+      let j = i + 1;
+      let closeIdx = -1;
+      while (j < n) {
+        if (input[j] === "\\" && j + 1 < n && input[j + 1] === "$") {
+          j += 2;
+          continue;
+        }
+        if (input[j] === "$") {
+          closeIdx = j;
+          break;
+        }
+        j++;
+      }
+      if (closeIdx >= 0) {
+        const inner = input.slice(i + 1, closeIdx);
+        out += inner.trim().length > 0 ? input.slice(i, closeIdx + 1) : " ";
+        i = closeIdx + 1;
+        continue;
+      }
+    }
+    out += input[i];
+    i++;
+  }
+  return out;
+}
+
+function repairArrayPreambleBraces(input: string): string {
+  if (!input.includes("\\begin{array}{")) return input;
+  const marker = "\\begin{array}{";
+  let out = "";
+  let pos = 0;
+  while (pos < input.length) {
+    const idx = input.indexOf(marker, pos);
+    if (idx < 0) {
+      out += input.slice(pos);
+      break;
+    }
+    const braceStart = idx + marker.length - 1;
+    out += input.slice(pos, braceStart + 1);
+    let depth = 1;
+    let k = braceStart + 1;
+    let repaired = false;
+    while (k < input.length && depth > 0) {
+      const ch = input[k];
+      if (ch === "\\" && k + 1 < input.length) {
+        const nextCh = input[k + 1];
+        if (nextCh === "{" || nextCh === "}") {
+          k += 2;
+          continue;
+        }
+        if (nextCh === "\\" && depth === 1) {
+          out += input.slice(braceStart + 1, k) + "}";
+          pos = k;
+          repaired = true;
+          break;
+        }
+      }
+      if (ch === "{") {
+        depth++;
+      } else if (ch === "}") {
+        depth--;
+        if (depth === 0) {
+          out += input.slice(braceStart + 1, k + 1);
+          pos = k + 1;
+          repaired = true;
+          break;
+        }
+      } else if (ch === "&" && depth === 1) {
+        out += input.slice(braceStart + 1, k) + "}";
+        pos = k;
+        repaired = true;
+        break;
+      }
+      k++;
+    }
+    if (!repaired) {
+      out += input.slice(braceStart + 1, k);
+      pos = k;
+    }
+  }
+  return out;
+}
+
+const KNOWN_DOUBLE_ESCAPED_CMD_RE =
+  /\\\\+(?=(?:times|div|d?frac|tfrac|square|boxed|bigcirc|circ|odot|heartsuit|diamondsuit|spadesuit|clubsuit|triangle|blacktriangle|triangledown|angle|overline|underline|sqrt|cdot|cdots|ldots|dots|vdots|rightarrow|leftarrow|leftrightarrow|Rightarrow|Leftarrow|xrightarrow|xleftarrow|phantom|text|mathrm|mathbf|le|leq|ge|geq|ne|neq|pm|mp|sim|approx|cancel|bcancel|enclose)\b)/g;
+
+const MATH_SPAN_TOKEN_RE =
+  /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?:\\.|[^$\\])+\$/g;
+
+function sanitizeProseOutsideMath(seg: string): string {
+  if (!seg) return seg;
+  let t = seg;
+  t = t.replace(KNOWN_DOUBLE_ESCAPED_CMD_RE, "\\");
+  t = t.replace(/(\d+(?:\.\d+)?)\s*\^\s*(?:\{\s*\\circ\s*\}|\\circ\b)/g, (_m, deg: string) => `$${deg}^{\\circ}$`);
+  t = t.replace(/\^\s*(?:\{\s*\\circ\s*\}|\\circ\b)/g, "°");
+  t = t.replace(/([+-]?\d*\\(?:d|t)?frac\{[^{}]+\}\{[^{}]+\})/g, (frac) => `$${frac}$`);
+  t = t
+    .replace(/\\times\b/g, "×")
+    .replace(/\\div\b/g, "÷")
+    .replace(/\\cdots\b/g, "⋯")
+    .replace(/\\ldots\b/g, "…")
+    .replace(/\\dots\b/g, "…")
+    .replace(/\\cdot\b/g, "·")
+    .replace(/\\rightarrow\b/g, "→")
+    .replace(/\\longrightarrow\b/g, "⟶")
+    .replace(/\\leftarrow\b/g, "←")
+    .replace(/\\leftrightarrow\b/g, "↔")
+    .replace(/\\Rightarrow\b/g, "⇒")
+    .replace(/\\blacktriangle\b/g, "▲")
+    .replace(/\\triangle\b/g, "△")
+    .replace(/\\angle\b/g, "∠")
+    .replace(/\\circ\b/g, "°")
+    .replace(/\\pm\b/g, "±")
+    .replace(/\\neq?\b/g, "≠")
+    .replace(/\\leq?\b/g, "≤")
+    .replace(/\\geq?\b/g, "≥")
+    .replace(/\\approx\b/g, "≈")
+    .replace(/\\sim\b/g, "∼");
+  return t;
+}
+
+function sanitizeInsideMathSpan(span: string): string {
+  let m = span;
+  const hasEnv = /\\begin\s*\{/.test(m);
+  if (!hasEnv) {
+    m = m.replace(KNOWN_DOUBLE_ESCAPED_CMD_RE, "\\");
+  } else {
+    m = m.replace(/\\\\\\+(?=[A-Za-z])/g, "\\");
+    m = m.replace(/([${(+\-=<>0-9])\\\\(?=(?:d?frac|tfrac|times|div|heartsuit|diamondsuit|odot|circ)\b)/g, "$1\\");
+  }
+  m = m.replace(/(^|[^\\])%/g, "$1\\%");
+  return m;
+}
+
+function preSanitizeBoardLatex(raw: string): string {
+  let s = raw;
+  s = s.replace(/[\u20A9\u00A5\uFF3C](?=[A-Za-z]+|[\[\]()$%{}_^])/g, "\\");
+  s = s.replace(/\^\s*[\r\n]+\s*circ\b/g, "^\\circ");
+  s = s.replace(/\\square(km|cm|mm|kg|mL|m|g|L)\b/g, "\\square\\text{ $1}");
+  s = s.replace(/\\(pi|bigstar|star|circ)(km|cm|mm)\b/g, "\\$1\\text{ $2}");
+  s = s.replace(/\\(?:textcircled|circled)\s*\{([^{}]*)\}/g, (_m, inner: string) => convertCircledToken(inner));
+  s = s
+    .replace(/\\CIRCLE\b/g, "●")
+    .replace(/\\hexagon\b/g, "⬡")
+    .replace(/\\blackstar\b/g, "\\bigstar")
+    .replace(/\\wasythinast\b/g, "\\ast")
+    .replace(/\\textcent\b/g, "\\text{¢}");
+  s = stripEmptyPairedDollarSpans(s);
+  s = repairArrayPreambleBraces(s);
+
+  {
+    let wrapped = "";
+    let last = 0;
+    MATH_SPAN_TOKEN_RE.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    const bareEnvRe = /\\begin\{(array|aligned|cases|matrix|pmatrix|bmatrix|vmatrix)\}[\s\S]*?\\end\{\1\}/g;
+    while ((match = MATH_SPAN_TOKEN_RE.exec(s)) !== null) {
+      const before = s.slice(last, match.index);
+      wrapped += before.replace(bareEnvRe, (envBlock) => `$${envBlock}$`);
+      wrapped += match[0];
+      last = match.index + match[0].length;
+    }
+    wrapped += s.slice(last).replace(bareEnvRe, (envBlock) => `$${envBlock}$`);
+    s = wrapped;
+  }
+
+  let result = "";
+  let cursor = 0;
+  MATH_SPAN_TOKEN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = MATH_SPAN_TOKEN_RE.exec(s)) !== null) {
+    result += sanitizeProseOutsideMath(s.slice(cursor, m.index));
+    result += sanitizeInsideMathSpan(m[0]);
+    cursor = m.index + m[0].length;
+  }
+  result += sanitizeProseOutsideMath(s.slice(cursor));
+  return result;
+}
+
 /**
  * 수식($...$) 내부 최상위(중괄호 깊이 0)의 \square 및 \boxed{\phantom{...}} 는 칠판 네모 빈칸 토큰으로 분리하고,
- * 분수(\frac{\square}{5}) 등 중괄호 내부의 \square 는 MathJax가 그릴 수 있도록 \boxed{\phantom{0}} 로 치환
+ * 분수(\frac{\square}{5})나 세로셈(\begin{array}...\end{array}) 내부의 \square 는 MathJax가 그릴 수 있도록 \boxed{\phantom{0}} 로 치환
  */
 function normalizeMathBlanksBeforeEscape(raw: string): string {
   // 1) 단독 수식 빈칸 및 원형 부등호 빈칸($\bigcirc$, $○$)
   let s = raw.replace(/\$\s*\\boxed\{\\phantom\{([0\s]*)\}\}\s*\$/g, (_m, ph: string) => {
     const len = Math.max(1, Math.min(6, (ph || "").length || 2));
-    return `[[BLANK_${len}]]`;
+    return `@@BLANK_${len}@@`;
   });
-  s = s.replace(/\$\s*\\square\s*\$/g, "[[BLANK_1]]");
+  s = s.replace(/\$\s*\\square\s*\$/g, "@@BLANK_1@@");
   s = s.replace(/\$\s*(?:\\bigcirc|○)\s*\$(?=\s*표)/g, "○");
-  s = s.replace(/\$\s*(?:\\bigcirc|○)\s*\$/g, "[[CIRCLE_BLANK]]");
+  s = s.replace(/\$\s*(?:\\bigcirc|○)\s*\$/g, "@@CIRCLE_BLANK@@");
 
-  // 2) 일반 수식($...$) 안에 섞여 있는 \square / \boxed{\phantom{...}} / \bigcirc 처리
-  s = s.replace(/\$([^$\n]+)\$/g, (_full, mathBody: string) => {
-    if (!mathBody.includes("\\square") && !mathBody.includes("\\boxed") && !mathBody.includes("\\bigcirc") && !mathBody.includes("○")) {
-      return `$${mathBody}$`;
+  // 2) 일반 수식($$...$$ 또는 $...$) 안에 섞여 있는 \square / \boxed{\phantom{...}} / \bigcirc / □ 처리
+  s = s.replace(/\$\$([\s\S]+?)\$\$|\$([^$]+)\$/g, (full, dispBody?: string, inlBody?: string) => {
+    const isDisp = dispBody !== undefined;
+    const mathBody = isDisp ? dispBody! : inlBody!;
+    if (
+      !mathBody.includes("\\square") &&
+      !mathBody.includes("\\boxed") &&
+      !mathBody.includes("\\bigcirc") &&
+      !mathBody.includes("○") &&
+      !mathBody.includes("□")
+    ) {
+      return full;
     }
+    if (isDisp || /\\begin\s*\{/.test(mathBody) || mathBody.includes("\n")) {
+      const safeEnvBody = mathBody
+        .replace(/\\square\b/g, "\\boxed{\\phantom{0}}")
+        .replace(/□/g, "\\boxed{\\phantom{0}}");
+      return isDisp ? `$$${safeEnvBody}$$` : `$${safeEnvBody}$`;
+    }
+
     const body = mathBody.replace(/\\bigcirc/g, "○");
-    // 중괄호 깊이 추적: 깊이 0 이면 수식을 잠시 닫고 [[BLANK_N]] / [[CIRCLE_BLANK]] 삽입 후 다시 열기, 깊이 >= 1 이면 \boxed{\phantom{0}}
     let depth = 0;
     let buf = "";
     const segments: string[] = [];
@@ -420,7 +865,18 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
       if (ch === "○" && depth === 0) {
         if (buf.trim()) segments.push(`$${buf.trim()}$`);
         buf = "";
-        segments.push("[[CIRCLE_BLANK]]");
+        segments.push("@@CIRCLE_BLANK@@");
+        i++;
+        continue;
+      }
+      if (ch === "□") {
+        if (depth === 0) {
+          if (buf.trim()) segments.push(`$${buf.trim()}$`);
+          buf = "";
+          segments.push("@@BLANK_1@@");
+        } else {
+          buf += "\\boxed{\\phantom{0}}";
+        }
         i++;
         continue;
       }
@@ -432,7 +888,7 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
           if (depth === 0) {
             if (buf.trim()) segments.push(`$${buf.trim()}$`);
             buf = "";
-            segments.push(`[[BLANK_${len}]]`);
+            segments.push(`@@BLANK_${len}@@`);
           } else {
             buf += `\\boxed{\\phantom{${ph || "0"}}}`;
           }
@@ -444,7 +900,7 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
         if (depth === 0) {
           if (buf.trim()) segments.push(`$${buf.trim()}$`);
           buf = "";
-          segments.push("[[BLANK_1]]");
+          segments.push("@@BLANK_1@@");
         } else {
           buf += "\\boxed{\\phantom{0}}";
         }
@@ -459,17 +915,29 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
   });
 
   // 수식 바깥에 단독으로 남은 \bigcirc, \square, □ 정리
-  s = s
-    .replace(/\\bigcirc(?=\s*표)/g, "○")
-    .replace(/\\bigcirc/g, "[[CIRCLE_BLANK]]")
-    .replace(/\\square\b/g, "[[BLANK_1]]")
-    .replace(/□/g, "[[BLANK_1]]");
-  return s;
+  let out = "";
+  let last = 0;
+  MATH_SPAN_TOKEN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  const replaceOutsideBlanks = (chunk: string) =>
+    chunk
+      .replace(/\\bigcirc(?=\s*표)/g, "○")
+      .replace(/\\bigcirc/g, "@@CIRCLE_BLANK@@")
+      .replace(/\\square\b/g, "@@BLANK_1@@")
+      .replace(/□/g, "@@BLANK_1@@");
+
+  while ((m = MATH_SPAN_TOKEN_RE.exec(s)) !== null) {
+    out += replaceOutsideBlanks(s.slice(last, m.index));
+    out += m[0];
+    last = m.index + m[0].length;
+  }
+  out += replaceOutsideBlanks(s.slice(last));
+  return out;
 }
 
 /**
  * 깨짐 없는 칠판 전용 수식·빈칸·표·배지 렌더러
- * (반드시 원본 텍스트의 <, > 이스케이프를 먼저 끝낸 뒤 안전한 HTML 태그를 주입하여 <span...> 노출 버그 원천 차단)
+ * (수식 블록을 플레이스홀더로 격리한 뒤 HTML/줄바꿈/배지 변환을 수행하고 마지막에 복원하여 수식 훼손 원천 차단)
  */
 function renderBoardMathHtml(raw: string | null | undefined, dark = false): string {
   if (!raw) return "";
@@ -483,14 +951,33 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
     .replace(/[◀◁]\s*\|?\s*[▶▷]/g, "□")
     .trim();
 
+  // 0) 깨진 LaTeX 구문 선행 보정
+  s = preSanitizeBoardLatex(s);
+
   // 1) 빈칸/원기호 정규화 (HTML 태그가 아닌 [[BLANK_N]] 플레이스홀더 사용)
   s = normalizeMathBlanksBeforeEscape(s);
 
-  // 2) \text{한글} 정리 (중첩 포함)
+  // 2) \text{한글} 정리 (중첩 포함, \begin{array} 열 서식은 보존) 및 인라인 분수($\frac{...}{...}$) 뒤 조사 불필요 공백 밀착 보정
   while (/\\text\s*\{\s*\\text\s*\{/.test(s)) {
     s = s.replace(/\\text\s*\{\s*\\text\s*\{([^{}]+)\}\s*\}/g, "\\text{$1}");
   }
+  s = s.replace(/\$\$[\s\S]+?\$\$|\$[^$]+\$/g, (span) => {
+    if (/\\begin\s*\{/.test(span)) return span;
+    return span.replace(/\\text\s*\{([^{}]*[가-힣]+[^{}]*)\}/g, "$1");
+  });
   s = s.replace(/\\text\s*\{([^{}]*[가-힣]+[^{}]*)\}/g, "$1");
+  s = s.replace(
+    /(\$[^$\n]*\\d?frac\{[^$\n]+\$)[ \t\u2000-\u200b]+(?=(?:은|는|을|를|의|와|과|로|으로|만큼(?:을|은|이|의|씩)?|보다|씩)(?=[\s,.:;?!)\]]|$)|(?:이|가)(?=\s+(?!(?:그림|도형|삼각형|사각형|막대|수직선|달력|문제|조건)\b)|[,.:;?!)\]]|$))/g,
+    "$1"
+  );
+
+  // 2-b) 수식 블록 플레이스홀더 보호
+  const mathVault: string[] = [];
+  s = s.replace(MATH_SPAN_TOKEN_RE, (mathSpan) => {
+    const idx = mathVault.length;
+    mathVault.push(mathSpan);
+    return `@@MJX_${idx}@@`;
+  });
 
   // 3) 원본 부등호(<, >) 안전 이스케이프 (HTML 주입 전!)
   s = s.replace(/&/g, "&amp;").replace(/</g, " &lt; ").replace(/>/g, " &gt; ");
@@ -504,15 +991,61 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
   // 5) 줄바꿈 처리
   s = s.replace(/\t/g, " ").replace(/\n/g, "<br/>");
 
-  // 6) 단계/서술형/풀이/답 라벨 배지 변환
+  // 6) 단계/개념 리본 및 서술형/식/나눗셈식/문제/답 화살표 라벨 배지 변환
   const badgeBase =
     "display:inline-block;vertical-align:middle;padding:1px 9px;margin:0 4px 0 0;border-radius:999px;font-size:0.76em;font-weight:800;line-height:1.45;";
+
+  // 구버전 DB에 대괄호 없이 들어간 단독 식/원리 가이드 라벨('...4와 같습니다. 나눗셈식 [답]', '(6) 57×9 계산 원리' 등)도 배지 토큰으로 보정
+  s = s.replace(
+    /((?:^|<br\/>|[.?!])\s*)(나눗셈식|곱셈식|덧셈식|뺄셈식|계산\s*원리|계산\s*방법|풀이\s*과정|해결\s*방법)(?=\s*(?:<br\/>|\[|$))/g,
+    "$1[$2]"
+  );
+  s = s.replace(
+    /((?:(?:\$|@@MJX_\d+@@))\s+)(계산\s*원리|계산\s*방법|풀이\s*과정|해결\s*방법)\s*$/g,
+    "$1<br/>[$2]"
+  );
+
   s = s.replace(
     /\[서술형\]/g,
     `<span style="${badgeBase}background:#059669;color:#ffffff;">서술형</span>`
   );
+
+  // '[방법 1] 뺄셈식으로 구하기', '[나눗셈의 개념 1] 똑같이 나누는 나눗셈' 등 리본형 소제목 줄 조판
   s = s.replace(
-    /\[(방법\s*\d+|규칙\s*\d+|단계\s*\d+|보기|조건\s*\d*)\]/g,
+    /(?:<br\/>)?\s*\[((?:방법|규칙|단계|조건)\s*\d+|[가-힣]{1,8}(?:의\s*)?개념\s*\d+)\]([^\n<[\]]{0,36})/g,
+    (_m, rawLbl: string, rawTrail: string) => {
+      const lbl = rawLbl.replace(/\s+/g, " ").trim();
+      const trail = rawTrail.trim();
+      const isSecond = /2\s*$/.test(lbl);
+      const isConcept = /개념/.test(lbl);
+      const ribbonBg = isConcept
+        ? isSecond
+          ? dark ? "#1e3a5f" : "#93b8d8"
+          : dark ? "#134e4a" : "#8ec5b9"
+        : isSecond
+          ? dark ? "#831843" : "#eab8c4"
+          : dark ? "#7c2d12" : "#f5cfa8";
+      const ribbonFg = dark ? "#f8fafc" : "#1e293b";
+      const titleBg = isConcept
+        ? isSecond
+          ? dark ? "rgba(56,189,248,0.18)" : "#dceaf7"
+          : dark ? "rgba(45,212,191,0.18)" : "#d7eee8"
+        : isSecond
+          ? dark ? "rgba(244,114,182,0.18)" : "#f6e2e7"
+          : dark ? "rgba(251,146,60,0.18)" : "#fae6cf";
+      const ribbonStyle =
+        `display:inline-block;vertical-align:middle;padding:2px 10px 2px 14px;` +
+        `clip-path:polygon(0 0,100% 0,100% 100%,0 100%,6px 50%);border-radius:0 5px 5px 0;` +
+        `font-size:0.70em;font-weight:900;line-height:1.45;background:${ribbonBg};color:${ribbonFg};`;
+      const titleHtml = trail
+        ? `<span style="display:inline-block;vertical-align:middle;padding:1px 10px;border-radius:5px;background:${titleBg};font-weight:800;line-height:1.45;">${trail}</span>`
+        : "";
+      return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:14px;margin-bottom:2px;"><span style="${ribbonStyle}">${lbl}</span>${titleHtml}</div>`;
+    }
+  );
+
+  s = s.replace(
+    /\[(보기|조건)\]/g,
     (_m, lbl: string) => `<span style="${badgeBase}background:#ea580c;color:#ffffff;">${lbl}</span>`
   );
   s = s.replace(
@@ -531,30 +1064,104 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
     /\[읽기\]/g,
     `<span style="${badgeBase}background:${dark ? "#881337" : "#ffe4e6"};color:${dark ? "#ffe4e6" : "#9f1239"};">읽기</span> `
   );
+
+  const arrowGuideColor = (lbl: string): string => {
+    const clean = lbl.replace(/\s+/g, "");
+    if (clean === "나눗셈식" || clean === "덧셈식" || clean === "뺄셈식") return "#7d6e5d";
+    if (clean === "곱셈식" || clean === "방법" || clean === "계산방법" || clean === "해결방법") return "#6b9342";
+    if (
+      clean === "나눗셈" ||
+      clean === "곱셈" ||
+      clean === "덧셈" ||
+      clean === "뺄셈" ||
+      clean === "계산원리"
+    ) {
+      return "#7973b2";
+    }
+    if (clean === "답") return "#7692a4";
+    return "#2f6b82";
+  };
+
+  const makeArrowBadgeSpan = (lbl: string): string =>
+    `<span style="display:inline-block;flex-shrink:0;vertical-align:middle;padding:2px 15px 2px 10px;border-radius:5px 0 0 5px;clip-path:polygon(0 0,calc(100% - 7px) 0,100% 50%,calc(100% - 7px) 100%,0 100%);font-size:0.72em;font-weight:800;line-height:1.45;letter-spacing:-0.01em;background:${arrowGuideColor(lbl)};color:#ffffff;">${lbl}</span>`;
+
+  // (6-a) 뒤에 작성 내용이 비어 있는 판서용 가이드 줄('[문제]', '[식]', '[나눗셈식]', '[계산 원리]', '[방법]', '[이유]', '[풀이]', '[답]')은 교재 원본처럼 화살표 배지 + 점선 필기선으로 표시
+  const dotBorder = dark ? "rgba(148,163,184,0.45)" : "rgba(148,163,184,0.75)";
+  const GUIDE_LINE_LABELS_PAT =
+    "문제|식|나눗셈식|곱셈식|덧셈식|뺄셈식|풀이|답|이유|설명|방법|계산\\s*원리|계산\\s*방법|계산\\s*과정|풀이\\s*과정|풀이\\s*방법|해결\\s*방법|해결\\s*과정|구하는\\s*방법|생각한\\s*이유|생각한\\s*방법|틀린\\s*이유|바른\\s*계산|바르게\\s*계산하기|확인하기|검산하기|어림한\\s*값|계산한\\s*값";
   s = s.replace(
-    /(?:<br\/>)?\s*\[(식|풀이|답|이유|설명|방법|특징|규칙|물건|장소|편리한\s*점|같은\s*점|다른\s*점)\]/g,
-    (_m, lbl: string) =>
-      `<br/><span style="${badgeBase}margin-top:6px;background:${dark ? "#334155" : "#e0e7ff"};color:${dark ? "#e2e8f0" : "#1e3a8a"};">${lbl}</span> `
+    new RegExp(`(?:<br\\/>)?\\s*\\[(${GUIDE_LINE_LABELS_PAT})\\](?=\\s*(?:<br\\/>|\\[|<div|$))`, "g"),
+    (_m, lbl: string) => {
+      const isAns = lbl.trim() === "답";
+      const leftPad = isAns ? "padding-left:42%;" : "padding-left:10px;";
+      const topGap = "margin-top:12px;";
+      return `<div style="display:flex;align-items:flex-end;gap:10px;${topGap}margin-bottom:4px;${leftPad}">${makeArrowBadgeSpan(lbl)}<span style="flex:1;min-width:120px;height:1.15em;border-bottom:2px dashed ${dotBorder};"></span></div>`;
+    }
   );
 
-  // 7) [[BLANK_N]] 플레이스홀더를 실제 초등 교재 스타일 둥근 네모 빈칸으로 치환
-  const boxStyle = dark
-    ? "display:inline-block;vertical-align:-0.16em;height:1.28em;margin:0 0.14em;border:2.2px solid #94a3b8;border-radius:6px;background:rgba(255,255,255,0.08);"
-    : "display:inline-block;vertical-align:-0.16em;height:1.28em;margin:0 0.14em;border:2.2px solid #475569;border-radius:6px;background:#ffffff;box-shadow:inset 0 1px 2px rgba(15,23,42,0.08);";
+  // (6-b) 뒤에 본문/수식이 이어지는 일반 가이드 라벨 배지
+  s = s.replace(
+    new RegExp(
+      `(?:<br\\/>)?\\s*\\[(${GUIDE_LINE_LABELS_PAT}|나눗셈|곱셈|덧셈|뺄셈|특징|규칙|물건|장소|편리한\\s*점|같은\\s*점|다른\\s*점)\\]`,
+      "g"
+    ),
+    (_m, lbl: string) => `<br/><span style="display:inline-block;margin-top:8px;margin-right:6px;">${makeArrowBadgeSpan(lbl)}</span> `
+  );
 
-  s = s.replace(/\[\[BLANK_(\d+)\]\]/g, (_m, nStr: string) => {
-    const n = parseInt(nStr, 10) || 1;
-    const wEm = n <= 1 ? 1.38 : Math.min(4.8, 1.1 + n * 0.58);
+  // 7) [[BLANK_N]] 플레이스홀더를 실제 초등 교재 스타일 둥근 네모 빈칸으로 치환 (나눔스퀘어 한글·등호(=) 중심축에 맞춰 수직 하향 보정)
+  const boxStyle = dark
+    ? "display:inline-block;vertical-align:-0.33em;height:1.26em;margin:0 0.14em;border:2.2px solid #94a3b8;border-radius:6px;background:rgba(255,255,255,0.08);"
+    : "display:inline-block;vertical-align:-0.33em;height:1.26em;margin:0 0.14em;border:2.2px solid #475569;border-radius:6px;background:#ffffff;box-shadow:inset 0 1px 2px rgba(15,23,42,0.08);";
+
+  s = s.replace(/(?:@@BLANK_(\d+)@@|\[\[BLANK_(\d+)\]\])/g, (_m, a?: string, b?: string) => {
+    const n = parseInt(a || b || "1", 10) || 1;
+    const wEm = n <= 1 ? 1.36 : Math.min(4.8, 1.1 + n * 0.58);
     return `<span style="${boxStyle}min-width:${wEm.toFixed(2)}em;"></span>`;
   });
 
   const circleStyle = dark
-    ? "display:inline-block;vertical-align:-0.17em;width:1.32em;height:1.32em;margin:0 0.14em;border:2.2px solid #94a3b8;border-radius:9999px;background:rgba(255,255,255,0.08);"
-    : "display:inline-block;vertical-align:-0.17em;width:1.32em;height:1.32em;margin:0 0.14em;border:2.2px solid #475569;border-radius:9999px;background:#ffffff;box-shadow:inset 0 1px 2px rgba(15,23,42,0.08);";
-  s = s.replace(/\[\[CIRCLE_BLANK\]\]/g, `<span style="${circleStyle}"></span>`);
+    ? "display:inline-block;vertical-align:-0.34em;width:1.28em;height:1.28em;margin:0 0.14em;border:2.2px solid #94a3b8;border-radius:9999px;background:rgba(255,255,255,0.08);"
+    : "display:inline-block;vertical-align:-0.34em;width:1.28em;height:1.28em;margin:0 0.14em;border:2.2px solid #475569;border-radius:9999px;background:#ffffff;box-shadow:inset 0 1px 2px rgba(15,23,42,0.08);";
+  s = s.replace(/(?:@@CIRCLE_BLANK@@|\[\[CIRCLE_BLANK\]\])/g, `<span style="${circleStyle}"></span>`);
+
+  if (mathVault.length > 0) {
+    s = s.replace(/@@MJX_(\d+)@@/g, (_m, idxStr: string) => {
+      const span = mathVault[Number(idxStr)] ?? "";
+      return span.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    });
+  }
 
   return s;
 }
+
+/**
+ * React 19 에서 부모 재렌더 시 새 `{ __html }` 객체가 전달되어 MathJax `<mjx-container>` 가 초기화되는 현상을 방지하는 메모이즈 수식 블록
+ */
+const PreviewMathHtml = React.memo(function PreviewMathHtml({
+  html,
+  className,
+  as = "div",
+}: {
+  html: string;
+  className?: string;
+  as?: "div" | "span";
+}) {
+  const ref = useRef<HTMLElement>(null);
+  const innerHtml = useMemo(() => ({ __html: html }), [html]);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (html.includes("$") || html.includes("\\(") || html.includes("\\[") || html.includes("\\begin{")) {
+      void typesetAdminMathInElement(el);
+    }
+  }, [html]);
+
+  if (as === "span") {
+    return <span ref={ref as React.RefObject<HTMLSpanElement>} className={className} dangerouslySetInnerHTML={innerHtml} />;
+  }
+  return <div ref={ref as React.RefObject<HTMLDivElement>} className={className} dangerouslySetInnerHTML={innerHtml} />;
+});
 
 /**
  * 본문 맨 앞줄에 구버전 병합으로 '2) 날짜의 합\n...' 같은 상위 소주제 캡슐 헤더가 붙어 있는 경우 분리합니다.
@@ -600,12 +1207,25 @@ function splitInquiryLeadFromCommonStem(
   return { extractedLead: null, restStem: trimmed };
 }
 
+/**
+ * 구버전 잠금 문항(Vision OCR)과 신규 IDML 문항 간 수식 감싸기 차이('$17$개' vs '17개', '$\square$' vs '□', '$\bigcirc$' vs '○')가 있어도
+ * 동일한 공통 발문으로 정확히 인식·병합하기 위한 비교용 정규화 함수
+ */
+function normalizeStemForComparison(raw: string): string {
+  return String(raw || "")
+    .replace(/\$\s*\\boxed\{\\phantom\{[0\s]*\}\}\s*\$|\$\s*\\square\s*\$|\\square\b/g, "□")
+    .replace(/\$\s*(?:\\bigcirc|○)\s*\$|\\bigcirc\b/g, "○")
+    .replace(/\$\s*([0-9]+(?:[.,][0-9]+)?|[A-Za-z]|[ㄱ-ㅎ가-힣]|[+\-=<>×÷])\s*\$/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /** 다중 소문항(예: 1(1),(2) 또는 22(1)~(3))에서 공통 발문과 소문항별 발문을 분리 */
 function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
   extractedSubTopic: string | null;
   commonStem: string;
   subPrompts: string[];
-  sharedImage: string | null;
+  sharedImages: string[];
   ownImagesList: string[][];
 } {
   const cleanedQuestions = members.map((m) => extractLeadingSubTopicHeader(m?.question || ""));
@@ -613,9 +1233,14 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
 
   if (members.length <= 1) {
     const p = members[0];
-    const imgs = [p?.image_url, p?.image_2_url].filter(Boolean) as string[];
-    const qText = cleanedQuestions[0]?.restText || p?.question || "";
     const sNum = Number(p?.sub_num) || 0;
+    const hasShared1 = Boolean(p?.is_shared_stem && p?.image_url && sNum > 0);
+    const hasShared2 = Boolean(p?.is_shared_stem_2 && p?.image_2_url && sNum > 0);
+    const singleShared = Array.from(
+      new Set([hasShared1 ? p?.image_url : null, hasShared2 ? p?.image_2_url : null].filter(Boolean) as string[])
+    );
+    const imgs = [!hasShared1 ? p?.image_url : null, !hasShared2 ? p?.image_2_url : null].filter(Boolean) as string[];
+    const qText = cleanedQuestions[0]?.restText || p?.question || "";
     if (sNum > 0) {
       const reSingle = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${sNum}\\s*\\))`);
       const mSingle = reSingle.exec(qText);
@@ -625,7 +1250,16 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
           extractedSubTopic,
           commonStem: qText.slice(0, off).trim(),
           subPrompts: [qText.slice(off).trim()],
-          sharedImage: null,
+          sharedImages: singleShared,
+          ownImagesList: [imgs],
+        };
+      }
+      if (imgs.length > 0 || singleShared.length > 0) {
+        return {
+          extractedSubTopic,
+          commonStem: qText,
+          subPrompts: [`(${sNum})`],
+          sharedImages: singleShared,
           ownImagesList: [imgs],
         };
       }
@@ -634,20 +1268,53 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
       extractedSubTopic,
       commonStem: qText,
       subPrompts: [""],
-      sharedImage: null,
-      ownImagesList: [imgs],
+      sharedImages: [],
+      ownImagesList: [[p?.image_url, p?.image_2_url].filter(Boolean) as string[]],
     };
   }
 
-  const firstImg = members[0]?.image_url || null;
-  const allSameFirstImg = Boolean(firstImg && members.every((m) => m.image_url === firstImg));
-  const sharedImage = allSameFirstImg ? firstImg : null;
+  const explicitShared1 = members.find((m) => Boolean(m?.is_shared_stem && m?.image_url));
+  const firstImg1 = members[0]?.image_url || null;
+  const allSameFirstImg = Boolean(firstImg1 && members.every((m) => m.image_url === firstImg1));
+  const sharedImg1 = explicitShared1?.image_url || (allSameFirstImg ? firstImg1 : null);
+
+  const explicitShared2 = members.find((m) => Boolean(m?.is_shared_stem_2 && m?.image_2_url));
+  const firstImg2 = members[0]?.image_2_url || null;
+  const allSameSecondImg = Boolean(firstImg2 && sharedImg1 && members.every((m) => m.image_2_url === firstImg2));
+  const sharedImg2 = explicitShared2?.image_2_url || (allSameSecondImg ? firstImg2 : null);
+
+  const sharedImages = Array.from(new Set([sharedImg1, sharedImg2].filter(Boolean) as string[]));
+  const sharedSet = new Set(sharedImages);
   const ownImagesList = members.map((m) => {
-    const arr = allSameFirstImg ? [m.image_2_url] : [m.image_url, m.image_2_url];
-    return arr.filter(Boolean) as string[];
+    const out: string[] = [];
+    if (m.image_url && !sharedSet.has(m.image_url) && !m.is_shared_stem) {
+      out.push(m.image_url);
+    }
+    if (m.image_2_url && !sharedSet.has(m.image_2_url) && !m.is_shared_stem_2) {
+      out.push(m.image_2_url);
+    }
+    return out;
   });
 
-  const texts = cleanedQuestions.map((c) => c.restText);
+  const texts = cleanedQuestions.map((c) => c.restText.trim());
+  const normWs = normalizeStemForComparison;
+
+  // (A) 모든 소문항의 텍스트가 공백 정규화 기준 완전히 동일한 경우 (예: 각 소문항 본문이 개별 이미지로 크롭된 워크북 p.7 확인2):
+  //     두 문장으로 이루어진 공통 발문이라도 중간 마침표에서 잘리지 않고 전체가 메인 발문으로 병합됩니다.
+  const firstNorm = normWs(texts[0] || "");
+  if (firstNorm.length > 0 && texts.every((t) => normWs(t) === firstNorm)) {
+    return {
+      extractedSubTopic,
+      commonStem: texts[0],
+      subPrompts: members.map((m, idx) =>
+        ownImagesList[idx].length > 0 ? "" : `(${m.sub_num || idx + 1})`
+      ),
+      sharedImages,
+      ownImagesList,
+    };
+  }
+
+  // (B) 모든 소문항 텍스트 안에 '(1)', '(2)' 마커가 존재하는 경우 (줄바꿈 vs 공백 차이가 있어도 공통 발문 병합)
   const markerIndices: number[] = [];
   for (let idx = 0; idx < members.length; idx++) {
     const m = members[idx];
@@ -669,46 +1336,84 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
 
   if (markerIndices.every((idx) => idx >= 0)) {
     const prefix0 = texts[0].slice(0, markerIndices[0]).trim();
+    const prefix0Norm = normWs(prefix0);
     const allSharePrefix =
-      (prefix0.length === 0 || prefix0.length >= 4) &&
-      texts.every((qText, i) => qText.slice(0, markerIndices[i]).trim() === prefix0);
+      (prefix0Norm.length === 0 || prefix0Norm.length >= 4) &&
+      texts.every((qText, i) => normWs(qText.slice(0, markerIndices[i])) === prefix0Norm);
     if (allSharePrefix) {
       return {
         extractedSubTopic,
         commonStem: prefix0,
         subPrompts: texts.map((qText, i) => qText.slice(markerIndices[i]).trim()),
-        sharedImage,
+        sharedImages,
         ownImagesList,
       };
     }
   }
 
-  const minLen = Math.min(...texts.map((t) => t.length));
-  let commonLen = 0;
-  while (commonLen < minLen && texts.every((t) => t[commonLen] === texts[0][commonLen])) {
-    commonLen++;
+  // (C) 어절 단위(줄바꿈/공백 불일치 내성) 공통 접두어 병합:
+  //     '물음에 답하세요.' 또는 '사람의 수에 따른 식을 쓰고...' 마지막 문장이 마침표로 끝났을 때
+  //     이전 문장의 '. '로 거꾸로 되돌아가 문장이 쪼개지는 현상을 방지합니다.
+  const tokenized = texts.map((t) => {
+    const list: Array<{ tok: string; start: number; end: number }> = [];
+    const reTok = /\S+/g;
+    let m: RegExpExecArray | null;
+    while ((m = reTok.exec(t)) !== null) {
+      list.push({ tok: m[0], start: m.index, end: m.index + m[0].length });
+    }
+    return list;
+  });
+  const minToks = Math.min(...tokenized.map((arr) => arr.length));
+  let commonTokCnt = 0;
+  while (
+    commonTokCnt < minToks &&
+    tokenized.every((arr) => normWs(arr[commonTokCnt].tok) === normWs(tokenized[0][commonTokCnt].tok))
+  ) {
+    commonTokCnt++;
   }
-  const rawPrefix = texts[0].slice(0, commonLen);
-  const lastBreak = Math.max(rawPrefix.lastIndexOf("\n"), rawPrefix.lastIndexOf(". "), rawPrefix.lastIndexOf("? "));
-  const safeLen = lastBreak >= 10 ? lastBreak + 1 : commonLen >= 16 ? commonLen : 0;
-  if (safeLen > 0) {
-    return {
-      extractedSubTopic,
-      commonStem: texts[0].slice(0, safeLen).trim(),
-      subPrompts: texts.map((t, idx) => {
-        const rest = t.slice(safeLen).trim();
-        return rest || `(${members[idx].sub_num})`;
-      }),
-      sharedImage,
-      ownImagesList,
-    };
+
+  if (commonTokCnt > 0) {
+    let safeTokCnt = 0;
+    const lastCommonTok = tokenized[0][commonTokCnt - 1].tok;
+    const oneIsFullPrefix = tokenized.some((arr) => arr.length === commonTokCnt);
+    if (oneIsFullPrefix || /[.?!…:]$/.test(lastCommonTok)) {
+      safeTokCnt = commonTokCnt;
+    } else {
+      for (let k = commonTokCnt - 1; k >= 0; k--) {
+        if (/[.?!…:]$/.test(tokenized[0][k].tok)) {
+          safeTokCnt = k + 1;
+          break;
+        }
+      }
+      if (safeTokCnt === 0 && texts[0].slice(0, tokenized[0][commonTokCnt - 1].end).trim().length >= 16) {
+        safeTokCnt = commonTokCnt;
+      }
+    }
+
+    if (safeTokCnt > 0) {
+      const stemText = texts[0].slice(0, tokenized[0][safeTokCnt - 1].end).trim();
+      if (stemText.length >= 4) {
+        return {
+          extractedSubTopic,
+          commonStem: stemText,
+          subPrompts: texts.map((t, idx) => {
+            const cutPos = tokenized[idx][safeTokCnt - 1].end;
+            const rest = t.slice(cutPos).trim();
+            if (rest) return rest;
+            return ownImagesList[idx].length > 0 ? "" : `(${members[idx].sub_num || idx + 1})`;
+          }),
+          sharedImages,
+          ownImagesList,
+        };
+      }
+    }
   }
 
   return {
     extractedSubTopic,
     commonStem: "",
     subPrompts: texts,
-    sharedImage,
+    sharedImages,
     ownImagesList,
   };
 }
@@ -735,22 +1440,49 @@ function isNumberedSubTopicText(txt: string): boolean {
   return /^\s*\d{1,2}\)\s+\S/.test(String(txt || ""));
 }
 
+function unitToItemKeys(u: LogicalUnit): string[] {
+  if (u.kind === "NON_PROB_BLOCK") {
+    return [`np:${u.np.non_problem_id}`];
+  }
+  return u.members.map((m) => `prob:${m.prob.question_id}`);
+}
+
 /**
  * A4 세로 1쪽을 오직 상·하 방향(100% 가로 풀폭)으로만 분할합니다.
  * - 좌·우 세로 2분할/3분할(칼럼 쪼개기)은 어떤 쪽에서도 절대 사용하지 않습니다.
  * - 한 화면 안에서 스크롤을 내려야 다음 문제나 도전 힌트가 나오는 일이 없도록,
  *   그림이 있는 문항·다중 소문항·비문항(개념노트/도전힌트)은 기본 모드(auto_band)에서 각각 독립된 가로 화면 1장씩 배정합니다.
+ * - 검수자/선생님이 수동으로 분할·병합한 customSlidePlan(string[][])이 있으면 해당 구간 구성을 최우선 적용합니다.
  */
 function buildLandscapeSlidesForPage(
   pageNumber: number,
   pageProblems: PreviewProblem[],
   pageNonProblems: PreviewNonProblem[],
   splitMode: SplitMode,
-  npVisibility: NpVisibilityMap
+  npVisibility: NpVisibilityMap,
+  customSlidePlan?: string[][] | null
 ): LandscapeSlide[] {
   type StreamEntry =
     | { type: "PROB_RAW_GROUP"; sortOrder: number; qnum: string; members: PreviewProblem[] }
     | { type: "NP_RAW"; sortOrder: number; np: PreviewNonProblem };
+
+  type AtomicSlideItem =
+    | { kind: "NP"; key: string; unit: Extract<LogicalUnit, { kind: "NON_PROB_BLOCK" }> }
+    | {
+        kind: "PROB_MEMBER";
+        key: string;
+        probGroupIdx: number;
+        qnum: string;
+        corner: string;
+        sortOrder: number;
+        subTopicRibbon: string | null;
+        inquiryLead: string | null;
+        cleanCommonStem: string;
+        sharedImages: string[];
+        prob: PreviewProblem;
+        subPrompt: string;
+        ownImages: string[];
+      };
 
   const probGroups: Array<{ sortOrder: number; qnum: string; seenSubs: Set<string>; members: PreviewProblem[] }> = [];
   for (const pr of pageProblems) {
@@ -771,15 +1503,18 @@ function buildLandscapeSlidesForPage(
   }
 
   const resolveNpSortOrder = (np: PreviewNonProblem): number => {
+    if (np.sort_order && np.sort_order > 0 && np.sort_order < 900) {
+      return np.sort_order;
+    }
     if (String(np.block_type || "").toUpperCase() === "LEARNING_GOAL") {
       const relQ = String(np.related_question_number || "").trim();
       if (relQ) {
         const matchedGrp = probGroups.find((g) => g.qnum === relQ);
         if (matchedGrp) return Math.max(1, matchedGrp.sortOrder - 2);
       }
-      if (!np.sort_order || np.sort_order >= 900) return 1;
+      return 1;
     }
-    return np.sort_order || 900;
+    return 900;
   };
 
   const stream: StreamEntry[] = [
@@ -788,8 +1523,12 @@ function buildLandscapeSlidesForPage(
   ].sort((a, b) => a.sortOrder - b.sortOrder);
 
   const units: LogicalUnit[] = [];
+  const atomicByKey = new Map<string, AtomicSlideItem>();
+  const orderedAtomicKeys: string[] = [];
+  let probGroupCounter = 0;
   let pendingGoal: string | null = null;
   let pendingGoalNp: PreviewNonProblem | null = null;
+  const goalsByRelQ = new Map<string, string>();
 
   const partitionHeaderAndLead = (
     candidates: Array<string | null | undefined>,
@@ -797,13 +1536,15 @@ function buildLandscapeSlidesForPage(
   ): { subTopicRibbon: string | null; inquiryLead: string | null; cleanCommonStem: string } => {
     const subTopics: string[] = [];
     const proseLeads: string[] = [];
+    const normCommon = normalizeStemForComparison(rawCommonStem);
     for (const raw of candidates) {
       const g = String(raw || "").trim();
-      if (!g || g === rawCommonStem) continue;
+      const normG = normalizeStemForComparison(g);
+      if (!g || normG === normCommon) continue;
       if (isNumberedSubTopicText(g)) {
-        if (!subTopics.includes(g)) subTopics.push(g);
+        if (!subTopics.some((st) => normalizeStemForComparison(st) === normG)) subTopics.push(g);
       } else {
-        if (!proseLeads.includes(g)) proseLeads.push(g);
+        if (!proseLeads.some((pl) => normalizeStemForComparison(pl) === normG)) proseLeads.push(g);
       }
     }
     const { extractedLead, restStem } = splitInquiryLeadFromCommonStem(rawCommonStem, proseLeads.length > 0);
@@ -818,29 +1559,57 @@ function buildLandscapeSlidesForPage(
   };
 
   for (const item of stream) {
-    if (item.type === "NP_RAW" && item.np.block_type === "LEARNING_GOAL") {
+    if (item.type === "NP_RAW" && String(item.np.block_type || "").toUpperCase() === "LEARNING_GOAL") {
       pendingGoal = pendingGoal ? `${pendingGoal} · ${item.np.content}` : item.np.content;
       pendingGoalNp = item.np;
+      const relQ = String(item.np.related_question_number || "").trim();
+      if (relQ && item.np.content) {
+        goalsByRelQ.set(relQ, item.np.content);
+      }
       continue;
     }
 
     if (item.type === "NP_RAW") {
-      // 개념 노트 등 일반 비문항에는 탐구 학습목표(pendingGoal)를 소모하지 않고 다음 대표 문항으로 넘김
-      units.push({
+      // 대표 탐구 학습목표('[1] 분수의 의미를 알아봅시다...') 바로 아래에 핵심 개념 정리(CONCEPT_NOTE)가 먼저 오고
+      // 그 아래에서 (1), (2)가 시작하는 경우, 첫 구간(핵심 개념 정리 화면) 최상단에도 원본 첫 줄(번호 배지 + 파란 학습목표)을 표시합니다.
+      const relGoalQ = String(pendingGoalNp?.related_question_number || "").trim();
+      const relNpQ = String(item.np.related_question_number || "").trim();
+      const attachIntroGoalToConcept =
+        Boolean(pendingGoal) &&
+        npVisibility.LEARNING_GOAL &&
+        String(item.np.block_type || "").toUpperCase() === "CONCEPT_NOTE" &&
+        (!relGoalQ || !relNpQ || relGoalQ === relNpQ);
+
+      const npGoalRibbon = attachIntroGoalToConcept ? pendingGoal : null;
+      const npGoalBadgeQnum = attachIntroGoalToConcept ? relGoalQ || relNpQ || null : null;
+      if (attachIntroGoalToConcept) {
+        pendingGoal = null;
+        pendingGoalNp = null;
+      }
+
+      const npUnit: Extract<LogicalUnit, { kind: "NON_PROB_BLOCK" }> = {
         kind: "NON_PROB_BLOCK",
         id: `np-${item.np.non_problem_id}`,
         np: item.np,
         sortOrder: item.sortOrder,
-        goalRibbon: null,
+        goalRibbon: npGoalRibbon,
+        goalBadgeQnum: npGoalBadgeQnum,
         weight: 1.8,
-      });
+      };
+      units.push(npUnit);
+      const npKey = `np:${item.np.non_problem_id}`;
+      if (!atomicByKey.has(npKey)) {
+        atomicByKey.set(npKey, { kind: "NP", key: npKey, unit: npUnit });
+        orderedAtomicKeys.push(npKey);
+      }
       continue;
     }
 
+    const curProbGroupIdx = probGroupCounter++;
     const allMems = item.members;
-    const { extractedSubTopic, commonStem: rawCommonStem, subPrompts, sharedImage, ownImagesList } =
+    const { extractedSubTopic, commonStem: rawCommonStem, subPrompts, sharedImages, ownImagesList } =
       splitCommonStemAndSubPrompts(allMems);
-    const groupPendingGoal = pendingGoal;
+    const groupPendingGoal = pendingGoal || goalsByRelQ.get(item.qnum) || null;
     pendingGoal = null;
     pendingGoalNp = null;
 
@@ -849,11 +1618,34 @@ function buildLandscapeSlidesForPage(
       rawCommonStem
     );
 
+    const groupHasSubCards = allMems.length >= 2 || Boolean(subPrompts[0]);
+    allMems.forEach((prob, mIdx) => {
+      const pKey = `prob:${prob.question_id}`;
+      if (!atomicByKey.has(pKey)) {
+        atomicByKey.set(pKey, {
+          kind: "PROB_MEMBER",
+          key: pKey,
+          probGroupIdx: curProbGroupIdx,
+          qnum: item.qnum,
+          corner: allMems[0]?.corner_name || allMems[0]?.sub_unit || "",
+          sortOrder: item.sortOrder + mIdx,
+          subTopicRibbon,
+          inquiryLead,
+          cleanCommonStem,
+          sharedImages: groupHasSubCards ? sharedImages : [],
+          prob,
+          subPrompt: groupHasSubCards ? subPrompts[mIdx] || "" : "",
+          ownImages: ownImagesList[mIdx] || [],
+        });
+        orderedAtomicKeys.push(pKey);
+      }
+    });
+
     // 소문항마다 그림+문장이 함께 있으면(예: p.6 1(1), 1(2) 또는 p.12 확인3(1), (2)) 스크롤이 생기지 않도록 1~2개씩 여유 있게 분리
     const subImgCount = ownImagesList.filter((arr) => arr.length > 0).length;
     const hasLongSubPrompts = subPrompts.some((sp) => sp.replace(/^\(\s*\d+\s*\)\s*/, "").trim().length >= 22);
     const maxSubsPerSlide =
-      allMems.length >= 2 && subImgCount >= 2 && (hasLongSubPrompts || Boolean(sharedImage))
+      allMems.length >= 2 && subImgCount >= 2 && (hasLongSubPrompts || sharedImages.length > 0)
         ? 1
         : allMems.length >= 2 && subImgCount >= 2
           ? 2
@@ -865,7 +1657,7 @@ function buildLandscapeSlidesForPage(
       const sliceMems = allMems.slice(s, s + maxSubsPerSlide);
       const slicePrompts = subPrompts.slice(s, s + maxSubsPerSlide);
       const sliceImgs = ownImagesList.slice(s, s + maxSubsPerSlide);
-      const hasAnyImg = Boolean(sharedImage) || sliceImgs.some((arr) => arr.length > 0);
+      const hasAnyImg = sharedImages.length > 0 || sliceImgs.some((arr) => arr.length > 0);
       const weight = sliceMems.length >= 2 ? 1.85 : hasAnyImg ? 1.55 : 0.85;
       const hasSliceSubCards = allMems.length >= 2 || Boolean(slicePrompts[0]);
 
@@ -878,7 +1670,7 @@ function buildLandscapeSlidesForPage(
         subTopicRibbon,
         inquiryLead,
         commonStem: cleanCommonStem,
-        sharedImage: allMems.length >= 2 ? sharedImage : null,
+        sharedImages: hasSliceSubCards ? sharedImages : [],
         members: sliceMems.map((prob, mIdx) => ({
           prob,
           subPrompt: hasSliceSubCards ? slicePrompts[mIdx] : "",
@@ -890,18 +1682,130 @@ function buildLandscapeSlidesForPage(
     }
   }
 
-  if (pendingGoal && pendingGoalNp && npVisibility.LEARNING_GOAL && probGroups.length === 0) {
-    units.unshift({
+  if (pendingGoal && pendingGoalNp && npVisibility.LEARNING_GOAL) {
+    const goalOnlyUnit: Extract<LogicalUnit, { kind: "NON_PROB_BLOCK" }> = {
       kind: "NON_PROB_BLOCK",
       id: `np-${pendingGoalNp.non_problem_id}`,
       np: { ...pendingGoalNp, content: pendingGoal },
-      sortOrder: 1,
+      sortOrder: pendingGoalNp.sort_order || 1,
       goalRibbon: null,
+      goalBadgeQnum: String(pendingGoalNp.related_question_number || "").trim() || null,
       weight: 1.0,
-    });
+    };
+    if (probGroups.length === 0) {
+      units.unshift(goalOnlyUnit);
+    } else {
+      units.push(goalOnlyUnit);
+    }
+    const gKey = `np:${pendingGoalNp.non_problem_id}`;
+    if (!atomicByKey.has(gKey)) {
+      atomicByKey.set(gKey, { kind: "NP", key: gKey, unit: goalOnlyUnit });
+      if (probGroups.length === 0) orderedAtomicKeys.unshift(gKey);
+      else orderedAtomicKeys.push(gKey);
+    }
   }
 
   if (units.length === 0) return [];
+
+  // 수동으로 저장된 구간 구성(customSlidePlan)이 있으면 현재 표시 중인 항목들과 정합성을 맞춰 우선 배치
+  if (Array.isArray(customSlidePlan) && customSlidePlan.length > 0 && orderedAtomicKeys.length > 0) {
+    const stagingKeyAlias = new Map<string, string>();
+    for (const pr of pageProblems) {
+      if (pr.staging_id && pr.question_id) {
+        stagingKeyAlias.set(`prob:staging-${pr.staging_id}`, `prob:${pr.question_id}`);
+      }
+    }
+    const activeSet = new Set(orderedAtomicKeys);
+    const seen = new Set<string>();
+    const reconciledGroups: string[][] = [];
+
+    for (const rawGrp of customSlidePlan) {
+      if (!Array.isArray(rawGrp)) continue;
+      const kept = rawGrp
+        .map((k) => {
+          const s = String(k || "").trim();
+          return stagingKeyAlias.get(s) || s;
+        })
+        .filter((k) => activeSet.has(k) && !seen.has(k));
+      if (kept.length > 0) {
+        kept.forEach((k) => seen.add(k));
+        reconciledGroups.push(kept);
+      }
+    }
+
+    // 비문항 토글 ON 또는 커트 복구 등으로 새로 노출된 항목은 읽기 순서 직전 항목이 속한 구간 바로 뒤에 안전 삽입
+    orderedAtomicKeys.forEach((key, ordIdx) => {
+      if (seen.has(key)) return;
+      let prevSeenKey: string | null = null;
+      for (let p = ordIdx - 1; p >= 0; p--) {
+        if (seen.has(orderedAtomicKeys[p])) {
+          prevSeenKey = orderedAtomicKeys[p];
+          break;
+        }
+      }
+      if (!prevSeenKey) {
+        reconciledGroups.unshift([key]);
+      } else {
+        const gIdx = reconciledGroups.findIndex((g) => g.includes(prevSeenKey!));
+        if (gIdx >= 0) reconciledGroups.splice(gIdx + 1, 0, [key]);
+        else reconciledGroups.push([key]);
+      }
+      seen.add(key);
+    });
+
+    if (reconciledGroups.length > 0) {
+      return reconciledGroups.map((slideKeys, sIdx) => {
+        const slideUnits: LogicalUnit[] = [];
+        for (let kIdx = 0; kIdx < slideKeys.length; kIdx++) {
+          const atom = atomicByKey.get(slideKeys[kIdx]);
+          if (!atom) continue;
+          if (atom.kind === "NP") {
+            slideUnits.push(atom.unit);
+            continue;
+          }
+          // 같은 대문항의 소문항들이 한 구간 안에 연속 배치되면 공통 발문이 중복되지 않도록 하나의 PROB_GROUP 카드로 합침
+          const run: Array<Extract<AtomicSlideItem, { kind: "PROB_MEMBER" }>> = [atom];
+          while (kIdx + 1 < slideKeys.length) {
+            const nextAtom = atomicByKey.get(slideKeys[kIdx + 1]);
+            if (nextAtom && nextAtom.kind === "PROB_MEMBER" && nextAtom.probGroupIdx === atom.probGroupIdx) {
+              run.push(nextAtom);
+              kIdx++;
+            } else {
+              break;
+            }
+          }
+          const hasAnyImg = atom.sharedImages.length > 0 || run.some((r) => r.ownImages.length > 0);
+          const weight = run.length >= 2 ? 1.85 : hasAnyImg ? 1.55 : 0.85;
+          slideUnits.push({
+            kind: "PROB_GROUP",
+            id: `pg-custom-${pageNumber}-${sIdx}-${atom.qnum}-${run[0].prob.question_id}`,
+            qnum: atom.qnum,
+            corner: atom.corner,
+            sortOrder: run[0].sortOrder,
+            subTopicRibbon: atom.subTopicRibbon,
+            inquiryLead: atom.inquiryLead,
+            commonStem: atom.cleanCommonStem,
+            sharedImages: atom.sharedImages,
+            members: run.map((r) => ({
+              prob: r.prob,
+              subPrompt: r.subPrompt,
+              ownImages: r.ownImages,
+            })),
+            hasAnyImage: hasAnyImg,
+            weight,
+          });
+        }
+        return {
+          slideIndex: sIdx + 1,
+          totalInPage: reconciledGroups.length,
+          bandLabel: bandName(sIdx, reconciledGroups.length),
+          pageNumber,
+          units: slideUnits,
+          itemKeys: slideKeys,
+        };
+      });
+    }
+  }
 
   let grouped: Array<{ units: LogicalUnit[] }> = [];
 
@@ -970,6 +1874,7 @@ function buildLandscapeSlidesForPage(
     bandLabel: bandName(idx, grouped.length),
     pageNumber,
     units: g.units,
+    itemKeys: g.units.flatMap(unitToItemKeys),
   }));
 }
 
@@ -989,19 +1894,26 @@ function BoardPreviewInner() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  // 뷰어 상태
+  // 뷰어 상태 (문제 이미지 기본 크기는 이전 1.15 대비 80%인 0.92)
   const [selectedPage, setSelectedPage] = useState<number>(0);
   const [slideCursor, setSlideCursor] = useState<number>(0);
   const [splitMode, setSplitMode] = useState<SplitMode>("auto_band");
-  const [imgScale, setImgScale] = useState<number>(1.15);
+  const [imgScale, setImgScale] = useState<number>(0.92);
   const [themeKey, setThemeKey] = useState<SeriesThemeKey>("PRO");
   const [conceptViewMode, setConceptViewMode] = useState<ConceptViewMode>("card_image");
   const [showAnswers, setShowAnswers] = useState<boolean>(false);
   const [npVisibility, setNpVisibility] = useState<NpVisibilityMap>(DEFAULT_NP_VISIBILITY);
   const [cutProblems, setCutProblems] = useState<PreviewProblem[]>([]);
+  const [slidePlansByPage, setSlidePlansByPage] = useState<Record<string, string[][]>>({});
+  const [imageScales, setImageScales] = useState<Record<string, number>>({});
+  const [itemGaps, setItemGaps] = useState<Record<string, number>>({});
+  const [gapDragPreview, setGapDragPreview] = useState<{ key: string; px: number } | null>(null);
+  const [slidePlanSaving, setSlidePlanSaving] = useState<boolean>(false);
   const [qCutDrawerOpen, setQCutDrawerOpen] = useState<boolean>(false);
   const [hiddenDrawerOpen, setHiddenDrawerOpen] = useState<boolean>(false);
   const [actionBusy, setActionBusy] = useState<boolean>(false);
+  const [pageJumpInput, setPageJumpInput] = useState<string>("");
+  const [pagePickerOpen, setPagePickerOpen] = useState<"header" | "footer" | null>(null);
 
   // B2B 좌상단 추가 문제(쌍둥이/유사) 패널 & 즉시 AI 생성 오버레이
   const [qMenuOpen, setQMenuOpen] = useState(false);
@@ -1067,27 +1979,7 @@ function BoardPreviewInner() {
     } catch {
       /* ignore */
     }
-    if (!document.getElementById("MathJax-script") && !mathJaxLoadedRef.current) {
-      mathJaxLoadedRef.current = true;
-      (window as any).MathJax = {
-        tex: {
-          inlineMath: [
-            ["$", "$"],
-            ["\\(", "\\)"],
-          ],
-          displayMath: [
-            ["$$", "$$"],
-            ["\\[", "\\]"],
-          ],
-        },
-        startup: { typeset: false },
-      };
-      const script = document.createElement("script");
-      script.id = "MathJax-script";
-      script.src = "https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js";
-      script.async = true;
-      document.head.appendChild(script);
-    }
+    void ensureAdminMathJaxLoaded();
   }, []);
 
   useEffect(() => {
@@ -1154,6 +2046,9 @@ function BoardPreviewInner() {
       setCutProblems(cuts);
       setNonProblems(nps);
       setTwinsByParent(json.twins_by_parent || {});
+      setSlidePlansByPage(json.slide_plans && typeof json.slide_plans === "object" ? json.slide_plans : {});
+      setImageScales(json.image_scales && typeof json.image_scales === "object" ? json.image_scales : {});
+      setItemGaps(json.item_gaps && typeof json.item_gaps === "object" ? json.item_gaps : {});
 
       const titleHint = `${json.source_meta?.title || ""} ${json.source_meta?.canonical_key || ""}`.toUpperCase();
       if (titleHint.includes("MAX")) setThemeKey("MAX");
@@ -1207,13 +2102,18 @@ function BoardPreviewInner() {
       CONCEPT_BUBBLE: 0,
       REFERENCE: 0,
     };
+    const subTopics = new Set<string>();
+    const proseGoals = new Set<string>();
     for (const np of nonProblems) {
       if (np.is_hidden) continue;
       const cat = classifyNonProblemCategory(np);
-      map[cat] = (map[cat] || 0) + 1;
+      if (cat === "LEARNING_GOAL") {
+        const gTxt = String(np.content || "").trim();
+        if (gTxt) proseGoals.add(`${np.page_number}:${gTxt}`);
+      } else {
+        map[cat] = (map[cat] || 0) + 1;
+      }
     }
-    const subTopics = new Set<string>();
-    const proseGoals = new Set<string>();
     for (const pr of problems) {
       const lg = String(pr.learning_goal || "").trim();
       const { subTopic } = extractLeadingSubTopicHeader(pr.question || "");
@@ -1224,7 +2124,7 @@ function BoardPreviewInner() {
       }
     }
     map.SUB_TOPIC = subTopics.size;
-    map.LEARNING_GOAL += proseGoals.size;
+    map.LEARNING_GOAL = proseGoals.size;
     return map;
   }, [nonProblems, problems]);
 
@@ -1244,6 +2144,69 @@ function BoardPreviewInner() {
     ).sort((a, b) => a - b);
   }, [problems, visibleNonProblems]);
 
+  const pageItemCounts = useMemo(() => {
+    const counts: Record<number, number> = {};
+    for (const p of problems) {
+      if (p.page_number > 0) counts[p.page_number] = (counts[p.page_number] || 0) + 1;
+    }
+    for (const n of visibleNonProblems) {
+      if (n.page_number > 0) counts[n.page_number] = (counts[n.page_number] || 0) + 1;
+    }
+    return counts;
+  }, [problems, visibleNonProblems]);
+
+  const cutOnlyPages = useMemo(() => {
+    const activeSet = new Set(pages);
+    return Array.from(
+      new Set(
+        [...cutProblems.map((p) => p.page_number), ...individuallyHiddenNps.map((n) => n.page_number)].filter(
+          (pg) => pg > 0 && !activeSet.has(pg)
+        )
+      )
+    ).sort((a, b) => a - b);
+  }, [pages, cutProblems, individuallyHiddenNps]);
+
+  const prevAvailablePage = useMemo(() => {
+    for (let i = pages.length - 1; i >= 0; i--) {
+      if (pages[i] < selectedPage) return pages[i];
+    }
+    return null;
+  }, [pages, selectedPage]);
+
+  const nextAvailablePage = useMemo(() => {
+    for (let i = 0; i < pages.length; i++) {
+      if (pages[i] > selectedPage) return pages[i];
+    }
+    return null;
+  }, [pages, selectedPage]);
+
+  // 현재 쪽의 마지막 문항·비문항을 제외(커트)하거나 숨겨서 해당 쪽이 비게 되면 즉시 다음(또는 이전) 유효 쪽으로 자동 이동
+  useEffect(() => {
+    if (loading || pages.length === 0) return;
+    if (selectedPage <= 0 || !pages.includes(selectedPage)) {
+      const fallback = pages.find((pg) => pg > selectedPage) ?? pages[pages.length - 1];
+      if (fallback && fallback !== selectedPage) {
+        setSelectedPage(fallback);
+        setSlideCursor(0);
+      }
+    }
+  }, [pages, selectedPage, loading]);
+
+  const jumpToPageNumber = useCallback(
+    (rawVal: string | number) => {
+      const num = typeof rawVal === "number" ? rawVal : parseInt(String(rawVal).replace(/[^\d]/g, ""), 10);
+      if (!Number.isFinite(num) || num <= 0 || pages.length === 0) return;
+      const target = pages.includes(num)
+        ? num
+        : pages.reduce((best, cur) => (Math.abs(cur - num) < Math.abs(best - num) ? cur : best), pages[0]);
+      setSelectedPage(target);
+      setSlideCursor(0);
+      setPagePickerOpen(null);
+      setPageJumpInput("");
+    },
+    [pages]
+  );
+
   const pageProblems = useMemo(
     () => problems.filter((p) => p.page_number === selectedPage),
     [problems, selectedPage]
@@ -1253,53 +2216,555 @@ function BoardPreviewInner() {
     [visibleNonProblems, selectedPage]
   );
 
+  const currentPageCustomPlan = useMemo(
+    () => slidePlansByPage[String(selectedPage)] || null,
+    [slidePlansByPage, selectedPage]
+  );
+  const hasCustomSlidePlan = Boolean(currentPageCustomPlan && currentPageCustomPlan.length > 0);
+
   const slides = useMemo(
-    () => buildLandscapeSlidesForPage(selectedPage, pageProblems, pageNonProblems, splitMode, npVisibility),
-    [selectedPage, pageProblems, pageNonProblems, splitMode, npVisibility]
+    () =>
+      buildLandscapeSlidesForPage(
+        selectedPage,
+        pageProblems,
+        pageNonProblems,
+        splitMode,
+        npVisibility,
+        currentPageCustomPlan
+      ),
+    [selectedPage, pageProblems, pageNonProblems, splitMode, npVisibility, currentPageCustomPlan]
   );
 
   const safeSlideIdx = Math.min(Math.max(0, slideCursor), Math.max(0, slides.length - 1));
   const currentSlide = slides[safeSlideIdx] || null;
   const currentSlideKey = `${selectedSourceKey}|p${selectedPage}|s${safeSlideIdx}|${splitMode}`;
 
+  const persistPageSlidePlan = useCallback(
+    async (pageNum: number, nextGroups: string[][] | null, nextCursor?: number) => {
+      if (!pageNum || pageNum <= 0) return;
+      const pageKey = String(pageNum);
+      setSlidePlansByPage((prev) => {
+        const copy = { ...prev };
+        if (nextGroups && nextGroups.length > 0) copy[pageKey] = nextGroups;
+        else delete copy[pageKey];
+        return copy;
+      });
+      if (typeof nextCursor === "number") {
+        setSlideCursor(Math.max(0, nextCursor));
+      }
+      setSlidePlanSaving(true);
+      setErrorMsg("");
+      try {
+        const res = await fetch("/api/board-preview", {
+          method: "PATCH",
+          headers: await authHeaders(),
+          body: JSON.stringify({
+            action: "save_page_slide_plan",
+            book_id: sourceMeta?.book_id || null,
+            book_name: sourceMeta?.title || null,
+            batch_id: sourceMeta?.batch_id || null,
+            page_number: pageNum,
+            slide_groups: nextGroups,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json?.success) {
+          throw new Error(json?.error || `구간 구성 저장 실패 (${res.status})`);
+        }
+      } catch (e: any) {
+        setErrorMsg(e?.message || "구간 분할·병합 설정을 저장하지 못했습니다.");
+      } finally {
+        setSlidePlanSaving(false);
+      }
+    },
+    [sourceMeta]
+  );
+
+  const splitSlideBeforeItemKey = useCallback(
+    (slideIdx: number, splitBeforeKey: string) => {
+      if (!splitBeforeKey || slideIdx < 0 || slideIdx >= slides.length) return;
+      const baseGroups = slides.map((sl) => [...sl.itemKeys]);
+      const target = baseGroups[slideIdx];
+      const pos = target.indexOf(splitBeforeKey);
+      if (pos <= 0) return;
+      const left = target.slice(0, pos);
+      const right = target.slice(pos);
+      const nextGroups = [...baseGroups.slice(0, slideIdx), left, right, ...baseGroups.slice(slideIdx + 1)];
+      void persistPageSlidePlan(selectedPage, nextGroups, slideIdx);
+    },
+    [slides, selectedPage, persistPageSlidePlan]
+  );
+
+  const mergeAdjacentSlides = useCallback(
+    (leftSlideIdx: number) => {
+      if (leftSlideIdx < 0 || leftSlideIdx + 1 >= slides.length) return;
+      const baseGroups = slides.map((sl) => [...sl.itemKeys]);
+      const merged = [...baseGroups[leftSlideIdx], ...baseGroups[leftSlideIdx + 1]];
+      const nextGroups = [
+        ...baseGroups.slice(0, leftSlideIdx),
+        merged,
+        ...baseGroups.slice(leftSlideIdx + 2),
+      ];
+      void persistPageSlidePlan(selectedPage, nextGroups, leftSlideIdx);
+    },
+    [slides, selectedPage, persistPageSlidePlan]
+  );
+
+  const resetCurrentPageSlidePlan = useCallback(() => {
+    void persistPageSlidePlan(selectedPage, null, 0);
+  }, [selectedPage, persistPageSlidePlan]);
+
+  const commitImageScale = useCallback(
+    async (imageKey: string, nextValue: number | null) => {
+      if (!imageKey) return;
+      setImageScales((prev) => {
+        const copy = { ...prev };
+        if (nextValue !== null && Number.isFinite(nextValue)) copy[imageKey] = nextValue;
+        else delete copy[imageKey];
+        return copy;
+      });
+      try {
+        const res = await fetch("/api/board-preview", {
+          method: "PATCH",
+          headers: await authHeaders(),
+          body: JSON.stringify({
+            action: "save_image_scale",
+            book_id: sourceMeta?.book_id || null,
+            book_name: sourceMeta?.title || null,
+            batch_id: sourceMeta?.batch_id || null,
+            page_number: selectedPage,
+            image_key: imageKey,
+            scale_value: nextValue,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json?.success) {
+          throw new Error(json?.error || `이미지 배율 저장 실패 (${res.status})`);
+        }
+      } catch (e: any) {
+        setErrorMsg(e?.message || "이미지 배율을 저장하지 못했습니다.");
+      }
+    },
+    [sourceMeta, selectedPage]
+  );
+
+  const imageScaleCtxValue = useMemo<BoardImageScaleContextValue>(
+    () => ({
+      scales: imageScales,
+      interactive: inkTool === "pointer",
+      onCommitScale: commitImageScale,
+    }),
+    [imageScales, inkTool, commitImageScale]
+  );
+
+  const commitItemGaps = useCallback(
+    async (updates: Record<string, number | null>) => {
+      const entries = Object.entries(updates).filter(([k]) => Boolean(String(k || "").trim()));
+      if (entries.length === 0) return;
+      setItemGaps((prev) => {
+        const copy = { ...prev };
+        for (const [k, v] of entries) {
+          if (v !== null && Number.isFinite(v) && v !== 0) copy[k] = v === -1 ? -1 : Math.round(v);
+          else delete copy[k];
+        }
+        return copy;
+      });
+      try {
+        const res = await fetch("/api/board-preview", {
+          method: "PATCH",
+          headers: await authHeaders(),
+          body: JSON.stringify({
+            action: "save_item_gaps",
+            book_id: sourceMeta?.book_id || null,
+            book_name: sourceMeta?.title || null,
+            batch_id: sourceMeta?.batch_id || null,
+            page_number: selectedPage,
+            gap_updates: updates,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json?.success) {
+          throw new Error(json?.error || `문제 간격 저장 실패 (${res.status})`);
+        }
+      } catch (e: any) {
+        setErrorMsg(e?.message || "문제 상하 간격을 저장하지 못했습니다.");
+      }
+    },
+    [sourceMeta, selectedPage]
+  );
+
+  const slideGapKey = `slide:${selectedPage}:${safeSlideIdx}`;
+  const rawSlideGap = itemGaps[slideGapKey] ?? 0;
+  const isEvenSlideSpacing = rawSlideGap === -1;
+  const baseSlideGapPx = rawSlideGap > 0 ? rawSlideGap : 0;
+
+  const resolveIndivGapPx = useCallback(
+    (gapKey: string, stagingId?: number | null): number => {
+      if (gapDragPreview && gapDragPreview.key === gapKey) {
+        return gapDragPreview.px;
+      }
+      if (itemGaps[gapKey] !== undefined && itemGaps[gapKey] !== -1) {
+        return itemGaps[gapKey];
+      }
+      if (stagingId) {
+        const prefix = gapKey.startsWith("tail:") ? "tail" : "gap";
+        const aliasKey = `${prefix}:prob:staging-${stagingId}`;
+        if (itemGaps[aliasKey] !== undefined && itemGaps[aliasKey] !== -1) {
+          return itemGaps[aliasKey];
+        }
+      }
+      return 0;
+    },
+    [gapDragPreview, itemGaps]
+  );
+
+  const hasProblemUnitsOnSlide = useMemo(
+    () => Boolean(currentSlide && currentSlide.units.some((u) => u.kind === "PROB_GROUP")),
+    [currentSlide]
+  );
+
+  const hasStackedItemsOnSlide = useMemo(
+    () =>
+      Boolean(
+        currentSlide &&
+          (currentSlide.units.length >= 2 ||
+            currentSlide.units.some((u) => u.kind === "PROB_GROUP" && u.members.length >= 2))
+      ),
+    [currentSlide]
+  );
+
+  const currentSlideBoundaryGapKeys = useMemo(() => {
+    if (!currentSlide) return [] as string[];
+    const keys: string[] = [];
+    currentSlide.units.forEach((u, uIdx) => {
+      const fk = unitToItemKeys(u)[0];
+      if (uIdx > 0 && fk) keys.push(`gap:${fk}`);
+      if (u.kind === "PROB_GROUP") {
+        if (u.members.length >= 2) {
+          u.members.forEach((m, sIdx) => {
+            if (sIdx > 0) {
+              keys.push(`gap:prob:${m.prob.question_id}`);
+              if (m.prob.staging_id) keys.push(`gap:prob:staging-${m.prob.staging_id}`);
+            }
+          });
+        }
+        const lastMember = u.members[u.members.length - 1];
+        if (lastMember?.prob) {
+          keys.push(`tail:prob:${lastMember.prob.question_id}`);
+          if (lastMember.prob.staging_id) keys.push(`tail:prob:staging-${lastMember.prob.staging_id}`);
+        }
+      }
+    });
+    return keys;
+  }, [currentSlide]);
+
+  const hasAnyCustomGapOnSlide = useMemo(
+    () => rawSlideGap !== 0 || currentSlideBoundaryGapKeys.some((gk) => (itemGaps[gk] ?? 0) !== 0),
+    [rawSlideGap, currentSlideBoundaryGapKeys, itemGaps]
+  );
+
+  const GAP_STEP = 20;
+  const snapGapStep = (v: number) => Math.round(v / GAP_STEP) * GAP_STEP;
+
+  const adjustSlideWideGap = useCallback(
+    (deltaPx: number) => {
+      const startBase = isEvenSlideSpacing ? 60 : snapGapStep(baseSlideGapPx);
+      const next = Math.max(0, Math.min(360, snapGapStep(startBase + deltaPx)));
+      void commitItemGaps({ [slideGapKey]: next === 0 ? null : next });
+    },
+    [isEvenSlideSpacing, baseSlideGapPx, commitItemGaps, slideGapKey]
+  );
+
+  const toggleEvenSlideSpacing = useCallback(() => {
+    void commitItemGaps({ [slideGapKey]: isEvenSlideSpacing ? null : -1 });
+  }, [commitItemGaps, slideGapKey, isEvenSlideSpacing]);
+
+  const resetCurrentSlideGaps = useCallback(() => {
+    const updates: Record<string, number | null> = { [slideGapKey]: null };
+    for (const gk of currentSlideBoundaryGapKeys) {
+      updates[gk] = null;
+    }
+    void commitItemGaps(updates);
+  }, [commitItemGaps, slideGapKey, currentSlideBoundaryGapKeys]);
+
+  const startBoundaryGapDrag = useCallback(
+    (e: React.PointerEvent, gapKey: string, initialIndivPx: number, effBasePx?: number) => {
+      if (inkTool !== "pointer") return;
+      e.preventDefault();
+      e.stopPropagation();
+      const startY = e.clientY;
+      const baseSnapped = snapGapStep(effBasePx ?? baseSlideGapPx);
+      const initSnapped = snapGapStep(initialIndivPx);
+      let latestPx = initSnapped;
+      let moved = false;
+      setGapDragPreview({ key: gapKey, px: initSnapped });
+
+      const onMove = (ev: PointerEvent) => {
+        const dy = ev.clientY - startY;
+        if (Math.abs(dy) >= 4) moved = true;
+        latestPx = Math.max(-baseSnapped, Math.min(640, snapGapStep(initSnapped + dy)));
+        setGapDragPreview({ key: gapKey, px: latestPx });
+      };
+      const onUp = () => {
+        window.removeEventListener("pointermove", onMove);
+        window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
+        setGapDragPreview(null);
+        if (moved && latestPx !== initialIndivPx) {
+          void commitItemGaps({ [gapKey]: latestPx === 0 ? null : latestPx });
+        }
+      };
+      window.addEventListener("pointermove", onMove);
+      window.addEventListener("pointerup", onUp);
+      window.addEventListener("pointercancel", onUp);
+    },
+    [inkTool, baseSlideGapPx, commitItemGaps]
+  );
+
+  const renderBottomSolvingSpaceControl = (
+    lastItemKey: string,
+    stagingId: number | null | undefined,
+    includeBaseSlideGap: boolean,
+    compact = false
+  ) => {
+    const gapKey = `tail:${lastItemKey}`;
+    const effBasePx = includeBaseSlideGap ? baseSlideGapPx : 0;
+    const indivPx = resolveIndivGapPx(gapKey, stagingId);
+    const totalExtraPx = Math.max(0, snapGapStep(effBasePx + indivPx));
+    const hideControlsForInk = inkTool !== "pointer";
+
+    return (
+      <div className="w-full select-none pt-2">
+        {totalExtraPx > 0 && (
+          <div style={{ height: totalExtraPx }} className="w-full shrink-0 transition-[height] duration-75" />
+        )}
+        <div
+          className={`flex items-center gap-2.5 ${compact ? "-mb-1" : "-mb-1.5"} transition-opacity ${
+            hideControlsForInk ? "opacity-0 pointer-events-none" : "opacity-100"
+          }`}
+        >
+          <div className={`flex-1 border-t border-dashed ${isDark ? "border-slate-600/80" : "border-slate-300/90"}`} />
+          <div
+            className={`inline-flex items-center rounded-full border shadow-2xs overflow-hidden ${
+              totalExtraPx > 0
+                ? isDark
+                  ? "bg-emerald-950/90 border-emerald-500/60 text-emerald-200"
+                  : "bg-emerald-50 border-emerald-300 text-emerald-800"
+                : isDark
+                  ? "bg-slate-800 border-slate-600 text-slate-300"
+                  : "bg-white border-slate-200 text-slate-600"
+            }`}
+          >
+            <button
+              type="button"
+              disabled={totalExtraPx <= 0}
+              onClick={() => {
+                const nextIndiv = Math.max(-snapGapStep(effBasePx), snapGapStep(indivPx) - GAP_STEP);
+                void commitItemGaps({ [gapKey]: nextIndiv === 0 ? null : nextIndiv });
+              }}
+              className={`px-2 ${compact ? "py-0.5 text-[11px]" : "py-1 text-xs"} font-black hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 transition`}
+              title="문제 최하단의 판서 풀이 여백을 줄입니다 (-20px)"
+            >
+              −
+            </button>
+            <span
+              onPointerDown={(e) => startBoundaryGapDrag(e, gapKey, indivPx, effBasePx)}
+              className={`px-2.5 ${compact ? "py-0.5 text-[11px]" : "py-1 text-[11.5px]"} font-extrabold cursor-ns-resize touch-none border-x ${
+                isDark ? "border-slate-600/80 hover:bg-white/10" : "border-slate-200/90 hover:bg-emerald-100/60"
+              }`}
+              title="마우스·터치로 위아래 드래그하거나 +/- 버튼을 눌러 문제 하단 풀이 공간을 20단위로 확보합니다"
+            >
+              ⇕ {totalExtraPx > 0 ? `하단 여백 +${totalExtraPx}` : "하단 여백"}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const nextIndiv = Math.min(640, snapGapStep(indivPx) + GAP_STEP);
+                void commitItemGaps({ [gapKey]: nextIndiv === 0 ? null : nextIndiv });
+              }}
+              className={`px-2 ${compact ? "py-0.5 text-[11px]" : "py-1 text-xs"} font-black hover:bg-black/5 dark:hover:bg-white/10 transition`}
+              title="문제 최하단에 칠판 판서용 풀이 여백을 넓힙니다 (+20px)"
+            >
+              +
+            </button>
+            {indivPx !== 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const updates: Record<string, number | null> = { [gapKey]: null };
+                  if (stagingId) updates[`tail:prob:staging-${stagingId}`] = null;
+                  void commitItemGaps(updates);
+                }}
+                className={`px-1.5 ${compact ? "py-0.5 text-[10.5px]" : "py-1 text-[11px]"} font-black border-l ${
+                  isDark ? "border-slate-600/80 hover:bg-rose-500/30 text-amber-300" : "border-slate-200 hover:bg-rose-100 text-rose-600"
+                }`}
+                title="최하단 여백을 기본값으로 되돌립니다"
+              >
+                ↺
+              </button>
+            )}
+          </div>
+          <div className={`flex-1 border-t border-dashed ${isDark ? "border-slate-600/80" : "border-slate-300/90"}`} />
+        </div>
+      </div>
+    );
+  };
+
+  const renderStackedDivider = (
+    itemKey: string,
+    stagingId: number | null | undefined,
+    splitTitle: string,
+    compact = false
+  ) => {
+    const gapKey = `gap:${itemKey}`;
+    const indivPx = resolveIndivGapPx(gapKey, stagingId);
+    const totalExtraPx = Math.max(0, snapGapStep(baseSlideGapPx + indivPx));
+    const hideControlsForInk = inkTool !== "pointer";
+
+    return (
+      <div className="w-full select-none">
+        {totalExtraPx > 0 && <div style={{ height: totalExtraPx }} className="w-full shrink-0 transition-[height] duration-75" />}
+        <div
+          className={`flex items-center gap-2.5 ${compact ? "-my-1.5" : "-my-2"} transition-opacity ${
+            hideControlsForInk ? "opacity-0 pointer-events-none" : "opacity-100"
+          }`}
+        >
+          <div className={`flex-1 border-t border-dashed ${isDark ? "border-slate-600" : "border-slate-300"}`} />
+
+          <div
+            className={`inline-flex items-center rounded-full border shadow-2xs overflow-hidden ${
+              totalExtraPx > 0
+                ? isDark
+                  ? "bg-emerald-950/90 border-emerald-500/60 text-emerald-200"
+                  : "bg-emerald-50 border-emerald-300 text-emerald-800"
+                : isDark
+                  ? "bg-slate-800 border-slate-600 text-slate-300"
+                  : "bg-white border-slate-200 text-slate-600"
+            }`}
+          >
+            <button
+              type="button"
+              disabled={totalExtraPx <= 0}
+              onClick={() => {
+                const nextIndiv = Math.max(-snapGapStep(baseSlideGapPx), snapGapStep(indivPx) - GAP_STEP);
+                void commitItemGaps({ [gapKey]: nextIndiv === 0 ? null : nextIndiv });
+              }}
+              className={`px-2 ${compact ? "py-0.5 text-[11px]" : "py-1 text-xs"} font-black hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-30 transition`}
+              title="두 문제 사이의 상하 간격(판서 여백)을 좁힙니다 (-20px)"
+            >
+              −
+            </button>
+            <span
+              onPointerDown={(e) => startBoundaryGapDrag(e, gapKey, indivPx)}
+              className={`px-2 ${compact ? "py-0.5 text-[11px]" : "py-1 text-[11.5px]"} font-extrabold cursor-ns-resize touch-none border-x ${
+                isDark ? "border-slate-600/80 hover:bg-white/10" : "border-slate-200/90 hover:bg-emerald-100/60"
+              }`}
+              title="마우스·터치로 위아래 드래그하여 두 문제 사이의 판서 여백을 20단위로 조절합니다"
+            >
+              ⇕ {totalExtraPx > 0 ? `여백 +${totalExtraPx}` : "간격"}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const nextIndiv = Math.min(480, snapGapStep(indivPx) + GAP_STEP);
+                void commitItemGaps({ [gapKey]: nextIndiv === 0 ? null : nextIndiv });
+              }}
+              className={`px-2 ${compact ? "py-0.5 text-[11px]" : "py-1 text-xs"} font-black hover:bg-black/5 dark:hover:bg-white/10 transition`}
+              title="두 문제 사이의 상하 간격(판서 여백)을 넓힙니다 (+20px)"
+            >
+              +
+            </button>
+            {indivPx !== 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const updates: Record<string, number | null> = { [gapKey]: null };
+                  if (stagingId) updates[`gap:prob:staging-${stagingId}`] = null;
+                  void commitItemGaps(updates);
+                }}
+                className={`px-1.5 ${compact ? "py-0.5 text-[10.5px]" : "py-1 text-[11px]"} font-black border-l ${
+                  isDark ? "border-slate-600/80 hover:bg-rose-500/30 text-amber-300" : "border-slate-200 hover:bg-rose-100 text-rose-600"
+                }`}
+                title="이 경계의 개별 간격 조정을 기본값으로 되돌립니다"
+              >
+                ↺
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={slidePlanSaving}
+            onClick={() => splitSlideBeforeItemKey(safeSlideIdx, itemKey)}
+            className={`px-3 ${compact ? "py-0.5 text-[11.5px]" : "py-1 text-xs"} rounded-full font-extrabold border shadow-2xs transition disabled:opacity-50 ${
+              isDark
+                ? "bg-slate-800 hover:bg-amber-500 text-amber-300 hover:text-slate-950 border-slate-600"
+                : "bg-white hover:bg-amber-50 text-indigo-700 hover:text-amber-900 border-indigo-200 hover:border-amber-400"
+            }`}
+            title={splitTitle}
+          >
+            ✂️ 여기서 다음 구간으로 나누기
+          </button>
+          <div className={`flex-1 border-t border-dashed ${isDark ? "border-slate-600" : "border-slate-300"}`} />
+        </div>
+      </div>
+    );
+  };
+
   useEffect(() => {
     const timer = setTimeout(() => {
-      const mj = (window as any).MathJax;
       const stage = document.getElementById("board-preview-stage");
-      if (mj?.typesetPromise && stage) {
-        mj.typesetClear?.([stage]);
-        mj.typesetPromise([stage]).catch(() => {});
+      if (stage) {
+        void typesetAdminMathInElement(stage);
       }
-    }, 60);
+    }, 30);
     return () => clearTimeout(timer);
   }, [currentSlide, showAnswers, conceptViewMode, projectedTwin, themeKey]);
+
+  useEffect(() => {
+    if (!editingProb) return;
+    const timer = setTimeout(() => {
+      const box = document.getElementById("board-edit-live-preview");
+      if (box) {
+        void typesetAdminMathInElement(box);
+      }
+    }, 80);
+    return () => clearTimeout(timer);
+  }, [editingProb, probForm.question, probForm.question_2]);
+
+  const hasPrevSlideOrPage = safeSlideIdx > 0 || prevAvailablePage !== null;
+  const hasNextSlideOrPage = safeSlideIdx + 1 < slides.length || nextAvailablePage !== null;
+
+  const goPrevSlideOrPage = useCallback(() => {
+    if (safeSlideIdx > 0) {
+      setSlideCursor(safeSlideIdx - 1);
+    } else if (prevAvailablePage !== null) {
+      setSelectedPage(prevAvailablePage);
+      setSlideCursor(999);
+    }
+  }, [safeSlideIdx, prevAvailablePage]);
+
+  const goNextSlideOrPage = useCallback(() => {
+    if (safeSlideIdx + 1 < slides.length) {
+      setSlideCursor(safeSlideIdx + 1);
+    } else if (nextAvailablePage !== null) {
+      setSelectedPage(nextAvailablePage);
+      setSlideCursor(0);
+    }
+  }, [safeSlideIdx, slides.length, nextAvailablePage]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (["INPUT", "SELECT", "TEXTAREA"].includes((e.target as HTMLElement)?.tagName)) return;
       if (e.key === "ArrowRight" || e.key === "ArrowDown") {
-        if (safeSlideIdx + 1 < slides.length) setSlideCursor(safeSlideIdx + 1);
-        else {
-          const pIdx = pages.indexOf(selectedPage);
-          if (pIdx >= 0 && pIdx + 1 < pages.length) {
-            setSelectedPage(pages[pIdx + 1]);
-            setSlideCursor(0);
-          }
-        }
+        goNextSlideOrPage();
       } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
-        if (safeSlideIdx > 0) setSlideCursor(safeSlideIdx - 1);
-        else {
-          const pIdx = pages.indexOf(selectedPage);
-          if (pIdx > 0) {
-            setSelectedPage(pages[pIdx - 1]);
-            setSlideCursor(0);
-          }
-        }
+        goPrevSlideOrPage();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [safeSlideIdx, slides.length, pages, selectedPage]);
+  }, [goNextSlideOrPage, goPrevSlideOrPage]);
 
   const redrawCanvas = useCallback(() => {
     const cvs = canvasRef.current;
@@ -1718,6 +3183,61 @@ function BoardPreviewInner() {
     }
   };
 
+  const canSplitProblemIntoTwoSubproblems = (prob: PreviewProblem | null | undefined): boolean => {
+    if (!prob) return false;
+    if (Number(prob.sub_num || 0) !== 0) return false;
+    const hasTwoImgs = Boolean(prob.image_url && prob.image_2_url);
+    if (hasTwoImgs) return true;
+    const q = String(prob.question || "");
+    if (/\(\s*3\s*\)/.test(q)) return false;
+    const m1 = /(?:^|\n|\s)(\(\s*1\s*\))/.exec(q);
+    if (!m1) return false;
+    const idx1 = m1.index + (m1[0].length - m1[1].length);
+    return /(?:^|\n|\s)\(\s*2\s*\)/.test(q.slice(idx1 + m1[1].length));
+  };
+
+  const splitProblemIntoTwoSubproblems = async (prob: PreviewProblem) => {
+    if (sourceMeta?.edition_status === "PUBLISHED") {
+      alert("정식 출간(PUBLISHED)된 교재의 문항은 직접 소문항으로 분리할 수 없습니다. 초안(DRAFT) 판본에서 분리해 주세요.");
+      return;
+    }
+    if (
+      !window.confirm(
+        `p.${prob.page_number} · ${prob.question_number} 문항을 (1)번과 (2)번 소문항 2개로 분리할까요?\n(분리 후 소문항 간 간격 조절 및 구간 나누기를 바로 사용할 수 있습니다.)`
+      )
+    ) {
+      return;
+    }
+    setActionBusy(true);
+    try {
+      const res = await fetch("/api/board-preview", {
+        method: "PATCH",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: "split_into_subproblems",
+          question_id: prob.question_id,
+          staging_id: prob.staging_id || null,
+          book_id: sourceMeta?.book_id || null,
+          batch_id: sourceMeta?.batch_id || null,
+          page_number: prob.page_number,
+          question_number: prob.question_number,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || "소문항 2개 분리 실패");
+      }
+      setEditingProb(null);
+      if (selectedSourceKey) {
+        await loadSourceData(selectedSourceKey, true);
+      }
+    } catch (e: any) {
+      alert(e?.message || "소문항 분리 중 오류가 발생했습니다.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const toggleNonProblemHidden = async (np: PreviewNonProblem, nextHidden: boolean) => {
     setActionBusy(true);
     try {
@@ -1785,13 +3305,26 @@ function BoardPreviewInner() {
       }
       const targetIds = new Set(targetProbs.map((p) => p.question_id));
       if (excluded) {
-        setProblems((prev) => prev.filter((p) => !targetIds.has(p.question_id)));
+        const remainingProbs = problems.filter((p) => !targetIds.has(p.question_id));
+        setProblems(remainingProbs);
         setCutProblems((prev) => {
           const existingIds = new Set(prev.map((x) => x.question_id));
           return [...prev, ...targetProbs.filter((p) => !existingIds.has(p.question_id))];
         });
         if (editingProb && targetIds.has(editingProb.question_id)) {
           setEditingProb(null);
+        }
+        const remPages = Array.from(
+          new Set(
+            [...remainingProbs.map((p) => p.page_number), ...visibleNonProblems.map((n) => n.page_number)].filter(
+              (n) => n > 0
+            )
+          )
+        ).sort((a, b) => a - b);
+        if (remPages.length > 0 && !remPages.includes(selectedPage)) {
+          const nextPg = remPages.find((pg) => pg > selectedPage) ?? remPages[remPages.length - 1];
+          setSelectedPage(nextPg);
+          setSlideCursor(0);
         }
       } else {
         await loadSourceData(selectedSourceKey, true);
@@ -1870,16 +3403,15 @@ function BoardPreviewInner() {
             🔄 새로고침
           </button>
 
-          {/* 쪽 선택 */}
+          {/* 쪽 선택 + 쪽 번호 직접 입력 이동 */}
           <div className="flex items-center gap-1 bg-slate-900 rounded-lg border border-slate-700 px-1.5 py-1">
             <button
               type="button"
               className="px-2 py-0.5 text-xs font-bold rounded hover:bg-slate-800 disabled:opacity-30"
-              disabled={pages.indexOf(selectedPage) <= 0}
+              disabled={prevAvailablePage === null}
               onClick={() => {
-                const idx = pages.indexOf(selectedPage);
-                if (idx > 0) {
-                  setSelectedPage(pages[idx - 1]);
+                if (prevAvailablePage !== null) {
+                  setSelectedPage(prevAvailablePage);
                   setSlideCursor(0);
                 }
               }}
@@ -1888,7 +3420,7 @@ function BoardPreviewInner() {
             </button>
             <select
               className="bg-transparent text-xs font-extrabold text-sky-300 px-1.5 py-0.5"
-              value={selectedPage}
+              value={pages.includes(selectedPage) ? selectedPage : pages[0] || 0}
               onChange={(e) => {
                 setSelectedPage(Number(e.target.value));
                 setSlideCursor(0);
@@ -1896,24 +3428,48 @@ function BoardPreviewInner() {
             >
               {pages.map((pg) => (
                 <option key={pg} value={pg} className="bg-slate-900 text-white">
-                  교재 {pg}쪽
+                  교재 {pg}쪽 ({pageItemCounts[pg] || 0}){slidePlansByPage[String(pg)]?.length ? " ★수동구간" : ""}
                 </option>
               ))}
             </select>
             <button
               type="button"
               className="px-2 py-0.5 text-xs font-bold rounded hover:bg-slate-800 disabled:opacity-30"
-              disabled={pages.indexOf(selectedPage) < 0 || pages.indexOf(selectedPage) >= pages.length - 1}
+              disabled={nextAvailablePage === null}
               onClick={() => {
-                const idx = pages.indexOf(selectedPage);
-                if (idx >= 0 && idx + 1 < pages.length) {
-                  setSelectedPage(pages[idx + 1]);
+                if (nextAvailablePage !== null) {
+                  setSelectedPage(nextAvailablePage);
                   setSlideCursor(0);
                 }
               }}
             >
               다음 쪽 ▶
             </button>
+            <div className="h-3.5 w-px bg-slate-700 mx-0.5" />
+            <form
+              className="flex items-center gap-1"
+              onSubmit={(e) => {
+                e.preventDefault();
+                jumpToPageNumber(pageJumpInput);
+              }}
+            >
+              <input
+                type="text"
+                inputMode="numeric"
+                value={pageJumpInput}
+                onChange={(e) => setPageJumpInput(e.target.value.replace(/[^\d]/g, ""))}
+                placeholder="쪽 입력"
+                className="w-14 bg-slate-800 border border-slate-600 focus:border-sky-400 focus:outline-none rounded px-1.5 py-0.5 text-xs font-extrabold text-center text-white placeholder:text-slate-500"
+              />
+              <button
+                type="submit"
+                disabled={!pageJumpInput || pages.length === 0}
+                className="px-2 py-0.5 rounded bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-black disabled:opacity-35"
+                title="입력한 쪽 번호로 즉시 이동합니다 (해당 쪽이 비어 있으면 가장 가까운 수록 쪽으로 이동)"
+              >
+                이동
+              </button>
+            </form>
           </div>
 
           {/* A4 상하 분할 방식 */}
@@ -1938,15 +3494,26 @@ function BoardPreviewInner() {
                 {lbl}
               </button>
             ))}
+            {hasCustomSlidePlan && (
+              <button
+                type="button"
+                disabled={slidePlanSaving}
+                onClick={resetCurrentPageSlidePlan}
+                className="ml-1 px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-black transition disabled:opacity-50"
+                title="이 쪽에 수동으로 설정한 구간 분할·병합을 해제하고 자동 분할 방식으로 되돌립니다."
+              >
+                📌 수동 구간 · ↺ 자동 복원
+              </button>
+            )}
           </div>
-
-          {/* 크롭 그림 배율 */}
           <div className="flex items-center gap-1 bg-slate-900 rounded-lg border border-slate-700 p-1 text-[11px] font-bold">
             {(
               [
-                [0.95, "그림 기본"],
-                [1.15, "그림 크게"],
-                [1.35, "그림 최대"],
+                [0.74, "그림 작게"],
+                [0.92, "그림 기본(80%)"],
+                [1.15, "그림 크게(100%)"],
+                [1.38, "그림 최대"],
+                [2.4, "가로 최대(3/4)"],
               ] as Array<[number, string]>
             ).map(([sc, lbl]) => (
               <button
@@ -2187,9 +3754,10 @@ function BoardPreviewInner() {
         )}
 
         {/* 메인 16:9 전자칠판 스테이지 */}
+        <BoardImageScaleContext.Provider value={imageScaleCtxValue}>
         <div
           id="board-preview-stage"
-          className={`relative w-full aspect-[16/9] max-h-[82vh] mx-auto rounded-2xl overflow-hidden shadow-2xl border border-slate-700 flex flex-col select-none ${theme.stageBg}`}
+          className={`logica-nanum-board relative w-full aspect-[16/9] max-h-[82vh] mx-auto rounded-2xl overflow-hidden shadow-2xl border border-slate-700 flex flex-col select-none ${theme.stageBg}`}
         >
           {/* 칠판 상단 헤더 바 */}
           <header className={`relative z-30 px-5 py-2.5 flex items-center justify-between gap-3 shrink-0 shadow-md ${theme.headerBg} ${theme.headerText}`}>
@@ -2327,30 +3895,135 @@ function BoardPreviewInner() {
               </div>
 
               <div className="h-5 w-px bg-white/20" />
-              <div>
+              <div className="relative">
                 <div className="text-xs font-extrabold opacity-90">
                   {sourceMeta?.title || "교재 선택"} {pageMajorUnit ? `· ${pageMajorUnit}` : ""}
                 </div>
-                <div className="text-sm font-black tracking-tight">
-                  p.{selectedPage} · {pageCornerTitle}
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setPagePickerOpen((cur) => (cur === "header" ? null : "header"))}
+                  className="mt-0.5 inline-flex items-center gap-1.5 px-2 py-0.5 -ml-2 rounded-lg hover:bg-white/15 text-sm font-black tracking-tight transition"
+                  title="클릭하여 원하는 쪽으로 바로 이동합니다"
+                >
+                  <span>p.{selectedPage} · {pageCornerTitle}</span>
+                  <span className="text-[11px] opacity-80">▾ 쪽 이동</span>
+                </button>
+
+                {pagePickerOpen === "header" && (
+                  <div className="absolute left-0 top-12 w-[380px] rounded-2xl bg-white text-slate-800 shadow-2xl border border-slate-200 p-3.5 z-50">
+                    <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-slate-100">
+                      <span className="text-xs font-black text-slate-800">📖 페이지 바로 이동 ({pages.length}개 쪽)</span>
+                      <button
+                        type="button"
+                        onClick={() => setPagePickerOpen(null)}
+                        className="text-slate-400 hover:text-slate-700 text-xs font-bold"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    <form
+                      className="flex items-center gap-1.5 mb-2.5"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        jumpToPageNumber(pageJumpInput);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        autoFocus
+                        value={pageJumpInput}
+                        onChange={(e) => setPageJumpInput(e.target.value.replace(/[^\d]/g, ""))}
+                        placeholder={`이동할 쪽 번호 입력 (예: ${pages[0] || 1}~${pages[pages.length - 1] || 1})`}
+                        className="flex-1 border border-slate-300 focus:border-indigo-500 focus:outline-none rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!pageJumpInput}
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black disabled:opacity-40"
+                      >
+                        바로 이동
+                      </button>
+                    </form>
+                    <div className="grid grid-cols-5 gap-1.5 max-h-[230px] overflow-y-auto pr-1">
+                      {pages.map((pg) => {
+                        const active = pg === selectedPage;
+                        return (
+                          <button
+                            key={pg}
+                            type="button"
+                            onClick={() => jumpToPageNumber(pg)}
+                            className={`px-2 py-1.5 rounded-lg text-xs font-black border transition flex flex-col items-center ${
+                              active
+                                ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                                : "bg-slate-50 hover:bg-indigo-50 text-slate-700 border-slate-200 hover:border-indigo-300"
+                            }`}
+                          >
+                            <span>{pg}쪽</span>
+                            <span className={`text-[10px] font-bold ${active ? "text-indigo-200" : "text-slate-400"}`}>
+                              {pageItemCounts[pg] || 0}항목
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {cutOnlyPages.length > 0 && (
+                      <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span>전부 제외·숨김된 쪽: {cutOnlyPages.map((p) => `${p}쪽`).join(", ")}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPagePickerOpen(null);
+                            setHiddenDrawerOpen(true);
+                          }}
+                          className="shrink-0 text-indigo-600 hover:underline font-extrabold"
+                        >
+                          복구 관리 →
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
 
-            {/* 중앙: A4 상·중·하 구간 탭 */}
-            <div className="flex items-center gap-1.5 bg-black/20 px-2 py-1 rounded-full border border-white/15">
+            {/* 중앙: A4 상·중·하 구간 탭 + 인접 구간 병합(🔗) & 자동 초기화(↺) */}
+            <div className="flex items-center gap-1 bg-black/20 px-2 py-1 rounded-full border border-white/15 flex-wrap justify-center">
               {slides.map((sl, idx) => (
-                <button
-                  key={sl.slideIndex}
-                  type="button"
-                  onClick={() => setSlideCursor(idx)}
-                  className={`px-3 py-1 rounded-full text-xs font-black transition ${
-                    idx === safeSlideIdx ? "bg-white text-slate-900 shadow-xs" : "text-white/80 hover:text-white"
-                  }`}
-                >
-                  {sl.bandLabel} ({sl.slideIndex}/{sl.totalInPage})
-                </button>
+                <React.Fragment key={sl.slideIndex}>
+                  {idx > 0 && (
+                    <button
+                      type="button"
+                      disabled={slidePlanSaving}
+                      onClick={() => mergeAdjacentSlides(idx - 1)}
+                      className="px-1.5 py-0.5 rounded-full bg-white/10 hover:bg-amber-400 text-white/80 hover:text-slate-950 text-[11px] font-black transition disabled:opacity-40"
+                      title={`${slides[idx - 1]?.bandLabel || `구간 ${idx}`}과 ${sl.bandLabel}을 한 화면으로 병합합니다`}
+                    >
+                      🔗
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setSlideCursor(idx)}
+                    className={`px-3 py-1 rounded-full text-xs font-black transition ${
+                      idx === safeSlideIdx ? "bg-white text-slate-900 shadow-xs" : "text-white/80 hover:text-white"
+                    }`}
+                  >
+                    {sl.bandLabel} ({sl.slideIndex}/{sl.totalInPage})
+                  </button>
+                </React.Fragment>
               ))}
+              {hasCustomSlidePlan && (
+                <button
+                  type="button"
+                  disabled={slidePlanSaving}
+                  onClick={resetCurrentPageSlidePlan}
+                  className="ml-1 px-2.5 py-0.5 rounded-full bg-amber-400/90 hover:bg-amber-300 text-slate-950 text-[11px] font-black transition disabled:opacity-50"
+                  title="이 쪽의 수동 구간 분할·병합을 초기화하고 자동 배치로 되돌립니다."
+                >
+                  ↺ 자동 구간
+                </button>
+              )}
             </div>
 
             {/* 우상단: 정답 토글 + 학생 실시간 채점 메뉴 */}
@@ -2385,15 +4058,60 @@ function BoardPreviewInner() {
             )}
 
             {!loading && !currentSlide && (
-              <div className="h-full flex flex-col items-center justify-center text-slate-400 gap-2">
+              <div className="h-full flex flex-col items-center justify-center text-slate-400 gap-3">
                 <div className="text-lg font-black">표시할 문항이 없습니다.</div>
-                <div className="text-xs">상단에서 DB 적재 교재 또는 검수 대기 배치를 선택해 주세요.</div>
+                {pages.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => jumpToPageNumber(nextAvailablePage ?? prevAvailablePage ?? pages[0])}
+                      className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-xs"
+                    >
+                      📖 가까운 수록 페이지({nextAvailablePage ?? prevAvailablePage ?? pages[0]}쪽)로 이동
+                    </button>
+                    {(cutProblems.length > 0 || individuallyHiddenNps.length > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => setHiddenDrawerOpen(true)}
+                        className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-extrabold"
+                      >
+                        🗂️ 커트·숨김 관리 ({cutProblems.length + individuallyHiddenNps.length})
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="flex flex-col items-center gap-2">
+                    <div className="text-xs">상단에서 DB 적재 교재 또는 검수 대기 배치를 선택해 주세요.</div>
+                    {(cutProblems.length > 0 || individuallyHiddenNps.length > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => setHiddenDrawerOpen(true)}
+                        className="px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-extrabold"
+                      >
+                        🗂️ 제외·숨김된 항목 복구하기 ({cutProblems.length + individuallyHiddenNps.length})
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
             )}
 
             {!loading && currentSlide && (
               <div className="min-h-full flex flex-col gap-5">
-                {currentSlide.units.map((unit) => {
+                {currentSlide.units.map((unit, uIdx) => {
+                  const unitFirstItemKey = unitToItemKeys(unit)[0] || "";
+                  const unitFirstStagingId =
+                    unit.kind === "PROB_GROUP" ? unit.members[0]?.prob?.staging_id : null;
+                  const unitSplitDivider =
+                    uIdx > 0 && unitFirstItemKey
+                      ? renderStackedDivider(
+                          unitFirstItemKey,
+                          unitFirstStagingId,
+                          "위 카드까지는 현재 구간에 남기고, 이 카드부터 다음 구간(새 화면)으로 분리합니다.",
+                          false
+                        )
+                      : null;
+
                   // 1) 비문항(question_db_n: 개념 노트 / 풀이 팁 등) 풀폭 카드
                   if (unit.kind === "NON_PROB_BLOCK") {
                     const np = unit.np;
@@ -2402,13 +4120,30 @@ function BoardPreviewInner() {
                     const useImageCard = conceptViewMode === "card_image" && Boolean(cardImg);
 
                     return (
-                      <div
-                        key={unit.id}
-                        className={`flex-1 rounded-2xl border-2 px-7 py-5 flex flex-col shadow-xs ${theme.conceptBg} ${theme.conceptBorder}`}
-                      >
+                      <React.Fragment key={unit.id}>
+                        {unitSplitDivider}
+                        <div
+                          className={`flex-1 rounded-2xl border-2 px-7 py-5 flex flex-col shadow-xs ${theme.conceptBg} ${theme.conceptBorder}`}
+                        >
                         {unit.goalRibbon && (
-                          <div className="mb-3 px-3.5 py-1.5 rounded-xl bg-white/85 border border-sky-200 text-sm font-extrabold text-sky-900 w-fit">
-                            🎯 {unit.goalRibbon}
+                          <div
+                            className={`w-full max-w-[75%] mb-4 pb-3.5 border-b flex items-baseline gap-3.5 ${
+                              isDark ? "border-slate-700/80" : "border-sky-200/80"
+                            }`}
+                          >
+                            {unit.goalBadgeQnum && (
+                              <span
+                                className={`shrink-0 inline-flex items-center justify-center min-w-[2.5rem] px-3.5 py-1 rounded-xl text-[19.5px] leading-[1.2] font-extrabold shadow-xs relative -top-[1px] ${theme.badgeBg} ${theme.badgeText}`}
+                              >
+                                {unit.goalBadgeQnum}
+                              </span>
+                            )}
+                            <PreviewMathHtml
+                              className={`flex-1 min-w-0 text-[24px] leading-[1.7] font-extrabold tracking-tight break-keep ${
+                                isDark ? "text-sky-300" : "text-[#1a56db]"
+                              }`}
+                              html={renderBoardMathHtml(unit.goalRibbon, isDark)}
+                            />
                           </div>
                         )}
                         <div className="flex items-center justify-between gap-2 mb-4">
@@ -2442,17 +4177,17 @@ function BoardPreviewInner() {
                         </div>
 
                         {useImageCard ? (
-                          <div className="flex-1 flex items-center justify-start bg-white rounded-xl p-4 border border-sky-100 overflow-x-auto">
+                          <div className="w-full max-w-[75%] flex-1 flex items-center justify-start bg-white rounded-xl p-4 border border-sky-100 overflow-hidden">
                             <SmartCropImg src={String(cardImg)} scale={imgScale} alt={typeLbl} />
                           </div>
                         ) : (
-                          <div className="flex-1 flex flex-col justify-between gap-4">
-                            <div
-                              className={`text-[24px] leading-[1.72] font-semibold tracking-tight ${theme.bodyText}`}
-                              dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(np.content, isDark) }}
+                          <div className="w-full max-w-[75%] flex-1 flex flex-col justify-between gap-4">
+                            <PreviewMathHtml
+                              className={`text-[24px] leading-[1.72] font-bold tracking-tight break-keep ${theme.bodyText}`}
+                              html={renderBoardMathHtml(np.content, isDark)}
                             />
                             {cardImg && np.block_type !== "CONCEPT_NOTE" && (
-                              <div className="mt-2">
+                              <div className="mt-2 max-w-full">
                                 <SmartCropImg
                                   src={String(cardImg)}
                                   scale={imgScale}
@@ -2462,7 +4197,8 @@ function BoardPreviewInner() {
                             )}
                           </div>
                         )}
-                      </div>
+                        </div>
+                      </React.Fragment>
                     );
                   }
 
@@ -2473,11 +4209,12 @@ function BoardPreviewInner() {
                   const firstProb = unit.members[0]?.prob;
 
                   return (
-                    <div
-                      key={unit.id}
-                      className={`flex-1 rounded-2xl border px-7 py-6 shadow-xs flex flex-col justify-between ${theme.cardBg} ${theme.cardBorder}`}
-                    >
-                      <div className="space-y-4">
+                    <React.Fragment key={unit.id}>
+                      {unitSplitDivider}
+                      <div
+                        className={`flex-1 rounded-2xl border px-7 py-6 shadow-xs flex flex-col justify-between ${theme.cardBg} ${theme.cardBorder}`}
+                      >
+                      <div className={isEvenSlideSpacing && isMultiSub ? "flex-1 flex flex-col space-y-4" : "space-y-4"}>
                         {/* 번호형 상위 소주제 캡슐('1) 요일 구하기', '2) 날짜의 합' 등)만 문항 번호 위에 표시 */}
                         {unit.subTopicRibbon && (() => {
                           const subTopicMatch = unit.subTopicRibbon.match(/^\s*(\d{1,2})\)\s+(.+)$/);
@@ -2508,10 +4245,15 @@ function BoardPreviewInner() {
                           );
                         })()}
 
-                        {/* 상단: 번호 배지 + 원본 교재 스타일 파란 대표 탐구문(첫 줄) + 검은색 공통 발문(둘째 줄) */}
-                        <div className="flex items-start gap-3.5">
+                        {/* 상단: 번호 배지 + 원본 교재 스타일 파란 대표 탐구문(첫 줄) + 검은색 공통 발문(둘째 줄) — 좌측부터 화면폭 3/4까지만 출력 */}
+                        <div className="flex items-start justify-between gap-4">
+                          <div
+                            className={`flex w-full max-w-[75%] min-w-0 ${
+                              unit.inquiryLead || unit.commonStem ? "items-baseline" : "items-start"
+                            } gap-3.5`}
+                          >
                           <span
-                            className={`shrink-0 mt-0.5 px-4 py-1 rounded-xl text-xl font-black shadow-xs ${
+                            className={`shrink-0 inline-flex items-center justify-center min-w-[2.5rem] px-3.5 py-1 rounded-xl text-[19.5px] leading-[1.2] font-extrabold shadow-xs relative -top-[1px] ${
                               isCheckProb ? theme.checkBadgeBg : `${theme.badgeBg} ${theme.badgeText}`
                             }`}
                           >
@@ -2521,36 +4263,39 @@ function BoardPreviewInner() {
 
                           <div className="flex-1 min-w-0 space-y-2.5">
                             {unit.inquiryLead && (
-                              <div
-                                className={`text-[24px] leading-[1.62] font-extrabold tracking-tight ${
+                              <PreviewMathHtml
+                                className={`text-[24px] leading-[1.7] font-extrabold tracking-tight break-keep ${
                                   isDark ? "text-sky-300" : "text-[#1a56db]"
                                 }`}
-                                dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(unit.inquiryLead, isDark) }}
+                                html={renderBoardMathHtml(unit.inquiryLead, isDark)}
                               />
                             )}
 
                             {unit.commonStem && (
-                              <div
-                                className={`text-[24.5px] leading-[1.65] font-bold tracking-tight ${theme.bodyText}`}
-                                dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(unit.commonStem, isDark) }}
+                              <PreviewMathHtml
+                                className={`text-[24.5px] leading-[1.72] font-bold tracking-tight break-keep ${theme.bodyText}`}
+                                html={renderBoardMathHtml(unit.commonStem, isDark)}
                               />
                             )}
 
-                            {/* 공통 발문 그림(예: 22번의 공통 수식 카드, 단일 문항의 큰 표/도형) */}
-                            {unit.sharedImage && (
-                              <div className="pt-1">
-                                <SmartCropImg
-                                  src={unit.sharedImage}
-                                  scale={imgScale}
-                                  className="rounded-xl bg-white p-2.5 border border-slate-200/90"
-                                />
+                            {/* 공통 발문 그림(예: 22번의 공통 수식 카드, 단일/다중 공통 도식 및 표) */}
+                            {unit.sharedImages.length > 0 && (
+                              <div className="pt-1 max-w-full flex flex-col items-start gap-3">
+                                {unit.sharedImages.map((imgSrc) => (
+                                  <SmartCropImg
+                                    key={imgSrc}
+                                    src={imgSrc}
+                                    scale={imgScale}
+                                    className="rounded-xl bg-white p-2.5 border border-slate-200/90"
+                                  />
+                                ))}
                               </div>
                             )}
 
                             {!isMultiSub && !unit.members[0]?.subPrompt && firstProb && (
                               <>
                                 {unit.members[0].ownImages.length > 0 && (
-                                  <div className="pt-2 flex flex-wrap items-start gap-4">
+                                  <div className="pt-2 max-w-full flex flex-col items-start gap-3">
                                     {unit.members[0].ownImages.map((u) => (
                                       <SmartCropImg
                                         key={u}
@@ -2563,26 +4308,24 @@ function BoardPreviewInner() {
                                 )}
 
                                 {firstProb.question_2 && (
-                                  <div
-                                    className={`text-[23px] leading-[1.65] font-semibold ${theme.bodyText}`}
-                                    dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(firstProb.question_2, isDark) }}
+                                  <PreviewMathHtml
+                                    className={`text-[23px] leading-[1.68] font-bold break-keep ${theme.bodyText}`}
+                                    html={renderBoardMathHtml(firstProb.question_2, isDark)}
                                   />
                                 )}
 
                                 {Array.isArray(firstProb.options) && firstProb.options.length > 0 && (
-                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-2 max-w-4xl">
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-2 max-w-full">
                                     {firstProb.options.map((opt: any, oIdx: number) => (
-                                      <div
+                                      <PreviewMathHtml
                                         key={oIdx}
-                                        className={`px-4 py-2 rounded-xl border text-[21px] font-semibold ${
+                                        className={`px-4 py-2 rounded-xl border text-[21px] font-bold ${
                                           isDark ? "border-slate-700 bg-slate-800" : "border-slate-200 bg-slate-50"
                                         } ${theme.bodyText}`}
-                                        dangerouslySetInnerHTML={{
-                                          __html: `${"①②③④⑤"[oIdx] || `${oIdx + 1}.`} ${renderBoardMathHtml(
-                                            typeof opt === "string" ? opt : opt?.text || JSON.stringify(opt),
-                                            isDark
-                                          )}`,
-                                        }}
+                                        html={`${"①②③④⑤"[oIdx] || `${oIdx + 1}.`} ${renderBoardMathHtml(
+                                          typeof opt === "string" ? opt : opt?.text || JSON.stringify(opt),
+                                          isDark
+                                        )}`}
                                       />
                                     ))}
                                   </div>
@@ -2590,13 +4333,26 @@ function BoardPreviewInner() {
                               </>
                             )}
                           </div>
+                          </div>
 
-                          <div className="shrink-0 flex items-center gap-1.5">
+                          <div className="shrink-0 self-start mt-1 flex items-center gap-1.5">
                             <span className="text-xs px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 font-bold">
                               난이도 {firstProb?.difficulty || "중"}
                             </span>
                             {firstProb && !isMultiSub && !unit.members[0]?.subPrompt && (
                               <>
+                                {sourceMeta?.edition_status !== "PUBLISHED" &&
+                                  canSplitProblemIntoTwoSubproblems(firstProb) && (
+                                    <button
+                                      type="button"
+                                      disabled={actionBusy}
+                                      onClick={() => void splitProblemIntoTwoSubproblems(firstProb)}
+                                      className="text-xs px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 font-extrabold transition disabled:opacity-50"
+                                      title="한 카드에 묶인 (1), (2) 두 도식 또는 본문을 소문항 2개로 분리합니다."
+                                    >
+                                      🔀 소문항 2개로 분리
+                                    </button>
+                                  )}
                                 {sourceMeta?.edition_status !== "PUBLISHED" && (
                                   <button
                                     type="button"
@@ -2637,27 +4393,48 @@ function BoardPreviewInner() {
 
                         {/* 소문항 배치((1), (2), (3)) — 풀폭 상하 배치로 가로로 긴 그림도 축소 없이 큼직하게 표시 (단일 슬라이스 소문항도 공통발문 + 소문항 구분 유지) */}
                         {(isMultiSub || Boolean(unit.members[0]?.subPrompt)) && (
-                          <div className="space-y-4 pt-2 pl-2">
-                            {unit.members.map(({ prob, subPrompt, ownImages }) => {
+                          <div
+                            className={
+                              isEvenSlideSpacing && isMultiSub
+                                ? "flex-1 flex flex-col gap-4 pt-2 pl-2"
+                                : "space-y-4 pt-2 pl-2"
+                            }
+                          >
+                            {unit.members.map(({ prob, subPrompt, ownImages }, subIdx) => {
                               if (!isMultiSub && !subPrompt) return null;
                               const onlySubMarker = /^\(\s*\d+\s*\)$/.test(subPrompt.trim());
+                              const subItemKey = `prob:${prob.question_id}`;
                               return (
                                 <div
                                   key={prob.question_id}
-                                  className={`relative rounded-2xl border px-5 py-4 space-y-3 ${
-                                    isDark ? "bg-slate-800/70 border-slate-700" : "bg-slate-50/70 border-slate-200/80"
-                                  }`}
+                                  className={
+                                    isEvenSlideSpacing && isMultiSub
+                                      ? "flex-1 flex flex-col justify-start space-y-3"
+                                      : "space-y-4"
+                                  }
                                 >
+                                  {subIdx > 0 &&
+                                    renderStackedDivider(
+                                      subItemKey,
+                                      prob.staging_id,
+                                      `(${prob.sub_num || subIdx + 1})번 소문항부터 다음 구간(새 화면)으로 분리합니다 (공통 발문은 자동 유지).`,
+                                      true
+                                    )}
+                                  <div
+                                    className={`relative rounded-2xl border px-5 py-4 space-y-3 ${
+                                      isDark ? "bg-slate-800/70 border-slate-700" : "bg-slate-50/70 border-slate-200/80"
+                                    }`}
+                                  >
                                   <div className="flex items-start justify-between gap-3">
-                                    <div className="flex-1 min-w-0 space-y-3">
+                                    <div className="w-full max-w-[75%] min-w-0 space-y-3">
                                       {(!onlySubMarker || ownImages.length === 0) && subPrompt && (
-                                        <div
-                                          className={`text-[23px] leading-[1.62] font-bold ${theme.bodyText}`}
-                                          dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(subPrompt, isDark) }}
+                                        <PreviewMathHtml
+                                          className={`text-[23px] leading-[1.68] font-bold break-keep ${theme.bodyText}`}
+                                          html={renderBoardMathHtml(subPrompt, isDark)}
                                         />
                                       )}
                                       {ownImages.length > 0 && (
-                                        <div className="flex flex-wrap items-start gap-4 pt-1">
+                                        <div className="max-w-full flex flex-col items-start gap-3 pt-1">
                                           {ownImages.map((u) => (
                                             <SmartCropImg
                                               key={u}
@@ -2669,9 +4446,9 @@ function BoardPreviewInner() {
                                         </div>
                                       )}
                                       {prob.question_2 && (
-                                        <div
-                                          className={`text-[22px] leading-[1.65] font-semibold whitespace-pre-line ${theme.bodyText}`}
-                                          dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(prob.question_2, isDark) }}
+                                        <PreviewMathHtml
+                                          className={`text-[22px] leading-[1.68] font-bold whitespace-pre-line break-keep ${theme.bodyText}`}
+                                          html={renderBoardMathHtml(prob.question_2, isDark)}
                                         />
                                       )}
                                     </div>
@@ -2706,36 +4483,48 @@ function BoardPreviewInner() {
                                   {showAnswers && (prob.answer || prob.explanation) && (
                                     <div className="pt-2.5 border-t border-amber-300/60 text-base font-bold text-amber-700 dark:text-amber-300">
                                       <span>정답: </span>
-                                      <span dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(prob.answer, isDark) }} />
+                                      <PreviewMathHtml as="span" html={renderBoardMathHtml(prob.answer, isDark)} />
                                       {prob.explanation && (
-                                        <div
+                                        <PreviewMathHtml
                                           className="mt-1 text-sm font-medium opacity-90"
-                                          dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(prob.explanation, isDark) }}
+                                          html={renderBoardMathHtml(prob.explanation, isDark)}
                                         />
                                       )}
                                     </div>
                                   )}
+                                  </div>
                                 </div>
                               );
                             })}
                           </div>
                         )}
+
+                        {(() => {
+                          const lastMember = unit.members[unit.members.length - 1];
+                          const lastProb = lastMember?.prob;
+                          if (!lastProb) return null;
+                          return renderBottomSolvingSpaceControl(
+                            `prob:${lastProb.question_id}`,
+                            lastProb.staging_id,
+                            uIdx === currentSlide.units.length - 1,
+                            hasSubCards
+                          );
+                        })()}
                       </div>
 
                       {!isMultiSub && !unit.members[0]?.subPrompt && showAnswers && firstProb && (firstProb.answer || firstProb.explanation) && (
                         <div className="mt-4 pt-3 border-t border-amber-200 text-lg font-bold text-amber-700 dark:text-amber-300">
-                          정답: <span dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(firstProb.answer, isDark) }} />
+                          정답: <PreviewMathHtml as="span" html={renderBoardMathHtml(firstProb.answer, isDark)} />
                           {(firstProb.explanation || firstProb.step_3_process) && (
-                            <div
+                            <PreviewMathHtml
                               className="mt-1 text-sm font-medium text-slate-600 dark:text-slate-300"
-                              dangerouslySetInnerHTML={{
-                                __html: renderBoardMathHtml(firstProb.explanation || firstProb.step_3_process, isDark),
-                              }}
+                              html={renderBoardMathHtml(firstProb.explanation || firstProb.step_3_process, isDark)}
                             />
                           )}
                         </div>
                       )}
-                    </div>
+                      </div>
+                    </React.Fragment>
                   );
                 })}
               </div>
@@ -2765,9 +4554,9 @@ function BoardPreviewInner() {
               </div>
               <div className="flex-1 grid grid-cols-12 gap-6 overflow-y-auto">
                 <div className="col-span-8 space-y-4">
-                  <div
+                  <PreviewMathHtml
                     className="text-[25px] leading-[1.7] font-bold text-slate-800"
-                    dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(projectedTwin.question, false) }}
+                    html={renderBoardMathHtml(projectedTwin.question, false)}
                   />
                   {projectedTwin.svg && (
                     <div
@@ -2779,9 +4568,9 @@ function BoardPreviewInner() {
                     <SmartCropImg key={u} src={u} scale={imgScale} className="rounded-xl border bg-white p-2.5" />
                   ))}
                   {projectedTwin.question_2 && (
-                    <div
+                    <PreviewMathHtml
                       className="text-[23px] leading-[1.65] font-semibold text-slate-800"
-                      dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(projectedTwin.question_2, false) }}
+                      html={renderBoardMathHtml(projectedTwin.question_2, false)}
                     />
                   )}
                 </div>
@@ -2790,12 +4579,12 @@ function BoardPreviewInner() {
                   {showAnswers && projectedTwin.answer && (
                     <div className="rounded-xl bg-amber-50 border border-amber-200 p-3">
                       <div className="text-base font-black text-amber-800">
-                        정답: <span dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(projectedTwin.answer, false) }} />
+                        정답: <PreviewMathHtml as="span" html={renderBoardMathHtml(projectedTwin.answer, false)} />
                       </div>
                       {projectedTwin.explanation && (
-                        <div
+                        <PreviewMathHtml
                           className="mt-1 text-xs text-slate-700"
-                          dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(projectedTwin.explanation, false) }}
+                          html={renderBoardMathHtml(projectedTwin.explanation, false)}
                         />
                       )}
                     </div>
@@ -2935,50 +4724,253 @@ function BoardPreviewInner() {
               </button>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-1.5 flex-wrap justify-end">
+              {(hasStackedItemsOnSlide || hasProblemUnitsOnSlide) && (
+                <>
+                  {hasStackedItemsOnSlide && (
+                    <button
+                      type="button"
+                      onClick={toggleEvenSlideSpacing}
+                      className={`px-2.5 py-1 rounded-xl border text-[11px] font-black transition ${
+                        isEvenSlideSpacing
+                          ? "bg-emerald-400 text-slate-950 border-emerald-300 shadow-xs"
+                          : "bg-emerald-500/20 hover:bg-emerald-400/90 text-emerald-200 hover:text-slate-950 border-emerald-400/40"
+                      }`}
+                      title="현재 화면에 상하로 붙어 있는 문제·소문항들을 칠판 세로 높이에 맞춰 균등하게 벌려 판서 공간을 자동 확보합니다."
+                    >
+                      ⇕ 화면균등
+                    </button>
+                  )}
+                  <div className="inline-flex items-center rounded-xl bg-white/10 border border-white/20 overflow-hidden">
+                    <button
+                      type="button"
+                      disabled={!isEvenSlideSpacing && baseSlideGapPx <= 0}
+                      onClick={() => adjustSlideWideGap(-GAP_STEP)}
+                      className="px-2 py-1 text-xs font-black hover:bg-white/15 disabled:opacity-30 transition"
+                      title="현재 화면의 상하 문제 간격을 일괄 축소합니다 (-20px)"
+                    >
+                      −
+                    </button>
+                    <span
+                      className="px-2 py-1 text-[11px] font-extrabold text-sky-200 select-none"
+                      title="현재 화면에 상하로 배치된 문제·소문항 사이의 기본 판서 여백 (20단위)"
+                    >
+                      ↕ 간격 {isEvenSlideSpacing ? "균등" : baseSlideGapPx > 0 ? `+${snapGapStep(baseSlideGapPx)}` : "기본"}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => adjustSlideWideGap(GAP_STEP)}
+                      className="px-2 py-1 text-xs font-black hover:bg-white/15 transition"
+                      title="현재 화면의 상하 문제 간격을 일괄 확대합니다 (+20px)"
+                    >
+                      +
+                    </button>
+                    {hasAnyCustomGapOnSlide && (
+                      <button
+                        type="button"
+                        onClick={resetCurrentSlideGaps}
+                        className="px-2 py-1 text-[11px] font-black text-amber-300 hover:bg-white/20 border-l border-white/15 transition"
+                        title="현재 화면의 상하 간격 설정을 기본값으로 초기화합니다."
+                      >
+                        ↺
+                      </button>
+                    )}
+                  </div>
+                  <div className="h-4 w-px bg-white/15 mx-0.5" />
+                </>
+              )}
+
+              {safeSlideIdx > 0 && (
+                <button
+                  type="button"
+                  disabled={slidePlanSaving}
+                  onClick={() => mergeAdjacentSlides(safeSlideIdx - 1)}
+                  className="px-2.5 py-1 rounded-xl bg-amber-500/20 hover:bg-amber-400 text-amber-200 hover:text-slate-950 border border-amber-400/40 text-[11px] font-black transition disabled:opacity-40"
+                  title="현재 구간을 바로 앞 구간과 한 화면으로 합칩니다."
+                >
+                  🔗 이전과 병합
+                </button>
+              )}
+              {currentSlide && currentSlide.itemKeys.length >= 2 && (
+                <button
+                  type="button"
+                  disabled={slidePlanSaving}
+                  onClick={() =>
+                    splitSlideBeforeItemKey(
+                      safeSlideIdx,
+                      currentSlide.itemKeys[currentSlide.itemKeys.length - 1]
+                    )
+                  }
+                  className="px-2.5 py-1 rounded-xl bg-indigo-500/25 hover:bg-indigo-400 text-indigo-200 hover:text-slate-950 border border-indigo-400/40 text-[11px] font-black transition disabled:opacity-40"
+                  title="현재 구간의 마지막 카드(또는 마지막 소문항)를 다음 구간으로 분리합니다."
+                >
+                  ✂️ 구간 쪼개기
+                </button>
+              )}
+              {safeSlideIdx + 1 < slides.length && (
+                <button
+                  type="button"
+                  disabled={slidePlanSaving}
+                  onClick={() => mergeAdjacentSlides(safeSlideIdx)}
+                  className="px-2.5 py-1 rounded-xl bg-amber-500/20 hover:bg-amber-400 text-amber-200 hover:text-slate-950 border border-amber-400/40 text-[11px] font-black transition disabled:opacity-40"
+                  title="현재 구간과 바로 다음 구간을 한 화면으로 합칩니다."
+                >
+                  🔗 다음과 병합
+                </button>
+              )}
+              {hasCustomSlidePlan && (
+                <button
+                  type="button"
+                  disabled={slidePlanSaving}
+                  onClick={resetCurrentPageSlidePlan}
+                  className="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/25 text-amber-300 text-[11px] font-black transition disabled:opacity-40"
+                  title="수동 구간 설정을 초기화하고 자동 배치로 되돌립니다."
+                >
+                  ↺ 자동
+                </button>
+              )}
+
+              <div className="h-4 w-px bg-white/15 mx-0.5" />
+
               <button
                 type="button"
-                disabled={safeSlideIdx <= 0 && pages.indexOf(selectedPage) <= 0}
+                disabled={prevAvailablePage === null}
                 onClick={() => {
-                  if (safeSlideIdx > 0) setSlideCursor(safeSlideIdx - 1);
-                  else {
-                    const pIdx = pages.indexOf(selectedPage);
-                    if (pIdx > 0) {
-                      setSelectedPage(pages[pIdx - 1]);
-                      setSlideCursor(0);
-                    }
+                  if (prevAvailablePage !== null) {
+                    setSelectedPage(prevAvailablePage);
+                    setSlideCursor(0);
                   }
                 }}
+                className="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-[11px] font-bold disabled:opacity-30"
+                title={prevAvailablePage !== null ? `${prevAvailablePage}쪽으로 바로 이동` : "첫 번째 쪽입니다"}
+              >
+                ◀ 쪽
+              </button>
+              <button
+                type="button"
+                disabled={!hasPrevSlideOrPage}
+                onClick={goPrevSlideOrPage}
                 className="px-3.5 py-1 rounded-xl bg-white/15 hover:bg-white/25 text-xs font-black disabled:opacity-30"
               >
                 ▲ 이전 구간
               </button>
-              <span className="text-xs font-extrabold text-sky-300 min-w-[140px] text-center">
-                {selectedPage}쪽 · {currentSlide ? `${currentSlide.bandLabel} (${currentSlide.slideIndex}/${currentSlide.totalInPage})` : "-"}
-              </span>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setPagePickerOpen((cur) => (cur === "footer" ? null : "footer"))}
+                  className="px-3 py-1 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-extrabold text-sky-300 min-w-[156px] text-center flex items-center justify-center gap-1.5 transition"
+                  title="클릭하여 원하는 쪽 번호로 바로 이동합니다"
+                >
+                  <span>
+                    {selectedPage}쪽 · {currentSlide ? `${currentSlide.bandLabel} (${currentSlide.slideIndex}/${currentSlide.totalInPage})` : "-"}
+                  </span>
+                  <span className="text-[10px] text-sky-200/80">▴</span>
+                </button>
+
+                {pagePickerOpen === "footer" && (
+                  <div className="absolute right-0 bottom-11 w-[380px] rounded-2xl bg-white text-slate-800 shadow-2xl border border-slate-200 p-3.5 z-50">
+                    <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-slate-100">
+                      <span className="text-xs font-black text-slate-800">📖 페이지 지정 이동 ({pages.length}개 쪽)</span>
+                      <button
+                        type="button"
+                        onClick={() => setPagePickerOpen(null)}
+                        className="text-slate-400 hover:text-slate-700 text-xs font-bold"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    <form
+                      className="flex items-center gap-1.5 mb-2.5"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        jumpToPageNumber(pageJumpInput);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        autoFocus
+                        value={pageJumpInput}
+                        onChange={(e) => setPageJumpInput(e.target.value.replace(/[^\d]/g, ""))}
+                        placeholder={`쪽 번호 입력 후 Enter (예: ${pages[0] || 1}~${pages[pages.length - 1] || 1})`}
+                        className="flex-1 border border-slate-300 focus:border-indigo-500 focus:outline-none rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800"
+                      />
+                      <button
+                        type="submit"
+                        disabled={!pageJumpInput}
+                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black disabled:opacity-40"
+                      >
+                        이동
+                      </button>
+                    </form>
+                    <div className="grid grid-cols-5 gap-1.5 max-h-[220px] overflow-y-auto pr-1">
+                      {pages.map((pg) => {
+                        const active = pg === selectedPage;
+                        return (
+                          <button
+                            key={pg}
+                            type="button"
+                            onClick={() => jumpToPageNumber(pg)}
+                            className={`px-2 py-1.5 rounded-lg text-xs font-black border transition flex flex-col items-center ${
+                              active
+                                ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                                : "bg-slate-50 hover:bg-indigo-50 text-slate-700 border-slate-200 hover:border-indigo-300"
+                            }`}
+                          >
+                            <span>{pg}쪽</span>
+                            <span className={`text-[10px] font-bold ${active ? "text-indigo-200" : "text-slate-400"}`}>
+                              {pageItemCounts[pg] || 0}항목
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {cutOnlyPages.length > 0 && (
+                      <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                        <span>제외·숨김된 쪽: {cutOnlyPages.map((p) => `${p}쪽`).join(", ")}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPagePickerOpen(null);
+                            setHiddenDrawerOpen(true);
+                          }}
+                          className="shrink-0 text-indigo-600 hover:underline font-extrabold"
+                        >
+                          복구 관리 →
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
-                disabled={
-                  safeSlideIdx + 1 >= slides.length &&
-                  (pages.indexOf(selectedPage) < 0 || pages.indexOf(selectedPage) >= pages.length - 1)
-                }
-                onClick={() => {
-                  if (safeSlideIdx + 1 < slides.length) setSlideCursor(safeSlideIdx + 1);
-                  else {
-                    const pIdx = pages.indexOf(selectedPage);
-                    if (pIdx >= 0 && pIdx + 1 < pages.length) {
-                      setSelectedPage(pages[pIdx + 1]);
-                      setSlideCursor(0);
-                    }
-                  }
-                }}
+                disabled={!hasNextSlideOrPage}
+                onClick={goNextSlideOrPage}
                 className="px-3.5 py-1 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-black disabled:opacity-30"
               >
                 다음 구간 ▼
               </button>
+              <button
+                type="button"
+                disabled={nextAvailablePage === null}
+                onClick={() => {
+                  if (nextAvailablePage !== null) {
+                    setSelectedPage(nextAvailablePage);
+                    setSlideCursor(0);
+                  }
+                }}
+                className="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-[11px] font-bold disabled:opacity-30"
+                title={nextAvailablePage !== null ? `${nextAvailablePage}쪽으로 바로 이동` : "마지막 쪽입니다"}
+              >
+                쪽 ▶
+              </button>
             </div>
           </footer>
         </div>
+        </BoardImageScaleContext.Provider>
 
         {/* 전자칠판 내 문항 즉시 수정 모달 */}
         {editingProb && (
@@ -3014,7 +5006,10 @@ function BoardPreviewInner() {
 
               <div className="flex-1 overflow-y-auto p-5 space-y-4">
                 {/* 실시간 칠판 렌더링 미리보기 */}
-                <div className="rounded-2xl border-2 border-indigo-200 bg-[#f4f7fb] p-4 space-y-2.5">
+                <div
+                  id="board-edit-live-preview"
+                  className="rounded-2xl border-2 border-indigo-200 bg-[#f4f7fb] p-4 space-y-2.5"
+                >
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-black text-indigo-700">🖥️ 칠판 실시간 표시 미리보기</span>
                     {editingProb.content_locked && (
@@ -3041,14 +5036,14 @@ function BoardPreviewInner() {
                   )}
                   <div className="bg-white rounded-xl p-3.5 border border-slate-200 space-y-2">
                     {editingProb.learning_goal && !isNumberedSubTopicText(editingProb.learning_goal) && (
-                      <div
+                      <PreviewMathHtml
                         className="text-[20px] leading-[1.58] font-extrabold text-[#1a56db]"
-                        dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(editingProb.learning_goal, false) }}
+                        html={renderBoardMathHtml(editingProb.learning_goal, false)}
                       />
                     )}
-                    <div
+                    <PreviewMathHtml
                       className="text-[21px] leading-[1.6] font-bold text-slate-800"
-                      dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(probForm.question, false) }}
+                      html={renderBoardMathHtml(probForm.question, false)}
                     />
                   </div>
                   {(probForm.image_url || probForm.image_2_url) && (
@@ -3059,9 +5054,9 @@ function BoardPreviewInner() {
                     </div>
                   )}
                   {probForm.question_2.trim() && (
-                    <div
+                    <PreviewMathHtml
                       className="text-[19px] leading-[1.62] font-semibold text-slate-800 bg-white rounded-xl p-3.5 border border-indigo-200"
-                      dangerouslySetInnerHTML={{ __html: renderBoardMathHtml(probForm.question_2, false) }}
+                      html={renderBoardMathHtml(probForm.question_2, false)}
                     />
                   )}
                 </div>
@@ -3268,7 +5263,7 @@ function BoardPreviewInner() {
               </div>
 
               <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between gap-2">
-                <div>
+                <div className="flex flex-wrap items-center gap-2">
                   {sourceMeta?.edition_status !== "PUBLISHED" && (
                     <button
                       type="button"
@@ -3285,6 +5280,17 @@ function BoardPreviewInner() {
                       ✂️ 이 문항 교재에서 커트(제외)
                     </button>
                   )}
+                  {sourceMeta?.edition_status !== "PUBLISHED" &&
+                    canSplitProblemIntoTwoSubproblems(editingProb) && (
+                      <button
+                        type="button"
+                        disabled={editSaving || actionBusy}
+                        onClick={() => void splitProblemIntoTwoSubproblems(editingProb)}
+                        className="px-3.5 py-2 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-500 text-amber-900 hover:text-slate-950 text-xs font-black transition disabled:opacity-50"
+                      >
+                        🔀 소문항 2개로 분리
+                      </button>
+                    )}
                 </div>
                 <div className="flex items-center gap-2">
                   <button

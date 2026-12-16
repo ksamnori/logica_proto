@@ -346,23 +346,48 @@ export const MATHJAX_FONT_INIT_SCRIPT = `
           if (patchOutputJaxMeasure(doc.outputJax)) installedNow = true;
         }
       }
-      var inputs = MJ.startup.input || [];
+      var inputs = (doc && doc.inputJax) || MJ.startup.input || [];
+      var BS = String.fromCharCode(92);
       for (var i = 0; i < inputs.length; i++) {
         var jax = inputs[i];
-        if (jax && jax.name === 'TeX' && jax.postFilters && !jax.__logicaFontFilterInstalled) {
-          jax.__logicaFontFilterInstalled = true;
-          installedNow = true;
-          jax.postFilters.add(function (arg) {
-            try {
-              var root = arg && arg.data && (arg.data.root || arg.data);
-              var factory = (arg && arg.data && arg.data.nodeFactory && arg.data.nodeFactory.mmlFactory) || (root && root.factory);
-              var isDisp = Boolean(arg && arg.math && arg.math.display);
-              if (!root || !factory || typeof window.__logicaTransformMml !== 'function') return;
-              window.__logicaTransformMml(root, factory, isDisp);
-            } catch (err) {
-              console.warn('[LogicaMath] postFilter skipped:', err);
+        if (jax && jax.name === 'TeX') {
+          try {
+            var inlineArr = jax.options && jax.options.inlineMath;
+            var hasDollar = false;
+            if (Array.isArray(inlineArr)) {
+              for (var d = 0; d < inlineArr.length; d++) {
+                if (inlineArr[d] && inlineArr[d][0] === '$' && inlineArr[d][1] === '$') {
+                  hasDollar = true;
+                  break;
+                }
+              }
             }
-          });
+            if (!hasDollar && jax.options) {
+              var nextInline = [['$', '$'], [BS + '(', BS + ')']];
+              jax.options.inlineMath = nextInline;
+              if (jax.findTeX) {
+                if (jax.findTeX.options) jax.findTeX.options.inlineMath = nextInline;
+                if (typeof jax.findTeX.getPatterns === 'function') jax.findTeX.getPatterns();
+              }
+              installedNow = true;
+            }
+          } catch (delimErr) {}
+
+          if (jax.postFilters && !jax.__logicaFontFilterInstalled) {
+            jax.__logicaFontFilterInstalled = true;
+            installedNow = true;
+            jax.postFilters.add(function (arg) {
+              try {
+                var root = arg && arg.data && (arg.data.root || arg.data);
+                var factory = (arg && arg.data && arg.data.nodeFactory && arg.data.nodeFactory.mmlFactory) || (root && root.factory);
+                var isDisp = Boolean(arg && arg.math && arg.math.display);
+                if (!root || !factory || typeof window.__logicaTransformMml !== 'function') return;
+                window.__logicaTransformMml(root, factory, isDisp);
+              } catch (err) {
+                console.warn('[LogicaMath] postFilter skipped:', err);
+              }
+            });
+          }
         }
       }
       if (retypeset && (installedNow || verChanged) && typeof MJ.typesetPromise === 'function') {
@@ -381,15 +406,20 @@ export const MATHJAX_FONT_INIT_SCRIPT = `
     cfg.__logicaConfigEnhanced = true;
     cfg.options = Object.assign({}, cfg.options || {});
     ensureSafeSkipTags(cfg.options);
-    if (cfg.tex && typeof cfg.tex === 'object') {
-      var BS = String.fromCharCode(92);
-      if (Array.isArray(cfg.tex.inlineMath)) {
-        cfg.tex.inlineMath = sanitizeDelimiterPairs(cfg.tex.inlineMath, [['$', '$'], [BS + '(', BS + ')']]);
-      }
-      if (Array.isArray(cfg.tex.displayMath)) {
-        cfg.tex.displayMath = sanitizeDelimiterPairs(cfg.tex.displayMath, [['$$', '$$'], [BS + '[', BS + ']']]);
-      }
+    var BS = String.fromCharCode(92);
+    cfg.tex = Object.assign({}, cfg.tex || {});
+    if (Array.isArray(cfg.tex.inlineMath)) {
+      cfg.tex.inlineMath = sanitizeDelimiterPairs(cfg.tex.inlineMath, [['$', '$'], [BS + '(', BS + ')']]);
+    } else {
+      cfg.tex.inlineMath = [['$', '$'], [BS + '(', BS + ')']];
     }
+    if (Array.isArray(cfg.tex.displayMath)) {
+      cfg.tex.displayMath = sanitizeDelimiterPairs(cfg.tex.displayMath, [['$$', '$$'], [BS + '[', BS + ']']]);
+    } else {
+      cfg.tex.displayMath = [['$$', '$$'], [BS + '[', BS + ']']];
+    }
+    if (cfg.tex.processEscapes === undefined) cfg.tex.processEscapes = true;
+    if (cfg.tex.processEnvironments === undefined) cfg.tex.processEnvironments = true;
     cfg.chtml = Object.assign({ mtextInheritFont: true, merrorInheritFont: true }, cfg.chtml || {});
     var prevStartup = cfg.startup || {};
     var prevReady = prevStartup.ready;
@@ -446,3 +476,221 @@ export const MATHJAX_FONT_INIT_SCRIPT = `
   } catch (e) {}
 })();
 `;
+
+const ADMIN_MATHJAX_CDNS = [
+  "https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml.js",
+  "https://cdnjs.cloudflare.com/ajax/libs/mathjax/3.2.2/es5/tex-chtml.min.js",
+  "https://unpkg.com/mathjax@3/es5/tex-chtml.js",
+];
+
+let adminMjxLoadPromise: Promise<void> | null = null;
+let adminTypesetChain: Promise<void> = Promise.resolve();
+
+export function ensureAdminMathJaxLoaded(): Promise<void> {
+  if (typeof window === "undefined") return Promise.resolve();
+  const w = window as Record<string, any>;
+  if (w.MathJax?.typesetPromise) {
+    w.__applyLogicaMathJaxFont?.(false);
+    const sp = w.MathJax?.startup?.promise;
+    return sp && typeof sp.then === "function" ? sp.catch(() => {}) : Promise.resolve();
+  }
+  if (adminMjxLoadPromise) return adminMjxLoadPromise;
+
+  adminMjxLoadPromise = new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      if (!ok && !w.MathJax?.typesetPromise) {
+        adminMjxLoadPromise = null;
+      }
+      resolve();
+    };
+
+    try {
+      if (!w.MathJax || !w.MathJax.version) {
+        w.MathJax = {
+          tex: {
+            inlineMath: [
+              ["$", "$"],
+              ["\\(", "\\)"],
+            ],
+            displayMath: [
+              ["$$", "$$"],
+              ["\\[", "\\]"],
+            ],
+            processEscapes: true,
+            processEnvironments: true,
+          },
+          startup: { typeset: false },
+        };
+      }
+
+      const existing = document.getElementById("MathJax-script") as HTMLScriptElement | null;
+      if (existing) {
+        if (w.MathJax?.typesetPromise) {
+          w.__applyLogicaMathJaxFont?.(false);
+          finish(true);
+          return;
+        }
+        if (w.MathJax?.startup?.promise) {
+          w.MathJax.startup.promise.then(
+            () => {
+              w.__applyLogicaMathJaxFont?.(false);
+              finish(true);
+            },
+            () => finish(false)
+          );
+          return;
+        }
+        // 아직 로드 중인 기존 스크립트 태그 대기 (타임아웃 안전장치 포함)
+        const waitTimer = window.setTimeout(() => {
+          existing.remove();
+          tryLoadAt(1);
+        }, 6500);
+        existing.addEventListener(
+          "load",
+          () => {
+            window.clearTimeout(waitTimer);
+            const sp = w.MathJax?.startup?.promise;
+            if (sp && typeof sp.then === "function") {
+              sp.then(() => finish(true), () => finish(Boolean(w.MathJax?.typesetPromise)));
+            } else {
+              window.setTimeout(() => finish(Boolean(w.MathJax?.typesetPromise)), 60);
+            }
+          },
+          { once: true }
+        );
+        existing.addEventListener(
+          "error",
+          () => {
+            window.clearTimeout(waitTimer);
+            existing.remove();
+            tryLoadAt(1);
+          },
+          { once: true }
+        );
+        return;
+      }
+
+      function tryLoadAt(idx: number) {
+        if (settled) return;
+        if (w.MathJax?.typesetPromise) {
+          w.__applyLogicaMathJaxFont?.(false);
+          finish(true);
+          return;
+        }
+        if (idx >= ADMIN_MATHJAX_CDNS.length) {
+          finish(false);
+          return;
+        }
+        const script = document.createElement("script");
+        script.id = "MathJax-script";
+        script.src = ADMIN_MATHJAX_CDNS[idx];
+        script.async = true;
+        const timer = window.setTimeout(() => {
+          if (!w.MathJax?.typesetPromise) {
+            script.remove();
+            tryLoadAt(idx + 1);
+          }
+        }, 7000);
+        script.onload = () => {
+          window.clearTimeout(timer);
+          const sp = w.MathJax?.startup?.promise;
+          if (sp && typeof sp.then === "function") {
+            sp.then(
+              () => {
+                w.__applyLogicaMathJaxFont?.(false);
+                finish(true);
+              },
+              () => finish(Boolean(w.MathJax?.typesetPromise))
+            );
+          } else {
+            window.setTimeout(() => finish(Boolean(w.MathJax?.typesetPromise)), 60);
+          }
+        };
+        script.onerror = () => {
+          window.clearTimeout(timer);
+          script.remove();
+          tryLoadAt(idx + 1);
+        };
+        document.head.appendChild(script);
+      }
+
+      tryLoadAt(0);
+    } catch {
+      finish(false);
+    }
+  });
+
+  return adminMjxLoadPromise;
+}
+
+const ADMIN_SKIP_TAGS = new Set([
+  "SCRIPT",
+  "STYLE",
+  "NOSCRIPT",
+  "TEXTAREA",
+  "PRE",
+  "CODE",
+  "MJX-CONTAINER",
+  "MJX-ASSISTIVE-MML",
+]);
+
+function hasUntypesetAdminMath(root: HTMLElement | null): boolean {
+  if (!root || typeof document === "undefined") return false;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      let p = node.parentElement;
+      while (p && p !== root) {
+        if (ADMIN_SKIP_TAGS.has(p.tagName)) return NodeFilter.FILTER_REJECT;
+        p = p.parentElement;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  let cur: Node | null;
+  while ((cur = walker.nextNode())) {
+    const txt = cur.nodeValue || "";
+    if (!txt) continue;
+    if (
+      txt.includes("$") &&
+      (/\$\$[\s\S]+?\$\$/.test(txt) || /(^|[^\\])\$[^$]+?\$/.test(txt))
+    ) {
+      return true;
+    }
+    if (txt.includes("\\(") || txt.includes("\\[") || txt.includes("\\begin{")) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function typesetAdminMathInElement(el: HTMLElement | null): Promise<void> {
+  if (!el || typeof window === "undefined") return Promise.resolve();
+  const runOne = async () => {
+    await ensureAdminMathJaxLoaded();
+    if (!el.isConnected) return;
+    const w = window as Record<string, any>;
+    const mj = w.MathJax;
+    if (!mj?.typesetPromise) return;
+    w.__applyLogicaMathJaxFont?.(false);
+    try {
+      mj.typesetClear?.([el]);
+      await mj.typesetPromise([el]);
+      if (el.isConnected && hasUntypesetAdminMath(el)) {
+        await mj.typesetPromise([el]);
+      }
+    } catch {
+      if (el.isConnected) {
+        try {
+          await mj.typesetPromise([el]);
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  };
+  adminTypesetChain = adminTypesetChain.then(runOne, runOne);
+  return adminTypesetChain;
+}

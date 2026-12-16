@@ -38,6 +38,20 @@ export const dynamic = "force-dynamic";
 
 const ALLOWED_MENUS = [...INGEST_UPLOAD_MENUS, "/taxonomy-editor", "/board-preview"];
 
+function asJsonObject(v: unknown): Record<string, any> {
+  if (typeof v === "string") {
+    const trimmed = v.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+      try {
+        return asObject(JSON.parse(trimmed));
+      } catch {
+        return {};
+      }
+    }
+  }
+  return asObject(v);
+}
+
 function parsePageInt(rec: Record<string, any>): number {
   const fromPageNum = parseInt(String(rec?.page_number ?? ""), 10);
   if (Number.isFinite(fromPageNum) && fromPageNum > 0) return fromPageNum;
@@ -137,7 +151,7 @@ function normalizeProblemRecord(
     staging_id: q.staging_id ? Number(q.staging_id) : null,
     content_locked: Boolean(q.content_locked),
     page_number: pageNum,
-    final_printed_page: String(q.final_printed_page || pageNum),
+    final_printed_page: String(placement?.page_number || q.final_printed_page || pageNum),
     sort_order: sortOrder,
     question_number: qNum,
     sub_num: subNum,
@@ -166,9 +180,61 @@ function normalizeProblemRecord(
     thk_taxonomy_name: q.thk_taxonomy_name || null,
     image_url: resolvedImage1,
     image_2_url: resolvedImage2,
+    is_shared_stem: Boolean(
+      resolvedImage1 &&
+        !isManualCrop1 &&
+        (asJsonObject(rawMeta.image_box).is_shared_stem || asJsonObject(q.image_box).is_shared_stem)
+    ),
+    is_shared_stem_2: Boolean(
+      resolvedImage2 &&
+        !isManualCrop2 &&
+        (asJsonObject(rawMeta.image_2_box).is_shared_stem || asJsonObject(q.image_2_box).is_shared_stem)
+    ),
     visual_desc: resolvedVisualDesc,
     book_name: q.book_name || q.source_book_name || null,
   };
+}
+
+function sanitizeSlideGroupMatrix(raw: unknown): string[][] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const out: string[][] = [];
+  for (const g of raw) {
+    if (!Array.isArray(g)) continue;
+    const keys = g.map((k) => String(k || "").trim()).filter(Boolean);
+    if (keys.length > 0) out.push(keys);
+  }
+  return out.length > 0 ? out : null;
+}
+
+function sanitizeImageScalesMap(raw: unknown): Record<string, number> {
+  const obj = asObject(raw);
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    const key = String(k || "").trim();
+    const num = Number(v);
+    if (!key || !Number.isFinite(num)) continue;
+    if (num === -1 || (num >= 0.25 && num <= 5.0)) {
+      out[key] = Math.round(num * 100) / 100;
+    }
+  }
+  return out;
+}
+
+function sanitizeItemGapsMap(raw: unknown): Record<string, number> {
+  const obj = asObject(raw);
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    const key = String(k || "").trim();
+    const num = Number(v);
+    if (!key || !Number.isFinite(num)) continue;
+    if (num === -1) {
+      out[key] = -1;
+    } else if (num >= -360 && num <= 640) {
+      const snapped = Math.round(num / 20) * 20;
+      if (snapped !== 0) out[key] = snapped;
+    }
+  }
+  return out;
 }
 
 function normalizeNonProblemRecord(np: Record<string, any>, fallbackIdx = 0) {
@@ -277,19 +343,25 @@ export async function GET(req: NextRequest) {
 
     const { data: stRows, error: stErr } = await db
       .from("question_ingest_staging")
-      .select("staging_id, placement_key, matched_question_id, payload, decision")
+      .select("staging_id, placement_key, matched_question_id, payload, decision, match_status, audit_flags")
       .eq("batch_id", batchId)
       .order("staging_id", { ascending: true });
     if (stErr) return jsonError(500, `대기실 문항 조회 실패: ${stErr.message}`);
 
+    const isAppliedBatch = String(batch.status || "").toUpperCase() === "APPLIED";
+    const shouldOverlayLiveQ = (r: any) =>
+      isAppliedBatch || String(r?.decision || "").toUpperCase() === "LINK_EXISTING";
+
     const matchedIds = Array.from(
       new Set(
         (stRows || [])
+          .filter(shouldOverlayLiveQ)
           .map((r: any) => String(r?.matched_question_id || "").trim())
           .filter(Boolean)
       )
     );
     const liveQdbById = new Map<string, Record<string, any>>();
+    const liveTqByPk = new Map<string, Record<string, any>>();
     const liveTqByQid = new Map<string, Record<string, any>>();
 
     for (let i = 0; i < matchedIds.length; i += 150) {
@@ -301,39 +373,65 @@ export async function GET(req: NextRequest) {
         }
       }
     }
-    if (batch.target_book_id && matchedIds.length > 0) {
+    if (batch.target_book_id) {
       const { data: liveTqs } = await db
         .from("textbook_question")
-        .select("question_id, page_number, question_number, sub_num, sub_sub_num, sort_order, corner_name, raw_metadata")
+        .select("question_id, placement_key, page_number, question_number, sub_num, sub_sub_num, sort_order, corner_name, raw_metadata")
         .eq("book_id", batch.target_book_id)
         .limit(2000);
       for (const tq of liveTqs || []) {
+        if (tq?.placement_key) liveTqByPk.set(String(tq.placement_key).trim(), tq);
         if (tq?.question_id) liveTqByQid.set(String(tq.question_id).trim(), tq);
       }
     }
 
     const mapStagingRowToPreview = (r: any, idx: number) => {
       const pl = asObject(r.payload);
+      const pk = String(r.placement_key || "").trim();
       const matchedId = String(r.matched_question_id || "").trim();
-      const liveQ = matchedId ? liveQdbById.get(matchedId) : null;
-      const liveTq = matchedId ? liveTqByQid.get(matchedId) || null : null;
+      const allowOverlay = shouldOverlayLiveQ(r);
+      const liveQ = allowOverlay && matchedId ? liveQdbById.get(matchedId) : null;
+      const liveTq =
+        (pk ? liveTqByPk.get(pk) : null) ||
+        (allowOverlay && matchedId ? liveTqByQid.get(matchedId) || null : null);
+
+      const plPage = parsePageInt(pl);
+      // 다중 교재 공유 문항(예: PRO 워크북 47쪽 13번과 MAX 워크북 48쪽 14번이 동일 문항)이나 개편 전 구판 매칭 문항에서도
+      // 현재 원고 배치의 쪽수·문항번호·소문항번호·순서가 다른 책(question_db) 값으로 덮어써지지 않도록 수록 위치를 항상 현 원고 기준으로 고정합니다.
+      const effectivePlacement: Record<string, any> = liveTq || {
+        page_number: plPage,
+        question_number: pl.question_number,
+        sub_num: pl.sub_num ?? 0,
+        sub_sub_num: pl.sub_sub_num ?? 0,
+        sort_order: pl.sort_order ?? (idx + 1) * 10,
+        corner_name: pl.corner_name ?? pl.sub_unit ?? "",
+        raw_metadata: pl,
+      };
+
       if (liveQ) {
         const merged = {
           ...pl,
           ...liveQ,
           question_id: matchedId,
           staging_id: r.staging_id,
-          page_number: pl.page_number ?? liveTq?.page_number ?? liveQ.final_printed_page,
-          sort_order: pl.sort_order ?? liveTq?.sort_order ?? (idx + 1) * 10,
-          corner_name: pl.corner_name ?? liveTq?.corner_name ?? pl.sub_unit,
+          page_number: effectivePlacement.page_number,
+          final_printed_page: String(effectivePlacement.page_number || pl.final_printed_page || plPage),
+          question_number: effectivePlacement.question_number ?? pl.question_number,
+          sub_num: effectivePlacement.sub_num ?? pl.sub_num ?? 0,
+          sub_sub_num: effectivePlacement.sub_sub_num ?? pl.sub_sub_num ?? 0,
+          sort_order: effectivePlacement.sort_order ?? pl.sort_order ?? (idx + 1) * 10,
+          corner_name: effectivePlacement.corner_name ?? pl.corner_name ?? pl.sub_unit,
+          major_unit: pl.major_unit || liveQ.major_unit,
+          sub_unit: pl.sub_unit || liveQ.sub_unit,
+          learning_goal: pl.learning_goal ?? liveQ.learning_goal,
         };
-        return normalizeProblemRecord(merged, liveTq, idx);
+        return normalizeProblemRecord(merged, effectivePlacement, idx);
       }
       return normalizeProblemRecord(
         {
           ...pl,
           pipeline_question_id: pl.question_id || null,
-          question_id: matchedId || `staging-${r.staging_id}`,
+          question_id: (allowOverlay && matchedId) ? matchedId : `staging-${r.staging_id}`,
           staging_id: r.staging_id,
         },
         null,
@@ -362,6 +460,29 @@ export async function GET(req: NextRequest) {
       .map((np: any, idx: number) => normalizeNonProblemRecord(np, idx))
       .sort((a: any, b: any) => a.page_number - b.page_number || a.sort_order - b.sort_order);
 
+    const slidePlans: Record<string, string[][]> = {};
+    const rawBatchPlans = asObject(stObj.board_slide_plans);
+    for (const [pgKey, rawMat] of Object.entries(rawBatchPlans)) {
+      const clean = sanitizeSlideGroupMatrix(rawMat);
+      if (clean) slidePlans[String(pgKey)] = clean;
+    }
+    const imageScales: Record<string, number> = {
+      ...sanitizeImageScalesMap(stObj.board_image_scales),
+    };
+    const itemGaps: Record<string, number> = {
+      ...sanitizeItemGapsMap(stObj.board_item_gaps),
+    };
+    for (const tq of liveTqByPk.values()) {
+      const pgNum = Number(tq?.page_number) || 0;
+      const tqMeta = asObject(tq?.raw_metadata);
+      const clean = sanitizeSlideGroupMatrix(tqMeta.board_slide_plan);
+      if (pgNum > 0 && clean) {
+        slidePlans[String(pgNum)] = clean;
+      }
+      Object.assign(imageScales, sanitizeImageScalesMap(tqMeta.board_image_scales));
+      Object.assign(itemGaps, sanitizeItemGapsMap(tqMeta.board_item_gaps));
+    }
+
     return NextResponse.json({
       success: true,
       source_meta: {
@@ -377,6 +498,9 @@ export async function GET(req: NextRequest) {
       cut_problems: cutProblems,
       non_problems: nonProblems,
       twins_by_parent: {},
+      slide_plans: slidePlans,
+      image_scales: imageScales,
+      item_gaps: itemGaps,
     });
   }
 
@@ -407,6 +531,9 @@ export async function GET(req: NextRequest) {
 
   // textbook_question 수록 정보 로드
   const placementsByQid = new Map<string, Record<string, any>>();
+  const tqSlidePlansByPage: Record<string, string[][]> = {};
+  const tqImageScales: Record<string, number> = {};
+  const tqItemGaps: Record<string, number> = {};
   if (resolvedBookId) {
     const { data: tqRows } = await db
       .from("textbook_question")
@@ -419,6 +546,14 @@ export async function GET(req: NextRequest) {
       if (row?.question_id) {
         placementsByQid.set(String(row.question_id).trim(), row);
       }
+      const pgNum = Number(row?.page_number) || 0;
+      const rm = asObject(row?.raw_metadata);
+      if (pgNum > 0 && !tqSlidePlansByPage[String(pgNum)]) {
+        const cleanPlan = sanitizeSlideGroupMatrix(rm.board_slide_plan);
+        if (cleanPlan) tqSlidePlansByPage[String(pgNum)] = cleanPlan;
+      }
+      Object.assign(tqImageScales, sanitizeImageScalesMap(rm.board_image_scales));
+      Object.assign(tqItemGaps, sanitizeItemGapsMap(rm.board_item_gaps));
     }
   }
 
@@ -474,6 +609,9 @@ export async function GET(req: NextRequest) {
 
   // 비문항(question_db_n) 조회 — 개별 숨김(is_hidden=true) 항목도 함께 내려주어 화면에서 On/Off 및 복구 가능하게 함
   let nonProblems: Array<Record<string, any>> = [];
+  const npSlidePlansByPage: Record<string, string[][]> = {};
+  const npImageScales: Record<string, number> = {};
+  const npItemGaps: Record<string, number> = {};
   if (resolvedBookId || resolvedTitle) {
     let npQuery = db.from("question_db_n").select("*");
     if (resolvedBookId) npQuery = npQuery.eq("book_id", resolvedBookId);
@@ -484,22 +622,43 @@ export async function GET(req: NextRequest) {
       .limit(500);
     if (!npErr && Array.isArray(npRows)) {
       nonProblems = npRows.map((np, idx) => normalizeNonProblemRecord(np, idx));
+      for (const np of npRows) {
+        const pgNum = parsePageInt(np);
+        const tags = asObject(np?.raw_source_tags);
+        if (pgNum > 0 && !npSlidePlansByPage[String(pgNum)]) {
+          const cleanPlan = sanitizeSlideGroupMatrix(tags.board_slide_plan);
+          if (cleanPlan) npSlidePlansByPage[String(pgNum)] = cleanPlan;
+        }
+        Object.assign(npImageScales, sanitizeImageScalesMap(tags.board_image_scales));
+        Object.assign(npItemGaps, sanitizeItemGapsMap(tags.board_item_gaps));
+      }
     }
   }
 
   // 연결된 최신 원고 배치(ingest_batch) 및 커트(SKIP)된 문항 목록 조회 (초안 교재에서도 1클릭 복구 지원)
   let linkedBatchId: string | null = null;
+  const batchSlidePlansByPage: Record<string, string[][]> = {};
+  let batchImageScales: Record<string, number> = {};
+  let batchItemGaps: Record<string, number> = {};
   let cutProblems: Array<Record<string, any>> = [];
   if (resolvedBookId) {
     const { data: linkedBatches } = await db
       .from("ingest_batch")
-      .select("batch_id, status")
+      .select("batch_id, status, stats")
       .eq("target_book_id", resolvedBookId)
       .in("status", ["APPLIED", "REVIEW"])
       .order("created_at", { ascending: false })
       .limit(1);
     if (linkedBatches && linkedBatches[0]?.batch_id) {
       linkedBatchId = String(linkedBatches[0].batch_id);
+      const lbStats = asObject(linkedBatches[0].stats);
+      const rawBp = asObject(lbStats.board_slide_plans);
+      for (const [pgKey, rawMat] of Object.entries(rawBp)) {
+        const cleanPlan = sanitizeSlideGroupMatrix(rawMat);
+        if (cleanPlan) batchSlidePlansByPage[String(pgKey)] = cleanPlan;
+      }
+      batchImageScales = sanitizeImageScalesMap(lbStats.board_image_scales);
+      batchItemGaps = sanitizeItemGapsMap(lbStats.board_item_gaps);
       const { data: skippedRows } = await db
         .from("question_ingest_staging")
         .select("staging_id, matched_question_id, payload")
@@ -550,6 +709,39 @@ export async function GET(req: NextRequest) {
     }
   }
 
+  const qdbSlidePlansByPage: Record<string, string[][]> = {};
+  const qdbImageScales: Record<string, number> = {};
+  const qdbItemGaps: Record<string, number> = {};
+  for (const q of latestBookQuestions) {
+    const pgNum = parsePageInt(q);
+    const vs = asObject(q?.visual_spec);
+    if (pgNum > 0 && !qdbSlidePlansByPage[String(pgNum)]) {
+      const cleanPlan = sanitizeSlideGroupMatrix(vs.board_slide_plan);
+      if (cleanPlan) qdbSlidePlansByPage[String(pgNum)] = cleanPlan;
+    }
+    Object.assign(qdbImageScales, sanitizeImageScalesMap(vs.board_image_scales));
+    Object.assign(qdbItemGaps, sanitizeItemGapsMap(vs.board_item_gaps));
+  }
+
+  const slidePlans: Record<string, string[][]> = {
+    ...batchSlidePlansByPage,
+    ...qdbSlidePlansByPage,
+    ...npSlidePlansByPage,
+    ...tqSlidePlansByPage,
+  };
+  const imageScales: Record<string, number> = {
+    ...batchImageScales,
+    ...qdbImageScales,
+    ...npImageScales,
+    ...tqImageScales,
+  };
+  const itemGaps: Record<string, number> = {
+    ...batchItemGaps,
+    ...qdbItemGaps,
+    ...npItemGaps,
+    ...tqItemGaps,
+  };
+
   return NextResponse.json({
     success: true,
     source_meta: {
@@ -565,6 +757,9 @@ export async function GET(req: NextRequest) {
     cut_problems: cutProblems,
     non_problems: nonProblems,
     twins_by_parent: twinsByParent,
+    slide_plans: slidePlans,
+    image_scales: imageScales,
+    item_gaps: itemGaps,
   });
 }
 
@@ -674,14 +869,26 @@ export async function PATCH(req: NextRequest) {
     if (stagingId) {
       const { data: stLookup } = await db
         .from("question_ingest_staging")
-        .select("staging_id, batch_id, placement_key, matched_question_id, payload")
+        .select("staging_id, batch_id, placement_key, matched_question_id, decision, payload")
         .eq("staging_id", stagingId)
         .maybeSingle();
       if (stLookup) {
         resolvedStagingRow = stLookup;
         const mQid = String(stLookup.matched_question_id || "").trim();
-        if (mQid) {
+        let batchIsApplied = false;
+        if (stLookup.batch_id) {
+          const { data: bRow } = await db
+            .from("ingest_batch")
+            .select("status")
+            .eq("batch_id", stLookup.batch_id)
+            .maybeSingle();
+          batchIsApplied = String(bRow?.status || "").toUpperCase() === "APPLIED";
+        }
+        const stDecision = String(stLookup.decision || "").toUpperCase();
+        if (mQid && (batchIsApplied || stDecision === "LINK_EXISTING")) {
           resolvedQid = mQid;
+        } else if (!batchIsApplied) {
+          resolvedQid = `staging-${stLookup.staging_id}`;
         }
       }
     }
@@ -1280,6 +1487,1009 @@ export async function PATCH(req: NextRequest) {
     }
 
     return NextResponse.json({ success: true, excluded, affected });
+  }
+
+  // 4-b) 단일 행(sub_num=0)에 병합된 2개 소문항(이미지 2장 또는 (1)/(2) 본문)을 sub_num=1, sub_num=2 두 개의 독립 소문항으로 즉시 분리
+  if (action === "split_into_subproblems") {
+    const rawQid = String(body?.question_id || "").trim();
+    const stagingIdNum =
+      Number(body?.staging_id) || (rawQid.startsWith("staging-") ? Number(rawQid.slice(8)) : 0) || 0;
+    let bookId = String(body?.book_id || "").trim() || null;
+    let batchId = String(body?.batch_id || "").trim() || null;
+    const hintPageNum = Number(body?.page_number) || 0;
+    const hintQNum = body?.question_number != null ? String(body.question_number).trim() : "";
+
+    const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    let resolvedQid = uuidRe.test(rawQid) ? rawQid : "";
+    let stgRow: any = null;
+    let tqRow: any = null;
+
+    if (bookId) {
+      const { data: tb } = await db
+        .from("textbook")
+        .select("book_id, title, edition_status")
+        .eq("book_id", bookId)
+        .maybeSingle();
+      if (tb && tb.edition_status === "PUBLISHED") {
+        return jsonError(
+          409,
+          `정식 출간된 교재('${tb.title}')의 문항은 직접 소문항 분리할 수 없습니다. 새 초안 판본에서 분리해 주세요.`
+        );
+      }
+      if (!batchId) {
+        const { data: lb } = await db
+          .from("ingest_batch")
+          .select("batch_id")
+          .eq("target_book_id", bookId)
+          .in("status", ["APPLIED", "REVIEW"])
+          .order("created_at", { ascending: false })
+          .limit(1);
+        if (lb && lb[0]?.batch_id) batchId = String(lb[0].batch_id);
+      }
+    }
+
+    if (stagingIdNum > 0) {
+      const { data: sr } = await db
+        .from("question_ingest_staging")
+        .select("*")
+        .eq("staging_id", stagingIdNum)
+        .maybeSingle();
+      if (sr) {
+        stgRow = sr;
+        if (!resolvedQid && sr.matched_question_id && uuidRe.test(String(sr.matched_question_id))) {
+          resolvedQid = String(sr.matched_question_id).trim();
+        }
+        if (!batchId && sr.batch_id) batchId = String(sr.batch_id);
+      }
+    }
+
+    if (bookId) {
+      if (resolvedQid) {
+        const { data: tqs } = await db
+          .from("textbook_question")
+          .select("*")
+          .eq("book_id", bookId)
+          .eq("question_id", resolvedQid)
+          .limit(1);
+        tqRow = tqs?.[0] || null;
+      }
+      if (!tqRow && hintPageNum > 0 && hintQNum) {
+        const { data: tqs } = await db
+          .from("textbook_question")
+          .select("*")
+          .eq("book_id", bookId)
+          .eq("page_number", hintPageNum)
+          .eq("question_number", hintQNum)
+          .eq("sub_num", 0)
+          .limit(1);
+        tqRow = tqs?.[0] || null;
+        if (tqRow?.question_id && !resolvedQid && uuidRe.test(String(tqRow.question_id))) {
+          resolvedQid = String(tqRow.question_id).trim();
+        }
+      }
+      if (tqRow?.ingest_batch_id && !batchId) {
+        batchId = String(tqRow.ingest_batch_id).trim();
+      }
+    }
+
+    if (!stgRow && batchId && resolvedQid) {
+      const { data: srs } = await db
+        .from("question_ingest_staging")
+        .select("*")
+        .eq("batch_id", batchId)
+        .eq("matched_question_id", resolvedQid)
+        .limit(1);
+      stgRow = srs?.[0] || null;
+    }
+
+    let qRow: any = null;
+    if (resolvedQid) {
+      const { data: qr } = await db.from("question_db").select("*").eq("question_id", resolvedQid).maybeSingle();
+      qRow = qr || null;
+    }
+
+    if (!qRow && !stgRow) {
+      return jsonError(404, "소문항으로 분리할 대상 문항을 찾을 수 없습니다.");
+    }
+    if (qRow && isConfidentialQuestionObj(qRow)) {
+      return jsonError(403, "대외비 진단평가·입학테스트 문항은 수정할 수 없습니다.");
+    }
+
+    const rawMeta = asObject(tqRow?.raw_metadata || stgRow?.payload);
+    const curSubNum = Number(tqRow?.sub_num ?? rawMeta.sub_num ?? qRow?.sub_num ?? 0) || 0;
+    if (curSubNum !== 0) {
+      return jsonError(400, "이미 소문항 번호(sub_num > 0)가 부여된 문항입니다.");
+    }
+
+    const parseBoxObj = (val: unknown): Record<string, any> | null => {
+      if (!val) return null;
+      if (typeof val === "string") {
+        try {
+          const p = JSON.parse(val);
+          return p && typeof p === "object" ? p : null;
+        } catch {
+          return null;
+        }
+      }
+      return typeof val === "object" ? (val as Record<string, any>) : null;
+    };
+
+    const img1 = String(rawMeta.image_url || qRow?.image_url || "").trim() || null;
+    const img2 = String(rawMeta.image_2_url || qRow?.image_2_url || "").trim() || null;
+    const box1 = parseBoxObj(rawMeta.image_box || qRow?.image_box);
+    const box2 = parseBoxObj(rawMeta.image_2_box || qRow?.image_2_box);
+    const img1Type = String(rawMeta.image_type || qRow?.image_type || "FIGURE").trim() || "FIGURE";
+    const img2Type = String(rawMeta.image_2_type || qRow?.image_2_type || img1Type).trim() || "FIGURE";
+
+    const baseQuestion = String(qRow?.question || rawMeta.question || "").trim();
+
+    // 본문에 (1) ... (2) ... 가 함께 적혀 있는 경우 공통 발문 + (1)발문 / (2)발문으로 분리
+    let qText1 = baseQuestion;
+    let qText2 = baseQuestion;
+    let hasInlineOneTwo = false;
+    const mSub1 = /(?:^|\n|\s)(\(\s*1\s*\))/.exec(baseQuestion);
+    if (mSub1 && !/\(\s*3\s*\)/.test(baseQuestion)) {
+      const idx1 = mSub1.index + (mSub1[0].length - mSub1[1].length);
+      const after1 = baseQuestion.slice(idx1 + mSub1[1].length);
+      const mSub2 = /(?:^|\n|\s)(\(\s*2\s*\))/.exec(after1);
+      if (mSub2) {
+        const idx2 = idx1 + mSub1[1].length + mSub2.index + (mSub2[0].length - mSub2[1].length);
+        const stemPart = baseQuestion.slice(0, idx1).trim();
+        const sub1Part = baseQuestion.slice(idx1, idx2).trim();
+        const sub2Part = baseQuestion.slice(idx2).trim();
+        qText1 = stemPart ? `${stemPart}\n${sub1Part}` : sub1Part;
+        qText2 = stemPart ? `${stemPart}\n${sub2Part}` : sub2Part;
+        hasInlineOneTwo = true;
+      }
+    }
+
+    const hasTwoImages = Boolean(img1 && img2);
+    if (!hasTwoImages && !hasInlineOneTwo) {
+      return jsonError(
+        400,
+        "분리할 2개의 이미지(image_url + image_2_url) 또는 본문 내 (1)/(2) 소문항 구분을 찾을 수 없습니다."
+      );
+    }
+
+    const sub1Img = img1;
+    const sub1Box = box1;
+    const sub2Img = hasTwoImages ? img2 : img1;
+    const sub2Box = hasTwoImages
+      ? box2
+      : box1
+        ? { ...box1, is_shared_stem: true }
+        : null;
+    const sub1FinalBox = !hasTwoImages && box1 ? { ...box1, is_shared_stem: true } : sub1Box;
+
+    const rewriteSourceFp = (fp: unknown, nextSub: number): string | null => {
+      const s = typeof fp === "string" ? fp.trim() : "";
+      if (!s) return null;
+      const parts = s.split("#");
+      if (parts.length >= 5) {
+        parts[parts.length - 2] = String(nextSub);
+        parts[parts.length - 1] = "0";
+        return parts.join("#");
+      }
+      return `${s}#sub${nextSub}`;
+    };
+
+    const pageNum = Number(tqRow?.page_number || hintPageNum || parsePageInt(rawMeta) || parsePageInt(qRow || {})) || 1;
+    const qNum = String(tqRow?.question_number || rawMeta.question_number || qRow?.question_number || hintQNum || "1").trim();
+    const cornerName = String(tqRow?.corner_name || rawMeta.corner_name || rawMeta.sub_unit || "").trim();
+    const baseSortOrder = Number(tqRow?.sort_order || rawMeta.sort_order || 10) || 10;
+    const sub2SortOrder = bookId ? baseSortOrder + 10 : baseSortOrder + 5;
+    const pk1 = `${pageNum}|${cornerName}|${String(baseSortOrder).padStart(4, "0")}|${qNum}|1|0`;
+    const pk2 = `${pageNum}|${cornerName}|${String(sub2SortOrder).padStart(4, "0")}|${qNum}|2|0`;
+    const now = new Date().toISOString();
+
+    // 동일 페이지의 뒤쪽 문항(textbook_question) 및 비문항(question_db_n) sort_order 를 +10 밀어 (1),(2) 사이에 비문항이 끼지 않도록 보장
+    if (bookId) {
+      const [{ data: afterTqs }, { data: afterNps }] = await Promise.all([
+        db
+          .from("textbook_question")
+          .select("tq_id, sort_order")
+          .eq("book_id", bookId)
+          .eq("page_number", pageNum)
+          .gt("sort_order", baseSortOrder)
+          .order("sort_order", { ascending: false }),
+        db
+          .from("question_db_n")
+          .select("non_problem_id, sort_order")
+          .eq("book_id", bookId)
+          .eq("page_number", pageNum)
+          .gt("sort_order", baseSortOrder)
+          .order("sort_order", { ascending: false }),
+      ]);
+      for (const r of afterTqs || []) {
+        await db
+          .from("textbook_question")
+          .update({ sort_order: (Number(r.sort_order) || baseSortOrder) + 10 })
+          .eq("tq_id", r.tq_id);
+      }
+      for (const r of afterNps || []) {
+        await db
+          .from("question_db_n")
+          .update({ sort_order: (Number(r.sort_order) || baseSortOrder) + 10 })
+          .eq("non_problem_id", r.non_problem_id);
+      }
+    }
+
+    let qid1 = "";
+    let qid2 = "";
+
+    // (A) question_db 반영 (이미 적재된 문항인 경우)
+    if (qRow) {
+      const bookTitleStr = String(qRow.book_name || qRow.source_book_name || rawMeta.book_name || "").trim();
+      let otherBookUses = false;
+      if (bookId) {
+        const { data: otherTqs } = await db
+          .from("textbook_question")
+          .select("tq_id")
+          .eq("question_id", qRow.question_id)
+          .neq("book_id", bookId)
+          .limit(1);
+        otherBookUses = Boolean(otherTqs && otherTqs.length > 0);
+      }
+
+      const canMutateInPlace = !qRow.content_locked && !otherBookUses;
+      if (canMutateInPlace) {
+        qid1 = String(qRow.question_id);
+        const upd1: Record<string, any> = {
+          sub_num: 1,
+          question: qText1,
+          image_url: sub1Img,
+          image_box: sub1FinalBox,
+          image_type: sub1Img ? img1Type : null,
+          image_2_url: null,
+          image_2_box: null,
+          image_2_type: null,
+          has_visual: Boolean(sub1Img),
+          source_fingerprint: rewriteSourceFp(qRow.source_fingerprint, 1),
+          updated_at: now,
+        };
+        let { error: u1Err } = await db.from("question_db").update(upd1).eq("question_id", qid1);
+        if (u1Err && isMissingV3ColumnError(u1Err)) {
+          const retry = await db.from("question_db").update(stripV3QuestionColumns(upd1)).eq("question_id", qid1);
+          u1Err = retry.error;
+        }
+        if (u1Err) return jsonError(500, `1번 소문항 분리 저장 실패: ${u1Err.message}`);
+      } else {
+        qid1 = randomUUID();
+        const rec1 = buildQuestionDbInsertRow(
+          {
+            ...qRow,
+            question_id: qid1,
+            item_id: null,
+            origin_question_id: qRow.question_id,
+            sub_num: 1,
+            question: qText1,
+            image_url: sub1Img,
+            image_box: sub1FinalBox,
+            image_type: sub1Img ? img1Type : null,
+            image_2_url: null,
+            image_2_box: null,
+            image_2_type: null,
+            has_visual: Boolean(sub1Img),
+            source_fingerprint: rewriteSourceFp(qRow.source_fingerprint, 1),
+            visual_fingerprint: null,
+          },
+          bookTitleStr
+        );
+        delete rec1.content_hash;
+        let { error: i1Err } = await db.from("question_db").insert(rec1);
+        if (i1Err && isMissingV3ColumnError(i1Err)) {
+          const retry = await db.from("question_db").insert(stripV3QuestionColumns(rec1));
+          i1Err = retry.error;
+        }
+        if (i1Err) return jsonError(500, `1번 소문항 신규 생성 실패: ${i1Err.message}`);
+      }
+
+      qid2 = randomUUID();
+      const rec2 = buildQuestionDbInsertRow(
+        {
+          ...qRow,
+          question_id: qid2,
+          item_id: null,
+          // 2번 소문항은 1번 소문항의 개편 대체본(superseding revision)이 아니라 형제 소문항이므로 origin_question_id 를 비워 두어 1번이 구버전으로 숨겨지지 않게 함
+          origin_question_id: null,
+          sub_num: 2,
+          question: qText2,
+          image_url: sub2Img,
+          image_box: sub2Box,
+          image_type: sub2Img ? img2Type : null,
+          image_2_url: null,
+          image_2_box: null,
+          image_2_type: null,
+          has_visual: Boolean(sub2Img),
+          source_fingerprint: rewriteSourceFp(qRow.source_fingerprint, 2),
+          visual_fingerprint: null,
+        },
+        bookTitleStr
+      );
+      delete rec2.content_hash;
+      let { error: i2Err } = await db.from("question_db").insert(rec2);
+      if (i2Err && isMissingV3ColumnError(i2Err)) {
+        const retry = await db.from("question_db").insert(stripV3QuestionColumns(rec2));
+        i2Err = retry.error;
+      }
+      if (i2Err) return jsonError(500, `2번 소문항 생성 실패: ${i2Err.message}`);
+      invalidateSupersededLineageCache();
+    }
+
+    const buildSplitPayload = (
+      baseObj: Record<string, any>,
+      nextSub: 1 | 2,
+      nextQid: string,
+      nextQText: string,
+      nextImg: string | null,
+      nextBox: Record<string, any> | null,
+      nextImgType: string,
+      nextSort: number,
+      nextPk: string
+    ) => {
+      const copy: Record<string, any> = {
+        ...baseObj,
+        ...(nextQid ? { question_id: nextQid } : {}),
+        sub_num: nextSub,
+        sub_sub_num: 0,
+        sort_order: nextSort,
+        placement_key: nextPk,
+        question: nextQText,
+        image_url: nextImg,
+        imageUrl: nextImg,
+        image_box: nextBox,
+        image_type: nextImg ? nextImgType : null,
+        image_2_url: null,
+        image2Url: null,
+        image_2_box: null,
+        image_2_type: null,
+        image_2_deleted: true,
+        has_visual: Boolean(nextImg),
+        figure_crops: nextBox ? [{ ...nextBox, image_url: nextImg, file: nextImg }] : [],
+        source_fingerprint: rewriteSourceFp(baseObj.source_fingerprint, nextSub),
+      };
+      if (nextSub === 2) {
+        delete copy.board_slide_plan;
+        delete copy.board_image_scales;
+        delete copy.board_item_gaps;
+      }
+      return copy;
+    };
+
+    // (B) textbook_question 수록 테이블 반영
+    if (tqRow && bookId && qid1 && qid2) {
+      const meta1 = buildSplitPayload(
+        asObject(tqRow.raw_metadata),
+        1,
+        qid1,
+        qText1,
+        sub1Img,
+        sub1FinalBox,
+        img1Type,
+        baseSortOrder,
+        pk1
+      );
+      const meta2 = buildSplitPayload(
+        asObject(tqRow.raw_metadata),
+        2,
+        qid2,
+        qText2,
+        sub2Img,
+        sub2Box,
+        img2Type,
+        sub2SortOrder,
+        pk2
+      );
+
+      // 페이지 수동 구간 플랜 또는 최하단 여백 키가 저장되어 있었다면 기존 단일 키를 새 소문항 키로 자동 치환
+      if (Array.isArray(meta1.board_slide_plan)) {
+        const oldProbKey = `prob:${tqRow.question_id}`;
+        meta1.board_slide_plan = meta1.board_slide_plan.map((grp: any) =>
+          Array.isArray(grp)
+            ? grp.flatMap((k: string) => (k === oldProbKey ? [`prob:${qid1}`, `prob:${qid2}`] : [k]))
+            : grp
+        );
+      }
+      if (meta1.board_item_gaps && typeof meta1.board_item_gaps === "object") {
+        const gapsCopy = { ...asObject(meta1.board_item_gaps) };
+        const oldTailKey = `tail:prob:${tqRow.question_id}`;
+        if (gapsCopy[oldTailKey] !== undefined) {
+          gapsCopy[`tail:prob:${qid2}`] = gapsCopy[oldTailKey];
+          delete gapsCopy[oldTailKey];
+          meta1.board_item_gaps = gapsCopy;
+        }
+      }
+
+      const { error: tqUpdErr } = await db
+        .from("textbook_question")
+        .update({
+          question_id: qid1,
+          sub_num: 1,
+          sort_order: baseSortOrder,
+          placement_key: pk1,
+          question: qText1,
+          raw_metadata: meta1,
+        })
+        .eq("tq_id", tqRow.tq_id);
+      if (tqUpdErr) return jsonError(500, `교재 수록 1번 소문항 갱신 실패: ${tqUpdErr.message}`);
+
+      const newTqRow: Record<string, any> = { ...tqRow };
+      delete newTqRow.tq_id;
+      newTqRow.question_id = qid2;
+      newTqRow.sub_num = 2;
+      newTqRow.sub_sub_num = 0;
+      newTqRow.sort_order = sub2SortOrder;
+      newTqRow.placement_key = pk2;
+      newTqRow.question = qText2;
+      newTqRow.raw_metadata = meta2;
+
+      const { error: tqInsErr } = await db.from("textbook_question").insert(newTqRow);
+      if (tqInsErr) return jsonError(500, `교재 수록 2번 소문항 추가 실패: ${tqInsErr.message}`);
+    }
+
+    // (C) question_ingest_staging 대기실 행도 동일하게 2개 행으로 분리 동기화 (REVIEW 배치 단독 상태도 지원)
+    let newStagingId2: number | null = null;
+    if (stgRow) {
+      const bId = String(stgRow.batch_id);
+      // 같은 배치·같은 쪽의 뒤쪽 staging sort_order / placement_key 중 충돌 방지
+      const pl1 = buildSplitPayload(
+        asObject(stgRow.payload),
+        1,
+        qid1 || String(asObject(stgRow.payload).question_id || randomUUID()),
+        qText1,
+        sub1Img,
+        sub1FinalBox,
+        img1Type,
+        baseSortOrder,
+        pk1
+      );
+      const pl2 = buildSplitPayload(
+        asObject(stgRow.payload),
+        2,
+        qid2 || randomUUID(),
+        qText2,
+        sub2Img,
+        sub2Box,
+        img2Type,
+        sub2SortOrder,
+        pk2
+      );
+
+      let stgPk1 = pk1;
+      let stgPk2 = pk2;
+      const { data: collideCheck } = await db
+        .from("question_ingest_staging")
+        .select("staging_id, placement_key")
+        .eq("batch_id", bId)
+        .in("placement_key", [stgPk1, stgPk2]);
+      const occupiedPks = new Set(
+        (collideCheck || [])
+          .filter((r: any) => Number(r.staging_id) !== Number(stgRow.staging_id))
+          .map((r: any) => String(r.placement_key))
+      );
+      if (occupiedPks.has(stgPk1)) stgPk1 = `${pk1}|s${stgRow.staging_id}`;
+      if (occupiedPks.has(stgPk2)) stgPk2 = `${pk2}|s${stgRow.staging_id}`;
+      pl1.placement_key = stgPk1;
+      pl2.placement_key = stgPk2;
+
+      const nextDec1 = qid1 ? "LINK_EXISTING" : stgRow.decision === "SKIP" ? "CREATE_NEW" : stgRow.decision;
+      const nextDec2 = qid2 ? "LINK_EXISTING" : "CREATE_NEW";
+
+      const { error: st1Err } = await db
+        .from("question_ingest_staging")
+        .update({
+          placement_key: stgPk1,
+          payload: pl1,
+          source_fingerprint: pl1.source_fingerprint || null,
+          matched_question_id: qid1 || null,
+          match_status: qid1 ? "SAME_AS_EXISTING" : "NEW",
+          decision: nextDec1,
+          decided_by: staff.name,
+          decided_at: now,
+        })
+        .eq("staging_id", stgRow.staging_id);
+      if (st1Err) return jsonError(500, `대기실 1번 소문항 갱신 실패: ${st1Err.message}`);
+
+      const { data: st2Inserted, error: st2Err } = await db
+        .from("question_ingest_staging")
+        .insert({
+          batch_id: bId,
+          placement_key: stgPk2,
+          payload: pl2,
+          text_fingerprint: stgRow.text_fingerprint || null,
+          visual_fingerprint: null,
+          source_fingerprint: pl2.source_fingerprint || null,
+          match_status: qid2 ? "SAME_AS_EXISTING" : "NEW",
+          matched_question_id: qid2 || null,
+          audit_flags: { split_from_staging_id: stgRow.staging_id, split_by: staff.name, split_at: now },
+          decision: nextDec2,
+          decided_by: staff.name,
+          decided_at: now,
+        })
+        .select("staging_id")
+        .maybeSingle();
+      if (st2Err) return jsonError(500, `대기실 2번 소문항 추가 실패: ${st2Err.message}`);
+      newStagingId2 = st2Inserted?.staging_id ? Number(st2Inserted.staging_id) : null;
+
+      // 배치 stats.board_slide_plans 에 저장된 수동 구간 플랜도 동기화
+      const { batch } = await loadBatch(db, bId);
+      if (batch) {
+        const stObj = { ...asObject(batch.stats) };
+        const plans = { ...asObject(stObj.board_slide_plans) };
+        const pageKey = String(pageNum);
+        if (Array.isArray(plans[pageKey])) {
+          const oldKeys = new Set(
+            [
+              resolvedQid ? `prob:${resolvedQid}` : "",
+              `prob:staging-${stgRow.staging_id}`,
+            ].filter(Boolean)
+          );
+          const repKeys = qid1 && qid2
+            ? [`prob:${qid1}`, `prob:${qid2}`]
+            : [`prob:staging-${stgRow.staging_id}`, ...(newStagingId2 ? [`prob:staging-${newStagingId2}`] : [])];
+          plans[pageKey] = plans[pageKey].map((grp: any) =>
+            Array.isArray(grp) ? grp.flatMap((k: string) => (oldKeys.has(k) ? repKeys : [k])) : grp
+          );
+          stObj.board_slide_plans = plans;
+          await db.from("ingest_batch").update({ stats: stObj }).eq("batch_id", bId);
+        }
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      sub_1_question_id: qid1 || `staging-${stgRow?.staging_id}`,
+      sub_2_question_id: qid2 || (newStagingId2 ? `staging-${newStagingId2}` : null),
+    });
+  }
+
+  // 5) 페이지별 전자칠판 구간(슬라이드) 수동 분할·병합·초기화 구성 저장
+  //    (question_db 본문/이미지를 건드리지 않고 수록·배치 JSONB 메타데이터에 저장하므로 출간 잠금 교재에서도 안전하게 동작)
+  if (action === "save_page_slide_plan") {
+    let bookId = body?.book_id ? String(body.book_id).trim() : "";
+    const bookName = body?.book_name ? String(body.book_name).normalize("NFC").trim() : "";
+    let batchId = body?.batch_id ? String(body.batch_id).trim() : "";
+    const pageNumber = Number(body?.page_number) || 0;
+    if (pageNumber <= 0) {
+      return jsonError(400, "유효한 쪽 번호(page_number)가 필요합니다.");
+    }
+
+    const cleanGroups = sanitizeSlideGroupMatrix(body?.slide_groups);
+    const pageKey = String(pageNumber);
+
+    if (!bookId && bookName) {
+      const { data: tbList } = await db
+        .from("textbook")
+        .select("book_id")
+        .eq("title", bookName)
+        .order("created_at", { ascending: false })
+        .limit(1);
+      if (tbList && tbList[0]?.book_id) {
+        bookId = String(tbList[0].book_id).trim();
+      }
+    }
+
+    if (batchId && !bookId) {
+      const { batch } = await loadBatch(db, batchId);
+      if (batch?.target_book_id) {
+        bookId = String(batch.target_book_id).trim();
+      }
+    } else if (bookId && !batchId) {
+      const { data: lb } = await db
+        .from("ingest_batch")
+        .select("batch_id")
+        .eq("target_book_id", bookId)
+        .in("status", ["APPLIED", "REVIEW"])
+        .order("created_at", { ascending: false })
+        .limit(1);
+      if (lb && lb[0]?.batch_id) {
+        batchId = String(lb[0].batch_id).trim();
+      }
+    }
+
+    let persisted = false;
+
+    // (A) 연결된 원고 배치(ingest_batch.stats.board_slide_plans) 동기화
+    if (batchId) {
+      const { batch } = await loadBatch(db, batchId);
+      if (batch) {
+        const st = { ...asObject(batch.stats) };
+        const plans = { ...asObject(st.board_slide_plans) };
+        if (cleanGroups) plans[pageKey] = cleanGroups;
+        else delete plans[pageKey];
+        st.board_slide_plans = plans;
+        const { error: bErr } = await db
+          .from("ingest_batch")
+          .update({ stats: st })
+          .eq("batch_id", batchId);
+        if (!bErr) persisted = true;
+      }
+    }
+
+    // (B) 교재 수록 테이블(textbook_question.raw_metadata / 비문항만 있는 쪽은 question_db_n.raw_source_tags) 저장
+    if (bookId) {
+      const { data: tqRows } = await db
+        .from("textbook_question")
+        .select("tq_id, raw_metadata")
+        .eq("book_id", bookId)
+        .eq("page_number", pageNumber)
+        .order("sort_order", { ascending: true })
+        .order("tq_id", { ascending: true });
+
+      if (tqRows && tqRows.length > 0) {
+        const first = tqRows[0];
+        const firstMeta = { ...asObject(first.raw_metadata) };
+        if (cleanGroups) firstMeta.board_slide_plan = cleanGroups;
+        else delete firstMeta.board_slide_plan;
+        const { error: tqErr } = await db
+          .from("textbook_question")
+          .update({ raw_metadata: firstMeta })
+          .eq("tq_id", first.tq_id);
+        if (!tqErr) persisted = true;
+
+        for (const extra of tqRows.slice(1)) {
+          const em = asObject(extra.raw_metadata);
+          if (em.board_slide_plan !== undefined) {
+            const nextEm = { ...em };
+            delete nextEm.board_slide_plan;
+            await db.from("textbook_question").update({ raw_metadata: nextEm }).eq("tq_id", extra.tq_id);
+          }
+        }
+      }
+
+      const { data: npRows } = await db
+        .from("question_db_n")
+        .select("non_problem_id, raw_source_tags")
+        .eq("book_id", bookId)
+        .eq("page_number", pageNumber)
+        .order("sort_order", { ascending: true });
+
+      if (npRows && npRows.length > 0) {
+        if (!tqRows || tqRows.length === 0) {
+          const firstNp = npRows[0];
+          const tags = { ...asObject(firstNp.raw_source_tags) };
+          if (cleanGroups) tags.board_slide_plan = cleanGroups;
+          else delete tags.board_slide_plan;
+          const { error: npErr } = await db
+            .from("question_db_n")
+            .update({ raw_source_tags: tags })
+            .eq("non_problem_id", firstNp.non_problem_id);
+          if (!npErr) persisted = true;
+          for (const extraNp of npRows.slice(1)) {
+            const et = asObject(extraNp.raw_source_tags);
+            if (et.board_slide_plan !== undefined) {
+              const nextEt = { ...et };
+              delete nextEt.board_slide_plan;
+              await db.from("question_db_n").update({ raw_source_tags: nextEt }).eq("non_problem_id", extraNp.non_problem_id);
+            }
+          }
+        } else {
+          for (const extraNp of npRows) {
+            const et = asObject(extraNp.raw_source_tags);
+            if (et.board_slide_plan !== undefined) {
+              const nextEt = { ...et };
+              delete nextEt.board_slide_plan;
+              await db.from("question_db_n").update({ raw_source_tags: nextEt }).eq("non_problem_id", extraNp.non_problem_id);
+            }
+          }
+        }
+      }
+    }
+
+    // (C) textbook 행 없이 question_db.book_name 으로만 열리는 QDB_DIRECT 레거시 교재 폴백 (잠금 제외 컬럼 visual_spec 사용)
+    if (!persisted && bookName) {
+      const [{ data: directA }, { data: directB }] = await Promise.all([
+        db.from("question_db").select("question_id, page_number, final_printed_page, detected_page_num, doc_page_seq, sort_order, visual_spec").eq("book_name", bookName).limit(1500),
+        db.from("question_db").select("question_id, page_number, final_printed_page, detected_page_num, doc_page_seq, sort_order, visual_spec").eq("source_book_name", bookName).limit(1500),
+      ]);
+      const seen = new Set<string>();
+      const pageQs: Array<Record<string, any>> = [];
+      for (const q of [...(directA || []), ...(directB || [])]) {
+        const qid = String(q?.question_id || "").trim();
+        if (!qid || seen.has(qid)) continue;
+        seen.add(qid);
+        if (parsePageInt(q) === pageNumber) pageQs.push(q);
+      }
+      pageQs.sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0));
+      if (pageQs.length > 0) {
+        const firstQ = pageQs[0];
+        const vs = { ...asObject(firstQ.visual_spec) };
+        if (cleanGroups) vs.board_slide_plan = cleanGroups;
+        else delete vs.board_slide_plan;
+        const { error: vsErr } = await db
+          .from("question_db")
+          .update({ visual_spec: vs })
+          .eq("question_id", firstQ.question_id);
+        if (!vsErr) persisted = true;
+        for (const extraQ of pageQs.slice(1)) {
+          const evs = asObject(extraQ.visual_spec);
+          if (evs.board_slide_plan !== undefined) {
+            const nextEvs = { ...evs };
+            delete nextEvs.board_slide_plan;
+            await db.from("question_db").update({ visual_spec: nextEvs }).eq("question_id", extraQ.question_id);
+          }
+        }
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      persisted,
+      page_number: pageNumber,
+      slide_groups: cleanGroups,
+    });
+  }
+
+  // 6) 개별 이미지 강제 배율(확대·축소·가로 100% 채움) 영구 저장
+  //    (scale_value === -1 이면 칠판 카드 가로 100% 채움, 0.25~5.0 이면 강제 배율, null/0 이면 자동 크기 복원)
+  if (action === "save_image_scale") {
+    let bookId = body?.book_id ? String(body.book_id).trim() : "";
+    const bookName = body?.book_name ? String(body.book_name).normalize("NFC").trim() : "";
+    let batchId = body?.batch_id ? String(body.batch_id).trim() : "";
+    const pageNumber = Number(body?.page_number) || 0;
+    const imageKey = String(body?.image_key || "").trim();
+    if (!imageKey) {
+      return jsonError(400, "이미지 식별 키(image_key)가 필요합니다.");
+    }
+
+    const rawVal = body?.scale_value;
+    let cleanScale: number | null = null;
+    if (rawVal !== null && rawVal !== undefined && rawVal !== "") {
+      const num = Number(rawVal);
+      if (num === -1) cleanScale = -1;
+      else if (Number.isFinite(num) && num >= 0.25 && num <= 5.0) {
+        cleanScale = Math.round(num * 100) / 100;
+      }
+    }
+
+    if (!bookId && bookName) {
+      const { data: tbList } = await db
+        .from("textbook")
+        .select("book_id")
+        .eq("title", bookName)
+        .order("created_at", { ascending: false })
+        .limit(1);
+      if (tbList && tbList[0]?.book_id) bookId = String(tbList[0].book_id).trim();
+    }
+    if (batchId && !bookId) {
+      const { batch } = await loadBatch(db, batchId);
+      if (batch?.target_book_id) bookId = String(batch.target_book_id).trim();
+    } else if (bookId && !batchId) {
+      const { data: lb } = await db
+        .from("ingest_batch")
+        .select("batch_id")
+        .eq("target_book_id", bookId)
+        .in("status", ["APPLIED", "REVIEW"])
+        .order("created_at", { ascending: false })
+        .limit(1);
+      if (lb && lb[0]?.batch_id) batchId = String(lb[0].batch_id).trim();
+    }
+
+    let persisted = false;
+
+    if (batchId) {
+      const { batch } = await loadBatch(db, batchId);
+      if (batch) {
+        const st = { ...asObject(batch.stats) };
+        const scales = { ...sanitizeImageScalesMap(st.board_image_scales) };
+        if (cleanScale !== null) scales[imageKey] = cleanScale;
+        else delete scales[imageKey];
+        st.board_image_scales = scales;
+        const { error: bErr } = await db.from("ingest_batch").update({ stats: st }).eq("batch_id", batchId);
+        if (!bErr) persisted = true;
+      }
+    }
+
+    if (bookId && pageNumber > 0) {
+      const { data: tqRows } = await db
+        .from("textbook_question")
+        .select("tq_id, raw_metadata")
+        .eq("book_id", bookId)
+        .eq("page_number", pageNumber)
+        .order("sort_order", { ascending: true })
+        .order("tq_id", { ascending: true });
+
+      if (tqRows && tqRows.length > 0) {
+        const first = tqRows[0];
+        const fm = { ...asObject(first.raw_metadata) };
+        const scales = { ...sanitizeImageScalesMap(fm.board_image_scales) };
+        if (cleanScale !== null) scales[imageKey] = cleanScale;
+        else delete scales[imageKey];
+        if (Object.keys(scales).length > 0) fm.board_image_scales = scales;
+        else delete fm.board_image_scales;
+        const { error: tqErr } = await db.from("textbook_question").update({ raw_metadata: fm }).eq("tq_id", first.tq_id);
+        if (!tqErr) persisted = true;
+      } else {
+        const { data: npRows } = await db
+          .from("question_db_n")
+          .select("non_problem_id, raw_source_tags")
+          .eq("book_id", bookId)
+          .eq("page_number", pageNumber)
+          .order("sort_order", { ascending: true })
+          .limit(1);
+        if (npRows && npRows.length > 0) {
+          const tags = { ...asObject(npRows[0].raw_source_tags) };
+          const scales = { ...sanitizeImageScalesMap(tags.board_image_scales) };
+          if (cleanScale !== null) scales[imageKey] = cleanScale;
+          else delete scales[imageKey];
+          if (Object.keys(scales).length > 0) tags.board_image_scales = scales;
+          else delete tags.board_image_scales;
+          const { error: npErr } = await db
+            .from("question_db_n")
+            .update({ raw_source_tags: tags })
+            .eq("non_problem_id", npRows[0].non_problem_id);
+          if (!npErr) persisted = true;
+        }
+      }
+    }
+
+    if (!persisted && bookName && pageNumber > 0) {
+      const [{ data: directA }, { data: directB }] = await Promise.all([
+        db.from("question_db").select("question_id, page_number, final_printed_page, detected_page_num, doc_page_seq, sort_order, visual_spec").eq("book_name", bookName).limit(1500),
+        db.from("question_db").select("question_id, page_number, final_printed_page, detected_page_num, doc_page_seq, sort_order, visual_spec").eq("source_book_name", bookName).limit(1500),
+      ]);
+      const pageQs = [...(directA || []), ...(directB || [])]
+        .filter((q) => q?.question_id && parsePageInt(q) === pageNumber)
+        .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0));
+      if (pageQs.length > 0) {
+        const vs = { ...asObject(pageQs[0].visual_spec) };
+        const scales = { ...sanitizeImageScalesMap(vs.board_image_scales) };
+        if (cleanScale !== null) scales[imageKey] = cleanScale;
+        else delete scales[imageKey];
+        if (Object.keys(scales).length > 0) vs.board_image_scales = scales;
+        else delete vs.board_image_scales;
+        const { error: vsErr } = await db.from("question_db").update({ visual_spec: vs }).eq("question_id", pageQs[0].question_id);
+        if (!vsErr) persisted = true;
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      persisted,
+      image_key: imageKey,
+      scale_value: cleanScale,
+    });
+  }
+
+  // 7) 상하로 배치된 문제·소문항 간 판서 여백(간격 px 또는 -1 화면 균등 배분) 영구 저장
+  if (action === "save_item_gaps") {
+    let bookId = body?.book_id ? String(body.book_id).trim() : "";
+    const bookName = body?.book_name ? String(body.book_name).normalize("NFC").trim() : "";
+    let batchId = body?.batch_id ? String(body.batch_id).trim() : "";
+    const pageNumber = Number(body?.page_number) || 0;
+
+    const rawUpdates: Record<string, unknown> = {};
+    if (body?.gap_updates && typeof body.gap_updates === "object") {
+      Object.assign(rawUpdates, asObject(body.gap_updates));
+    } else if (body?.gap_key) {
+      rawUpdates[String(body.gap_key).trim()] = body.gap_value;
+    }
+
+    const parsedUpdates: Record<string, number | null> = {};
+    for (const [k, rawVal] of Object.entries(rawUpdates)) {
+      const key = String(k || "").trim();
+      if (!key) continue;
+      if (rawVal === null || rawVal === undefined || rawVal === "") {
+        parsedUpdates[key] = null;
+      } else {
+        const num = Number(rawVal);
+        if (num === -1) parsedUpdates[key] = -1;
+        else if (Number.isFinite(num)) {
+          const snapped = Math.max(-360, Math.min(640, Math.round(num / 20) * 20));
+          parsedUpdates[key] = snapped === 0 ? null : snapped;
+        }
+      }
+    }
+    if (Object.keys(parsedUpdates).length === 0) {
+      return jsonError(400, "저장할 간격 식별 키(gap_updates)가 필요합니다.");
+    }
+
+    const applyGapUpdates = (prevRaw: unknown): Record<string, number> => {
+      const nextMap = { ...sanitizeItemGapsMap(prevRaw) };
+      for (const [k, val] of Object.entries(parsedUpdates)) {
+        if (val !== null) nextMap[k] = val;
+        else delete nextMap[k];
+      }
+      return nextMap;
+    };
+
+    if (!bookId && bookName) {
+      const { data: tbList } = await db
+        .from("textbook")
+        .select("book_id")
+        .eq("title", bookName)
+        .order("created_at", { ascending: false })
+        .limit(1);
+      if (tbList && tbList[0]?.book_id) bookId = String(tbList[0].book_id).trim();
+    }
+    if (batchId && !bookId) {
+      const { batch } = await loadBatch(db, batchId);
+      if (batch?.target_book_id) bookId = String(batch.target_book_id).trim();
+    } else if (bookId && !batchId) {
+      const { data: lb } = await db
+        .from("ingest_batch")
+        .select("batch_id")
+        .eq("target_book_id", bookId)
+        .in("status", ["APPLIED", "REVIEW"])
+        .order("created_at", { ascending: false })
+        .limit(1);
+      if (lb && lb[0]?.batch_id) batchId = String(lb[0].batch_id).trim();
+    }
+
+    let persisted = false;
+
+    if (batchId) {
+      const { batch } = await loadBatch(db, batchId);
+      if (batch) {
+        const st = { ...asObject(batch.stats) };
+        st.board_item_gaps = applyGapUpdates(st.board_item_gaps);
+        const { error: bErr } = await db.from("ingest_batch").update({ stats: st }).eq("batch_id", batchId);
+        if (!bErr) persisted = true;
+      }
+    }
+
+    if (bookId && pageNumber > 0) {
+      const { data: tqRows } = await db
+        .from("textbook_question")
+        .select("tq_id, raw_metadata")
+        .eq("book_id", bookId)
+        .eq("page_number", pageNumber)
+        .order("sort_order", { ascending: true })
+        .order("tq_id", { ascending: true });
+
+      if (tqRows && tqRows.length > 0) {
+        const first = tqRows[0];
+        const fm = { ...asObject(first.raw_metadata) };
+        const nextGaps = applyGapUpdates(fm.board_item_gaps);
+        if (Object.keys(nextGaps).length > 0) fm.board_item_gaps = nextGaps;
+        else delete fm.board_item_gaps;
+        const { error: tqErr } = await db.from("textbook_question").update({ raw_metadata: fm }).eq("tq_id", first.tq_id);
+        if (!tqErr) persisted = true;
+      } else {
+        const { data: npRows } = await db
+          .from("question_db_n")
+          .select("non_problem_id, raw_source_tags")
+          .eq("book_id", bookId)
+          .eq("page_number", pageNumber)
+          .order("sort_order", { ascending: true })
+          .limit(1);
+        if (npRows && npRows.length > 0) {
+          const tags = { ...asObject(npRows[0].raw_source_tags) };
+          const nextGaps = applyGapUpdates(tags.board_item_gaps);
+          if (Object.keys(nextGaps).length > 0) tags.board_item_gaps = nextGaps;
+          else delete tags.board_item_gaps;
+          const { error: npErr } = await db
+            .from("question_db_n")
+            .update({ raw_source_tags: tags })
+            .eq("non_problem_id", npRows[0].non_problem_id);
+          if (!npErr) persisted = true;
+        }
+      }
+    }
+
+    if (!persisted && bookName && pageNumber > 0) {
+      const [{ data: directA }, { data: directB }] = await Promise.all([
+        db.from("question_db").select("question_id, page_number, final_printed_page, detected_page_num, doc_page_seq, sort_order, visual_spec").eq("book_name", bookName).limit(1500),
+        db.from("question_db").select("question_id, page_number, final_printed_page, detected_page_num, doc_page_seq, sort_order, visual_spec").eq("source_book_name", bookName).limit(1500),
+      ]);
+      const pageQs = [...(directA || []), ...(directB || [])]
+        .filter((q) => q?.question_id && parsePageInt(q) === pageNumber)
+        .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0));
+      if (pageQs.length > 0) {
+        const vs = { ...asObject(pageQs[0].visual_spec) };
+        const nextGaps = applyGapUpdates(vs.board_item_gaps);
+        if (Object.keys(nextGaps).length > 0) vs.board_item_gaps = nextGaps;
+        else delete vs.board_item_gaps;
+        const { error: vsErr } = await db.from("question_db").update({ visual_spec: vs }).eq("question_id", pageQs[0].question_id);
+        if (!vsErr) persisted = true;
+      }
+    }
+
+    return NextResponse.json({
+      success: true,
+      persisted,
+      updates: parsedUpdates,
+    });
   }
 
   return jsonError(400, `지원하지 않는 action 입니다: ${action}`);

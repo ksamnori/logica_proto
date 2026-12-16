@@ -65,6 +65,7 @@ interface UnlockPanelProps {
    */
   externalPendingRows?: any[];
   onVerified?: (record: VerifiedGradingRecord) => void;
+  onOpenStudentLearning?: (studentId: string) => void;
 }
 
 const VERIFIED_HISTORY_STORAGE_KEY = "logica_verified_grading_history_v1";
@@ -312,6 +313,7 @@ export default function UnlockPanel({
   compact = false,
   externalPendingRows,
   onVerified,
+  onOpenStudentLearning,
 }: UnlockPanelProps) {
   const [activeTab, setActiveTab] = useState<"pending" | "history">("pending");
   const [rows, setRows] = useState<any[]>([]);
@@ -1138,7 +1140,18 @@ export default function UnlockPanel({
                   >
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5">
-                        <span className="font-bold text-slate-800 text-[12px] truncate">{name}</span>
+                        {onOpenStudentLearning && r.student_id ? (
+                          <button
+                            type="button"
+                            onClick={() => onOpenStudentLearning(r.student_id)}
+                            title={`${name} — 클릭하여 학습관리 대시보드 열기 (새 탭)`}
+                            className="font-bold text-slate-800 hover:text-indigo-600 hover:underline text-[12px] truncate text-left cursor-pointer"
+                          >
+                            {name}↗
+                          </button>
+                        ) : (
+                          <span className="font-bold text-slate-800 text-[12px] truncate">{name}</span>
+                        )}
                         <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded shrink-0">
                           가채점 {r.total_score ?? 0}점
                         </span>
@@ -1192,9 +1205,20 @@ export default function UnlockPanel({
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5">
-                      <span className="font-bold text-slate-800 text-[12px] truncate">
-                        {h.studentName}
-                      </span>
+                      {onOpenStudentLearning && h.studentId ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenStudentLearning(h.studentId)}
+                          title={`${h.studentName} — 클릭하여 학습관리 대시보드 열기 (새 탭)`}
+                          className="font-bold text-slate-800 hover:text-indigo-600 hover:underline text-[12px] truncate text-left cursor-pointer"
+                        >
+                          {h.studentName}↗
+                        </button>
+                      ) : (
+                        <span className="font-bold text-slate-800 text-[12px] truncate">
+                          {h.studentName}
+                        </span>
+                      )}
                       <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded shrink-0">
                         최종 {h.finalScore}점
                       </span>
@@ -1232,6 +1256,15 @@ export default function UnlockPanel({
                 </p>
               </div>
               <div className="flex items-center gap-3">
+                {onOpenStudentLearning && (verifyingExam.studentId || verifyingExam.student_id) && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenStudentLearning(verifyingExam.studentId || verifyingExam.student_id)}
+                    className="flex items-center gap-1.5 bg-white/20 hover:bg-white/30 text-white px-3 py-1.5 rounded-lg text-xs md:text-sm font-bold transition-colors"
+                  >
+                    <span>📋</span> 학습관리 열기 ↗
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {

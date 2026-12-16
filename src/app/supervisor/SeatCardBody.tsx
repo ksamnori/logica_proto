@@ -14,11 +14,12 @@ interface SeatCardBodyProps {
     onAdjustTime?: (deltaMin: number) => void;
     onForceRefresh?: () => void;
     onForceReset?: () => void;
+    onOpenLearning?: () => void;
 }
 
 export default function SeatCardBody({
     seat, student, now, isMounted, interactive = true,
-    onClearAway, onConfirmCheckout, onOpenEndRequest, onAdjustTime, onForceRefresh, onForceReset
+    onClearAway, onConfirmCheckout, onOpenEndRequest, onAdjustTime, onForceRefresh, onForceReset, onOpenLearning
 }: SeatCardBodyProps) {
     const isCall = student.status === 'call';
     const isAway = student.status === 'away';
@@ -54,7 +55,20 @@ export default function SeatCardBody({
             <div className="flex items-center justify-between pb-1 border-b border-slate-200 shrink-0">
                 <div className="flex items-center gap-1 min-w-0">
                     <span className="shrink-0 bg-brand text-white text-[10px] font-bold w-4 h-4 flex items-center justify-center rounded shadow-sm leading-none">{seat}</span>
-                    <span className="font-bold text-slate-900 text-[12px] truncate leading-none" title={student.name}>{student.name}</span>
+                    {interactive && onOpenLearning ? (
+                        <button
+                            type="button"
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => { e.stopPropagation(); onOpenLearning(); }}
+                            title={`${student.name} — 클릭하여 학습관리 대시보드 열기 (새 탭)`}
+                            className={`group/name flex items-center gap-0.5 min-w-0 text-left font-bold text-slate-900 hover:text-indigo-600 text-[12px] leading-none transition-colors cursor-pointer ${pe}`}
+                        >
+                            <span className="truncate group-hover/name:underline underline-offset-2">{student.name}</span>
+                            <span className="shrink-0 text-[9px] text-slate-400 group-hover/name:text-indigo-600 leading-none">↗</span>
+                        </button>
+                    ) : (
+                        <span className="font-bold text-slate-900 text-[12px] truncate leading-none" title={student.name}>{student.name}</span>
+                    )}
                 </div>
                 <div className="flex items-center gap-1 shrink-0">
                     {interactive && (

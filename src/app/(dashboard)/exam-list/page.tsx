@@ -1077,9 +1077,12 @@ export default function ExamListPage() {
               font-family: 'Pretendard', 'Nanum Gothic', sans-serif !important;
               font-weight: inherit;
               line-height: 0 !important;
-              padding-top: 0.72em !important;
-              padding-bottom: 0.01em !important;
+              padding-top: 0.38em !important;
+              padding-bottom: 0.35em !important;
             }
+            mjx-container[jax="CHTML"] mjx-mfrac > mjx-frac { padding-left: 0.12em !important; padding-right: 0.12em !important; }
+            mjx-container[jax="CHTML"] mjx-mfrac > mjx-frac > mjx-num { margin-bottom: 0.045em !important; }
+            mjx-container[jax="CHTML"] mjx-mfrac > mjx-frac > mjx-dbox mjx-den { margin-top: 0.045em !important; }
             mjx-container[jax="CHTML"] .logica-mjx-script { display: inline-block !important; transform: scale(0.70); transform-origin: 0 100%; }
             mjx-container[jax="CHTML"] .logica-mjx-script-sm { display: inline-block !important; transform: scale(0.54); transform-origin: 0 100%; }
             mjx-container[jax="CHTML"] mjx-msup > mjx-script, mjx-container[jax="CHTML"] mjx-msubsup > mjx-script { padding-right: 0.18em !important; }

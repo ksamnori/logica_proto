@@ -1,7 +1,7 @@
 // src/app/(dashboard)/learning/page.tsx
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useMemo, useRef } from "react";
 import { supabase } from "@/lib/supabase";
 import { ViewState } from "./types";
 import { useLearningFetch, LEVEL_ORDER } from "./hooks/useLearningFetch";
@@ -30,6 +30,8 @@ export default function LearningPage() {
 
   const [showCompleted, setShowCompleted] = useState<boolean>(false);
   const [showOnHold, setShowOnHold] = useState<boolean>(false);
+  const [openedFromSupervisor, setOpenedFromSupervisor] = useState<boolean>(false);
+  const hasInitializedViewRef = useRef<boolean>(false);
   const [dateFilter, setDateFilter] = useState<'ALL' | '1W' | '1M'>('ALL');
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [isGeneratingPrint, setIsGeneratingPrint] = useState(false);
@@ -95,11 +97,11 @@ export default function LearningPage() {
   const [bulkStatus, setBulkStatus] = useState({ isRunning: false, current: 0, total: 0, studentName: '' });
 
   const {
-    isAuthorized, isLoading, setIsLoading,
+    isAuthorized, isLoading, setIsLoading, isBaseLoaded,
     groupedClasses, allStudentsList, currentStats,
     globalList, setGlobalList, timelineData, setTimelineData,
     classCalendarEvents,
-    fetchBaseData, fetchStatsForTab, fetchStudentTimeline, fetchGlobalListForTab, fetchStudentClinicPreview
+    fetchBaseData, resolveTargetStudentById, fetchStatsForTab, fetchStudentTimeline, fetchGlobalListForTab, fetchStudentClinicPreview
   } = useLearningFetch();
 
   const actions = useLearningActions({
@@ -114,34 +116,79 @@ export default function LearningPage() {
   }, [isAuthorized]);
 
   useEffect(() => {
-    if (allStudentsList.length > 0) {
-      const savedTab = sessionStorage.getItem('logica_learning_tab') || 'DASHBOARD';
-      const savedViewStr = sessionStorage.getItem('logica_learning_view');
-      let view: ViewState = { type: 'ALL', classId: '', className: '', studentId: '', studentName: '' };
+    if (!isBaseLoaded || hasInitializedViewRef.current) return;
+    hasInitializedViewRef.current = true;
 
-      if (savedViewStr) {
-        try { 
-          const parsed = JSON.parse(savedViewStr); 
-          if (['ALL', 'CLASS', 'STUDENT'].includes(parsed.type)) view = parsed;
-        } catch(e){}
-      }
+    const initView = async () => {
+      const params = new URLSearchParams(window.location.search);
+      const urlStudentId = (params.get('studentId') || params.get('student_id') || '').trim();
+      const fromSource = (params.get('from') || '').trim();
 
-      const urlStudentId = new URLSearchParams(window.location.search).get('studentId');
       if (urlStudentId) {
-        const matched = allStudentsList.find(s => s.id === urlStudentId);
-        if (matched) view = { type: 'STUDENT', classId: matched.classId, className: matched.className, studentId: matched.id, studentName: matched.name };
+        const { student: targetStu, mergedList } = await resolveTargetStudentById(urlStudentId, allStudentsList);
+        if (targetStu) {
+          const targetView: ViewState = {
+            type: 'STUDENT',
+            classId: targetStu.classId,
+            className: targetStu.className,
+            studentId: targetStu.id,
+            studentName: targetStu.name,
+          };
+          setActiveTab('DASHBOARD');
+          setCurrentView(targetView);
+          setIsFilterActive(false);
+          setDateFilter('ALL');
+          setSelectedDate(null);
+
+          if (fromSource === 'supervisor') {
+            setShowOnHold(true);
+            setShowCompleted(true);
+            setOpenedFromSupervisor(true);
+          }
+
+          sessionStorage.setItem('logica_learning_tab', 'DASHBOARD');
+          sessionStorage.setItem('logica_learning_view', JSON.stringify(targetView));
+
+          params.delete('studentId');
+          params.delete('student_id');
+          params.delete('from');
+          const restSearch = params.toString();
+          const cleanUrl = `${window.location.pathname}${restSearch ? `?${restSearch}` : ''}`;
+          window.history.replaceState({}, '', cleanUrl);
+
+          if (mergedList.length > 0) {
+            fetchStatsForTab(mergedList);
+          }
+          fetchStudentTimeline(targetStu.id, targetStu.classId, mergedList);
+          return;
+        }
       }
 
-      setActiveTab(savedTab);
-      setCurrentView(view);
-      setIsFilterActive(false);
+      if (allStudentsList.length > 0) {
+        const savedTab = sessionStorage.getItem('logica_learning_tab') || 'DASHBOARD';
+        const savedViewStr = sessionStorage.getItem('logica_learning_view');
+        let view: ViewState = { type: 'ALL', classId: '', className: '', studentId: '', studentName: '' };
 
-      fetchStatsForTab(allStudentsList);
+        if (savedViewStr) {
+          try {
+            const parsed = JSON.parse(savedViewStr);
+            if (['ALL', 'CLASS', 'STUDENT'].includes(parsed.type)) view = parsed;
+          } catch (e) {}
+        }
 
-      if (view.type === 'STUDENT') fetchStudentTimeline(view.studentId, view.classId, allStudentsList);
-      else fetchGlobalListForTab(savedTab, allStudentsList);
-    }
-  }, [allStudentsList]);
+        setActiveTab(savedTab);
+        setCurrentView(view);
+        setIsFilterActive(false);
+
+        fetchStatsForTab(allStudentsList);
+
+        if (view.type === 'STUDENT') fetchStudentTimeline(view.studentId, view.classId, allStudentsList);
+        else fetchGlobalListForTab(savedTab, allStudentsList);
+      }
+    };
+
+    initView();
+  }, [isBaseLoaded, allStudentsList]);
 
   const handleMainTabClick = (tab: any) => {
     setActiveTab(tab);
@@ -160,6 +207,7 @@ export default function LearningPage() {
   };
 
   const handleViewChange = (view: ViewState) => {
+    setOpenedFromSupervisor(false);
     setCurrentView(view);
     sessionStorage.setItem('logica_learning_view', JSON.stringify(view));
     setSelectedBlocks([]); setGlobalSelectedBlocks([]); setSelectedDate(null); 
@@ -754,10 +802,15 @@ export default function LearningPage() {
                   <div className="w-10 h-10 rounded-full bg-brand text-white flex items-center justify-center font-bold shadow-sm">
                      {currentView.studentName.charAt(0)}
                   </div>
-                  <div>
-                     <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                   <div>
+                     <h2 className="text-lg font-bold text-slate-800 flex items-center gap-2 flex-wrap">
                         {currentView.studentName} 학생
                         <span className="text-xs font-bold bg-white text-slate-500 px-2 py-0.5 rounded-full border border-slate-200 shadow-sm">{currentView.className}</span>
+                        {openedFromSupervisor && (
+                          <span className="text-xs font-bold bg-indigo-50 text-indigo-700 px-2.5 py-0.5 rounded-full border border-indigo-200 shadow-sm">
+                            📡 관제탑 바로가기 · 보류/완료 항목 자동 표시 중
+                          </span>
+                        )}
                      </h2>
                   </div>
                </div>
@@ -844,41 +897,39 @@ export default function LearningPage() {
 
           {currentView.type === 'STUDENT' && (
             <div className="flex flex-col h-full overflow-hidden">
-              {activeTab !== 'DASHBOARD' && (
-                <div className="w-full flex justify-end px-5 pt-3 pb-1 -mb-1 relative z-20 pointer-events-none flex-col items-end gap-2">
-                   {activeTab === 'ARCHIVE' && (
-                      <span className="text-xs font-bold text-amber-600 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg shadow-sm pointer-events-auto">
-                        📦 완전히 극복하여 클리닉에서 제외된 오답 기록입니다.
-                      </span>
-                   )}
-                   {activeTab === 'RAW_INCORRECT' && (
-                      <span className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg shadow-sm pointer-events-auto">
-                        🔥 개별 문항 삭제/관리 버튼(✂️)을 눌러 원치 않는 오답을 영구 삭제할 수 있습니다.
-                      </span>
-                   )}
-                   <div className="flex items-center gap-2">
-                     {activeTab !== 'ARCHIVE' && activeTab !== 'RAW_INCORRECT' && (
-                       <button
-                         onClick={() => setShowOnHold(prev => !prev)}
-                         className={`pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border shadow-sm whitespace-nowrap ${
-                           showOnHold
-                             ? 'bg-amber-100 border-amber-300 text-amber-900 hover:bg-amber-200'
-                             : timelineOnHoldCount > 0
-                               ? 'bg-amber-50/80 border-amber-200 text-amber-800 hover:bg-amber-100'
-                               : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
-                         }`}
-                         title="태블릿 노출 보류(숨김) 항목 표시/숨김 전환"
-                       >
-                         <span>⏸️</span>
-                         <span>{showOnHold ? `보류 포함 (${timelineOnHoldCount})` : `보류 항목 (${timelineOnHoldCount})`}</span>
-                       </button>
-                     )}
-                     <button onClick={() => setShowCompleted(prev => !prev)} className={`pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border shadow-sm whitespace-nowrap ${showCompleted ? 'bg-blue-50 border-blue-200 text-brand hover:bg-blue-100' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'}`} title="완료된 항목 숨김/표시 전환">
-                        <span>{showCompleted ? '✅' : '🔒'}</span><span>{showCompleted ? '완료 포함' : '미완료만 보기'}</span>
+              <div className="w-full flex justify-end px-5 pt-2.5 pb-1 bg-slate-50/70 border-b border-slate-100 relative z-20 pointer-events-none flex-col items-end gap-2 shrink-0">
+                 {activeTab === 'ARCHIVE' && (
+                    <span className="text-xs font-bold text-amber-600 bg-amber-50 border border-amber-200 px-3 py-1.5 rounded-lg shadow-sm pointer-events-auto">
+                      📦 완전히 극복하여 클리닉에서 제외된 오답 기록입니다.
+                    </span>
+                 )}
+                 {activeTab === 'RAW_INCORRECT' && (
+                    <span className="text-xs font-bold text-rose-600 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg shadow-sm pointer-events-auto">
+                      🔥 개별 문항 삭제/관리 버튼(✂️)을 눌러 원치 않는 오답을 영구 삭제할 수 있습니다.
+                    </span>
+                 )}
+                 <div className="flex items-center gap-2">
+                   {activeTab !== 'ARCHIVE' && activeTab !== 'RAW_INCORRECT' && (
+                     <button
+                       onClick={() => setShowOnHold(prev => !prev)}
+                       className={`pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border shadow-sm whitespace-nowrap ${
+                         showOnHold
+                           ? 'bg-amber-100 border-amber-300 text-amber-900 hover:bg-amber-200'
+                           : timelineOnHoldCount > 0
+                             ? 'bg-amber-50/80 border-amber-200 text-amber-800 hover:bg-amber-100'
+                             : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'
+                       }`}
+                       title="태블릿 노출 보류(숨김) 항목 표시/숨김 전환"
+                     >
+                       <span>⏸️</span>
+                       <span>{showOnHold ? `보류 포함 (${timelineOnHoldCount})` : `보류 항목 (${timelineOnHoldCount})`}</span>
                      </button>
-                   </div>
-                </div>
-              )}
+                   )}
+                   <button onClick={() => setShowCompleted(prev => !prev)} className={`pointer-events-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all border shadow-sm whitespace-nowrap ${showCompleted ? 'bg-blue-50 border-blue-200 text-brand hover:bg-blue-100' : 'bg-white border-slate-200 text-slate-500 hover:bg-slate-50'}`} title="완료된 항목 숨김/표시 전환">
+                      <span>{showCompleted ? '✅' : '🔒'}</span><span>{showCompleted ? '완료 포함' : '미완료만 보기'}</span>
+                   </button>
+                 </div>
+              </div>
               <StudentTimeline 
                 currentView={currentView} activeTab={activeTab} dateFilter={dateFilter} setDateFilter={setDateFilter} 
                 isLoading={isLoading} filteredTimeline={filteredTimeline} selectedBlocks={selectedBlocks} 

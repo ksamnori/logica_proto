@@ -2,6 +2,7 @@
 import React, { useState, useEffect } from 'react';
 import SeatCanvas from '../clinic/_shared/SeatCanvas';
 import SeatCardBody from './SeatCardBody';
+import { openStudentLearningDashboard } from './supervisorUtils';
 import { DEFAULT_CANVAS_W, DEFAULT_CANVAS_H, DEFAULT_SEAT_CARD_W, DEFAULT_SEAT_CARD_H } from '@/lib/clinicSeatLayout';
 
 
@@ -93,7 +94,20 @@ export default function SeatGrid({ data }: { data: any }) {
                                         <div className="flex items-center justify-between gap-1 mb-0.5 shrink-0">
                                             <div className="flex items-center gap-1 min-w-0">
                                                 <span className="shrink-0 bg-slate-500 text-white text-[9px] font-bold w-3.5 h-3.5 flex items-center justify-center rounded leading-none">{seat}</span>
-                                                <span className="font-bold text-slate-700 text-[12px] truncate leading-tight" title={student.name}>{student.name}</span>
+                                                {student.studentId ? (
+                                                    <button
+                                                        type="button"
+                                                        onPointerDown={(e) => e.stopPropagation()}
+                                                        onClick={(e) => { e.stopPropagation(); openStudentLearningDashboard(student.studentId); }}
+                                                        title={`${student.name} — 클릭하여 학습관리 대시보드 열기 (새 탭)`}
+                                                        className="pointer-events-auto group/rname flex items-center gap-0.5 min-w-0 text-left font-bold text-slate-700 hover:text-indigo-600 text-[12px] leading-tight transition-colors cursor-pointer"
+                                                    >
+                                                        <span className="truncate group-hover/rname:underline underline-offset-2">{student.name}</span>
+                                                        <span className="shrink-0 text-[9px] text-slate-400 group-hover/rname:text-indigo-600 leading-none">↗</span>
+                                                    </button>
+                                                ) : (
+                                                    <span className="font-bold text-slate-700 text-[12px] truncate leading-tight" title={student.name}>{student.name}</span>
+                                                )}
                                             </div>
                                             <span className="shrink-0 text-[8px] font-bold px-1 py-px rounded bg-slate-400 text-white leading-none">🕒 예약</span>
                                         </div>
@@ -135,6 +149,7 @@ export default function SeatGrid({ data }: { data: any }) {
                                         onAdjustTime={(delta) => adjustClinicTime(seat, delta)}
                                         onForceReset={() => taAction(seat, 'force_reset')}
                                         onForceRefresh={() => taAction(seat, 'force_refresh')}
+                                        onOpenLearning={student.studentId ? () => openStudentLearningDashboard(student.studentId) : undefined}
                                     />
                                 </div>
                             </div>
@@ -164,11 +179,23 @@ export default function SeatGrid({ data }: { data: any }) {
             {recheckModal.isOpen && (
                 <div className="fixed inset-0 bg-slate-900/60 flex items-center justify-center z-40 px-4">
                     <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden">
-                        <div className="bg-indigo-600 text-white px-5 py-3 flex justify-between items-center">
-                            <span className="font-bold text-sm">
-                                🔄 채점 재확인 {activeRecheckItem?.qNum ? `(${activeRecheckItem.qNum}번 문항)` : ''}
+                        <div className="bg-indigo-600 text-white px-5 py-3 flex justify-between items-center gap-2">
+                            <span className="font-bold text-sm truncate">
+                                🔄 {recheckModal.seat ? `${activeStudents[recheckModal.seat]?.name || ''} · ` : ''}채점 재확인 {activeRecheckItem?.qNum ? `(${activeRecheckItem.qNum}번 문항)` : ''}
                             </span>
-                            <button onClick={() => setRecheckModal({ isOpen: false, seat: null, uid: null })} className="text-white/80 hover:text-white">✕</button>
+                            <div className="flex items-center gap-2 shrink-0">
+                                {recheckModal.seat && activeStudents[recheckModal.seat]?.studentId && (
+                                    <button
+                                        type="button"
+                                        onClick={() => openStudentLearningDashboard(activeStudents[recheckModal.seat!]?.studentId)}
+                                        className="text-[11px] font-bold bg-white/20 hover:bg-white/30 text-white px-2.5 py-1 rounded-lg transition-colors"
+                                        title="해당 학생의 학습관리 대시보드 열기 (새 탭)"
+                                    >
+                                        📋 학습관리 ↗
+                                    </button>
+                                )}
+                                <button onClick={() => setRecheckModal({ isOpen: false, seat: null, uid: null })} className="text-white/80 hover:text-white">✕</button>
+                            </div>
                         </div>
                         <div className="p-5 space-y-3 max-h-[70vh] overflow-y-auto">
                             {activeRecheckItem?.correctAnswer && (

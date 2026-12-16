@@ -1580,7 +1580,7 @@ export function useSupervisorData() {
     };
 
     const handleListPointerDown = (e: React.PointerEvent, student: any) => {
-        if (e.button !== 0) return;
+        if (e.button !== 0 || (e.target as HTMLElement).closest('button')) return;
         const anySeatEl = document.querySelector('[data-seat]') as HTMLElement | null;
         const rect = anySeatEl?.getBoundingClientRect();
         const width = rect?.width || seatWidth;

@@ -9,6 +9,7 @@ import { getSeatForDevice, assignPadDevice, listActiveTenants, checkExistingDevi
 import { getActiveSeatLayout } from "@/app/actions/clinicSeatLayout";
 import { getKioskDeviceId } from "@/lib/kioskDevice";
 import { autoAttendOnPadLogin } from "@/app/actions/studentAuth";
+import { ATTENDANCE_TEMPLATE_ID, LEGACY_ATTENDANCE_TEMPLATE_ID } from "@/lib/alimtalkQueueMeta";
 
 const ENDED_ENROLLMENT_STATUSES = ["수강종료", "종료", "퇴원", "취소"];
 const isEndedEnrollment = (e: any): boolean => {
@@ -132,7 +133,12 @@ export default function StudentKioskLogin() {
       const timestamp = now.toISOString();
       
       const formatKstTimeOnly = new Date(now.getTime() + (9 * 60 * 60 * 1000));
-      const timeStr = `${String(formatKstTimeOnly.getUTCHours()).padStart(2,'0')}:${String(formatKstTimeOnly.getUTCMinutes()).padStart(2,'0')} (클리닉실 입실)`;
+      const y = formatKstTimeOnly.getUTCFullYear();
+      const mo = String(formatKstTimeOnly.getUTCMonth() + 1).padStart(2, '0');
+      const da = String(formatKstTimeOnly.getUTCDate()).padStart(2, '0');
+      const hh = String(formatKstTimeOnly.getUTCHours()).padStart(2, '0');
+      const mi = String(formatKstTimeOnly.getUTCMinutes()).padStart(2, '0');
+      const timeStr = `${y}.${mo}.${da} ${hh}:${mi} (클리닉실 입실)`;
 
       // 🌟 오늘 가장 최근 기록 조회 (재등원 여부 파악을 위해)
       const { data: attData, error: attError } = await supabaseClient
@@ -180,7 +186,7 @@ export default function StudentKioskLogin() {
           await supabaseClient.from('alimtalk_queue')
             .delete()
             .eq('student_id', studentId)
-            .eq('template_id', 'KA01TP260826014520504X1Fplf8R0FH')
+            .in('template_id', [ATTENDANCE_TEMPLATE_ID, LEGACY_ATTENDANCE_TEMPLATE_ID])
             .eq('status', '대기');
 
           await supabaseClient.from('alimtalk_queue').insert({
@@ -189,7 +195,7 @@ export default function StudentKioskLogin() {
             student_name: stuData.name,
             parent_name: parentName,
             parent_phone: parentPhone,
-            template_id: 'KA01TP260826014520504X1Fplf8R0FH',
+            template_id: ATTENDANCE_TEMPLATE_ID,
             status_label: '등원',
             time_string: timeStr,
             preview_title: '[출결] 등원',

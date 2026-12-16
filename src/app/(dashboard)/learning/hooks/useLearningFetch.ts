@@ -47,6 +47,7 @@ export function useLearningFetch() {
   const router = useRouter();
   const [isAuthorized, setIsAuthorized] = useState<boolean | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [isBaseLoaded, setIsBaseLoaded] = useState(false);
 
   const [groupedClasses, setGroupedClasses] = useState<Record<string, ClassInfo[]>>({});
   const [allStudentsList, setAllStudentsList] = useState<StudentInfo[]>([]);
@@ -175,7 +176,64 @@ export function useLearningFetch() {
         if (!uniqueStudentsMap.has(s.id)) uniqueStudentsMap.set(s.id, { ...s, allClassIds: studentClassMap.get(s.id) || [s.classId] });
       });
       setAllStudentsList(Array.from(uniqueStudentsMap.values()));
-    } catch (e) { console.error(e); } finally { setIsLoading(false); }
+    } catch (e) { console.error(e); } finally { setIsBaseLoaded(true); setIsLoading(false); }
+  };
+
+  const resolveTargetStudentById = async (
+    targetStudentId: string,
+    currentStudents: StudentInfo[]
+  ): Promise<{ student: StudentInfo | null; mergedList: StudentInfo[] }> => {
+    const cleanId = String(targetStudentId || '').trim();
+    if (!cleanId) return { student: null, mergedList: currentStudents };
+
+    const existing = currentStudents.find(s => s.id === cleanId);
+    if (existing) return { student: existing, mergedList: currentStudents };
+
+    try {
+      const tenantId = localStorage.getItem('logica_tenant_id') || '';
+      const { data: stu, error } = await supabase
+        .from('student')
+        .select('student_id, name, tenant_id, status, enrollment(class_id, status, end_date, class(class_id, name, level_name))')
+        .eq('student_id', cleanId)
+        .maybeSingle();
+
+      if (error || !stu) return { student: null, mergedList: currentStudents };
+      if (tenantId && tenantId !== 'hq' && (stu as any).tenant_id && (stu as any).tenant_id !== tenantId) {
+        return { student: null, mergedList: currentStudents };
+      }
+
+      const rawEnrollments = Array.isArray((stu as any).enrollment)
+        ? (stu as any).enrollment
+        : [(stu as any).enrollment].filter(Boolean);
+      const activeEnrolls = rawEnrollments.filter((e: any) => !isEndedEnrollment(e) && e?.class_id);
+      const primaryEnroll = activeEnrolls[0] || rawEnrollments.find((e: any) => e?.class_id) || null;
+      const primaryClass = primaryEnroll ? unwrap(primaryEnroll.class) : null;
+      const allCIds = Array.from(
+        new Set(activeEnrolls.map((e: any) => e.class_id).filter(Boolean))
+      ) as string[];
+
+      const resolved: StudentInfo = {
+        id: (stu as any).student_id,
+        name: (stu as any).name || '이름없음',
+        classId: primaryClass?.class_id || primaryEnroll?.class_id || '',
+        className: primaryClass?.name || '반 미배정',
+        allClassIds:
+          allCIds.length > 0
+            ? allCIds
+            : primaryEnroll?.class_id
+              ? [primaryEnroll.class_id]
+              : [],
+      };
+
+      const nextList = currentStudents.some(s => s.id === resolved.id)
+        ? currentStudents
+        : [...currentStudents, resolved];
+      setAllStudentsList(nextList);
+      return { student: resolved, mergedList: nextList };
+    } catch (err) {
+      console.error('resolveTargetStudentById 실패:', err);
+      return { student: null, mergedList: currentStudents };
+    }
   };
 
   const fetchStatsForTab = async (students: StudentInfo[], targetStudentIds?: string[]) => {
@@ -297,17 +355,29 @@ export function useLearningFetch() {
     setIsLoading(true);
     try {
       const studentObj = allStudents.find(s => s.id === studentId);
-      const targetClassIds = studentObj?.allClassIds && studentObj.allClassIds.length > 0 ? studentObj.allClassIds : [classId];
+      const targetClassIds = (
+        studentObj?.allClassIds && studentObj.allClassIds.length > 0
+          ? studentObj.allClassIds
+          : [classId]
+      ).filter(Boolean);
 
-      const { data: exams } = await supabase.from('exam_assignment').select('assignment_id, admission_session_id, status, total_score, created_at, exam_master!inner(exam_id, title, sub_title, exam_type, total_questions)').eq('student_id', studentId).order('created_at', { ascending: false });
-      const { data: hws } = await supabase.from('homework_assignment').select('*, textbook(title), student_homework_result(*)').in('class_id', targetClassIds).neq('homework_title', '[시스템] 수업 진도 완료 기록');
+      const [{ data: exams }, { data: hws }] = await Promise.all([
+        supabase.from('exam_assignment').select('assignment_id, admission_session_id, status, total_score, created_at, exam_master!inner(exam_id, title, sub_title, exam_type, total_questions)').eq('student_id', studentId).order('created_at', { ascending: false }),
+        targetClassIds.length > 0
+          ? supabase.from('homework_assignment').select('*, textbook(title), student_homework_result(*)').in('class_id', targetClassIds).neq('homework_title', '[시스템] 수업 진도 완료 기록')
+          : Promise.resolve({ data: [] as any[] }),
+      ]);
 
       const examIds = exams?.map(e => e.assignment_id) || [];
       const hwIds = hws?.map(h => h.homework_id) || [];
       
       const [{ data: examAns }, { data: hwAns }] = await Promise.all([
-        supabase.from('student_answer').select('exam_assignment_id, question_id, grading_code, earned_score, is_correct').in('exam_assignment_id', examIds),
-        supabase.from('student_homework_answer').select('homework_id, tq_id, grading_code, student_id, earned_score, is_correct').in('homework_id', hwIds).eq('student_id', studentId)
+        examIds.length > 0
+          ? supabase.from('student_answer').select('exam_assignment_id, question_id, grading_code, earned_score, is_correct').in('exam_assignment_id', examIds)
+          : Promise.resolve({ data: [] as any[] }),
+        hwIds.length > 0
+          ? supabase.from('student_homework_answer').select('homework_id, tq_id, grading_code, student_id, earned_score, is_correct').in('homework_id', hwIds).eq('student_id', studentId)
+          : Promise.resolve({ data: [] as any[] }),
       ]);
 
       const validHwTqIds = new Set<string>();
@@ -1387,10 +1457,10 @@ export function useLearningFetch() {
   };
 
   return {
-    isAuthorized, isLoading, setIsLoading,
+    isAuthorized, isLoading, setIsLoading, isBaseLoaded,
     groupedClasses, allStudentsList, currentStats,
     globalList, setGlobalList, timelineData, setTimelineData,
     classCalendarEvents,
-    fetchBaseData, fetchStatsForTab, fetchStudentTimeline, fetchGlobalListForTab, fetchStudentClinicPreview
+    fetchBaseData, resolveTargetStudentById, fetchStatsForTab, fetchStudentTimeline, fetchGlobalListForTab, fetchStudentClinicPreview
   };
 }

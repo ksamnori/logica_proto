@@ -47,3 +47,11 @@ export const formatHM = (ms: number) => {
 };
 
 export const formatClockTime = (ms: number) => new Date(ms).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', hour12: false });
+
+export const openStudentLearningDashboard = (studentId?: string | null) => {
+    const cleanId = String(studentId || '').trim();
+    if (!cleanId || cleanId === 'preview-test-student') return;
+    if (typeof window === 'undefined') return;
+    const url = `/learning?studentId=${encodeURIComponent(cleanId)}&from=supervisor`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+};

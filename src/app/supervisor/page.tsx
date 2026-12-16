@@ -4,7 +4,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useSupervisorData } from './useSupervisorData';
-import { formatDuration } from './supervisorUtils';
+import { formatDuration, openStudentLearningDashboard } from './supervisorUtils';
 import { supabaseClient } from './supervisorUtils';
 import { signOutLocalSession } from '@/lib/localLogout';
 import LeftPanel from './LeftPanel';
@@ -451,7 +451,17 @@ export default function SupervisorDashboard() {
                     <div className="bg-slate-100 rounded-[2rem] shadow-2xl w-full max-w-4xl h-full max-h-[85vh] flex flex-col overflow-hidden">
                         <div className="bg-rose-600 text-white px-8 py-5 flex justify-between items-center shrink-0">
                             <h2 className="text-2xl font-bold">🙋 {activeStudents[callProcessModal.seat]?.name || '학생'} 질문 상세 보기</h2>
-                            <div className="flex items-center gap-4">
+                            <div className="flex items-center gap-3">
+                                {activeStudents[callProcessModal.seat]?.studentId && (
+                                    <button
+                                        type="button"
+                                        onClick={() => openStudentLearningDashboard(activeStudents[callProcessModal.seat]?.studentId)}
+                                        className="flex items-center gap-1.5 bg-white/20 hover:bg-white/30 text-white px-3 py-1.5 rounded-lg text-sm font-bold transition-colors"
+                                        title="해당 학생의 학습관리 대시보드 열기 (새 탭)"
+                                    >
+                                        <span>📋</span> 학습관리 열기 ↗
+                                    </button>
+                                )}
                                 <button onClick={forceMathRefresh} className="flex items-center gap-1.5 bg-white/20 hover:bg-white/30 text-white px-3 py-1.5 rounded-lg text-sm font-bold transition-colors">
                                     <span>🔄</span> 수식 깨짐 해결
                                 </button>
@@ -626,6 +636,7 @@ export default function SupervisorDashboard() {
                       <UnlockPanel
                         verifierName={instructorInfo.name}
                         externalPendingRows={pendingVerifications}
+                        onOpenStudentLearning={openStudentLearningDashboard}
                       />
                     </div>
 

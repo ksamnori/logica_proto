@@ -3,8 +3,75 @@
 // - DB 스키마 변경(마이그레이션) 없이 즉시 동작하도록 비출결 행의 미사용 status_label 컬럼에 출처 메타데이터를 안전하게 인코딩합니다.
 
 export const ATTENDANCE_TEMPLATE_ID = "KA01TP260921034958500GAtQOl600yJ";
+export const LEGACY_ATTENDANCE_TEMPLATE_ID = "KA01TP260826014520504X1Fplf8R0FH";
 const LEGACY_META_PREFIX = "__META__:";
 const COMPACT_META_PREFIX = "__M:";
+
+export function isAttendanceTemplateId(templateId?: string | null): boolean {
+  const tpl = String(templateId || "").trim();
+  return tpl === ATTENDANCE_TEMPLATE_ID || tpl === LEGACY_ATTENDANCE_TEMPLATE_ID;
+}
+
+export function isAttendanceQueueRow(row: any): boolean {
+  if (!row) return false;
+  if (isAttendanceTemplateId(row.template_id)) return true;
+  const title = String(row.preview_title || "").trim();
+  return title.startsWith("[출결]");
+}
+
+const WEEK_KO = ["일", "월", "화", "수", "목", "금", "토"];
+
+/**
+ * 발송 대기열 행의 날짜+시각 문자열을 통일 포맷(`MM/DD(요일) HH:mm ...`)으로 반환합니다.
+ * - `time_string`에 날짜가 없고 시각(`15:19 (클리닉실 입실)`)만 있는 기존 행도 `created_at`에서 KST 날짜를 보강합니다.
+ * - `time_string`이 비어 있는 일반 공지/문자 행도 `created_at` 기준으로 날짜+시각을 표시합니다.
+ */
+export function formatQueueDateTime(row: any): string {
+  const rawTime = String(row?.time_string || "").trim();
+
+  const parseKstParts = (iso?: string | null) => {
+    if (!iso) return null;
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return null;
+    const kst = new Date(d.getTime() + 9 * 60 * 60 * 1000);
+    const mo = String(kst.getUTCMonth() + 1).padStart(2, "0");
+    const da = String(kst.getUTCDate()).padStart(2, "0");
+    const dow = WEEK_KO[kst.getUTCDay()];
+    const hh = String(kst.getUTCHours()).padStart(2, "0");
+    const mi = String(kst.getUTCMinutes()).padStart(2, "0");
+    return { dateLabel: `${mo}/${da}(${dow})`, timeLabel: `${hh}:${mi}` };
+  };
+
+  // 1) 이미 YYYY.MM.DD 또는 YYYY-MM-DD 로 시작하는 경우 -> MM/DD(요일) + 나머지
+  const ymdMatch = rawTime.match(/^(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})(?:\s*(.*))?$/);
+  if (ymdMatch) {
+    const y = Number(ymdMatch[1]);
+    const m = Number(ymdMatch[2]);
+    const day = Number(ymdMatch[3]);
+    const rest = (ymdMatch[4] || "").trim();
+    const dt = new Date(Date.UTC(y, m - 1, day));
+    const dow = !isNaN(dt.getTime()) ? WEEK_KO[dt.getUTCDay()] : "";
+    const mo = String(m).padStart(2, "0");
+    const da = String(day).padStart(2, "0");
+    const datePrefix = dow ? `${mo}/${da}(${dow})` : `${mo}/${da}`;
+    return rest ? `${datePrefix} ${rest}` : datePrefix;
+  }
+
+  // 2) 이미 MM/DD 또는 MM.DD 로 시작하는 경우
+  if (/^\d{1,2}[./]\d{1,2}/.test(rawTime)) {
+    return rawTime;
+  }
+
+  const createdParts = parseKstParts(row?.created_at);
+
+  // 3) 시각만 있는 경우 (예: "17:47 (클리닉실 입실)") -> created_at KST 날짜 앞에 결합
+  if (rawTime) {
+    return createdParts ? `${createdParts.dateLabel} ${rawTime}` : rawTime;
+  }
+
+  // 4) time_string이 비어 있는 경우 -> created_at KST 날짜+시각
+  return createdParts ? `${createdParts.dateLabel} ${createdParts.timeLabel}` : "";
+}
 
 export type QueueCategory = "ATTENDANCE" | "DESK" | "INSTRUCTOR";
 
@@ -62,7 +129,7 @@ export function parseQueueMeta(row: any): QueueOriginMeta {
     return { category: "DESK", createdById: "", createdByName: "" };
   }
 
-  if (row.template_id === ATTENDANCE_TEMPLATE_ID) {
+  if (isAttendanceQueueRow(row)) {
     return { category: "ATTENDANCE", createdById: "", createdByName: "출결" };
   }
 
@@ -151,7 +218,7 @@ export function buildQueueDedupSignature(row: any): string {
   const phoneDigits = String(row?.parent_phone || "").replace(/[^0-9]/g, "");
   const tpl = String(row?.template_id || "").trim();
 
-  if (tpl === ATTENDANCE_TEMPLATE_ID) {
+  if (isAttendanceTemplateId(tpl) || isAttendanceQueueRow(row)) {
     return `${stuId}|${phoneDigits}|ATT`;
   }
 

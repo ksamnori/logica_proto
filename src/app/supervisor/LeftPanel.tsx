@@ -1,6 +1,6 @@
 // src/app/supervisor/LeftPanel.tsx
 import React from 'react';
-import { formatDuration, formatHM, formatClockTime } from './supervisorUtils';
+import { formatDuration, formatHM, formatClockTime, openStudentLearningDashboard } from './supervisorUtils';
 
 export default function LeftPanel({ data }: { data: any }) {
     const {
@@ -37,13 +37,26 @@ export default function LeftPanel({ data }: { data: any }) {
                     ) : (
                         sortedRecords.map(([studentId, rec]: [string, any]) => (
                             <div key={studentId} className="mb-2 bg-white rounded-lg border border-slate-200 shadow-sm overflow-hidden">
-                                <button onClick={() => toggleRecordExpand(studentId)} className="w-full flex justify-between items-center p-2 hover:bg-slate-50 transition-colors">
-                                    <span className="font-bold text-[12px] text-slate-800">{rec.name}</span>
-                                    <span className="flex items-center gap-2">
+                                <div className="w-full flex justify-between items-center p-2 hover:bg-slate-50 transition-colors gap-1">
+                                    <button
+                                        type="button"
+                                        onClick={() => openStudentLearningDashboard(studentId)}
+                                        title={`${rec.name} — 클릭하여 학습관리 대시보드 열기 (새 탭)`}
+                                        className="font-bold text-[12px] text-slate-800 hover:text-indigo-600 hover:underline text-left truncate min-w-0 flex items-center gap-0.5"
+                                    >
+                                        <span className="truncate">{rec.name}</span>
+                                        <span className="text-[9px] text-slate-400 shrink-0">↗</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => toggleRecordExpand(studentId)}
+                                        className="flex items-center gap-1.5 shrink-0 pl-1"
+                                        title="회차 상세 펼치기/접기"
+                                    >
                                         <span className="text-[12px] font-bold text-indigo-600 tabular-nums">{formatHM(rec.totalMs)}</span>
                                         <span className="text-slate-400 text-xs">{expandedRecords[studentId] ? '▲' : '▼'}</span>
-                                    </span>
-                                </button>
+                                    </button>
+                                </div>
                                 {expandedRecords[studentId] && (
                                     <div className="px-3 pb-3 space-y-1.5 border-t border-slate-100 pt-2">
                                         {rec.sessions.map((s: any) => (
@@ -101,9 +114,22 @@ export default function LeftPanel({ data }: { data: any }) {
                                             <span className="text-[10px] text-slate-400 font-semibold tracking-tight shrink-0">근무 <span className="tabular-nums">{formatDuration(now - ta.joined_at)}</span></span>
                                         </div>
                                         {isReallyHandling ? (
-                                            <div className="text-[11px] font-bold text-rose-600 mt-1.5 flex items-center gap-1">
+                                            <div className="text-[11px] font-bold text-rose-600 mt-1.5 flex items-center gap-1 flex-wrap">
                                                 <span className="w-1.5 h-1.5 rounded-full bg-rose-500 dot-live shrink-0"></span>
-                                                [{handlingSeat}] {studentObj?.name || '학생'} · {handlingDesc}
+                                                <span>[{handlingSeat}]</span>
+                                                {studentObj?.studentId ? (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => openStudentLearningDashboard(studentObj.studentId)}
+                                                        title={`${studentObj.name} — 클릭하여 학습관리 대시보드 열기 (새 탭)`}
+                                                        className="hover:underline hover:text-indigo-700 cursor-pointer"
+                                                    >
+                                                        {studentObj?.name || '학생'}↗
+                                                    </button>
+                                                ) : (
+                                                    <span>{studentObj?.name || '학생'}</span>
+                                                )}
+                                                <span>· {handlingDesc}</span>
                                             </div>
                                         ) : (
                                             <div className="text-[11px] font-bold text-emerald-600 mt-1.5 flex items-center gap-1">
@@ -142,9 +168,18 @@ export default function LeftPanel({ data }: { data: any }) {
                                         const isSeated = !!matched;
                                         return (
                                             <div key={st.id} onPointerDown={(e) => isSeated ? null : handleListPointerDown(e, st)}
-                                                 className={`p-2 rounded-lg text-[12px] flex justify-between items-center border transition-all ${isSeated ? 'bg-slate-100 border-slate-200 opacity-50' : 'bg-white border-slate-200 hover:border-indigo-400 cursor-grab hover:shadow-md'}`}>
-                                                <span className="font-bold text-slate-800">{st.name}</span>
-                                                {isSeated && <span className="text-[10px] font-bold text-slate-500 bg-slate-200 px-1.5 py-0.5 rounded">{matched.type === 'reserved' ? '예약됨' : '배정됨'}</span>}
+                                                 className={`p-2 rounded-lg text-[12px] flex justify-between items-center gap-1.5 border transition-all ${isSeated ? 'bg-slate-100 border-slate-200' : 'bg-white border-slate-200 hover:border-indigo-400 cursor-grab hover:shadow-md'}`}>
+                                                <button
+                                                    type="button"
+                                                    onPointerDown={(e) => e.stopPropagation()}
+                                                    onClick={(e) => { e.stopPropagation(); openStudentLearningDashboard(st.id); }}
+                                                    title={`${st.name} — 클릭하여 학습관리 대시보드 열기 (새 탭)`}
+                                                    className={`group/sname flex items-center gap-0.5 min-w-0 text-left font-bold hover:text-indigo-600 cursor-pointer ${isSeated ? 'text-slate-600' : 'text-slate-800'}`}
+                                                >
+                                                    <span className="truncate group-hover/sname:underline underline-offset-2">{st.name}</span>
+                                                    <span className="text-[9px] text-slate-400 group-hover/sname:text-indigo-600 shrink-0">↗</span>
+                                                </button>
+                                                {isSeated && <span className="shrink-0 text-[10px] font-bold text-slate-500 bg-slate-200 px-1.5 py-0.5 rounded">{matched.type === 'reserved' ? '예약됨' : '배정됨'}</span>}
                                             </div>
                                         );
                                     })}

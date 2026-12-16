@@ -12,6 +12,7 @@ const PLACEHOLDER_TOKEN_RE =
 const NEW_SB_KEY_RE = /^sb_(?:secret|publishable|temp)_[A-Za-z0-9_-]{16,}$/;
 
 let cachedDotEnv: Record<string, string> | null = null;
+let cachedDotEnvMtimeKey = "";
 let loggedServiceKeyRecovery = false;
 
 export function isValidSupabaseApiKey(raw: string | undefined | null): boolean {
@@ -72,7 +73,6 @@ function parseDotEnvContent(content: string): Record<string, string> {
 }
 
 function loadDotEnvFallbackOnce(): Record<string, string> {
-  if (cachedDotEnv) return cachedDotEnv;
   const merged: Record<string, string> = {};
   try {
     const cwd = process.cwd();
@@ -83,9 +83,17 @@ function loadDotEnvFallbackOnce(): Record<string, string> {
       `.env.${nodeEnv}`,
       ".env",
     ];
+    const existing: Array<{ fullPath: string; mtimeMs: number }> = [];
     for (const rel of candidates) {
       const fullPath = path.join(cwd, rel);
       if (!fs.existsSync(fullPath)) continue;
+      existing.push({ fullPath, mtimeMs: fs.statSync(fullPath).mtimeMs });
+    }
+    const mtimeKey = existing.map((e) => `${e.fullPath}:${e.mtimeMs}`).join("|");
+    if (cachedDotEnv && cachedDotEnvMtimeKey === mtimeKey) {
+      return cachedDotEnv;
+    }
+    for (const { fullPath } of existing) {
       const parsed = parseDotEnvContent(fs.readFileSync(fullPath, "utf8"));
       for (const [k, v] of Object.entries(parsed)) {
         if (!(k in merged)) {
@@ -93,11 +101,18 @@ function loadDotEnvFallbackOnce(): Record<string, string> {
         }
       }
     }
+    cachedDotEnvMtimeKey = mtimeKey;
   } catch {
     // 파일 시스템 접근 불가 환경 무시
   }
   cachedDotEnv = merged;
   return merged;
+}
+
+export function readDotEnvFallbackValue(key: string): string {
+  if (typeof window !== "undefined") return "";
+  const map = loadDotEnvFallbackOnce();
+  return String(map[key] || "").trim();
 }
 
 export function ensureCleanSupabaseServerEnv(): void {

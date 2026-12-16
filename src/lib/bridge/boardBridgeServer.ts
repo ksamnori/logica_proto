@@ -8,6 +8,7 @@ import {
   getSupabaseAdmin,
 } from "@/lib/hq/serverAuth";
 import { isUuidLike, PRIMARY_COMPANY_GROUP_ID } from "@/lib/hq/tenantScopeServer";
+import { readDotEnvFallbackValue } from "@/lib/supabaseEnvSanitizer";
 
 export type BridgeTokenType = "sso_handoff" | "bridge_session";
 
@@ -95,7 +96,14 @@ export function getBridgeSharedSecret(): {
   ok: false;
   error: string;
 } {
-  const secret = String(process.env.LOGICA_BRIDGE_SHARED_SECRET || "").trim();
+  let secret = String(process.env.LOGICA_BRIDGE_SHARED_SECRET || "").trim();
+  if (!secret || secret.length < 24) {
+    const fallback = readDotEnvFallbackValue("LOGICA_BRIDGE_SHARED_SECRET");
+    if (fallback && fallback.length >= 24) {
+      process.env.LOGICA_BRIDGE_SHARED_SECRET = fallback;
+      secret = fallback;
+    }
+  }
   if (!secret || secret.length < 24) {
     return {
       ok: false,
@@ -110,6 +118,8 @@ export function getBoardBaseUrl(): string {
   const raw = String(
     process.env.NEXT_PUBLIC_LOGICA_BOARD_URL ||
       process.env.LOGICA_BOARD_URL ||
+      readDotEnvFallbackValue("NEXT_PUBLIC_LOGICA_BOARD_URL") ||
+      readDotEnvFallbackValue("LOGICA_BOARD_URL") ||
       "https://board.logicamath.com"
   ).trim();
   return raw.replace(/\/+$/, "");

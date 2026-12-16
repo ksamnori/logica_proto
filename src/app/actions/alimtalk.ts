@@ -5,10 +5,13 @@ import { SolapiMessageService } from "solapi";
 import { createClient } from "@supabase/supabase-js";
 import {
   ATTENDANCE_TEMPLATE_ID,
+  LEGACY_ATTENDANCE_TEMPLATE_ID,
   QueueOriginMeta,
   encodeQueueMeta,
   getDisplayStatusLabel,
   buildQueueDedupSignature,
+  isAttendanceTemplateId,
+  formatQueueDateTime,
 } from "@/lib/alimtalkQueueMeta";
 
 const supabaseAdmin = createClient(
@@ -338,7 +341,7 @@ export async function queueAttendanceAlimtalk({
       .from("alimtalk_queue")
       .delete()
       .eq("student_id", student.student_id)
-      .eq("template_id", ATTENDANCE_TEMPLATE_ID)
+      .in("template_id", [ATTENDANCE_TEMPLATE_ID, LEGACY_ATTENDANCE_TEMPLATE_ID])
       .eq("status", "대기");
     if (dErr) throw dErr;
 
@@ -419,7 +422,7 @@ export async function queueAttendanceNotice({
       .from("alimtalk_queue")
       .delete()
       .eq("student_id", stu.student_id)
-      .eq("template_id", ATTENDANCE_TEMPLATE_ID)
+      .in("template_id", [ATTENDANCE_TEMPLATE_ID, LEGACY_ATTENDANCE_TEMPLATE_ID])
       .eq("status", "대기");
 
     const { error: iErr } = await supabaseAdmin.from("alimtalk_queue").insert(rows);
@@ -509,8 +512,14 @@ export async function sendQueuedMessages(
 
       let res: any;
       try {
-        if (msg.template_id === "KA01TP260921034958500GAtQOl600yJ") {
-          res = await sendAttendanceAlimtalk(payload as any);
+        if (isAttendanceTemplateId(msg.template_id)) {
+          const rawTs = String(msg.time_string || "").trim();
+          const hasDateInTs = /^\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2}/.test(rawTs) || /^\d{1,2}[./]\d{1,2}/.test(rawTs);
+          res = await sendAttendanceAlimtalk({
+            ...(payload as any),
+            templateId: ATTENDANCE_TEMPLATE_ID,
+            timeString: hasDateInTs ? rawTs : (formatQueueDateTime(msg) || rawTs),
+          });
         } else if (msg.template_id === "KA01TP260921035109788D7zIQYMgqvp") {
           res = await sendScheduleNoticeAlimtalk(payload as any);
         } else if (msg.template_id === "KA01TP26092103514300371OMrxorSxG") {
@@ -534,7 +543,7 @@ export async function sendQueuedMessages(
       }
 
       let logMessage = msg.preview_title || "[알림]";
-      if (msg.template_id === "KA01TP260921034958500GAtQOl600yJ") {
+      if (isAttendanceTemplateId(msg.template_id)) {
         // 출결 알림톡: 일시 및 출결상태 상세 포함
         const parts = [
           msg.preview_title || `[출결] ${safeStatusLabel}`,
@@ -829,9 +838,12 @@ export async function kioskAttendance(studentId: string) {
     const kstTime = new Date(now.getTime() + 9 * 60 * 60 * 1000);
     const today = kstTime.toISOString().split("T")[0];
     const timestamp = now.toISOString();
-    const timeStr =
-      `${String(kstTime.getUTCHours()).padStart(2, "0")}:` +
-      `${String(kstTime.getUTCMinutes()).padStart(2, "0")}`;
+    const y = kstTime.getUTCFullYear();
+    const mo = String(kstTime.getUTCMonth() + 1).padStart(2, "0");
+    const da = String(kstTime.getUTCDate()).padStart(2, "0");
+    const hh = String(kstTime.getUTCHours()).padStart(2, "0");
+    const mi = String(kstTime.getUTCMinutes()).padStart(2, "0");
+    const timeStr = `${y}.${mo}.${da} ${hh}:${mi}`;
 
     const { data: stu, error: sErr } = await supabaseAdmin
       .from("student")

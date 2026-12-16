@@ -1,5 +1,6 @@
 /* 💡 폰트 import를 무조건 맨 위로 올려야 합니다! */
 @import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
+@import url('https://cdn.jsdelivr.net/gh/moonspam/NanumSquare@2.0/nanumsquare.css');
 @import url('https://fonts.googleapis.com/css2?family=Nanum+Gothic:wght@400;700;800&display=swap');
 @import url('https://fonts.googleapis.com/css2?family=Lexend:wght@700&display=swap');
 
@@ -45,10 +46,20 @@ body {
 /* ==========================================================
    🧮 MathJax v3 CHTML 본문 폰트 1:1 네이티브 상속 스타일
    - mathJaxFontConfig.ts에서 outJax.measureText의 실제 글리프 높이(h/d)와
-     인라인 분수(90%)·위첨자(56%, scriptminsize 0px)를 엔진 내부에서 직접 계산합니다.
-   - mjx-utext의 기본 상하 여백(.75em / .2em)도 측정값(0.72em / 0.01em)과 일치시켜
-     분수선 상하 여백이 숫자 분수(\frac{5}{9})와 빈칸 분수(\frac{\square}{\square})에서 동일하게 정렬됩니다.
+     인라인 분수(88%)·위첨자(72%/56%, scriptminsize 0px)를 엔진 내부에서 직접 계산합니다.
+   - line-height: 0 인라인 블록에서 Pretendard 베이스라인은 중앙선보다 약 0.34em 아래에 위치하므로,
+     mjx-utext 상하 패딩을 0.38em / 0.35em 으로 대칭 배치해 실제 베이스라인 기준 상단 0.72em · 하단 0.01em 과 1:1 일치시킵니다.
+     (분자가 분수선에 붙거나 분모가 분수선 아래로 과도하게 처지는 현상을 원천 방지합니다.)
    ========================================================== */
+/* 본교재 전용 나눔스퀘어 폰트 (/board-preview 전자칠판 텍스트 + MathJax 수식 내 숫자·단위 1:1 상속) */
+.logica-nanum-board {
+  font-family: 'NanumSquare', '나눔스퀘어', 'Pretendard', sans-serif;
+}
+
+.logica-nanum-board mjx-container[jax="CHTML"] mjx-utext {
+  font-family: 'NanumSquare', '나눔스퀘어', 'Pretendard', sans-serif !important;
+}
+
 mjx-container[jax="CHTML"],
 mjx-container[jax="CHTML"] mjx-math {
   font-weight: inherit;
@@ -59,8 +70,22 @@ mjx-container[jax="CHTML"] mjx-utext {
   font-weight: inherit;
   letter-spacing: inherit;
   line-height: 0 !important;
-  padding-top: 0.72em !important;
-  padding-bottom: 0.01em !important;
+  padding-top: 0.38em !important;
+  padding-bottom: 0.35em !important;
+}
+
+/* 분수(\frac): 분자 - 분수선 - 분모 상하 간격 대칭 및 분수선 좌우 여백 균형 */
+mjx-container[jax="CHTML"] mjx-mfrac > mjx-frac {
+  padding-left: 0.12em !important;
+  padding-right: 0.12em !important;
+}
+
+mjx-container[jax="CHTML"] mjx-mfrac > mjx-frac > mjx-num {
+  margin-bottom: 0.045em !important;
+}
+
+mjx-container[jax="CHTML"] mjx-mfrac > mjx-frac > mjx-dbox mjx-den {
+  margin-top: 0.045em !important;
 }
 
 mjx-container[jax="CHTML"] .logica-mjx-bold mjx-utext,

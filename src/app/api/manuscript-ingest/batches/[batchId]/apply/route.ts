@@ -179,6 +179,12 @@ export async function POST(req: NextRequest, ctx: Ctx) {
   }
 
   const bookTitle = String(book.title || "");
+  const batchSlidePlans = asObject(stats0.board_slide_plans);
+  const batchImageScales = asObject(stats0.board_image_scales);
+  const batchItemGaps = asObject(stats0.board_item_gaps);
+  const slidePlanInjectedPages = new Set<number>();
+  let imageScalesInjected = false;
+  let itemGapsInjected = false;
   const appliedKeys = new Set<string>();
   const appliedQids = new Set<string>();
   const replacedPrevQids = new Set<string>();
@@ -363,9 +369,30 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     }
 
     // 수록 정보 (교재 + placement_key 기준 갱신/추가)
+    const placedPageNum = pageFromPayload(payload, placementKey);
+    const pagePlanCandidate = batchSlidePlans[String(placedPageNum)];
+    const rawMetaForPlacement: Record<string, any> = { ...payload };
+    if (
+      placedPageNum > 0 &&
+      !slidePlanInjectedPages.has(placedPageNum) &&
+      Array.isArray(pagePlanCandidate) &&
+      pagePlanCandidate.length > 0
+    ) {
+      rawMetaForPlacement.board_slide_plan = pagePlanCandidate;
+      slidePlanInjectedPages.add(placedPageNum);
+    }
+    if (!imageScalesInjected && Object.keys(batchImageScales).length > 0) {
+      rawMetaForPlacement.board_image_scales = batchImageScales;
+      imageScalesInjected = true;
+    }
+    if (!itemGapsInjected && Object.keys(batchItemGaps).length > 0) {
+      rawMetaForPlacement.board_item_gaps = batchItemGaps;
+      itemGapsInjected = true;
+    }
+
     const tqPayload: Record<string, any> = {
       book_id: targetBookId,
-      page_number: pageFromPayload(payload, placementKey),
+      page_number: placedPageNum,
       question_number: String(payload.question_number ?? "0"),
       sub_num: safeInteger(payload.sub_num, 0) ?? 0,
       sub_sub_num: safeInteger(payload.sub_sub_num, 0) ?? 0,
@@ -382,7 +409,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       thk_taxonomy_id: payload.thk_taxonomy_id || null,
       thk_taxonomy_name: payload.thk_taxonomy_name || null,
       question: finalQuestion,
-      raw_metadata: payload,
+      raw_metadata: rawMetaForPlacement,
       corner_name: payload.corner_name || payload.sub_unit || null,
       placement_key: placementKey,
       source_fingerprint: r.source_fingerprint || payload.source_fingerprint || null,

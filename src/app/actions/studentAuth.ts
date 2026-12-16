@@ -231,7 +231,10 @@ export async function loginTransferAction(studentId: string, token: string, seat
 //    - attendance + alimtalk_queue를 service_role로 한 번에 처리합니다.
 //    - tenant_id를 클라이언트에서 받지 않고 DB에서 읽습니다.
 // ------------------------------------------------------------------
-const ATTENDANCE_TEMPLATE_ID = "KA01TP260826014520504X1Fplf8R0FH";
+import {
+  ATTENDANCE_TEMPLATE_ID,
+  LEGACY_ATTENDANCE_TEMPLATE_ID,
+} from "@/lib/alimtalkQueueMeta";
 
 export async function autoAttendOnPadLogin(studentId: string) {
   if (!studentId) return { success: false, message: "studentId가 없습니다." };
@@ -243,9 +246,12 @@ export async function autoAttendOnPadLogin(studentId: string) {
     const kstBusinessDay = new Date(now.getTime() + (9 - 6) * 60 * 60 * 1000);
     const today = kstBusinessDay.toISOString().split("T")[0];
     const timestamp = now.toISOString();
-    const timeStr =
-      `${String(kstNow.getUTCHours()).padStart(2, "0")}:` +
-      `${String(kstNow.getUTCMinutes()).padStart(2, "0")} (클리닉실 입실)`;
+    const y = kstNow.getUTCFullYear();
+    const mo = String(kstNow.getUTCMonth() + 1).padStart(2, "0");
+    const da = String(kstNow.getUTCDate()).padStart(2, "0");
+    const hh = String(kstNow.getUTCHours()).padStart(2, "0");
+    const mi = String(kstNow.getUTCMinutes()).padStart(2, "0");
+    const timeStr = `${y}.${mo}.${da} ${hh}:${mi} (클리닉실 입실)`;
 
     // 1) 학생 + 학부모 + 반 정보를 서버에서 조회
     const { data: stu, error: sErr } = await supabaseAdmin
@@ -331,7 +337,7 @@ export async function autoAttendOnPadLogin(studentId: string) {
         .from("alimtalk_queue")
         .delete()
         .eq("student_id", stu.student_id)
-        .eq("template_id", ATTENDANCE_TEMPLATE_ID)
+        .in("template_id", [ATTENDANCE_TEMPLATE_ID, LEGACY_ATTENDANCE_TEMPLATE_ID])
         .eq("status", "대기");
 
       const { error: insQErr } = await supabaseAdmin.from("alimtalk_queue").insert(rows);
