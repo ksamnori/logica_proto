@@ -1924,6 +1924,28 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
     let depth = 0;
     let buf = "";
     const segments: string[] = [];
+    const pushMathOrProseOpSegment = (rawBuf: string) => {
+      const trimmed = rawBuf.trim();
+      if (!trimmed) return;
+      if (
+        /^(?:\^\s*(?:\{\s*\\circ\s*\}|\\circ\b)|\\times\b|\\div\b|\\pm\b|\\leq?\b|\\geq?\b|\\neq?\b|[+\-=<>×÷°\s])+$/.test(
+          trimmed
+        )
+      ) {
+        segments.push(
+          trimmed
+            .replace(/\^\s*(?:\{\s*\\circ\s*\}|\\circ\b)/g, "°")
+            .replace(/\\times\b/g, "×")
+            .replace(/\\div\b/g, "÷")
+            .replace(/\\pm\b/g, "±")
+            .replace(/\\leq?\b/g, "≤")
+            .replace(/\\geq?\b/g, "≥")
+            .replace(/\\neq?\b/g, "≠")
+        );
+      } else {
+        segments.push(`$${trimmed}$`);
+      }
+    };
     let i = 0;
     while (i < body.length) {
       const ch = body[i];
@@ -1940,7 +1962,7 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
         continue;
       }
       if (ch === "○" && depth === 0) {
-        if (buf.trim()) segments.push(`$${buf.trim()}$`);
+        pushMathOrProseOpSegment(buf);
         buf = "";
         segments.push("@@CIRCLE_BLANK@@");
         i++;
@@ -1948,7 +1970,7 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
       }
       if (ch === "▢") {
         if (depth === 0) {
-          if (buf.trim()) segments.push(`$${buf.trim()}$`);
+          pushMathOrProseOpSegment(buf);
           buf = "";
           segments.push("@@BIG_BLANK_1@@");
         } else {
@@ -1959,7 +1981,7 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
       }
       if (ch === "□") {
         if (depth === 0) {
-          if (buf.trim()) segments.push(`$${buf.trim()}$`);
+          pushMathOrProseOpSegment(buf);
           buf = "";
           segments.push("@@BLANK_1@@");
         } else {
@@ -1974,7 +1996,7 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
           const ph = body.slice(i + 16, closePhantom);
           const len = Math.max(1, Math.min(6, ph.length || 2));
           if (depth === 0) {
-            if (buf.trim()) segments.push(`$${buf.trim()}$`);
+            pushMathOrProseOpSegment(buf);
             buf = "";
             segments.push(`@@BLANK_${len}@@`);
           } else {
@@ -1986,7 +2008,7 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
       }
       if (body.startsWith("\\square", i) && !/[A-Za-z]/.test(body[i + 7] || "")) {
         if (depth === 0) {
-          if (buf.trim()) segments.push(`$${buf.trim()}$`);
+          pushMathOrProseOpSegment(buf);
           buf = "";
           segments.push("@@BLANK_1@@");
         } else {
@@ -1998,7 +2020,7 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
       buf += ch;
       i++;
     }
-    if (buf.trim()) segments.push(`$${buf.trim()}$`);
+    pushMathOrProseOpSegment(buf);
     return segments.join(" ");
   });
 
@@ -2022,6 +2044,118 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
   }
   out += replaceOutsideBlanks(s.slice(last));
   return out;
+}
+
+const PROSE_MATH_OP_DISPLAY: Record<string, string> = {
+  PLUS: "+",
+  MUL: "×",
+  DIV: "÷",
+  EQ: "=",
+  NE: "≠",
+  LE: "≤",
+  GE: "≥",
+  PM: "±",
+  LT: "&lt;",
+  GT: "&gt;",
+  ARR_R: "→",
+  ARR_DR: "⇒",
+};
+
+function tokenizeProseMathOperators(escaped: string): string {
+  if (!escaped) return escaped;
+  let t = escaped;
+
+  const angleLabelVault: string[] = [];
+  t = t.replace(/&lt;([가-힣]{1,10}(?:[ \t]*\d+)?)&gt;/g, (m) => {
+    const idx = angleLabelVault.length;
+    angleLabelVault.push(m);
+    return `@@ALBL_${idx}@@`;
+  });
+
+  t = t.replace(/－/g, "−");
+
+  // 1-a) 빈칸·수식·각도(°)에 인접한 뺄셈 하이픈(-) -> 수학 뺄셈(−)
+  t = t.replace(
+    /((?:@@(?:BIG_)?BLANK_[0-9.]+@@|@@CIRCLE_BLANK@@|@@MJX_\d+@@|°))[ \t]*-[ \t]*(?=[0-9(]|[㉠-㉭㉮-㉻①-⑳]|@@(?:BIG_)?BLANK_[0-9.]+@@|@@CIRCLE_BLANK@@|@@MJX_\d+@@)/g,
+    "$1 − "
+  );
+  t = t.replace(
+    /((?:[0-9)]|[㉠-㉭㉮-㉻①-⑳]))[ \t]*-[ \t]*(?=@@(?:BIG_)?BLANK_[0-9.]+@@|@@CIRCLE_BLANK@@|@@MJX_\d+@@)/g,
+    "$1 − "
+  );
+
+  // 1-b) 단위('7시간 14분 4초-2시간 53분 19초', '5m 40cm-2m 15cm' 등) 뒤의 뺄셈
+  t = t.replace(
+    /(\d[ \t]*(?:초|분|시|시간|일|개월|년|cm|mm|km|m|kg|g|t|mL|L|개|명|권|장|칸|배|원|살|마리|송이|자루))[ \t]*-[ \t]*(?=\d|@@(?:BIG_)?BLANK_[0-9.]+@@|@@MJX_\d+@@|[㉠-㉭㉮-㉻])/g,
+    "$1 − "
+  );
+
+  // 1-c) 좌우 공백이 명시된 이항 뺄셈 ('45 - 18', '㉠ - ㉡', '(12 + 5) - 8')
+  t = t.replace(
+    /((?:[0-9)\]}°]|[㉠-㉭㉮-㉻]))[ \t]+-[ \t]+(?=[0-9(\[{]|[㉠-㉭㉮-㉻]|@@(?:BIG_)?BLANK_[0-9.]+@@|@@CIRCLE_BLANK@@|@@MJX_\d+@@)/g,
+    "$1 − "
+  );
+
+  // 1-d) 등호(=)가 포함된 가로셈 식 내부의 붙여 쓴 뺄셈 ('15-7=8', '180-40-45=□', '㉠=180-45')
+  t = t.replace(
+    /\b\d+(?:\.\d+)?(?:[ \t]*[+\-×÷−][ \t]*\d+(?:\.\d+)?)+(?=[ \t]*(?:°[ \t]*)?(?<!=)=(?!=))/g,
+    (chain) => chain.replace(/-/g, "−")
+  );
+  t = t.replace(
+    /((?<!=)=(?!=)[ \t]*)\d+(?:\.\d+)?(?:[ \t]*[+\-×÷−][ \t]*\d+(?:\.\d+)?)+\b/g,
+    (full, eqPre: string) => full.slice(0, eqPre.length) + full.slice(eqPre.length).replace(/-/g, "−")
+  );
+  t = t.replace(
+    /([㉠-㉭㉮-㉻])[ \t]*-[ \t]*([㉠-㉭㉮-㉻]|\d+)(?=[ \t]*(?:°[ \t]*)?(?<!=)=(?!=))/g,
+    "$1 − $2"
+  );
+  t = t.replace(
+    /((?<!=)=(?!=)[ \t]*)([㉠-㉭㉮-㉻]|\d+)[ \t]*-[ \t]*([㉠-㉭㉮-㉻])/g,
+    "$1$2 − $3"
+  );
+
+  // 1-e) 소문항 단독 가로셈 줄 ('(1) 452-178', '② 100-37-15')
+  t = t.replace(
+    /(^|\n)([ \t]*(?:\(\d+\)|[①-⑳])[ \t]*)(\d+(?:[ \t]*[+\-×÷−][ \t]*\d+)+)(?=[ \t]*(?:\n|$))/g,
+    (_m, bol: string, subPre: string, expr: string) => `${bol}${subPre}${expr.replace(/-/g, "−")}`
+  );
+
+  // 1-f) 발문 내 기호 나열 ('+, - 기호', '+와 -를')
+  t = t.replace(/(\+[ \t]*,[ \t]*)-(?=[ \t]*(?:,|기호|연산|를|을|와|과|\s|$))/g, "$1−");
+  t = t.replace(/(\+(?:와|과)[ \t]+)-(?=(?:를|을|의|기호|\s|,|\.|$))/g, "$1−");
+
+  // 2) 연산자·부등호·화살표 토큰화
+  t = t.replace(
+    /(?:(?<=\S)[ \t]*)?(&lt;|&gt;|(?<!=)=(?!=)|\+|−|×|÷|≠|≤|≥|±|→|⇒)[ \t]*/g,
+    (_m, sym: string) => {
+      switch (sym) {
+        case "+": return "@@MOP_PLUS@@";
+        case "−": return "@@MOP_MINUS@@";
+        case "×": return "@@MOP_MUL@@";
+        case "÷": return "@@MOP_DIV@@";
+        case "=": return "@@MOP_EQ@@";
+        case "≠": return "@@MOP_NE@@";
+        case "≤": return "@@MOP_LE@@";
+        case "≥": return "@@MOP_GE@@";
+        case "±": return "@@MOP_PM@@";
+        case "&lt;": return "@@MOP_LT@@";
+        case "&gt;": return "@@MOP_GT@@";
+        case "→": return "@@MOP_ARR_R@@";
+        case "⇒": return "@@MOP_ARR_DR@@";
+        default: return sym;
+      }
+    }
+  );
+
+  // 3) 각도 기호(°) 토큰화
+  t = t.replace(/(@@BIG_BLANK_[0-9.]+@@)[ \t]*°(?![CF]\b)/g, "$1@@BIG_DEG@@");
+  t = t.replace(/(@@BLANK_\d+@@)[ \t]*°(?![CF]\b)/g, "$1@@BOX_DEG@@");
+  t = t.replace(/°/g, "@@PROSE_DEG@@");
+
+  if (angleLabelVault.length > 0) {
+    t = t.replace(/@@ALBL_(\d+)@@/g, (_m, idxStr: string) => angleLabelVault[Number(idxStr)] ?? "");
+  }
+  return t;
 }
 
 /**
@@ -2068,8 +2202,28 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
     return `@@MJX_${idx}@@`;
   });
 
-  // 3) 원본 부등호(<, >) 안전 이스케이프 (HTML 주입 전!)
-  s = s.replace(/&/g, "&amp;").replace(/</g, " &lt; ").replace(/>/g, " &gt; ");
+  // 2-c) 인라인 이미지/도형 태그([미니그림:URL], [도형:URL] 등) 및 URL 내부의 '-', '=', '&' 보호
+  const inlineMediaVault: string[] = [];
+  s = s.replace(
+    /\[(?:미니\s*그림|인라인\s*그림|작은\s*그림|기호\s*그림|오른쪽\s*(?:도형|그림)|우측\s*(?:도형|그림)|도형|그림):(?:[0-9]+(?:\.[0-9]+)?:)?[^\[\]\s]+\]|https?:\/\/[^\s\[\]<>]+/g,
+    (mediaTag) => {
+      const idx = inlineMediaVault.length;
+      inlineMediaVault.push(mediaTag);
+      return `@@IMV_${idx}@@`;
+    }
+  );
+
+  // 3) 원본 화살표·부등호(<, >) 안전 이스케이프 및 본문 수학기호·각도 자동 토큰화 (HTML 주입 전!)
+  s = s.replace(/(?<!-)->(?!>)/g, "→").replace(/(?<!=)=>(?!>)/g, "⇒");
+  s = s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  s = tokenizeProseMathOperators(s);
+
+  if (inlineMediaVault.length > 0) {
+    s = s.replace(/@@IMV_(\d+)@@/g, (_m, idxStr: string) => {
+      const rawTag = inlineMediaVault[Number(idxStr)] ?? "";
+      return rawTag.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    });
+  }
 
   // 4) [표: ...] 블록을 실제 HTML 표로 변환
   s = replaceBalancedTableBlocks(s, dark);
@@ -2371,9 +2525,11 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
   });
 
   // 원본 교재의 답안 기입용 둥근 모서리 큰 네모 빈칸(▢ / [큰빈칸] / [큰빈칸:2] 등) — 전자칠판 판서 필기가 편하도록 큼직한 크기와 부드러운 라운드 적용
+  // - 박스 크기(3.12em/5.70em × 2.72em)는 그대로 유지하고, margin-bottom(0.26em)을 반영한 vertical-align(-1.26em)으로
+  //   등호(=)·뺄셈(−)·원문자(㉡)와 박스 수직 중심축(+0.36em)을 정확히 일치시킴
   const bigBoxStyle = dark
-    ? "display:inline-block;vertical-align:-1.00em;height:2.72em;margin:0.26em 0.28em;border:2.4px solid #94a3b8;border-radius:0.56em;background:rgba(255,255,255,0.10);"
-    : "display:inline-block;vertical-align:-1.00em;height:2.72em;margin:0.26em 0.28em;border:2.4px solid #64748b;border-radius:0.56em;background:#ffffff;box-shadow:0 1px 2px rgba(15,23,42,0.06),inset 0 1px 2px rgba(15,23,42,0.05);";
+    ? "display:inline-block;vertical-align:-1.26em;height:2.72em;margin:0.26em 0.28em;border:2.4px solid #94a3b8;border-radius:0.56em;background:rgba(255,255,255,0.10);"
+    : "display:inline-block;vertical-align:-1.26em;height:2.72em;margin:0.26em 0.28em;border:2.4px solid #64748b;border-radius:0.56em;background:#ffffff;box-shadow:0 1px 2px rgba(15,23,42,0.06),inset 0 1px 2px rgba(15,23,42,0.05);";
 
   s = s.replace(
     /(?:@@BIG_BLANK_([0-9]+(?:\.[0-9]+)?)@@|\[\[BIG_BLANK_([0-9]+(?:\.[0-9]+)?)\]\])/g,
@@ -2388,6 +2544,59 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
     ? "display:inline-block;vertical-align:-0.34em;width:1.28em;height:1.28em;margin:0 0.14em;border:2.2px solid #94a3b8;border-radius:9999px;background:rgba(255,255,255,0.08);"
     : "display:inline-block;vertical-align:-0.34em;width:1.28em;height:1.28em;margin:0 0.14em;border:2.2px solid #475569;border-radius:9999px;background:#ffffff;box-shadow:inset 0 1px 2px rgba(15,23,42,0.08);";
   s = s.replace(/(?:@@CIRCLE_BLANK@@|\[\[CIRCLE_BLANK\]\])/g, `<span style="${circleStyle}"></span>`);
+
+  // 각도 기호(°) 및 본문 수학 연산자(+, −, ×, ÷, =, <, >, ≠, ≤, ≥, ±, →) 자동 확대 렌더링
+  const mathGlyphFont = "'Pretendard','SUITE','NanumSquare','Segoe UI Symbol',sans-serif";
+  s = s.replace(
+    /@@BIG_DEG@@/g,
+    `<span class="logica-big-blank-deg" style="display:inline-block;font-family:${mathGlyphFont};font-size:1.18em;font-weight:800;line-height:1;vertical-align:0.70em;margin:0 0.04em 0 -0.15em;">°</span>`
+  );
+  s = s.replace(
+    /@@BOX_DEG@@/g,
+    `<span class="logica-deg-sym" style="display:inline-block;font-family:${mathGlyphFont};font-size:1.12em;font-weight:800;line-height:1;vertical-align:0.04em;margin:0 0.03em 0 -0.05em;">°</span>`
+  );
+  s = s.replace(
+    /@@PROSE_DEG@@/g,
+    `<span class="logica-deg-sym" style="display:inline-block;font-family:${mathGlyphFont};font-size:1.12em;font-weight:800;line-height:1;vertical-align:0.02em;margin:0 0.03em 0 0.02em;">°</span>`
+  );
+
+  s = s.replace(
+    /@@MOP_(PLUS|MINUS|MUL|DIV|EQ|NE|LE|GE|PM|LT|GT|ARR_R|ARR_DR)@@/g,
+    (match, opKey: string, offset: number, fullStr: string) => {
+      const prevChar = offset > 0 ? fullStr[offset - 1] : "";
+      const afterStr = fullStr.slice(offset + match.length);
+      const isWrappedInParens =
+        /^[(\[{〈《「『'"]$/.test(prevChar) && /^[)\]}〉》」』'"]/.test(afterStr);
+      const hasTrailingPunct = /^[,.;:!?]/.test(afterStr);
+      const hasTrailingParticle =
+        /^(?:은|는|이|가|을|를|의|와|과|이나|나)(?:[\s,.:;?!)\]<]|$)/.test(afterStr);
+
+      if (opKey === "MINUS") {
+        const minusMargin = isWrappedInParens
+          ? "0 0.04em"
+          : hasTrailingPunct
+            ? "0 0.03em 0 0.24em"
+            : hasTrailingParticle
+              ? "0 0.06em 0 0.24em"
+              : "0 0.20em";
+        return (
+          `<span class="logica-math-op logica-math-minus" style="display:inline-block;position:relative;width:0.65em;height:0.15em;vertical-align:0.265em;margin:${minusMargin};background:currentColor;border-radius:999px;">` +
+          `<span style="position:absolute;left:0;top:0;opacity:0;pointer-events:none;user-select:text;font-size:0.5em;line-height:1;">−</span>` +
+          `</span>`
+        );
+      }
+
+      const disp = PROSE_MATH_OP_DISPLAY[opKey] || opKey;
+      const opMargin = isWrappedInParens
+        ? "0 0.03em"
+        : hasTrailingPunct
+          ? "0 0.02em 0 0.24em"
+          : hasTrailingParticle
+            ? "0 0.05em 0 0.24em"
+            : "0 0.16em";
+      return `<span class="logica-math-op" style="display:inline-block;font-family:${mathGlyphFont};font-size:1.26em;font-weight:800;line-height:1;vertical-align:-0.02em;margin:${opMargin};">${disp}</span>`;
+    }
+  );
 
   if (mathVault.length > 0) {
     s = s.replace(/@@MJX_(\d+)@@/g, (_m, idxStr: string) => {
@@ -3454,9 +3663,16 @@ function BoardPreviewInner() {
   const [movingImgState, setMovingImgState] = useState<{
     sourceQid: string;
     sourceSlot: "img1" | "img2";
+    targetPage: number;
     targetQid: string;
+    targetSlot: "img1" | "shared_main" | "img2" | "auto";
     mode: "move" | "swap" | "copy";
     inModal?: boolean;
+    fromSharedArea?: boolean;
+  } | null>(null);
+  const [lastImgTransferNotice, setLastImgTransferNotice] = useState<{
+    message: string;
+    targetPage: number;
   } | null>(null);
   const [editSaving, setEditSaving] = useState(false);
   const [editUploadingSlot, setEditUploadingSlot] = useState<
@@ -5991,6 +6207,10 @@ function BoardPreviewInner() {
         other.question_number === prob.question_number
     );
     if (siblings.length === 0) {
+      if (box?.user_promoted_shared) return true;
+      if (box && Object.prototype.hasOwnProperty.call(box, "is_shared_stem")) {
+        return Boolean(box.is_shared_stem);
+      }
       return slot === "img1" ? Boolean(prob.is_shared_stem) : Boolean(prob.is_shared_stem_2);
     }
     if (box?.user_promoted_shared) return true;
@@ -6015,53 +6235,97 @@ function BoardPreviewInner() {
     sourceProb: PreviewProblem,
     preferredOwnUrl?: string,
     explicitSlot?: "img1" | "img2",
-    inModal = false
+    inModal = false,
+    preferredMode?: "move" | "swap" | "copy",
+    fromSharedArea = false
   ) => {
     if (
       movingImgState &&
       movingImgState.sourceQid === sourceProb.question_id &&
       Boolean(movingImgState.inModal) === inModal &&
+      Boolean(movingImgState.fromSharedArea) === fromSharedArea &&
       (!explicitSlot || movingImgState.sourceSlot === explicitSlot)
     ) {
       setMovingImgState(null);
       return;
     }
 
-    const pool = problems.filter((p) => p.page_number === sourceProb.page_number);
-    const others = pool.filter((p) => p.question_id !== sourceProb.question_id);
-    if (others.length === 0) {
-      alert("이 쪽에 그림을 옮길 다른 문항/소문항이 없습니다.");
+    const allOthers = problems.filter((p) => p.question_id !== sourceProb.question_id);
+    if (allOthers.length === 0) {
+      alert("이 단원에 그림을 붙이거나 옮길 다른 문항/소문항이 없습니다.");
       return;
     }
 
+    const samePagePool = problems.filter((p) => p.page_number === sourceProb.page_number);
+    const samePageOthers = samePagePool.filter((p) => p.question_id !== sourceProb.question_id);
+
     let sourceSlot: "img1" | "img2" = explicitSlot || "img1";
     if (!explicitSlot) {
-      if (preferredOwnUrl && sourceProb.image_2_url === preferredOwnUrl) {
-        sourceSlot = "img2";
-      } else if (preferredOwnUrl && sourceProb.image_url === preferredOwnUrl) {
+      if (preferredOwnUrl && sourceProb.image_url === preferredOwnUrl) {
         sourceSlot = "img1";
-      } else if (sourceProb.image_2_url && isSlotSharedStemOnPage(sourceProb, "img1", pool)) {
+      } else if (preferredOwnUrl && sourceProb.image_2_url === preferredOwnUrl) {
+        sourceSlot = "img2";
+      } else if (sourceProb.image_2_url && isSlotSharedStemOnPage(sourceProb, "img1", samePagePool)) {
         sourceSlot = "img2";
       } else if (!sourceProb.image_url && sourceProb.image_2_url) {
         sourceSlot = "img2";
       }
     }
 
-    // 기본 대상 추천: 같은 대문항의 소문항 중 개별 그림이 비어 있는 직전 번호(예: 1(3) -> 1(2)) 최우선
-    const siblings = others.filter((p) => p.question_number === sourceProb.question_number);
-    const emptyPrevSib = [...siblings]
-      .filter((p) => (p.sub_num || 0) < (sourceProb.sub_num || 0) && !hasOwnNonSharedImage(p, pool))
+    // 1) 같은 쪽의 형제 소문항 중 개별 그림이 비어 있는 번호 우선 탐색
+    const samePageSiblings = samePageOthers.filter((p) => p.question_number === sourceProb.question_number);
+    const emptyPrevSib = [...samePageSiblings]
+      .filter((p) => (p.sub_num || 0) < (sourceProb.sub_num || 0) && !hasOwnNonSharedImage(p, samePagePool))
       .pop();
-    const emptyAnySib = siblings.find((p) => !hasOwnNonSharedImage(p, pool));
-    const prevSib = [...siblings].filter((p) => (p.sub_num || 0) < (sourceProb.sub_num || 0)).pop();
-    const defaultTarget = emptyPrevSib || emptyAnySib || prevSib || siblings[0] || others[0];
+    const emptyAnySib = samePageSiblings.find((p) => !hasOwnNonSharedImage(p, samePagePool));
+    const prevSib = [...samePageSiblings].filter((p) => (p.sub_num || 0) < (sourceProb.sub_num || 0)).pop();
 
+    // 2) 다른 쪽(특히 바로 다음 쪽 p.88 -> p.89 등)에 이어지는 같은 문항번호 소문항 탐색
+    const crossPageSameQ = allOthers
+      .filter((p) => p.page_number !== sourceProb.page_number && p.question_number === sourceProb.question_number)
+      .sort((a, b) => {
+        const distDiff = Math.abs(a.page_number - sourceProb.page_number) - Math.abs(b.page_number - sourceProb.page_number);
+        if (distDiff !== 0) return distDiff;
+        const aAfter = a.page_number > sourceProb.page_number ? 0 : 1;
+        const bAfter = b.page_number > sourceProb.page_number ? 0 : 1;
+        if (aAfter !== bAfter) return aAfter - bAfter;
+        return (a.sub_num || 0) - (b.sub_num || 0);
+      });
+
+    const nextAdjacentOthers = allOthers
+      .filter((p) => p.page_number > sourceProb.page_number)
+      .sort((a, b) => a.page_number - b.page_number || (a.sort_order || 0) - (b.sort_order || 0));
+
+    let defaultTarget: PreviewProblem;
+    if (samePageOthers.length === 0) {
+      defaultTarget = crossPageSameQ[0] || nextAdjacentOthers[0] || allOthers[0];
+    } else if (preferredMode === "copy" && samePageSiblings.length === 0 && crossPageSameQ.length > 0) {
+      defaultTarget = crossPageSameQ[0];
+    } else {
+      defaultTarget = emptyPrevSib || emptyAnySib || prevSib || samePageSiblings[0] || samePageOthers[0];
+    }
+
+    const isCrossPage = defaultTarget.page_number !== sourceProb.page_number;
+    const hasMissingSibOnSamePage = Boolean(!isCrossPage && (emptyPrevSib || emptyAnySib));
+    const resolvedMode: "move" | "swap" | "copy" =
+      preferredMode || (isCrossPage || !hasMissingSibOnSamePage ? "copy" : "move");
+    const resolvedTargetSlot: "img1" | "shared_main" | "img2" | "auto" =
+      fromSharedArea
+        ? "shared_main"
+        : resolvedMode === "copy"
+          ? "img1"
+          : "auto";
+
+    setLastImgTransferNotice(null);
     setMovingImgState({
       sourceQid: sourceProb.question_id,
       sourceSlot,
+      targetPage: defaultTarget.page_number,
       targetQid: defaultTarget.question_id,
-      mode: "move",
+      targetSlot: resolvedTargetSlot,
+      mode: resolvedMode,
       inModal,
+      fromSharedArea,
     });
   };
 
@@ -6086,57 +6350,136 @@ function BoardPreviewInner() {
     const srcUrl = movingImgState.sourceSlot === "img1" ? srcProb.image_url : srcProb.image_2_url;
     const srcBoxRaw = movingImgState.sourceSlot === "img1" ? srcProb.image_box : srcProb.image_2_box;
     if (!srcUrl) {
-      alert("이동할 이미지가 비어 있습니다.");
+      alert("붙이거나 이동할 이미지가 비어 있습니다.");
       return;
     }
-    const srcBoxAsOwn = srcBoxRaw && typeof srcBoxRaw === "object" ? { ...srcBoxRaw, is_shared_stem: false } : null;
 
-    const pool = problems.filter((p) => p.page_number === dstProb.page_number);
-    const dstImg1IsShared = isSlotSharedStemOnPage(dstProb, "img1", pool);
-    const dstImg2IsShared = isSlotSharedStemOnPage(dstProb, "img2", pool);
+    const dstPagePool = problems.filter((p) => p.page_number === dstProb.page_number);
+    const srcPagePool = problems.filter((p) => p.page_number === srcProb.page_number);
+    const dstImg1IsShared = isSlotSharedStemOnPage(dstProb, "img1", dstPagePool);
+    const dstImg2IsShared = isSlotSharedStemOnPage(dstProb, "img2", dstPagePool);
 
-    // 대상 문항에서 공통발문 그림(shared_stem)을 절대 덮어쓰지 않도록 개별 슬롯을 자동 선택
-    let dstSlot: "img1" | "img2";
+    const wantSharedMain = movingImgState.mode !== "swap" && movingImgState.targetSlot === "shared_main";
+    const srcBoxPrepared =
+      srcBoxRaw && typeof srcBoxRaw === "object"
+        ? {
+            ...srcBoxRaw,
+            is_shared_stem: wantSharedMain,
+            user_promoted_shared: wantSharedMain,
+            user_detached_shared: !wantSharedMain,
+          }
+        : {
+            is_shared_stem: wantSharedMain,
+            user_promoted_shared: wantSharedMain,
+            user_detached_shared: !wantSharedMain,
+          };
+
+    let nextDstImg1 = dstProb.image_url;
+    let nextDstImg2 = dstProb.image_2_url;
+    let nextDstBox1: Record<string, any> | null = dstProb.image_box || null;
+    let nextDstBox2: Record<string, any> | null = dstProb.image_2_box || null;
+    let swappedOutUrl: string | null = null;
+    let swappedOutBox: Record<string, any> | null = null;
+
+    const dstLbl = `p.${dstProb.page_number} · ${dstProb.question_number}${dstProb.sub_num ? `(${dstProb.sub_num})` : ""}번`;
+
     if (movingImgState.mode === "swap") {
+      let dstSlot: "img1" | "img2";
       if (!dstImg1IsShared && dstProb.image_url) dstSlot = "img1";
       else if (!dstImg2IsShared && dstProb.image_2_url) dstSlot = "img2";
       else dstSlot = dstImg1IsShared ? "img2" : "img1";
-    } else {
-      if (dstImg1IsShared) {
-        dstSlot = "img2";
-      } else if (!dstProb.image_url) {
-        dstSlot = "img1";
-      } else if (!dstProb.image_2_url && !dstImg2IsShared) {
-        dstSlot = "img2";
+
+      swappedOutUrl = dstSlot === "img1" ? dstProb.image_url : dstProb.image_2_url;
+      const rawSwapBox = dstSlot === "img1" ? dstProb.image_box : dstProb.image_2_box;
+      swappedOutBox = rawSwapBox && typeof rawSwapBox === "object" ? { ...rawSwapBox, is_shared_stem: false } : null;
+
+      if (dstSlot === "img1") {
+        nextDstImg1 = srcUrl;
+        nextDstBox1 = srcBoxPrepared;
       } else {
-        dstSlot = "img2";
+        nextDstImg2 = srcUrl;
+        nextDstBox2 = srcBoxPrepared;
+      }
+    } else if (movingImgState.targetSlot === "img1" || movingImgState.targetSlot === "shared_main") {
+      // 메인 이미지(상단 1번) 또는 공통발문 대표 이미지로 붙이기:
+      // 대상 문항의 1번 슬롯에 이미 다른 개별 그림이 있고 2번 슬롯이 비어 있으면 기존 1번 그림을 2번 슬롯(아래)으로 자동 이동하여 보존!
+      if (!dstProb.image_url || dstProb.image_url === srcUrl) {
+        nextDstImg1 = srcUrl;
+        nextDstBox1 = srcBoxPrepared;
+      } else if (!dstProb.image_2_url || dstProb.image_2_url === srcUrl) {
+        nextDstImg2 = dstProb.image_url;
+        nextDstBox2 =
+          dstProb.image_box && typeof dstProb.image_box === "object"
+            ? { ...dstProb.image_box, is_shared_stem: false, user_detached_shared: true, user_promoted_shared: false }
+            : { is_shared_stem: false, user_detached_shared: true };
+        nextDstImg1 = srcUrl;
+        nextDstBox1 = srcBoxPrepared;
+      } else {
+        if (
+          !window.confirm(
+            `${dstLbl}의 메인(1번)과 보조(2번) 이미지 자리가 모두 차 있습니다.\n상단 메인(1번) 이미지를 이 그림으로 교체할까요?`
+          )
+        ) {
+          return;
+        }
+        nextDstImg1 = srcUrl;
+        nextDstBox1 = srcBoxPrepared;
+      }
+    } else if (movingImgState.targetSlot === "img2") {
+      // 보조 이미지(하단 2번)로 붙이기:
+      // 만약 1번이 비어 있고 2번에만 기존 그림이 있다면 기존 2번 그림을 1번(상단)으로 올리고 새 그림을 2번(하단)에 배치해 둘 다 보존
+      if (!dstProb.image_2_url || dstProb.image_2_url === srcUrl) {
+        nextDstImg2 = srcUrl;
+        nextDstBox2 = srcBoxPrepared;
+      } else if (!dstProb.image_url) {
+        nextDstImg1 = dstProb.image_2_url;
+        nextDstBox1 = dstProb.image_2_box || null;
+        nextDstImg2 = srcUrl;
+        nextDstBox2 = srcBoxPrepared;
+      } else {
+        if (
+          !window.confirm(
+            `${dstLbl}의 보조(2번) 이미지 자리에 이미 다른 그림이 있습니다. 덮어쓸까요?`
+          )
+        ) {
+          return;
+        }
+        nextDstImg2 = srcUrl;
+        nextDstBox2 = srcBoxPrepared;
+      }
+    } else {
+      // "auto": 빈 슬롯 자동 선택 (공통발문 슬롯은 덮어쓰지 않음)
+      const autoSlot: "img1" | "img2" =
+        !dstImg1IsShared && !dstProb.image_url
+          ? "img1"
+          : !dstImg2IsShared && !dstProb.image_2_url
+            ? "img2"
+            : dstImg1IsShared
+              ? "img2"
+              : "img2";
+      const existingAutoUrl = autoSlot === "img1" ? dstProb.image_url : dstProb.image_2_url;
+      if (existingAutoUrl && existingAutoUrl !== srcUrl) {
+        if (
+          !window.confirm(
+            `${dstLbl}의 ${autoSlot === "img1" ? "메인(1번)" : "보조(2번)"} 이미지 자리에 이미 다른 그림이 있습니다. 덮어쓸까요?`
+          )
+        ) {
+          return;
+        }
+      }
+      if (autoSlot === "img1") {
+        nextDstImg1 = srcUrl;
+        nextDstBox1 = srcBoxPrepared;
+      } else {
+        nextDstImg2 = srcUrl;
+        nextDstBox2 = srcBoxPrepared;
       }
     }
 
-    const prevDstUrl = dstSlot === "img1" ? dstProb.image_url : dstProb.image_2_url;
-    const prevDstBoxRaw = dstSlot === "img1" ? dstProb.image_box : dstProb.image_2_box;
-    const prevDstBoxAsOwn =
-      prevDstBoxRaw && typeof prevDstBoxRaw === "object" ? { ...prevDstBoxRaw, is_shared_stem: false } : null;
-
-    if (movingImgState.mode !== "swap" && prevDstUrl && prevDstUrl !== srcUrl) {
-      const dstLbl = `${dstProb.question_number}${dstProb.sub_num ? `(${dstProb.sub_num})` : ""}번`;
-      if (
-        !window.confirm(
-          `${dstLbl}의 ${dstSlot === "img1" ? "메인" : "보조"} 이미지 자리에 이미 다른 그림이 있습니다. 덮어쓸까요?\n(서로 바꾸려면 '🔁 맞교환' 모드를 선택하세요.)`
-        )
-      ) {
-        return;
-      }
-    }
-
-    const nextDstImg1 = dstSlot === "img1" ? srcUrl : dstProb.image_url;
-    const nextDstImg2 = dstSlot === "img2" ? srcUrl : dstProb.image_2_url;
-    const nextDstBox1 = dstSlot === "img1" ? srcBoxAsOwn : dstProb.image_box || null;
-    const nextDstBox2 = dstSlot === "img2" ? srcBoxAsOwn : dstProb.image_2_box || null;
-
-    const replacementForSrcUrl = movingImgState.mode === "copy" ? srcUrl : movingImgState.mode === "swap" ? prevDstUrl || null : null;
+    const replacementForSrcUrl =
+      movingImgState.mode === "copy" ? srcUrl : movingImgState.mode === "swap" ? swappedOutUrl : null;
     const replacementForSrcBox =
-      movingImgState.mode === "copy" ? srcBoxRaw || null : movingImgState.mode === "swap" ? prevDstBoxAsOwn : null;
+      movingImgState.mode === "copy" ? srcBoxRaw || null : movingImgState.mode === "swap" ? swappedOutBox : null;
 
     let nextSrcImg1 = movingImgState.sourceSlot === "img1" ? replacementForSrcUrl : srcProb.image_url;
     let nextSrcImg2 = movingImgState.sourceSlot === "img2" ? replacementForSrcUrl : srcProb.image_2_url;
@@ -6144,7 +6487,7 @@ function BoardPreviewInner() {
     let nextSrcBox2 = movingImgState.sourceSlot === "img2" ? replacementForSrcBox : srcProb.image_2_box || null;
 
     // 원본 문항에서 메인 이미지가 비워졌고 보조 이미지(비공통)만 남은 경우 메인 슬롯으로 자연스럽게 당김
-    if (!nextSrcImg1 && nextSrcImg2 && !isSlotSharedStemOnPage(srcProb, "img2", pool)) {
+    if (!nextSrcImg1 && nextSrcImg2 && !isSlotSharedStemOnPage(srcProb, "img2", srcPagePool)) {
       nextSrcImg1 = nextSrcImg2;
       nextSrcBox1 = nextSrcBox2;
       nextSrcImg2 = null;
@@ -6177,6 +6520,64 @@ function BoardPreviewInner() {
       }
       const nextDstQid = String(dstJson.question_id || dstProb.question_id);
 
+      // 공통발문 대표 이미지로 붙인 경우 대상 쪽의 같은 문항번호 형제 소문항들에도 동기화
+      const syncedSiblingUpdates = new Map<
+        string,
+        {
+          question_id: string;
+          image_url: string | null;
+          image_2_url: string | null;
+          image_box: Record<string, any> | null;
+          image_2_box: Record<string, any> | null;
+        }
+      >();
+      if (wantSharedMain) {
+        const dstSamePageSibs = dstPagePool.filter(
+          (s) => s.question_id !== dstProb.question_id && s.question_number === dstProb.question_number
+        );
+        for (const sib of dstSamePageSibs) {
+          let sibImg1: string | null = srcUrl;
+          let sibBox1: Record<string, any> | null = srcBoxPrepared;
+          let sibImg2 = sib.image_2_url;
+          let sibBox2: Record<string, any> | null = sib.image_2_box || null;
+          if (sib.image_url && sib.image_url !== srcUrl && !sib.image_2_url) {
+            sibImg2 = sib.image_url;
+            sibBox2 =
+              sib.image_box && typeof sib.image_box === "object"
+                ? { ...sib.image_box, is_shared_stem: false, user_detached_shared: true }
+                : { is_shared_stem: false, user_detached_shared: true };
+          }
+          const sibRes = await fetch("/api/board-preview", {
+            method: "PATCH",
+            headers: await authHeaders(),
+            body: JSON.stringify({
+              action: "update_problem",
+              question_id: sib.question_id,
+              staging_id: sib.staging_id || null,
+              book_id: sourceMeta?.book_id || null,
+              batch_id: sourceMeta?.batch_id || null,
+              page_number: sib.page_number,
+              question_number: sib.question_number,
+              sub_num: sib.sub_num || 0,
+              image_url: sibImg1,
+              image_2_url: sibImg2,
+              image_box: sibBox1,
+              image_2_box: sibImg2 ? sibBox2 : null,
+            }),
+          });
+          const sibJson = await sibRes.json().catch(() => null);
+          if (sibRes.ok && sibJson?.success) {
+            syncedSiblingUpdates.set(sib.question_id, {
+              question_id: String(sibJson.question_id || sib.question_id),
+              image_url: sibImg1,
+              image_2_url: sibImg2,
+              image_box: sibBox1,
+              image_2_box: sibImg2 ? sibBox2 : null,
+            });
+          }
+        }
+      }
+
       let nextSrcQid = srcProb.question_id;
       if (movingImgState.mode !== "copy") {
         const srcRes = await fetch("/api/board-preview", {
@@ -6204,6 +6605,13 @@ function BoardPreviewInner() {
         nextSrcQid = String(srcJson.question_id || srcProb.question_id);
       }
 
+      const nextDstIsShared1 = Boolean(
+        nextDstImg1 && nextDstBox1 && !nextDstBox1.user_detached_shared && Boolean(nextDstBox1.is_shared_stem)
+      );
+      const nextDstIsShared2 = Boolean(
+        nextDstImg2 && nextDstBox2 && !nextDstBox2.user_detached_shared && Boolean(nextDstBox2.is_shared_stem)
+      );
+
       setProblems((prev) =>
         prev.map((p) => {
           if (p.question_id === dstProb.question_id) {
@@ -6214,6 +6622,20 @@ function BoardPreviewInner() {
               image_2_url: nextDstImg2,
               image_box: nextDstImg1 ? nextDstBox1 : null,
               image_2_box: nextDstImg2 ? nextDstBox2 : null,
+              is_shared_stem: nextDstIsShared1,
+              is_shared_stem_2: nextDstIsShared2,
+            };
+          }
+          const sibUpd = syncedSiblingUpdates.get(p.question_id);
+          if (sibUpd) {
+            return {
+              ...p,
+              question_id: sibUpd.question_id,
+              image_url: sibUpd.image_url,
+              image_2_url: sibUpd.image_2_url,
+              image_box: sibUpd.image_box,
+              image_2_box: sibUpd.image_2_box,
+              is_shared_stem: true,
             };
           }
           if (movingImgState.mode !== "copy" && p.question_id === srcProb.question_id) {
@@ -6224,6 +6646,10 @@ function BoardPreviewInner() {
               image_2_url: nextSrcImg2,
               image_box: nextSrcImg1 ? nextSrcBox1 : null,
               image_2_box: nextSrcImg2 ? nextSrcBox2 : null,
+              is_shared_stem: Boolean(nextSrcImg1 && nextSrcBox1?.is_shared_stem && !nextSrcBox1?.user_detached_shared),
+              is_shared_stem_2: Boolean(
+                nextSrcImg2 && nextSrcBox2?.is_shared_stem && !nextSrcBox2?.user_detached_shared
+              ),
             };
           }
           return p;
@@ -6252,12 +6678,233 @@ function BoardPreviewInner() {
         }));
       }
 
+      const actionVerb =
+        movingImgState.mode === "copy"
+          ? wantSharedMain
+            ? "공통발문 대표 이미지로 붙였습니다"
+            : movingImgState.targetSlot === "img2"
+              ? "보조(하단) 이미지로 붙였습니다"
+              : "메인(상단) 이미지로 붙였습니다"
+          : movingImgState.mode === "swap"
+            ? "그림을 맞교환했습니다"
+            : "그림을 이동했습니다";
+
+      setLastImgTransferNotice({
+        message: `✅ ${dstLbl}에 ${actionVerb}.`,
+        targetPage: dstProb.page_number,
+      });
       setMovingImgState(null);
     } catch (e: any) {
-      alert(e?.message || "문항 간 그림 이동 처리 중 오류가 발생했습니다.");
+      alert(e?.message || "문항 간 그림 붙이기/이동 처리 중 오류가 발생했습니다.");
     } finally {
       setActionBusy(false);
     }
+  };
+
+  const renderImageTransferBar = (anchorProb: PreviewProblem, forModal = false) => {
+    if (!movingImgState || movingImgState.sourceQid !== anchorProb.question_id) return null;
+    if (Boolean(movingImgState.inModal) !== forModal) return null;
+
+    const liveSrcImg1 =
+      forModal && editingProb && editingProb.question_id === anchorProb.question_id
+        ? probForm.image_url.trim() || null
+        : anchorProb.image_url;
+    const liveSrcImg2 =
+      forModal && editingProb && editingProb.question_id === anchorProb.question_id
+        ? probForm.image_2_url.trim() || null
+        : anchorProb.image_2_url;
+    const previewSrcUrl = movingImgState.sourceSlot === "img1" ? liveSrcImg1 : liveSrcImg2;
+
+    const allTargets = problems.filter((pr) => pr.question_id !== anchorProb.question_id);
+    const availablePages = Array.from(new Set(allTargets.map((pr) => pr.page_number))).sort((a, b) => a - b);
+    const effectiveTargetPage = availablePages.includes(movingImgState.targetPage)
+      ? movingImgState.targetPage
+      : availablePages[0] ?? anchorProb.page_number;
+    const targetsOnSelectedPage = allTargets.filter((pr) => pr.page_number === effectiveTargetPage);
+
+    return (
+      <div className="rounded-xl bg-sky-50/95 border-2 border-sky-300 p-3 space-y-2.5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="text-xs font-black text-sky-900">
+            📋 이 그림을 다른 쪽 · 다른 문항 번호에 붙이기(복제) / 이동 / 맞교환
+          </span>
+          <button
+            type="button"
+            onClick={() => setMovingImgState(null)}
+            className="text-xs font-bold text-slate-500 hover:text-slate-700"
+          >
+            닫기 ✕
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {previewSrcUrl && (
+            <div className="shrink-0 w-12 h-12 rounded-lg bg-white border border-sky-200 p-1 flex items-center justify-center">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={getCleanUrl(previewSrcUrl)}
+                alt="선택된 그림"
+                className="max-w-full max-h-full object-contain"
+              />
+            </div>
+          )}
+
+          {liveSrcImg1 && liveSrcImg2 && (
+            <div className="flex items-center gap-1">
+              <span className="text-xs font-extrabold text-slate-600">원본 그림:</span>
+              <select
+                value={movingImgState.sourceSlot}
+                onChange={(e) =>
+                  setMovingImgState((prev) =>
+                    prev ? { ...prev, sourceSlot: e.target.value as "img1" | "img2" } : null
+                  )
+                }
+                className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-800"
+              >
+                <option value="img1">상단 메인 그림 (1번)</option>
+                <option value="img2">하단 보조 그림 (2번)</option>
+              </select>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1">
+            <span className="text-xs font-extrabold text-slate-600">대상 쪽:</span>
+            <select
+              value={effectiveTargetPage}
+              onChange={(e) => {
+                const nextPg = Number(e.target.value) || anchorProb.page_number;
+                const cands = allTargets.filter((pr) => pr.page_number === nextPg);
+                const sameQCand = cands.find((pr) => pr.question_number === anchorProb.question_number);
+                const bestCand = sameQCand || cands[0];
+                const nextIsCross = nextPg !== anchorProb.page_number;
+                setMovingImgState((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        targetPage: nextPg,
+                        targetQid: bestCand ? bestCand.question_id : prev.targetQid,
+                        mode: nextIsCross && prev.mode === "move" ? "copy" : prev.mode,
+                      }
+                    : null
+                );
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-800"
+            >
+              {availablePages.map((pg) => {
+                const hasSameQ = allTargets.some(
+                  (pr) => pr.page_number === pg && pr.question_number === anchorProb.question_number
+                );
+                const tag =
+                  pg === anchorProb.page_number
+                    ? " (현재 쪽)"
+                    : pg === anchorProb.page_number + 1
+                      ? " (다음 쪽)"
+                      : pg === anchorProb.page_number - 1
+                        ? " (이전 쪽)"
+                        : "";
+                return (
+                  <option key={pg} value={pg}>
+                    p.{pg}
+                    {tag}
+                    {pg !== anchorProb.page_number && hasSameQ ? " ★연결문항" : ""}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1">
+            <span className="text-xs font-extrabold text-slate-600">대상 번호:</span>
+            <select
+              value={movingImgState.targetQid}
+              onChange={(e) =>
+                setMovingImgState((prev) => (prev ? { ...prev, targetQid: e.target.value } : null))
+              }
+              className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
+            >
+              {targetsOnSelectedPage.map((pr) => {
+                const slotStatus =
+                  pr.image_url && pr.image_2_url
+                    ? "1·2번 그림 있음"
+                    : pr.image_url
+                      ? "1번(메인) 있음 · 2번 비어있음"
+                      : pr.image_2_url
+                        ? "1번(메인) 비어있음 · 2번 있음"
+                        : "그림 없음";
+                return (
+                  <option key={pr.question_id} value={pr.question_id}>
+                    p.{pr.page_number} · {pr.question_number}
+                    {pr.sub_num ? `(${pr.sub_num})` : ""}번 ({slotStatus})
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+
+          <select
+            value={movingImgState.mode}
+            onChange={(e) => {
+              const nextMode = e.target.value as "move" | "swap" | "copy";
+              setMovingImgState((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      mode: nextMode,
+                      targetSlot:
+                        nextMode === "copy" && prev.targetSlot === "auto" ? "img1" : prev.targetSlot,
+                    }
+                  : null
+              );
+            }}
+            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
+          >
+            <option value="copy">📋 복제해서 붙이기 (현재 번호에도 그대로 유지)</option>
+            <option value="move">📤 이동하기 (현재 번호에서 빼고 옮김)</option>
+            <option value="swap">🔁 맞교환 (두 번호의 그림을 서로 바꿈)</option>
+          </select>
+
+          {movingImgState.mode !== "swap" && (
+            <div className="flex items-center gap-1">
+              <span className="text-xs font-extrabold text-slate-600">붙일 위치:</span>
+              <select
+                value={movingImgState.targetSlot}
+                onChange={(e) =>
+                  setMovingImgState((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          targetSlot: e.target.value as "img1" | "shared_main" | "img2" | "auto",
+                        }
+                      : null
+                  )
+                }
+                className="rounded-lg border border-indigo-300 bg-white px-2.5 py-1 text-xs font-bold text-indigo-900"
+              >
+                <option value="img1">⬆️ 메인 이미지로 붙이기 (상단 1번 — 기존 그림은 아래로 유지)</option>
+                <option value="shared_main">📌 공통발문 대표 이미지로 붙이기 (소문항 박스 위)</option>
+                <option value="img2">⬇️ 보조 이미지로 붙이기 (하단 2번)</option>
+                <option value="auto">✨ 빈 슬롯 자동 선택</option>
+              </select>
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={actionBusy}
+            onClick={() => void executeImageTransferBetweenProblems()}
+            className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-black shadow-2xs disabled:opacity-50"
+          >
+            {actionBusy
+              ? "적용 중..."
+              : movingImgState.mode === "copy"
+                ? "✅ 그림 붙이기 실행"
+                : movingImgState.mode === "swap"
+                  ? "✅ 맞교환 실행"
+                  : "✅ 그림 이동 실행"}
+          </button>
+        </div>
+      </div>
+    );
   };
 
   const setProblemsExcluded = async (targetProbs: PreviewProblem[], excluded: boolean, askConfirm = false) => {
@@ -7308,6 +7955,34 @@ function BoardPreviewInner() {
                         className={`flex-1 rounded-2xl border px-7 py-6 shadow-xs flex flex-col justify-between ${theme.cardBg} ${theme.cardBorder}`}
                       >
                       <div className={isEvenSlideSpacing && isMultiSub ? "flex-1 flex flex-col space-y-4" : "space-y-4"}>
+                        {lastImgTransferNotice && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50 border border-emerald-300 px-3.5 py-2 text-xs font-extrabold text-emerald-900">
+                            <span>{lastImgTransferNotice.message}</span>
+                            <div className="flex items-center gap-2">
+                              {lastImgTransferNotice.targetPage !== selectedPage && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const pg = lastImgTransferNotice.targetPage;
+                                    setLastImgTransferNotice(null);
+                                    setSelectedPage(pg);
+                                    setSlideCursor(0);
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black shadow-2xs"
+                                >
+                                  👉 p.{lastImgTransferNotice.targetPage}로 이동해서 확인
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setLastImgTransferNotice(null)}
+                                className="text-emerald-700 hover:text-emerald-950 font-bold"
+                              >
+                                닫기 ✕
+                              </button>
+                            </div>
+                          </div>
+                        )}
                         {/* 번호형 상위 소주제 캡슐('1) 요일 구하기', '2) 날짜의 합' 등)만 문항 번호 위에 표시 */}
                         {unit.subTopicRibbon && (() => {
                           const subTopicMatch = unit.subTopicRibbon.match(/^\s*(\d{1,2})\)\s+(.+)$/);
@@ -7375,13 +8050,37 @@ function BoardPreviewInner() {
                             {unit.sharedImages.length > 0 && (
                               <div className="pt-1 max-w-full flex flex-col items-start gap-3">
                                 {unit.sharedImages.map((imgSrc) => (
-                                  <SmartCropImg
-                                    key={imgSrc}
-                                    src={imgSrc}
-                                    scale={imgScale}
-                                    className="rounded-xl bg-white p-2.5 border border-slate-200/90"
-                                  />
+                                  <div key={imgSrc} className="relative group/img inline-block max-w-full">
+                                    <SmartCropImg
+                                      src={imgSrc}
+                                      scale={imgScale}
+                                      className="rounded-xl bg-white p-2.5 border border-slate-200/90"
+                                    />
+                                    {firstProb && problems.length > 1 && (
+                                      <button
+                                        type="button"
+                                        disabled={actionBusy}
+                                        onClick={() =>
+                                          openImageMoveBar(
+                                            firstProb,
+                                            imgSrc,
+                                            firstProb.image_2_url === imgSrc && firstProb.image_url !== imgSrc
+                                              ? "img2"
+                                              : "img1",
+                                            false,
+                                            "copy",
+                                            true
+                                          )
+                                        }
+                                        className="opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition absolute top-2 left-2 z-10 px-2.5 py-1 rounded-lg bg-sky-600/95 hover:bg-sky-700 text-white text-[11px] font-black shadow-sm"
+                                        title="이 공통 이미지를 다른 쪽이나 다른 문항 번호에도 메인/공통 이미지로 붙입니다."
+                                      >
+                                        📋 다른 번호에 붙이기
+                                      </button>
+                                    )}
+                                  </div>
                                 ))}
+                                {firstProb && movingImgState?.fromSharedArea && renderImageTransferBar(firstProb, false)}
                               </div>
                             )}
 
@@ -7390,12 +8089,34 @@ function BoardPreviewInner() {
                                 {unit.members[0].ownImages.length > 0 && (
                                   <div className="pt-2 max-w-full flex flex-col items-start gap-3">
                                     {unit.members[0].ownImages.map((u) => (
-                                      <SmartCropImg
-                                        key={u}
-                                        src={u}
-                                        scale={imgScale}
-                                        className="rounded-xl bg-white p-3 border border-slate-200/90"
-                                      />
+                                      <div key={u} className="relative group/img inline-block max-w-full">
+                                        <SmartCropImg
+                                          src={u}
+                                          scale={imgScale}
+                                          className="rounded-xl bg-white p-3 border border-slate-200/90"
+                                        />
+                                        {problems.length > 1 && (
+                                          <button
+                                            type="button"
+                                            disabled={actionBusy}
+                                            onClick={() =>
+                                              openImageMoveBar(
+                                                firstProb,
+                                                u,
+                                                firstProb.image_2_url === u && firstProb.image_url !== u
+                                                  ? "img2"
+                                                  : "img1",
+                                                false,
+                                                "copy"
+                                              )
+                                            }
+                                            className="opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition absolute top-2 left-2 z-10 px-2.5 py-1 rounded-lg bg-sky-600/95 hover:bg-sky-700 text-white text-[11px] font-black shadow-sm"
+                                            title="이 이미지를 다른 쪽이나 다른 문항 번호에 메인/보조 이미지로 붙이거나 이동합니다."
+                                          >
+                                            📋 다른 번호에 붙이기
+                                          </button>
+                                        )}
+                                      </div>
                                     ))}
                                   </div>
                                 )}
@@ -7444,7 +8165,7 @@ function BoardPreviewInner() {
                             )}
                             {firstProb && !isMultiSub && !unit.members[0]?.subPrompt && (
                               <>
-                                {unit.members[0].ownImages.length > 0 && pageProblems.length > 1 && (
+                                {(firstProb.image_url || firstProb.image_2_url) && problems.length > 1 && (
                                   <button
                                     type="button"
                                     disabled={actionBusy}
@@ -7454,9 +8175,9 @@ function BoardPreviewInner() {
                                         ? "bg-sky-600 text-white border-sky-600"
                                         : "bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200"
                                     }`}
-                                    title="이 문항의 그림을 같은 쪽의 다른 문항/소문항 번호로 옮기거나 맞교환합니다."
+                                    title="이 문항의 그림을 같은 쪽 또는 다른 쪽의 문항/소문항 번호에 붙이거나(복제) 이동·맞교환합니다."
                                   >
-                                    📤 그림 이동
+                                    📋 그림 붙이기·이동
                                   </button>
                                 )}
                                 {sourceMeta?.edition_status !== "PUBLISHED" &&
@@ -7512,80 +8233,8 @@ function BoardPreviewInner() {
                         {firstProb &&
                           !isMultiSub &&
                           !unit.members[0]?.subPrompt &&
-                          movingImgState?.sourceQid === firstProb.question_id &&
-                          !movingImgState.inModal && (
-                            <div className="rounded-xl bg-sky-50/90 border-2 border-sky-300 p-3 space-y-2 shadow-xs">
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="text-xs font-black text-sky-900">
-                                  📤 이 문항의 그림을 다른 번호로 이동 / 맞교환
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => setMovingImgState(null)}
-                                  className="text-xs font-bold text-slate-400 hover:text-slate-600"
-                                >
-                                  취소
-                                </button>
-                              </div>
-                              <div className="flex flex-wrap items-center gap-2">
-                                {firstProb.image_url && firstProb.image_2_url && (
-                                  <select
-                                    value={movingImgState.sourceSlot}
-                                    onChange={(e) =>
-                                      setMovingImgState((prev) =>
-                                        prev ? { ...prev, sourceSlot: e.target.value as "img1" | "img2" } : null
-                                      )
-                                    }
-                                    className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-800"
-                                  >
-                                    <option value="img1">메인 그림 (1번 슬롯)</option>
-                                    <option value="img2">보조 그림 (2번 슬롯)</option>
-                                  </select>
-                                )}
-                                <span className="text-xs font-extrabold text-slate-600">대상 번호:</span>
-                                <select
-                                  value={movingImgState.targetQid}
-                                  onChange={(e) =>
-                                    setMovingImgState((prev) => (prev ? { ...prev, targetQid: e.target.value } : null))
-                                  }
-                                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
-                                >
-                                  {pageProblems
-                                    .filter((pr) => pr.question_id !== firstProb.question_id)
-                                    .map((pr) => {
-                                      const hasOwn = hasOwnNonSharedImage(pr, pageProblems);
-                                      return (
-                                        <option key={pr.question_id} value={pr.question_id}>
-                                          {pr.question_number}
-                                          {pr.sub_num ? `(${pr.sub_num})` : ""}번 {!hasOwn ? "(개별 그림 없음)" : "(그림 있음)"}
-                                        </option>
-                                      );
-                                    })}
-                                </select>
-                                <select
-                                  value={movingImgState.mode}
-                                  onChange={(e) =>
-                                    setMovingImgState((prev) =>
-                                      prev ? { ...prev, mode: e.target.value as "move" | "swap" | "copy" } : null
-                                    )
-                                  }
-                                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
-                                >
-                                  <option value="move">📤 이동 (현재 번호에서 빼고 옮김)</option>
-                                  <option value="swap">🔁 맞교환 (두 번호의 그림을 서로 바꿈)</option>
-                                  <option value="copy">📋 복제 (양쪽 번호에 모두 유지)</option>
-                                </select>
-                                <button
-                                  type="button"
-                                  disabled={actionBusy}
-                                  onClick={() => void executeImageTransferBetweenProblems()}
-                                  className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-black shadow-2xs disabled:opacity-50"
-                                >
-                                  {actionBusy ? "적용 중..." : "✅ 그림 옮기기 실행"}
-                                </button>
-                              </div>
-                            </div>
-                          )}
+                          !movingImgState?.fromSharedArea &&
+                          renderImageTransferBar(firstProb, false)}
 
                         {/* 소문항 배치((1), (2), (3)) — 풀폭 상하 배치로 가로로 긴 그림도 축소 없이 큼직하게 표시 (단일 슬라이스 소문항도 공통발문 + 소문항 구분 유지) */}
                         {(isMultiSub || Boolean(unit.members[0]?.subPrompt)) && (
@@ -7637,12 +8286,32 @@ function BoardPreviewInner() {
                                       {ownImages.length > 0 && (
                                         <div className="max-w-full flex flex-col items-start gap-3 pt-1">
                                           {ownImages.map((u) => (
-                                            <SmartCropImg
-                                              key={u}
-                                              src={u}
-                                              scale={imgScale}
-                                              className="rounded-xl bg-white p-2.5 border border-slate-200"
-                                            />
+                                            <div key={u} className="relative group/img inline-block max-w-full">
+                                              <SmartCropImg
+                                                src={u}
+                                                scale={imgScale}
+                                                className="rounded-xl bg-white p-2.5 border border-slate-200"
+                                              />
+                                              {problems.length > 1 && (
+                                                <button
+                                                  type="button"
+                                                  disabled={actionBusy}
+                                                  onClick={() =>
+                                                    openImageMoveBar(
+                                                      prob,
+                                                      u,
+                                                      prob.image_2_url === u && prob.image_url !== u ? "img2" : "img1",
+                                                      false,
+                                                      "copy"
+                                                    )
+                                                  }
+                                                  className="opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition absolute top-2 left-2 z-10 px-2.5 py-1 rounded-lg bg-sky-600/95 hover:bg-sky-700 text-white text-[11px] font-black shadow-sm"
+                                                  title="이 이미지를 다른 쪽(예: 다음 쪽 (2)번)이나 다른 번호에 메인/보조 이미지로 붙입니다."
+                                                >
+                                                  📋 다른 번호에 붙이기
+                                                </button>
+                                              )}
+                                            </div>
                                           ))}
                                         </div>
                                       )}
@@ -7654,7 +8323,7 @@ function BoardPreviewInner() {
                                       )}
                                     </div>
                                     <div className="shrink-0 flex items-center gap-1.5">
-                                      {ownImages.length > 0 && pageProblems.length > 1 && (
+                                      {ownImages.length > 0 && problems.length > 1 && (
                                         <button
                                           type="button"
                                           disabled={actionBusy}
@@ -7664,9 +8333,9 @@ function BoardPreviewInner() {
                                               ? "bg-sky-600 text-white border-sky-600"
                                               : "bg-white hover:bg-sky-50 text-sky-700 border-sky-200 hover:border-sky-300"
                                           }`}
-                                          title="이 소문항의 그림을 다른 서브번호(예: (3)→(2))나 다른 문항으로 즉시 옮기거나 맞교환합니다 (공통 발문 그림은 자동 보존)."
+                                          title="이 소문항의 그림을 다른 쪽(예: p.89 (2)번)이나 다른 번호에 메인 이미지로 붙이거나 이동·맞교환합니다."
                                         >
-                                          📤 그림 이동
+                                          📋 그림 붙이기·이동
                                         </button>
                                       )}
                                       {sourceMeta?.edition_status !== "PUBLISHED" && (
@@ -7696,84 +8365,7 @@ function BoardPreviewInner() {
                                       </button>
                                     </div>
                                   </div>
-                                  {movingImgState?.sourceQid === prob.question_id && !movingImgState.inModal && (
-                                    <div className="rounded-xl bg-white border-2 border-sky-300 p-3 space-y-2 shadow-xs">
-                                      <div className="flex flex-wrap items-center justify-between gap-2">
-                                        <span className="text-xs font-black text-sky-900">
-                                          📤 ({prob.sub_num || subIdx + 1})번 소문항의 그림을 다른 번호로 이동 / 맞교환 (공통 발문 그림은 그대로 유지됩니다)
-                                        </span>
-                                        <button
-                                          type="button"
-                                          onClick={() => setMovingImgState(null)}
-                                          className="text-xs font-bold text-slate-400 hover:text-slate-600"
-                                        >
-                                          취소
-                                        </button>
-                                      </div>
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        {ownImages.length > 1 && (
-                                          <select
-                                            value={movingImgState.sourceSlot}
-                                            onChange={(e) =>
-                                              setMovingImgState((prev) =>
-                                                prev ? { ...prev, sourceSlot: e.target.value as "img1" | "img2" } : null
-                                              )
-                                            }
-                                            className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-800"
-                                          >
-                                            <option value="img1">메인 그림 (image_url)</option>
-                                            <option value="img2">보조 그림 (image_2_url)</option>
-                                          </select>
-                                        )}
-                                        <span className="text-xs font-extrabold text-slate-600">옮길 대상 번호:</span>
-                                        <select
-                                          value={movingImgState.targetQid}
-                                          onChange={(e) =>
-                                            setMovingImgState((prev) =>
-                                              prev ? { ...prev, targetQid: e.target.value } : null
-                                            )
-                                          }
-                                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
-                                        >
-                                          {pageProblems
-                                            .filter((pr) => pr.question_id !== prob.question_id)
-                                            .map((pr) => {
-                                              const hasOwn = hasOwnNonSharedImage(pr, pageProblems);
-                                              return (
-                                                <option key={pr.question_id} value={pr.question_id}>
-                                                  {pr.question_number}
-                                                  {pr.sub_num ? `(${pr.sub_num})` : ""}번{" "}
-                                                  {!hasOwn ? "— 개별 그림 없음 (추천)" : "— 개별 그림 있음"}
-                                                </option>
-                                              );
-                                            })}
-                                        </select>
-                                        <select
-                                          value={movingImgState.mode}
-                                          onChange={(e) =>
-                                            setMovingImgState((prev) =>
-                                              prev
-                                                ? { ...prev, mode: e.target.value as "move" | "swap" | "copy" }
-                                                : null
-                                            )
-                                          }
-                                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
-                                        >
-                                          <option value="move">📤 이동 (현재 번호에서 빼고 옮김)</option>
-                                          <option value="swap">🔁 맞교환 (두 번호의 그림을 서로 바꿈)</option>
-                                          <option value="copy">📋 복제 (양쪽 번호에 모두 유지)</option>
-                                        </select>
-                                        <button
-                                          type="button"
-                                          disabled={actionBusy}
-                                          onClick={() => void executeImageTransferBetweenProblems()}
-                                          className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-black shadow-2xs disabled:opacity-50"
-                                        >
-                                          {actionBusy ? "적용 중..." : "✅ 그림 옮기기 실행"}
-                                        </button>
-                                      </div>
-                                    </div>
-                                  )}
+                                  {!movingImgState?.fromSharedArea && renderImageTransferBar(prob, false)}
                                   {showAnswers && (prob.answer || prob.explanation) && (
                                     <div className="pt-2.5 border-t border-amber-300/60 text-base font-bold text-amber-700 dark:text-amber-300">
                                       <span>정답: </span>
@@ -8884,7 +9476,7 @@ function BoardPreviewInner() {
                               ) : null}
                             </span>
                             <div className="flex flex-wrap items-center gap-1.5">
-                              {curUrl && editingProb && siblingsForFormQ.length > 0 && (
+                              {curUrl && editingProb && (siblingsForFormQ.length > 0 || parsedFormSubNum > 0) && (
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -8913,10 +9505,10 @@ function BoardPreviewInner() {
                                   title={
                                     isSharedSlot
                                       ? "공통발문 영역에 떠 있는 그림을 이 소문항 카드 안의 개별 그림으로 내려 넣습니다."
-                                      : "이 그림을 같은 문항의 모든 소문항이 공유하는 상단 공통발문 그림으로 적용합니다."
+                                      : "이 그림을 소문항 박스 위 상단 공통발문 대표 그림으로 올려 표시합니다."
                                   }
                                 >
-                                  {isSharedSlot ? "⤵️ 개별 소문항 그림으로 전환" : "⤴️ 공통발문 그림으로 통일"}
+                                  {isSharedSlot ? "⤵️ 개별 소문항 그림으로 전환" : "⤴️ 공통발문 그림으로 전환"}
                                 </button>
                               )}
                               {curUrl && editingProb && !isSharedSlot && (
@@ -8930,7 +9522,7 @@ function BoardPreviewInner() {
                                   📘 개념 노트로 분리
                                 </button>
                               )}
-                              {curUrl && editingProb && pageProblems.length > 1 && (
+                              {curUrl && editingProb && problems.length > 1 && (
                                 <button
                                   type="button"
                                   onClick={() => openImageMoveBar(editingProb, curUrl, slot, true)}
@@ -8939,9 +9531,9 @@ function BoardPreviewInner() {
                                       ? "bg-sky-600 text-white border-sky-600"
                                       : "bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200"
                                   }`}
-                                  title="이 슬롯의 그림을 같은 쪽의 다른 소문항/문항 번호로 즉시 이동·맞교환합니다."
+                                  title="이 슬롯의 그림을 같은 쪽 또는 다른 쪽의 문항/소문항 번호에 메인·보조 이미지로 붙이거나 이동·맞교환합니다."
                                 >
-                                  📤 다른 번호로 이동
+                                  📋 다른 번호에 붙이기·이동
                                 </button>
                               )}
                               <button
@@ -9077,61 +9669,32 @@ function BoardPreviewInner() {
                     />
                   )}
 
-                  {movingImgState?.inModal && editingProb && (
-                    <div className="rounded-xl bg-sky-50 border-2 border-sky-300 p-3 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-xs font-black text-sky-900">
-                          📤 {movingImgState.sourceSlot === "img1" ? "메인 이미지" : "보조 이미지"}를 다른 번호로 이동 / 맞교환 (DB 즉시 반영)
-                        </span>
+                  {editingProb && renderImageTransferBar(editingProb, true)}
+                  {lastImgTransferNotice && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-emerald-50 border border-emerald-300 px-3.5 py-2 text-xs font-extrabold text-emerald-900">
+                      <span>{lastImgTransferNotice.message}</span>
+                      <div className="flex items-center gap-2">
+                        {lastImgTransferNotice.targetPage !== selectedPage && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const pg = lastImgTransferNotice.targetPage;
+                              setLastImgTransferNotice(null);
+                              setEditingProb(null);
+                              setSelectedPage(pg);
+                              setSlideCursor(0);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-black shadow-2xs"
+                          >
+                            👉 p.{lastImgTransferNotice.targetPage}로 이동해서 확인
+                          </button>
+                        )}
                         <button
                           type="button"
-                          onClick={() => setMovingImgState(null)}
-                          className="text-xs font-bold text-slate-400 hover:text-slate-600"
+                          onClick={() => setLastImgTransferNotice(null)}
+                          className="text-emerald-700 hover:text-emerald-950 font-bold"
                         >
-                          취소
-                        </button>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-extrabold text-slate-600">대상 번호:</span>
-                        <select
-                          value={movingImgState.targetQid}
-                          onChange={(e) =>
-                            setMovingImgState((prev) => (prev ? { ...prev, targetQid: e.target.value } : null))
-                          }
-                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
-                        >
-                          {pageProblems
-                            .filter((pr) => pr.question_id !== editingProb.question_id)
-                            .map((pr) => {
-                              const hasOwn = hasOwnNonSharedImage(pr, pageProblems);
-                              return (
-                                <option key={pr.question_id} value={pr.question_id}>
-                                  {pr.question_number}
-                                  {pr.sub_num ? `(${pr.sub_num})` : ""}번 {!hasOwn ? "— 개별 그림 없음 (추천)" : "— 개별 그림 있음"}
-                                </option>
-                              );
-                            })}
-                        </select>
-                        <select
-                          value={movingImgState.mode}
-                          onChange={(e) =>
-                            setMovingImgState((prev) =>
-                              prev ? { ...prev, mode: e.target.value as "move" | "swap" | "copy" } : null
-                            )
-                          }
-                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
-                        >
-                          <option value="move">📤 이동 (현재 번호에서 빼고 옮김)</option>
-                          <option value="swap">🔁 맞교환 (두 번호의 그림을 서로 바꿈)</option>
-                          <option value="copy">📋 복제 (양쪽 번호에 모두 유지)</option>
-                        </select>
-                        <button
-                          type="button"
-                          disabled={actionBusy}
-                          onClick={() => void executeImageTransferBetweenProblems()}
-                          className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-black shadow-2xs disabled:opacity-50"
-                        >
-                          {actionBusy ? "적용 중..." : "✅ 그림 옮기기 실행"}
+                          닫기 ✕
                         </button>
                       </div>
                     </div>
