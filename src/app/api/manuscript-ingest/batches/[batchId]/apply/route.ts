@@ -1,6 +1,6 @@
 // src/app/api/manuscript-ingest/batches/[batchId]/apply/route.ts
 // 검수 완료된 배치를 초안(DRAFT) 교재에 반영합니다.
-//  - LINK_EXISTING   : 기존 question_id 를 그대로 수록 (잠기지 않은 문항만 내용/그림 갱신)
+//  - LINK_EXISTING   : 기존 question_id 를 그대로 수록 (분류 데이터는 항상 최신 덮어쓰기, 내용/그림은 잠금 규칙 준수)
 //  - CREATE_NEW      : 새 question_id(uuid) 로 문항 생성
 //  - CREATE_REVISION : 새 문항 생성 + REVISION_OF(개편본) 관계 연결 (기존 문항은 손대지 않음)
 //  - SKIP            : 반영 안 함
@@ -12,10 +12,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyQuestionBankStaff } from "@/lib/questionBankStaffGuard";
 import {
   buildQuestionDbInsertRow,
+  clampVarchar,
   isLockedQuestionError,
   isMissingV3ColumnError,
   mapDifficulty,
   safeInteger,
+  sanitizeCurriculumId,
+  sanitizeTaxonomyLeafName,
+  sanitizeThinkingId,
   stripV3QuestionColumns,
 } from "@/lib/questionDbRow";
 import { INGEST_REVIEW_MENUS, asObject, jsonError, loadBatch } from "@/lib/manuscriptIngestServer";
@@ -39,6 +43,31 @@ const IMAGE_FIELDS = [
   "image_url", "image_box", "image_type", "image_2_url", "image_2_box", "image_2_type",
   "visual_fingerprint", "source_fingerprint",
 ] as const;
+const CLASSIFICATION_FIELDS = [
+  "taxonomy_id",
+  "taxonomy_name",
+  "sub_taxonomy_id",
+  "sub_taxonomy_name",
+  "thk_taxonomy_id",
+  "thk_taxonomy_name",
+  "cognitive_level",
+  "target_grade_code",
+  "difficulty",
+] as const;
+
+/** 원고에 말단 taxonomy_id(…-001 형태)가 들어왔는데 item_id 가 비어 있으면 item_id 도 함께 맞춘다 */
+function resolveSyncedItemId(normalized: Record<string, any>, rawPayload: Record<string, any>): string | null {
+  const explicitItem = sanitizeCurriculumId(rawPayload.item_id ?? normalized.item_id);
+  if (explicitItem) return explicitItem;
+  const tax = typeof normalized.taxonomy_id === "string" ? normalized.taxonomy_id.trim() : "";
+  return tax && /-\d{3}$/.test(tax) ? tax : null;
+}
+
+function isItemIdFkOrColumnError(err: { code?: string; message?: string; details?: string } | null | undefined): boolean {
+  if (!err) return false;
+  const text = `${err.message || ""} ${err.details || ""}`;
+  return text.includes("item_id") && (err.code === "23503" || err.code === "42703" || err.code === "PGRST204");
+}
 
 /** 값이 있는 칸만 고른다 — 원고에 아직 없는 정답·풀이·그림(null)으로 기존 값을 지우지 않기 위해 */
 function pick(row: Record<string, any>, keys: readonly string[]) {
@@ -62,17 +91,39 @@ function pageFromPayload(p: Record<string, any>, placementKey: string): number {
 }
 
 async function updateQuestion(db: any, questionId: string, patch: Record<string, any>) {
-  let { error } = await db.from("question_db").update(patch).eq("question_id", questionId);
+  let working: Record<string, any> = { ...patch };
+  let { error } = await db.from("question_db").update(working).eq("question_id", questionId);
   if (error && isMissingV3ColumnError(error)) {
-    ({ error } = await db.from("question_db").update(stripV3QuestionColumns(patch)).eq("question_id", questionId));
+    working = stripV3QuestionColumns(working);
+    ({ error } = await db.from("question_db").update(working).eq("question_id", questionId));
+  }
+  if (error && "item_id" in working && isItemIdFkOrColumnError(error)) {
+    if (error.code === "23503" && working.item_id !== null) {
+      working = { ...working, item_id: null };
+    } else {
+      const { item_id: _drop, ...rest } = working;
+      working = rest;
+    }
+    ({ error } = await db.from("question_db").update(working).eq("question_id", questionId));
   }
   return error;
 }
 
 async function insertQuestion(db: any, row: Record<string, any>) {
-  let { error } = await db.from("question_db").insert(row);
+  let working: Record<string, any> = { ...row };
+  let { error } = await db.from("question_db").insert(working);
   if (error && isMissingV3ColumnError(error)) {
-    ({ error } = await db.from("question_db").insert(stripV3QuestionColumns(row)));
+    working = stripV3QuestionColumns(working);
+    ({ error } = await db.from("question_db").insert(working));
+  }
+  if (error && working.item_id && isItemIdFkOrColumnError(error)) {
+    if (error.code === "23503") {
+      working = { ...working, item_id: null };
+    } else {
+      const { item_id: _drop, ...rest } = working;
+      working = rest;
+    }
+    ({ error } = await db.from("question_db").insert(working));
   }
   return error;
 }
@@ -166,12 +217,16 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       const chunk = linkIds.slice(i, i + 200);
       let res: any = await db
         .from("question_db")
-        .select("question_id, question, answer, content_locked, image_url, image_2_url, visual_fingerprint")
+        .select(
+          "question_id, question, answer, content_locked, image_url, image_2_url, visual_fingerprint, item_id, taxonomy_id, taxonomy_name, sub_taxonomy_id, sub_taxonomy_name, thk_taxonomy_id, thk_taxonomy_name, cognitive_level, target_grade_code, difficulty"
+        )
         .in("question_id", chunk);
       if (res.error) {
         res = await db
           .from("question_db")
-          .select("question_id, question, answer, image_url, image_2_url")
+          .select(
+            "question_id, question, answer, image_url, image_2_url, taxonomy_id, taxonomy_name, sub_taxonomy_id, sub_taxonomy_name, thk_taxonomy_id, thk_taxonomy_name, difficulty"
+          )
           .in("question_id", chunk);
       }
       for (const q of res.data || []) existingMap.set(String(q.question_id), q);
@@ -195,6 +250,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     skipped: 0,
     content_updated: 0,
     image_updated: 0,
+    taxonomy_updated: 0,
     placements: 0,
     non_problems_upserted: 0,
     non_problems_skipped: stagedNps.length - includedNps.length,
@@ -229,6 +285,16 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       finalQuestion = ex.question ?? null;
 
       const normalized = buildQuestionDbInsertRow({ ...payload, question_id: qid }, bookTitle);
+      const syncedItemId = resolveSyncedItemId(normalized, payload);
+      const taxonomyPatch: Record<string, any> = pick(normalized, CLASSIFICATION_FIELDS);
+      if (taxonomyPatch.taxonomy_id || sanitizeCurriculumId(payload.item_id)) {
+        taxonomyPatch.item_id = syncedItemId;
+      }
+      const hasTaxonomyDiff = Object.keys(taxonomyPatch).some(
+        (k) => String(ex?.[k] ?? "").trim() !== String(taxonomyPatch[k] ?? "").trim()
+      );
+      let taxonomyAppliedWithMainUpdate = false;
+
       const createdHere = flags.applied_new_question === true;
       const droppedInReview = Boolean(payload._dropped_images);
       const hasFreshCroppedImage =
@@ -246,6 +312,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
         }
         const contentPatch: Record<string, any> = {
           ...pick(normalized, CONTENT_FIELDS),
+          ...taxonomyPatch,
           ...(hasFreshCroppedImage
             ? {
                 has_visual: true,
@@ -263,6 +330,9 @@ export async function POST(req: NextRequest, ctx: Ctx) {
         }
         result.content_updated++;
         if (hasFreshCroppedImage) result.image_updated++;
+        if (hasTaxonomyDiff) result.taxonomy_updated++;
+        taxonomyAppliedWithMainUpdate = true;
+        Object.assign(ex, taxonomyPatch);
         finalAnswer = normalized.answer || finalAnswer;
         finalQuestion = normalized.question || finalQuestion;
       } else if (!createdHere && hasFreshCroppedImage) {
@@ -273,6 +343,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
 
         const imgPatch: Record<string, any> = {
           ...pick(normalized, IMAGE_FIELDS),
+          ...taxonomyPatch,
           has_visual: true,
           image_2_url: normalized.image_2_url || null,
           image_2_box: normalized.image_2_box || null,
@@ -288,8 +359,10 @@ export async function POST(req: NextRequest, ctx: Ctx) {
         };
 
         if (imgChangedOnDb || r.match_status === "IMAGE_UPGRADE") {
+          let usedLockedImageRpc = false;
           let e = await updateQuestion(db, qid, imgPatch);
           if (e && isLockedQuestionError(e)) {
+            usedLockedImageRpc = true;
             // 이미 이전 인제스트 visual_fingerprint 가 박혀 있는 잠긴 문항의 크롭 보정 재적재 시 정식 감사 RPC 호출
             const { error: rpcErr } = await db.rpc("overwrite_question_images_from_ingest", {
               p_question_id: qid,
@@ -310,11 +383,31 @@ export async function POST(req: NextRequest, ctx: Ctx) {
             continue;
           }
           result.image_updated++;
+          if (!usedLockedImageRpc) {
+            taxonomyAppliedWithMainUpdate = true;
+            if (hasTaxonomyDiff) result.taxonomy_updated++;
+            Object.assign(ex, taxonomyPatch);
+          }
           if (!ex.content_locked && normalized.question && payload.question_with_visual_text) {
             finalQuestion = normalized.question;
           }
         }
       }
+
+      // 본문/그림 변경이 없는 동일 문항이거나 잠긴 이미지 RPC 를 탄 경우에도 새 분류 데이터는 question_db 에 덮어씀
+      if (!createdHere && !taxonomyAppliedWithMainUpdate && hasTaxonomyDiff) {
+        const taxErr = await updateQuestion(db, qid, {
+          ...taxonomyPatch,
+          updated_at: now,
+        });
+        if (taxErr) {
+          fail(`분류 갱신 실패: ${taxErr.message}`);
+          continue;
+        }
+        result.taxonomy_updated++;
+        Object.assign(ex, taxonomyPatch);
+      }
+
       if (!createdHere) result.linked++;
     } else if (r.decision === "CREATE_NEW" || r.decision === "CREATE_REVISION") {
       const isRevision = r.decision === "CREATE_REVISION";
@@ -328,6 +421,9 @@ export async function POST(req: NextRequest, ctx: Ctx) {
         { ...payload, question_id: newId, ...(isRevision ? { origin_question_id: legacyId } : {}) },
         bookTitle
       );
+      if (!row.item_id) {
+        row.item_id = resolveSyncedItemId(row, payload);
+      }
       delete row.content_hash;
       const e = await insertQuestion(db, row);
       if (e) {
@@ -390,6 +486,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       itemGapsInjected = true;
     }
 
+    const linkedEx = r.decision === "LINK_EXISTING" ? existingMap.get(finalQid) : null;
     const tqPayload: Record<string, any> = {
       book_id: targetBookId,
       page_number: placedPageNum,
@@ -401,13 +498,13 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       question_category: "일반",
       problem_type: payload.problem_type || null,
       question_id: finalQid,
-      difficulty: mapDifficulty(payload.difficulty),
-      taxonomy_id: payload.taxonomy_id || null,
-      taxonomy_name: payload.taxonomy_name || null,
-      sub_taxonomy_id: payload.sub_taxonomy_id || null,
-      sub_taxonomy_name: payload.sub_taxonomy_name || null,
-      thk_taxonomy_id: payload.thk_taxonomy_id || null,
-      thk_taxonomy_name: payload.thk_taxonomy_name || null,
+      difficulty: mapDifficulty(payload.difficulty) || linkedEx?.difficulty || null,
+      taxonomy_id: sanitizeCurriculumId(payload.taxonomy_id) || linkedEx?.taxonomy_id || null,
+      taxonomy_name: sanitizeTaxonomyLeafName(payload.taxonomy_name, 100) || linkedEx?.taxonomy_name || null,
+      sub_taxonomy_id: sanitizeCurriculumId(payload.sub_taxonomy_id) || linkedEx?.sub_taxonomy_id || null,
+      sub_taxonomy_name: sanitizeTaxonomyLeafName(payload.sub_taxonomy_name, 100) || linkedEx?.sub_taxonomy_name || null,
+      thk_taxonomy_id: sanitizeThinkingId(payload.thk_taxonomy_id) || linkedEx?.thk_taxonomy_id || null,
+      thk_taxonomy_name: clampVarchar(payload.thk_taxonomy_name, 100, null) || linkedEx?.thk_taxonomy_name || null,
       question: finalQuestion,
       raw_metadata: rawMetaForPlacement,
       corner_name: payload.corner_name || payload.sub_unit || null,
@@ -445,6 +542,53 @@ export async function POST(req: NextRequest, ctx: Ctx) {
   }
 
   // 비문항(개념 노트 / 핵심 개념 / 풀이 팁 / 학습 목표) → public.question_db_n 반영
+  // - 도전 문제 해결전략 페이지(문항이 없고 '도전2 길잡이'가 있는 쪽)에서 상단 '도전1'이 '핵심 개념 정리(CONCEPT_NOTE)'로 오분류된 경우 자동 보정
+  const appliedProblemPages = new Set<number>();
+  for (const r of rows) {
+    if (r.decision === "SKIP") continue;
+    const pg = pageFromPayload(asObject(r.payload), String(r.placement_key || ""));
+    if (pg && pg > 0) appliedProblemPages.add(pg);
+  }
+  const npPageBuckets = new Map<number, Array<Record<string, any>>>();
+  for (let i = 0; i < includedNps.length; i++) {
+    const np = includedNps[i];
+    const pg = pageFromPayload(np, String(np.placement_key || "")) || 0;
+    if (pg > 0) {
+      if (!npPageBuckets.has(pg)) npPageBuckets.set(pg, []);
+      npPageBuckets.get(pg)!.push(np);
+    }
+  }
+  for (const [pg, list] of npPageBuckets.entries()) {
+    if (appliedProblemPages.has(pg) || list.length < 2) continue;
+    const tip2 = list.find(
+      (x) =>
+        String(x.block_type || "").toUpperCase() === "SOLVING_TIP" &&
+        (/도전\s*2\s*(?:길잡이|힌트)/.test(String(x.title || "")) ||
+          String(x.related_question_number || "").trim() === "도전2")
+    );
+    if (!tip2) continue;
+    if (!tip2.corner_name || String(tip2.corner_name).trim() === "본문") {
+      tip2.corner_name = "도전 문제 해결전략";
+    }
+    for (const item of list) {
+      if (item === tip2) continue;
+      const bt = String(item.block_type || "").toUpperCase();
+      const ttl = String(item.title || "").trim();
+      if (
+        bt === "CONCEPT_NOTE" &&
+        (!ttl || ttl === "핵심 개념 정리" || ttl === "개념 노트") &&
+        !item.related_question_number
+      ) {
+        item.block_type = "SOLVING_TIP";
+        item.title = "도전1 길잡이";
+        item.related_question_number = "도전1";
+        if (!item.corner_name || String(item.corner_name).trim() === "본문") {
+          item.corner_name = "도전 문제 해결전략";
+        }
+      }
+    }
+  }
+
   const appliedNpKeys = new Set<string>();
   for (let npIdx = 0; npIdx < includedNps.length; npIdx++) {
     const np = includedNps[npIdx];

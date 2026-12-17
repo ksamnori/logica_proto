@@ -24,7 +24,7 @@ const STATUS_LABEL: Record<string, string> = {
   UPLOADED: "처리 대기",
   PROCESSING: "처리 중",
   REVIEW: "검수 대기",
-  APPLIED: "반영 완료",
+  APPLIED: "초안",
   SUPERSEDED: "대체됨",
   FAILED: "실패",
 };
@@ -490,7 +490,7 @@ export default function ManuscriptReviewPage() {
       /* ignore storage errors */
     }
     setMessage(
-      `${failed.length ? "⚠️" : "✅"} 반영 결과: 연결 ${res.linked || 0} · 신규 ${res.created || 0} · 개편 ${res.revisions || 0} · 내용갱신 ${res.content_updated || 0} · 그림교체 ${res.image_updated || 0} · 제외 ${res.skipped || 0} · 비문항(question_db_n) ${res.non_problems_upserted || 0} · 옛 수록 정리 ${res.stale_removed || 0}` +
+      `${failed.length ? "⚠️" : "✅"} 반영 결과: 연결 ${res.linked || 0} · 신규 ${res.created || 0} · 개편 ${res.revisions || 0} · 내용갱신 ${res.content_updated || 0} · 그림교체 ${res.image_updated || 0} · 분류갱신 ${res.taxonomy_updated || 0} · 제외 ${res.skipped || 0} · 비문항(question_db_n) ${res.non_problems_upserted || 0} · 옛 수록 정리 ${res.stale_removed || 0}` +
         (failed.length ? ` | 실패 ${failed.length}건: ${failed.slice(0, 3).map((f: any) => `${f.placement_key} ${f.error}`).join(" / ")}` : "")
     );
     loadBatches();

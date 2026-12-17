@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { supabase } from "../../../lib/supabase";
 import { normalizeMasterCategories } from "../../../lib/normalize";
 import { fetchThinkingCategories } from "../../../lib/thinkingCategory";
+import { fetchSupersededLineageInfo, isDraftEditionQuestionRow } from "@/lib/questionLatestVersionFilter";
 
 const URL_MASTER_CAT = "https://kfwlmbwornivkrvoeqdh.supabase.co/storage/v1/object/public/system_data/Master_Category.json";
 const URL_MASTER_ITEM = "https://kfwlmbwornivkrvoeqdh.supabase.co/storage/v1/object/public/system_data/Master_Item.json";
@@ -122,7 +123,15 @@ export const matchQuarterlySemester = (
 
   // 쌍둥이/유사 파생 문항은 분기평가 원본 시험지 자동 구성에서 제외
   const deriv = String(q.derivation_type || "").trim().toUpperCase();
-  if (deriv === "TWIN" || deriv === "쌍둥이" || deriv === "유사" || deriv === "SIMILAR") {
+  if (
+    deriv === "DERIVED" ||
+    deriv === "AI_GENERATED" ||
+    deriv === "파생" ||
+    deriv === "TWIN" ||
+    deriv === "쌍둥이" ||
+    deriv === "유사" ||
+    deriv === "SIMILAR"
+  ) {
     return false;
   }
   if (/(?:쌍둥이|유사)\s*$/i.test(bookName) || /(?:쌍둥이|유사)\s*$/i.test(sourceBookName)) {
@@ -280,14 +289,17 @@ const ensureStep1DiagData = async () => {
         );
       };
 
-      const [diagRows, quarterlyRows] = await Promise.all([
+      const [diagRowsRaw, quarterlyRowsRaw, lineageInfo] = await Promise.all([
         fetchAllPaged(
           "pdf_source.ilike.%입학테스트%,pdf_source.ilike.%진단평가%,source_book_name.ilike.%입학테스트%,source_book_name.ilike.%진단평가%,book_name.ilike.%입학테스트%,book_name.ilike.%진단평가%"
         ),
         fetchAllPaged(
           "book_name.ilike.%분기%평가%,source_book_name.ilike.%분기%평가%,pdf_source.ilike.%분기%평가%"
         ),
+        fetchSupersededLineageInfo(supabase),
       ]);
+      const diagRows = (diagRowsRaw || []).filter((q) => !isDraftEditionQuestionRow(q, lineageInfo));
+      const quarterlyRows = (quarterlyRowsRaw || []).filter((q) => !isDraftEditionQuestionRow(q, lineageInfo));
 
       const diagTree: Record<string, any> = {};
       const qIdsMap: Record<string, string[]> = {};

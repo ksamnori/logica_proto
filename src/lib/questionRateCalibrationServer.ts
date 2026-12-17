@@ -127,9 +127,13 @@ function getMemoryState(): ServerCalibrationMemoryCache {
 function invalidateFactoryStatsCache(): void {
   const g = globalThis as unknown as {
     __logicaFactoryStatsCacheV2?: { cache: unknown; inflight: unknown };
+    __logicaFactoryStatsCacheV3?: { cache: unknown; inflight: unknown };
   };
   if (g.__logicaFactoryStatsCacheV2) {
     g.__logicaFactoryStatsCacheV2.cache = null;
+  }
+  if (g.__logicaFactoryStatsCacheV3) {
+    g.__logicaFactoryStatsCacheV3.cache = null;
   }
 }
 

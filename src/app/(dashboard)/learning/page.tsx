@@ -14,6 +14,7 @@ import {
   isMainTextbookQuestion,
   isWorkbookQuestion,
 } from "@/app/exam/step2/examUtils";
+import { matchClinicQuestionsByTaxonomy } from "@/lib/taxonomyTwinMatcher";
 
 import LearningSidebar from "./components/LearningSidebar";
 import StudentDashboard from "./components/StudentDashboard";
@@ -590,26 +591,18 @@ export default function LearningPage() {
             continue; 
         }
 
-        const rpcBulkLimit = (bulkExcludeMain || bulkExcludeWorkbook) && bulkLimitActive
-          ? Math.max(bulkLimit * 5, 20)
-          : bulkLimit;
-
-        const { data: matchedIds, error: matchErr } = await supabase.rpc('get_clinic_matches', {
-          p_target_qids: uniqueQids,
-          p_twin_count: bulkTwin,
-          p_sim_count: bulkSim,
-          p_diff_opt: bulkDiff,
-          p_exclude_orig: bulkExclude,
-          p_max_limit: rpcBulkLimit,
-          p_is_limit_active: bulkLimitActive
+        const matchedIds = await matchClinicQuestionsByTaxonomy({
+          supabase,
+          targetQids: uniqueQids,
+          twinCount: bulkTwin,
+          simCount: bulkSim,
+          diffOption: bulkDiff,
+          excludeOriginal: bulkExclude,
+          excludeMain: bulkExcludeMain,
+          excludeWorkbook: bulkExcludeWorkbook,
+          maxTypeLimit: bulkLimit,
+          isLimitActive: bulkLimitActive,
         });
-
-        if (matchErr) {
-            console.error("🔥 DB 매칭 에러 발생! 오버로딩 또는 파라미터 충돌:", matchErr);
-            alert(`학생 [${st.name}] 매칭 중 DB 에러가 발생했습니다: ${matchErr.message}`);
-            skipNoMatch++;
-            continue;
-        }
 
         if (!matchedIds || matchedIds.length === 0) { 
             console.log(`[스킵] ${st.name}: DB 매칭이 0개입니다.`);

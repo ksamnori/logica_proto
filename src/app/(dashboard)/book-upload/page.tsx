@@ -60,6 +60,27 @@ interface TextbookQuestionInsert {
 
 export default function BookUploadPage() {
   const router = useRouter();
+  return (
+    <div className="flex h-full items-center justify-center bg-slate-50 p-10">
+      <div className="max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+        <h1 className="text-lg font-extrabold text-slate-800">사용 종료된 구버전 업로더입니다</h1>
+        <p className="mt-2 text-sm font-medium text-slate-500">
+          모든 출판 교재 적재는 원고 업로더(로지카_원고_업로드.bat) 및 집필 원고 검수(/manuscript-review)로 통합되었습니다.
+        </p>
+        <button
+          type="button"
+          onClick={() => router.replace("/manuscript-review")}
+          className="mt-5 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"
+        >
+          집필 원고 검수로 이동
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function LegacyBookUploadPage() {
+  const router = useRouter();
   const [isAuthorized, setIsAuthorized] = useState<boolean | null>(null);
 
   const [bookTitle, setBookTitle] = useState("");

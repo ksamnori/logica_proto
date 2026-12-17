@@ -9,6 +9,8 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { isConfidentialQuestionObj } from "@/lib/confidentialExamGuard";
 import {
+  fetchSupersededLineageInfo,
+  isDraftEditionQuestionRow,
   isHiddenQuestionRow,
   isOldEditionRowForTarget,
 } from "@/lib/questionLatestVersionFilter";
@@ -138,21 +140,24 @@ export default function CompetencyMapperPage() {
       const catSet = new Set(cats.map((c: any) => c.category_id));
 
       setLoadingText("문항별 분류와 사고 수준을 집계하는 중...");
-      const qs = await fetchAll(
-        "question_db",
-        "question_id, origin_question_id, book_name, source_book_name, pdf_source, taxonomy_id, cognitive_level, is_hidden",
-        "question_id"
-      );
-      const supersededIds = new Set<string>();
+      const [qs, lineage] = await Promise.all([
+        fetchAll(
+          "question_db",
+          "question_id, origin_question_id, book_name, source_book_name, pdf_source, taxonomy_id, cognitive_level, is_hidden",
+          "question_id"
+        ),
+        fetchSupersededLineageInfo(supabase),
+      ]);
+      const supersededIds = new Set<string>(lineage.publishedSupersededIds);
       qs.forEach((q: any) => {
-        if (!q || isHiddenQuestionRow(q)) return;
+        if (!q || isHiddenQuestionRow(q) || isDraftEditionQuestionRow(q, lineage)) return;
         const oid = String(q.origin_question_id || "").trim().toLowerCase();
         if (oid && oid !== "null") supersededIds.add(oid);
       });
       const stats: Record<string, QStat> = {};
       qs.forEach((q: any) => {
         if (!q || isHiddenQuestionRow(q) || isConfidentialQuestionObj(q)) return;
-        if (isOldEditionRowForTarget(q)) return;
+        if (isOldEditionRowForTarget(q) || isDraftEditionQuestionRow(q, lineage)) return;
         const qidLower = String(q.question_id || "").trim().toLowerCase();
         if (!qidLower || supersededIds.has(qidLower)) return;
         const tax = q.taxonomy_id;

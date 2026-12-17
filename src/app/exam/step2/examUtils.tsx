@@ -207,7 +207,15 @@ export const isWorkbookQuestion = (
 
   // 1) 쌍둥이(TWIN) / 유사(SIMILAR) 파생 문항은 워크북 원본 문항이 아님
   const deriv = String(q.derivation_type || '').trim().toUpperCase();
-  if (deriv === 'TWIN' || deriv === '쌍둥이' || deriv === '유사' || deriv === 'SIMILAR') {
+  if (
+    deriv === 'DERIVED' ||
+    deriv === 'AI_GENERATED' ||
+    deriv === '파생' ||
+    deriv === 'TWIN' ||
+    deriv === '쌍둥이' ||
+    deriv === '유사' ||
+    deriv === 'SIMILAR'
+  ) {
     return false;
   }
   const pType = String(q.problem_type || '').trim().toUpperCase();
@@ -300,7 +308,15 @@ export const isMainTextbookQuestion = (
 export const isTwinOrSimilarQuestion = (q: any): boolean => {
   if (!q) return false;
   const deriv = String(q.derivation_type || '').trim().toUpperCase();
-  if (deriv === 'TWIN' || deriv === '쌍둥이' || deriv === '유사' || deriv === 'SIMILAR') {
+  if (
+    deriv === 'DERIVED' ||
+    deriv === 'AI_GENERATED' ||
+    deriv === '파생' ||
+    deriv === 'TWIN' ||
+    deriv === '쌍둥이' ||
+    deriv === '유사' ||
+    deriv === 'SIMILAR'
+  ) {
     return true;
   }
   const pType = String(q.problem_type || '').trim().toUpperCase();

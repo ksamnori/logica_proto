@@ -103,6 +103,25 @@ interface ColumnData {
 }
 
 export default function TwinManagerPage() {
+  return (
+    <div className="flex h-full items-center justify-center bg-slate-50 p-10">
+      <div className="max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+        <h1 className="text-lg font-extrabold text-slate-800">사용 종료된 도구입니다</h1>
+        <p className="mt-2 text-sm font-medium text-slate-500">
+          수동 쌍둥이·유사 배정은 종료되었습니다. 문항 교정 및 AI 파생 생성은 문제 교정(/taxonomy-editor)에서 이용해 주세요.
+        </p>
+        <a
+          href="/taxonomy-editor"
+          className="mt-5 inline-block rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"
+        >
+          문제 교정 페이지로 이동
+        </a>
+      </div>
+    </div>
+  );
+}
+
+export function LegacyTwinManagerPage() {
   const [workbooks, setWorkbooks] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   
@@ -460,30 +479,44 @@ export default function TwinManagerPage() {
           const isSimilar = twin.question_type === '유사';
           const twinBookName = columns[3].bookName;
           const simBookName = columns[4].bookName;
-          const targetBook = isSimilar ? (simBookName || `${parentQ.source_book_name} 유사`) : (twinBookName || `${parentQ.source_book_name} 쌍둥이`);
+          const rawTargetBook = isSimilar ? (simBookName || "문제은행 (파생)") : (twinBookName || "문제은행 (파생)");
+          const targetBook = String(rawTargetBook).replace(/\s*(?:쌍둥이|유사|TWIN|SIMILAR)\s*$/i, "").trim() || "문제은행 (파생)";
           if (isConfidentialExamText(targetBook)) {
             throw new Error("⛔ '진단평가' 및 '입학테스트' 명칭으로는 문항을 저장할 수 없습니다.");
           }
-          const suffix = isSimilar ? `S${nextS++}` : `T${nextT++}`;
+          const cleanQNum = String(formatQNum(parentQ.question_number, parentQ.sub_num)).replace(/-(?:TWIN|SIMILAR|T|S)\d+$/i, "");
+          const taxCode = parentQ.taxonomy_id ? String(parentQ.taxonomy_id).trim().toUpperCase() : null;
+          const syncedItemId = parentQ.item_id || (taxCode && /-\d{3}$/.test(taxCode) ? taxCode : null);
 
           twinsToInsert.push({
-            question_id: crypto.randomUUID ? crypto.randomUUID() : `id-${Math.random()}`, 
-            parent_question_id: pid,
-            source_book_name: targetBook, 
-            book_name: targetBook,        
+            question_id: crypto.randomUUID ? crypto.randomUUID() : `id-${Math.random()}`,
+            parent_question_id: null,
+            source_book_name: targetBook,
+            book_name: targetBook,
             detected_page_num: parentQ.detected_page_num || 0,
-            final_printed_page: parentQ.final_printed_page, 
-            question_number: `${formatQNum(parentQ.question_number, parentQ.sub_num)}-${suffix}`, 
-            question: twin.question, 
+            final_printed_page: parentQ.final_printed_page,
+            question_number: cleanQNum,
+            question: twin.question,
             question_2: twin.question_2 !== undefined ? (twin.question_2 || null) : (parentQ.question_2 || null),
-            answer: twin.answer, 
-            step_1_concept: twin.step_1_concept, 
-            step_2_approach: twin.step_2_approach, 
-            step_3_process: twin.step_3_process, 
+            answer: twin.answer,
+            step_1_concept: twin.step_1_concept,
+            step_2_approach: twin.step_2_approach,
+            step_3_process: twin.step_3_process,
             step_4_conclusion: twin.step_4_conclusion,
-            taxonomy_id: parentQ.taxonomy_id, taxonomy_name: parentQ.taxonomy_name || null, sub_taxonomy_id: parentQ.sub_taxonomy_id || null, sub_taxonomy_name: parentQ.sub_taxonomy_name || null, thk_taxonomy_id: parentQ.thk_taxonomy_id || null, thk_taxonomy_name: parentQ.thk_taxonomy_name || null, 
-            difficulty: parentQ.difficulty || '중', 
-            image_url: parentQ.image_url || null, image_2_url: parentQ.image_2_url || null, image_box: parentQ.image_box || null, image_2_box: parentQ.image_2_box || null, answer_image_url: parentQ.answer_image_url || null, answer_image_2_url: parentQ.answer_image_2_url || null, answer_image_box: parentQ.answer_image_box || null, problem_type: parentQ.problem_type || null, derivation_type: isSimilar ? '유사' : 'TWIN',
+            item_id: syncedItemId,
+            taxonomy_id: taxCode, taxonomy_name: parentQ.taxonomy_name || null, sub_taxonomy_id: parentQ.sub_taxonomy_id || null, sub_taxonomy_name: parentQ.sub_taxonomy_name || null, thk_taxonomy_id: parentQ.thk_taxonomy_id || null, thk_taxonomy_name: parentQ.thk_taxonomy_name || null,
+            difficulty: parentQ.difficulty || '중',
+            image_url: parentQ.image_url || null, image_2_url: parentQ.image_2_url || null, image_box: parentQ.image_box || null, image_2_box: parentQ.image_2_box || null, answer_image_url: parentQ.answer_image_url || null, answer_image_2_url: parentQ.answer_image_2_url || null, answer_image_box: parentQ.answer_image_box || null, problem_type: parentQ.problem_type || null,
+            derivation_type: 'DERIVED',
+            raw_source_tags: {
+              generated_from: {
+                question_id: pid,
+                book_name: parentQ.source_book_name || parentQ.book_name || null,
+                page: parentQ.final_printed_page ?? parentQ.detected_page_num ?? null,
+                question_number: cleanQNum,
+              },
+              generated_by: 'AI',
+            },
           });
         }
       }

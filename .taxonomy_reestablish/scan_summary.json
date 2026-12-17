@@ -1,0 +1,38 @@
+{
+  "updatedAt": "2026-12-16T15:17:40.073Z",
+  "firstPass": {
+    "total": 30229,
+    "UNCHANGED": 171,
+    "ITEM_SYNC_ONLY": 8345,
+    "NEEDS_VERIFY": 21713
+  },
+  "verify": {
+    "total": 21627,
+    "byReason": {
+      "AGREE_FIRST_PASS": 3602,
+      "VERIFIER_OWN": 4983,
+      "VERIFIER_OWN_FULL_RECLASSIFY": 2613,
+      "AGREE_FIRST_PASS_FULL_RECLASSIFY": 182,
+      "KEEP_EXISTING_ITEM_SYNC": 9911,
+      "VERIFIER_OWN_OUT_OF_BOOK_GRADE": 180,
+      "KEEP_EXISTING": 67,
+      "VERIFIER_OWN_CROSS_GRADE": 5,
+      "AGREE_FIRST_PASS_CROSS_GRADE": 31,
+      "AGREE_FIRST_PASS_CROSS_GRADE_FULL_RECLASSIFY": 29,
+      "VERIFIER_OWN_CROSS_GRADE_FULL_RECLASSIFY": 24
+    },
+    "byStatus": {
+      "AUTO_APPLY": 21291,
+      "REVIEW_FLAGGED": 269,
+      "UNCHANGED": 67
+    }
+  },
+  "pendingVerify": 9572,
+  "final": {
+    "UNCHANGED": 238,
+    "AUTO_APPLY": 29636,
+    "REVIEW_FLAGGED": 269
+  },
+  "appliedToDb": 29636,
+  "pendingApply": 0
+}

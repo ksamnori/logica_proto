@@ -109,15 +109,8 @@ const PERMISSION_GROUPS = [
       { id: "action_delete_question", label: "↳ [권한] 문항 완전 삭제", isAction: true },
       { id: "action_edit_question", label: "↳ [권한] 문항 & 해설 & 이미지 수정", isAction: true },
       { id: "action_generate_twins", label: "↳ [권한] 팩토리 전용 쌍둥이/유사 문제 생성", isAction: true },
-      
-      { id: "/twin-manager", label: "쌍둥이 문제 팩토리 (수동 배정)" },
-      { id: "action_twin_generate", label: "↳ [권한] AI 쌍둥이/유사 자동 생성", isAction: true },
-      { id: "action_twin_edit", label: "↳ [권한] 개별 문항 상세 편집", isAction: true },
-      { id: "action_twin_delete", label: "↳ [권한] 문항 영구 삭제 (위험)", isAction: true },
 
-      { id: "/mapper", label: "교재 수동 연결 도구" },
       { id: "/competency-mapper", label: "교과 역량 매핑 (유형별 역량 AI 매핑·검수)" },
-      { id: "/book-upload", label: "교재 구조 (textbook) 일괄 업로드" },
       { id: "/qdb-upload", label: "문제 DB (question_db) 수동 업로드" },
       { id: "action_upload_manuscript", label: "↳ [권한] 집필 원고 업로드만 (집필자 업로더용, 검수·반영 불가)", isAction: true, superAdminOnly: true },
       { id: "/question-disputes", label: "문항 오류 제보 관리 (현장 정답·오탈자 제보 검수 및 완료 처리)" },

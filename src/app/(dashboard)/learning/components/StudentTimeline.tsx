@@ -13,6 +13,7 @@ import {
   isMainTextbookQuestion,
   isWorkbookQuestion,
 } from '@/app/exam/step2/examUtils';
+import { matchClinicQuestionsByTaxonomy } from '@/lib/taxonomyTwinMatcher';
 
 type ModalTabType = 'TAXONOMY' | 'PERIOD' | 'SELECTED' | 'TEXTBOOK';
 type TextbookGradeSymbol = 'X' | 'TO' | 'TX' | 'TC' | 'RO' | '☆' | 'B';
@@ -1127,34 +1128,26 @@ export default function StudentTimeline({
         return;
       }
 
-      const rpcMaxLimit = (excludeMain || excludeWorkbook) && isMaxTypeLimitActive
-        ? Math.max(maxTypeLimit * 5, 20)
-        : maxTypeLimit;
-
-      const { data: matchedIds, error } = await supabaseClient.rpc('get_clinic_matches', {
-        p_target_qids: uniqueQids,
-        p_twin_count: twinCount,
-        p_sim_count: similarCount,
-        p_diff_opt: difficultyOption,
-        p_exclude_orig: excludeOriginal,
-        p_max_limit: rpcMaxLimit,
-        p_is_limit_active: isMaxTypeLimitActive
+      const matchedIds = await matchClinicQuestionsByTaxonomy({
+        supabase: supabaseClient,
+        targetQids: uniqueQids,
+        twinCount,
+        simCount: similarCount,
+        diffOption: difficultyOption,
+        excludeOriginal,
+        excludeMain,
+        excludeWorkbook,
+        maxTypeLimit,
+        isLimitActive: isMaxTypeLimitActive,
       });
 
-      if (error) {
-        console.error("Match Engine RPC Error:", error);
-        alert(`DB 매칭 중 에러가 발생했습니다. 오버로딩 에러일 수 있습니다.\n상세내용: ${error.message}`);
-        setMatchedCache([]);
-        setMatchWarningMsg('');
+      const finalFilteredIds = await filterClinicMatchedQuestions(matchedIds || []);
+      if (!finalFilteredIds || finalFilteredIds.length === 0) {
+        setMatchWarningMsg(`원본 오답 ${uniqueQids.length}개를 찾았으나 조건에 부합하는 쌍둥이/유사문제가 없습니다. (제외 조건 확인)`);
       } else {
-        const finalFilteredIds = await filterClinicMatchedQuestions(matchedIds || []);
-        if (!finalFilteredIds || finalFilteredIds.length === 0) {
-          setMatchWarningMsg(`원본 오답 ${uniqueQids.length}개를 찾았으나 조건에 부합하는 쌍둥이/유사문제가 없습니다. (제외 조건 확인)`);
-        } else {
-          setMatchWarningMsg('');
-        }
-        setMatchedCache(finalFilteredIds || []);
+        setMatchWarningMsg('');
       }
+      setMatchedCache(finalFilteredIds || []);
     } catch (err) {
       console.error("Calculate Catch Error:", err);
     } finally {

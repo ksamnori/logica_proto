@@ -84,6 +84,27 @@ const compareNatural = (strA: string, strB: string) => {
 
 export default function VisualMapperPage() {
   const router = useRouter();
+  return (
+    <div className="flex h-full items-center justify-center bg-slate-50 p-10">
+      <div className="max-w-md rounded-2xl border border-slate-200 bg-white p-8 text-center shadow-sm">
+        <h1 className="text-lg font-extrabold text-slate-800">사용 종료된 도구입니다</h1>
+        <p className="mt-2 text-sm font-medium text-slate-500">
+          쌍둥이·유사 문항 매칭이 분류(depth8·depth6) 기반 자동 매칭으로 전환되어 수동 연결 도구는 닫혔습니다.
+        </p>
+        <button
+          type="button"
+          onClick={() => router.replace("/taxonomy-editor")}
+          className="mt-5 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-indigo-700"
+        >
+          문제 교정 페이지로 이동
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function LegacyVisualMapperPage() {
+  const router = useRouter();
 
   const [isAuthorized, setIsAuthorized] = useState<boolean | null>(null);
   const [textbooks, setTextbooks] = useState<any[]>([]);

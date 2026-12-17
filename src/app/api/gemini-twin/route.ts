@@ -13,6 +13,7 @@ import {
   type WorkbookDuplicateSummary,
 } from "@/lib/questionDuplicateAnalyzer";
 import { isConfidentialExamText, isConfidentialQuestionObj } from "@/lib/confidentialExamGuard";
+import { isDraftEditionBookName } from "@/lib/questionLatestVersionFilter";
 
 interface ServerWorkbookCachePayload {
   builtAt: number;
@@ -48,27 +49,27 @@ const FACTORY_STATS_CACHE_TTL_MS = 30 * 60 * 1000; // 30분 서버 캐시
 
 function getWorkbookServerCacheHolder(): ServerWorkbookCacheHolder {
   const g = globalThis as unknown as {
-    __logicaTaxonomyWorkbookServerCacheV4?: ServerWorkbookCacheHolder;
+    __logicaTaxonomyWorkbookServerCacheV5?: ServerWorkbookCacheHolder;
   };
-  if (!g.__logicaTaxonomyWorkbookServerCacheV4) {
-    g.__logicaTaxonomyWorkbookServerCacheV4 = {
+  if (!g.__logicaTaxonomyWorkbookServerCacheV5) {
+    g.__logicaTaxonomyWorkbookServerCacheV5 = {
       fastCache: null,
       deepCache: null,
       fastInflight: null,
       deepInflight: null,
     };
   }
-  return g.__logicaTaxonomyWorkbookServerCacheV4;
+  return g.__logicaTaxonomyWorkbookServerCacheV5;
 }
 
 function getFactoryStatsCacheHolder(): ServerFactoryStatsHolder {
   const g = globalThis as unknown as {
-    __logicaFactoryStatsCacheV2?: ServerFactoryStatsHolder;
+    __logicaFactoryStatsCacheV3?: ServerFactoryStatsHolder;
   };
-  if (!g.__logicaFactoryStatsCacheV2) {
-    g.__logicaFactoryStatsCacheV2 = { cache: null, inflight: null };
+  if (!g.__logicaFactoryStatsCacheV3) {
+    g.__logicaFactoryStatsCacheV3 = { cache: null, inflight: null };
   }
-  return g.__logicaFactoryStatsCacheV2;
+  return g.__logicaFactoryStatsCacheV3;
 }
 
 function invalidateWorkbookServerCache(): void {
@@ -198,9 +199,9 @@ async function fetchMissingTextbookQuestionLinks(
     const title = String(tb?.title || "").normalize("NFC").trim();
     const bid = String(tb?.book_id ?? "").trim();
     const isDraft = String(tb?.edition_status || "").toUpperCase() === "DRAFT";
-    if (!title || !bid || isConfidentialExamText(title)) continue;
-    // 초안(DRAFT) 교재는 textbook_question 수록 목록을 단일 정본 기준으로 삼기 위해 항상 링크 조회에 포함
-    if (!qdbNames.has(title) || isDraft) {
+    // 새 원고 파이프라인 개정 초안(DRAFT)은 문제 교정·출제 목록에 불러오지 않도록 배제
+    if (!title || !bid || isDraft || isConfidentialExamText(title) || isDraftEditionBookName(title)) continue;
+    if (!qdbNames.has(title)) {
       unmatchedBookIds.push(bid);
     }
   }
@@ -437,7 +438,11 @@ async function getServerFactoryStats(
       const d미지정 = Math.max(0, totalQuestions - d최상 - d상 - d중 - d하 - d최하);
 
       const totalBooks = (tbRows || []).filter(
-        (t: any) => t?.title && !isConfidentialExamText(t.title)
+        (t: any) =>
+          t?.title &&
+          String(t?.edition_status || "").toUpperCase() !== "DRAFT" &&
+          !isConfidentialExamText(t.title) &&
+          !isDraftEditionBookName(t.title)
       ).length;
 
       const payload: ServerFactoryStatsPayload = {
@@ -931,16 +936,85 @@ export async function PUT(req: NextRequest) {
         return NextResponse.json({ success: false, error: "저장할 문항 데이터가 없습니다." });
       }
 
-      const { error: insertErr } = await supabaseAdmin
-        .from("question_db")
-        .insert(twinInserts);
+      const normalizeGeneratedBook = (rawBook: unknown): string => {
+        const cleaned = String(rawBook || "")
+          .normalize("NFC")
+          .replace(/\s*(?:쌍둥이|유사|TWIN|SIMILAR)\s*$/i, "")
+          .trim();
+        if (!cleaned) return "문제은행 (파생)";
+        const isLogicaMainOrWb =
+          /(?:초등|중등|고등)\s*로지카/i.test(cleaned) &&
+          !/(?:추가\s*문제|추가\s*문항|_추가|추가_|추가|파생|테스트|평가|보충|클리닉|프린트)/i.test(cleaned);
+        return isLogicaMainOrWb ? "문제은행 (파생)" : cleaned;
+      };
+
+      const toLeafTaxName = (val: unknown): string | null => {
+        if (!val) return null;
+        let s = String(val).normalize("NFC").trim();
+        if (!s) return null;
+        if (/^(?:초등|중학|고등)학교\s*>\s*/.test(s)) {
+          const parts = s.split(/\s*>\s*/).filter(Boolean);
+          s = parts[parts.length - 1] || s;
+        }
+        return s.slice(0, 100);
+      };
+
+      // 고정 부모 링크(parent_question_id / parent_relations) 및 T·S 접미사를 쌓지 않고,
+      // 원본 출처 메타데이터(raw_source_tags.generated_from)와 정규 분류(taxonomy_id · item_id)만 저장
+      const sanitizedInserts = twinInserts.map((raw: any) => {
+        const copy: Record<string, any> = { ...raw };
+        const legacyParentId = copy.parent_question_id ? String(copy.parent_question_id).trim() : "";
+        copy.parent_question_id = null;
+        copy.parent_relations = null;
+        copy.related_question_ids = null;
+        copy.derivation_type = "DERIVED";
+
+        const cleanBook = normalizeGeneratedBook(copy.book_name || copy.source_book_name);
+        copy.book_name = cleanBook;
+        copy.source_book_name = cleanBook;
+
+        if (copy.question_number) {
+          copy.question_number = String(copy.question_number)
+            .trim()
+            .replace(/-(?:TWIN|SIMILAR|T|S)\d+$/i, "");
+        }
+
+        const taxId = copy.taxonomy_id ? String(copy.taxonomy_id).trim().toUpperCase() : null;
+        copy.taxonomy_id = taxId;
+        if (!copy.item_id && taxId && /-\d{3}$/.test(taxId)) {
+          copy.item_id = taxId;
+        }
+        copy.taxonomy_name = toLeafTaxName(copy.taxonomy_name);
+        copy.sub_taxonomy_name = toLeafTaxName(copy.sub_taxonomy_name);
+        if (copy.thk_taxonomy_name) {
+          copy.thk_taxonomy_name = String(copy.thk_taxonomy_name).trim().slice(0, 100);
+        }
+
+        const existingTags =
+          copy.raw_source_tags && typeof copy.raw_source_tags === "object" && !Array.isArray(copy.raw_source_tags)
+            ? { ...copy.raw_source_tags }
+            : {};
+        if (!existingTags.generated_from && legacyParentId) {
+          existingTags.generated_from = { question_id: legacyParentId };
+        }
+        if (Object.keys(existingTags).length > 0) {
+          copy.raw_source_tags = existingTags;
+        }
+        return copy;
+      });
+
+      let { error: insertErr } = await supabaseAdmin.from("question_db").insert(sanitizedInserts);
+      if (insertErr && String(insertErr.message || "").includes("item_id")) {
+        const withoutItem = sanitizedInserts.map((r: any) => ({ ...r, item_id: null }));
+        insertErr = (await supabaseAdmin.from("question_db").insert(withoutItem)).error;
+      }
 
       if (insertErr) {
         return NextResponse.json({ success: false, error: insertErr.message });
       }
 
       const uniqueBooks = Array.from(
-        new Set(twinInserts.map((q: any) => q.source_book_name).filter(Boolean))
+        new Set(sanitizedInserts.map((q: any) => q.source_book_name).filter(Boolean))
       );
 
       for (const book of uniqueBooks) {
@@ -951,7 +1025,7 @@ export async function PUT(req: NextRequest) {
           .maybeSingle();
 
         if (tb && tb.book_id) {
-          const tqInserts = twinInserts
+          const tqInserts = sanitizedInserts
             .filter((q: any) => q.source_book_name === book)
             .map((q: any) => ({
               book_id: tb.book_id,

@@ -5,6 +5,7 @@ import React, { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { isConfidentialExamText, isConfidentialQuestionObj } from "@/lib/confidentialExamGuard";
+import { isDraftEditionBookName } from "@/lib/questionLatestVersionFilter";
 import QuestionRateCalibrationPanel from "@/components/factory/QuestionRateCalibrationPanel";
 
 type DashboardStats = {
@@ -15,8 +16,8 @@ type DashboardStats = {
   schoolLevel: { 초등: number; 중등: number; 고등: number; 분류필요: number };
 };
 
-const STATS_CACHE_KEY = "logica_factory_stats_cache_v2";
-const LEGACY_STATS_CACHE_KEY = "logica_factory_stats_cache_v1";
+const STATS_CACHE_KEY = "logica_factory_stats_cache_v3";
+const LEGACY_STATS_CACHE_KEY = "logica_factory_stats_cache_v2";
 const STATS_CACHE_TTL_MS = 30 * 60 * 1000; // 30분 캐시 (재진입·새 탭 0ms 즉시 표시 + 만료 시 백그라운드 갱신)
 let memoryStatsCache: { stats: DashboardStats; updatedAt: number } | null = null;
 
@@ -47,7 +48,7 @@ async function computeFactoryStatsClientFallback(): Promise<DashboardStats> {
     rawD4,
     rawD5,
   ] = await Promise.all([
-    supabase.from("textbook").select("title"),
+    supabase.from("textbook").select("title, edition_status"),
     supabase
       .from("question_db")
       .select("question_id, difficulty, taxonomy_id, created_at, is_hidden, source_book_name, book_name, pdf_source")
@@ -105,7 +106,11 @@ async function computeFactoryStatsClientFallback(): Promise<DashboardStats> {
   const d미지정 = Math.max(0, totalQuestions - d최상 - d상 - d중 - d하 - d최하);
 
   const totalBooks = (tbRes.data || []).filter(
-    (t: any) => t?.title && !isConfidentialExamText(t.title)
+    (t: any) =>
+      t?.title &&
+      String(t?.edition_status || "").toUpperCase() !== "DRAFT" &&
+      !isConfidentialExamText(t.title) &&
+      !isDraftEditionBookName(t.title)
   ).length;
 
   return {

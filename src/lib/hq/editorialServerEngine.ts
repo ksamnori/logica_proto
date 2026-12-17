@@ -3,6 +3,10 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { normalizeMasterCategories } from "@/lib/normalize";
 import { THINKING_CATEGORIES } from "@/lib/thinkingCategory";
 import { isConfidentialQuestionObj } from "@/lib/confidentialExamGuard";
+import {
+  isDraftEditionQuestionRow,
+  normalizeBookTitle,
+} from "@/lib/questionLatestVersionFilter";
 import type {
   AnalyzedCaptureProblem,
   CategoryCompetencyInfo,
@@ -226,7 +230,8 @@ function buildEditorialIndex(
   rawThk: DbRow[],
   rawComps: DbRow[],
   rawPrereqs: DbRow[],
-  rawQuestions: DbRow[]
+  rawQuestions: DbRow[],
+  draftLineageHint?: { draftBookTitles: Set<string>; publishedBookTitles: Set<string> }
 ): EditorialServerIndex {
   const normalizedCats = normalizeMasterCategories(rawCats);
   const categories: RawMasterCategory[] = [];
@@ -387,6 +392,9 @@ function buildEditorialIndex(
     if (isConfidentialQuestionObj(q as Record<string, unknown>)) {
       continue;
     }
+    if (isDraftEditionQuestionRow(q, draftLineageHint)) {
+      continue;
+    }
     const qid = String(q.question_id || "").trim();
     if (!qid) continue;
 
@@ -488,7 +496,7 @@ export async function getEditorialServerIndex(
 
   holder.inflight = (async () => {
     try {
-      const [rawCats, rawItems, rawThk, rawComps, rawPrereqs, rawQuestions] =
+      const [rawCats, rawItems, rawThk, rawComps, rawPrereqs, rawQuestions, rawTextbooks] =
         await Promise.all([
           fetchAllParallel(
             supabaseAdmin,
@@ -526,7 +534,29 @@ export async function getEditorialServerIndex(
             "question_id, item_id, parent_question_id, taxonomy_id, sub_taxonomy_id, thk_taxonomy_id, derivation_type, is_hidden, difficulty, cognitive_level, problem_type, book_name, source_book_name, pdf_source, raw_source_tags, final_printed_page, question_number, sub_num",
             "question_id"
           ),
+          fetchSafeOptionalTable(
+            supabaseAdmin,
+            "textbook",
+            "book_id, title, edition_status",
+            "book_id"
+          ),
         ]);
+
+      const publishedBookTitles = new Set<string>();
+      const rawDraftTitles = new Set<string>();
+      for (const tb of rawTextbooks) {
+        const title = normalizeBookTitle(tb?.title);
+        if (!title) continue;
+        if (String(tb?.edition_status || "").trim().toUpperCase() === "DRAFT") {
+          rawDraftTitles.add(title);
+        } else {
+          publishedBookTitles.add(title);
+        }
+      }
+      const draftBookTitles = new Set<string>();
+      rawDraftTitles.forEach((t) => {
+        if (!publishedBookTitles.has(t)) draftBookTitles.add(t);
+      });
 
       const built = buildEditorialIndex(
         rawCats,
@@ -534,7 +564,8 @@ export async function getEditorialServerIndex(
         rawThk,
         rawComps,
         rawPrereqs,
-        rawQuestions
+        rawQuestions,
+        { draftBookTitles, publishedBookTitles }
       );
       holder.index = built;
       return built;

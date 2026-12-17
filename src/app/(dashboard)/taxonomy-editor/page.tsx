@@ -5,6 +5,7 @@ import React from "react";
 import { useTaxonomy } from "./useTaxonomy";
 import { formatQNum, getCleanUrl } from "./taxonomyUtils";
 import { isConfidentialExamText } from "@/lib/confidentialExamGuard";
+import { isDraftEditionBookName } from "@/lib/questionLatestVersionFilter";
 import {
   hasAnyDuplicateSuspect,
   type QuestionDuplicateFlag,
@@ -70,7 +71,13 @@ export default function TaxonomyEditorPage() {
     try {
       const saved = JSON.parse(localStorage.getItem("logica_taxonomy_recent_books") || "[]");
       if (Array.isArray(saved)) {
-        setRecentBooks(saved.filter((b: any) => typeof b === "string" && !isConfidentialExamText(b)).slice(0, 6));
+        const cleaned = saved
+          .filter((b: any) => typeof b === "string" && !isConfidentialExamText(b) && !isDraftEditionBookName(b))
+          .slice(0, 6);
+        setRecentBooks(cleaned);
+        if (cleaned.length !== saved.length) {
+          localStorage.setItem("logica_taxonomy_recent_books", JSON.stringify(cleaned));
+        }
       }
     } catch (e) {}
   }, []);
@@ -86,7 +93,7 @@ export default function TaxonomyEditorPage() {
   }, []);
 
   const recordRecentBook = (bookName: string) => {
-    if (!bookName || isConfidentialExamText(bookName)) return;
+    if (!bookName || isConfidentialExamText(bookName) || isDraftEditionBookName(bookName)) return;
     setRecentBooks((prev) => {
       const next = [bookName, ...prev.filter((b) => b !== bookName)].slice(0, 6);
       try {
@@ -754,13 +761,10 @@ export default function TaxonomyEditorPage() {
                     onChange={(e) => setTwinTargetBook(e.target.value)}
                     className="px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-indigo-700 bg-indigo-50 outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm cursor-pointer text-sm"
                   >
-                    <option value={`${selectedBook} 쌍둥이`}>{selectedBook} 쌍둥이</option>
-                    {activeParentQuestion?.source_book_name &&
-                      activeParentQuestion.source_book_name !== selectedBook && (
-                        <option value={`${activeParentQuestion.source_book_name} 쌍둥이`}>
-                          {activeParentQuestion.source_book_name} 쌍둥이 (부모 교재 기준)
-                        </option>
-                      )}
+                    <option value="문제은행 (파생)">문제은행 (파생)</option>
+                    <option value={`${selectedBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제`}>
+                      {selectedBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제
+                    </option>
                     <option value="주간테스트">주간테스트</option>
                     <option value="중간평가">중간평가</option>
                     <option value="분기평가">분기평가</option>
@@ -774,13 +778,10 @@ export default function TaxonomyEditorPage() {
                     onChange={(e) => setSimilarTargetBook(e.target.value)}
                     className="px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-amber-700 bg-amber-50 outline-none focus:ring-2 focus:ring-amber-500 shadow-sm cursor-pointer text-sm"
                   >
-                    <option value={`${selectedBook} 유사`}>{selectedBook} 유사</option>
-                    {activeParentQuestion?.source_book_name &&
-                      activeParentQuestion.source_book_name !== selectedBook && (
-                        <option value={`${activeParentQuestion.source_book_name} 유사`}>
-                          {activeParentQuestion.source_book_name} 유사 (부모 교재 기준)
-                        </option>
-                      )}
+                    <option value="문제은행 (파생)">문제은행 (파생)</option>
+                    <option value={`${selectedBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제`}>
+                      {selectedBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제
+                    </option>
                     <option value="주간테스트">주간테스트</option>
                     <option value="중간평가">중간평가</option>
                     <option value="분기평가">분기평가</option>

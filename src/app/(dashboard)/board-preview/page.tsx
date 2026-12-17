@@ -51,6 +51,9 @@ interface PreviewProblem {
   thk_taxonomy_name: string | null;
   image_url: string | null;
   image_2_url: string | null;
+  image_box?: Record<string, any> | null;
+  image_2_box?: Record<string, any> | null;
+  question_with_visual_text?: string | null;
   is_shared_stem?: boolean;
   is_shared_stem_2?: boolean;
   visual_desc: string | null;
@@ -72,6 +75,7 @@ interface PreviewNonProblem {
   related_question_number: string | null;
   card_image_url: string | null;
   image_url: string | null;
+  image_box?: Record<string, any> | null;
   is_hidden?: boolean;
 }
 
@@ -270,6 +274,7 @@ function normalizeImageScaleKey(rawSrc: string): string {
 interface BoardImageScaleContextValue {
   scales: Record<string, number>;
   interactive: boolean;
+  globalScale?: number;
   onCommitScale?: (imageKey: string, nextValue: number | null) => void;
 }
 
@@ -571,7 +576,7 @@ function replaceBalancedTableBlocks(input: string, dark: boolean): string {
       cells.forEach((c) => {
         const bg = rIdx === 0 ? headBg : cellBg;
         const fw = rIdx === 0 ? "800" : "600";
-        const disp = c === "□" ? "@@BLANK_1@@" : c;
+        const disp = c === "□" ? "@@BLANK_1@@" : c === "▢" ? "@@BIG_BLANK_1@@" : c;
         tableHtml += `<td style="border:1.5px solid ${borderCol};background:${bg};padding:6px 14px;text-align:center;font-weight:${fw};min-width:2.4em;">${disp}</td>`;
       });
       tableHtml += "</tr>";
@@ -813,17 +818,1084 @@ function preSanitizeBoardLatex(raw: string): string {
  * 수식($...$) 내부 최상위(중괄호 깊이 0)의 \square 및 \boxed{\phantom{...}} 는 칠판 네모 빈칸 토큰으로 분리하고,
  * 분수(\frac{\square}{5})나 세로셈(\begin{array}...\end{array}) 내부의 \square 는 MathJax가 그릴 수 있도록 \boxed{\phantom{0}} 로 치환
  */
+const SMALL_BLANK_PROMPT_TAIL_RE = /^\s*(?:안에|안의|안은|안이|안(?![가-힣])|에\s*알맞은|표(?![가-힣]))/;
+
+/**
+ * 발문 안내용('□ 안에', '□표') 및 분수·세로셈 중괄호 내부(\frac{\square}{5}, \begin{array})는 그대로 보존하고,
+ * 답안 필기용 작은 빈칸(□, $\square$, \square)만 필기용 둥근 큰 빈칸(▢)으로 안전하게 변환합니다.
+ */
+function replaceConvertibleSmallBlanksWithBig(raw: string): string {
+  if (!raw) return raw;
+  // 1) 단독 수식 빈칸($\square$, $\boxed{\phantom{...}}$) 우선 변환
+  let s = raw.replace(
+    /\$\s*(?:\\square|\\boxed\{\\phantom\{[^{}]*\}\})\s*\$/g,
+    (m, offset: number, full: string) => {
+      if (SMALL_BLANK_PROMPT_TAIL_RE.test(full.slice(offset + m.length))) return m;
+      return "▢";
+    }
+  );
+
+  // 2) 수식 블록 내부(중괄호 깊이 0인 최상위 \square, □ 만) vs 수식 바깥 분리 변환
+  let out = "";
+  let last = 0;
+  MATH_SPAN_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  const replaceOutside = (chunk: string, baseOffset: number, fullStr: string) =>
+    chunk.replace(/\\square\b|□/g, (m, localOff: number) => {
+      const after = fullStr.slice(baseOffset + localOff + m.length);
+      if (SMALL_BLANK_PROMPT_TAIL_RE.test(after)) return m;
+      return "▢";
+    });
+
+  while ((match = MATH_SPAN_TOKEN_RE.exec(s)) !== null) {
+    out += replaceOutside(s.slice(last, match.index), last, s);
+    const span = match[0];
+    if (
+      span.startsWith("$") &&
+      !span.startsWith("$$") &&
+      !/\\begin\s*\{/.test(span) &&
+      !span.includes("\n") &&
+      (span.includes("\\square") || span.includes("□"))
+    ) {
+      const inner = span.slice(1, -1);
+      let depth = 0;
+      let rebuilt = "";
+      let i = 0;
+      while (i < inner.length) {
+        const ch = inner[i];
+        if (ch === "{") {
+          depth++;
+          rebuilt += ch;
+          i++;
+          continue;
+        }
+        if (ch === "}") {
+          depth = Math.max(0, depth - 1);
+          rebuilt += ch;
+          i++;
+          continue;
+        }
+        if (depth === 0 && ch === "□") {
+          rebuilt += "▢";
+          i++;
+          continue;
+        }
+        if (depth === 0 && inner.startsWith("\\square", i) && !/[A-Za-z]/.test(inner[i + 7] || "")) {
+          rebuilt += "▢";
+          i += 7;
+          continue;
+        }
+        rebuilt += ch;
+        i++;
+      }
+      out += `$${rebuilt}$`;
+    } else {
+      out += span;
+    }
+    last = match.index + span.length;
+  }
+  out += replaceOutside(s.slice(last), last, s);
+  return out;
+}
+
+function hasConvertibleSmallBlanks(raw: string): boolean {
+  if (!raw || (!raw.includes("□") && !raw.includes("\\square") && !raw.includes("\\boxed"))) return false;
+  return replaceConvertibleSmallBlanksWithBig(raw) !== raw;
+}
+
+let pdfJs3LoadPromise: Promise<any> | null = null;
+
+function ensurePdfJs3Loaded(): Promise<any> {
+  if (typeof window === "undefined") {
+    return Promise.reject(new Error("브라우저 환경에서만 PDF 렌더링이 가능합니다."));
+  }
+  if ((window as any).pdfjsLib) {
+    return Promise.resolve((window as any).pdfjsLib);
+  }
+  if (pdfJs3LoadPromise) return pdfJs3LoadPromise;
+
+  pdfJs3LoadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement("script");
+    script.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+    script.async = true;
+    script.onload = () => {
+      const lib = (window as any).pdfjsLib;
+      if (!lib) {
+        pdfJs3LoadPromise = null;
+        reject(new Error("PDF.js 라이브러리를 초기화하지 못했습니다."));
+        return;
+      }
+      lib.GlobalWorkerOptions.workerSrc =
+        "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+      resolve(lib);
+    };
+    script.onerror = () => {
+      pdfJs3LoadPromise = null;
+      reject(new Error("PDF.js 스크립트 로드에 실패했습니다."));
+    };
+    document.head.appendChild(script);
+  });
+  return pdfJs3LoadPromise;
+}
+
+function extractRecoverableStrippedVisualText(
+  questionWithVisual: string | null | undefined,
+  curQuestion: string,
+  curQuestion2: string
+): string {
+  const full = String(questionWithVisual || "").trim();
+  if (!full) return "";
+  const qNorm = curQuestion.replace(/\s+/g, " ").trim();
+  const fullNorm = full.replace(/\s+/g, " ").trim();
+  if (!fullNorm || fullNorm === qNorm) return "";
+
+  let remainder = "";
+  if (qNorm && fullNorm.startsWith(qNorm)) {
+    remainder = fullNorm.slice(qNorm.length).trim();
+  } else {
+    const qNoTrailingMarker = qNorm.replace(/\s*\(\s*\d+\s*\)\s*$/, "").trim();
+    if (qNoTrailingMarker.length >= 6 && fullNorm.startsWith(qNoTrailingMarker)) {
+      remainder = fullNorm.slice(qNoTrailingMarker.length).trim();
+    }
+  }
+  if (!remainder || remainder.startsWith("[표:") || remainder.length > 130) return "";
+
+  const cleanedNoSubPrefix = remainder.replace(/^\(\s*\d+\s*\)\s*/, "").trim();
+  const candidate = replaceConvertibleSmallBlanksWithBig(cleanedNoSubPrefix || remainder)
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!candidate) return "";
+
+  const plainCheck = candidate.replace(/[▢□$\s\\a-zA-Z{}]/g, "");
+  if (
+    (plainCheck.length >= 2 && curQuestion.includes(plainCheck)) ||
+    (plainCheck.length >= 2 && curQuestion2.includes(plainCheck)) ||
+    (curQuestion2.trim() && curQuestion2.replace(/\s+/g, " ").includes(candidate))
+  ) {
+    return "";
+  }
+  return candidate;
+}
+
+interface PdfPtRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+interface PdfTextSpanBox extends PdfPtRect {
+  str: string;
+}
+
+type CropDragHandle = "move" | "draw" | "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
+
+function PdfRetargetCropPanel({
+  slot,
+  problem,
+  pageNumForCrop,
+  sourceMeta,
+  initialBox,
+  recoverableText,
+  onApplyCrop,
+  onInsertStemFigure,
+  onClose,
+}: {
+  slot: "img1" | "img2";
+  problem: PreviewProblem;
+  pageNumForCrop: number;
+  sourceMeta: Record<string, any> | null;
+  initialBox: Record<string, any> | null;
+  recoverableText: string;
+  onApplyCrop: (
+    slot: "img1" | "img2",
+    publicUrl: string,
+    nextBox: Record<string, any>,
+    separatedTextForQ2?: string
+  ) => void;
+  onInsertStemFigure?: (tagType: "도형" | "오른쪽도형", publicUrl: string) => void;
+  onClose: () => void;
+}) {
+  const [loading, setLoading] = useState(true);
+  const [applying, setApplying] = useState(false);
+  const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [pageSize, setPageSize] = useState<{ w: number; h: number }>({ w: 637.8, h: 850.39 });
+  const [activePdfPage, setActivePdfPage] = useState<number>(
+    () => Number(initialBox?.page) || pageNumForCrop || problem.page_number || 1
+  );
+  const [pageLabel, setPageLabel] = useState<string>(
+    () => String(Number(initialBox?.page) || pageNumForCrop || problem.page_number || 1)
+  );
+  const [figureBoxes, setFigureBoxes] = useState<Array<PdfPtRect & { type?: string }>>([]);
+  const [blankRects, setBlankRects] = useState<PdfPtRect[]>([]);
+  const [textSpans, setTextSpans] = useState<PdfTextSpanBox[]>([]);
+  const [cropBox, setCropBox] = useState<PdfPtRect>({ x1: 80, y1: 140, x2: 320, y2: 280 });
+  const [originBox, setOriginBox] = useState<PdfPtRect>({ x1: 80, y1: 140, x2: 320, y2: 280 });
+  const [previewDataUrl, setPreviewDataUrl] = useState<string>("");
+  const [attachStrippedToQ2, setAttachStrippedToQ2] = useState<boolean>(false);
+
+  const hiDpiCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const displayCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const scrollWrapRef = useRef<HTMLDivElement | null>(null);
+  const overlayRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{
+    handle: CropDragHandle;
+    startPtX: number;
+    startPtY: number;
+    startBox: PdfPtRect;
+  } | null>(null);
+
+  const DPI = 300;
+  const PT_TO_PX = DPI / 72;
+
+  const clampRect = useCallback(
+    (r: PdfPtRect, pw = pageSize.w, ph = pageSize.h): PdfPtRect => {
+      const minX = Math.max(0, Math.min(pw - 8, Math.min(r.x1, r.x2)));
+      const maxX = Math.min(pw, Math.max(minX + 8, Math.max(r.x1, r.x2)));
+      const minY = Math.max(0, Math.min(ph - 8, Math.min(r.y1, r.y2)));
+      const maxY = Math.min(ph, Math.max(minY + 8, Math.max(r.y1, r.y2)));
+      return {
+        x1: Math.round(minX * 100) / 100,
+        y1: Math.round(minY * 100) / 100,
+        x2: Math.round(maxX * 100) / 100,
+        y2: Math.round(maxY * 100) / 100,
+      };
+    },
+    [pageSize.w, pageSize.h]
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const load = async () => {
+      setLoading(true);
+      setErrMsg(null);
+      try {
+        const qs = new URLSearchParams({
+          mode: "pdf_crop_context",
+          page_number: String(activePdfPage || pageNumForCrop || problem.page_number),
+          question_id: problem.question_id || "",
+        });
+        if (sourceMeta?.book_id) qs.set("book_id", String(sourceMeta.book_id));
+        if (sourceMeta?.batch_id) qs.set("batch_id", String(sourceMeta.batch_id));
+        if (problem.staging_id) qs.set("staging_id", String(problem.staging_id));
+
+        const [ctxRes, pdfjsLib] = await Promise.all([
+          fetch(`/api/board-preview?${qs.toString()}`, { headers: await authHeaders() }),
+          ensurePdfJs3Loaded(),
+        ]);
+        const ctxJson = await ctxRes.json();
+        if (!ctxRes.ok || !ctxJson?.success || !ctxJson?.pdf_base64) {
+          throw new Error(ctxJson?.error || "원본 PDF 페이지를 불러올 수 없습니다.");
+        }
+        if (cancelled) return;
+
+        const binStr = atob(ctxJson.pdf_base64);
+        const pdfData = new Uint8Array(binStr.length);
+        for (let i = 0; i < binStr.length; i++) pdfData[i] = binStr.charCodeAt(i);
+
+        const pdfDoc = await pdfjsLib.getDocument({
+          data: pdfData,
+          cMapUrl: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/",
+          cMapPacked: true,
+          standardFontDataUrl: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/standard_fonts/",
+        }).promise;
+        const page = await pdfDoc.getPage(1);
+        if (cancelled) return;
+
+        const vp1 = page.getViewport({ scale: 1.0 });
+        const pw = Number(ctxJson.page_width) || vp1.width || 637.8;
+        const ph = Number(ctxJson.page_height) || vp1.height || 850.39;
+
+        const hiVp = page.getViewport({ scale: PT_TO_PX });
+        const offCanvas = document.createElement("canvas");
+        offCanvas.width = Math.round(hiVp.width);
+        offCanvas.height = Math.round(hiVp.height);
+        const offCtx = offCanvas.getContext("2d");
+        if (!offCtx) throw new Error("캔버스 컨텍스트를 생성할 수 없습니다.");
+        offCtx.fillStyle = "#ffffff";
+        offCtx.fillRect(0, 0, offCanvas.width, offCanvas.height);
+        await page.render({ canvasContext: offCtx, viewport: hiVp }).promise;
+        if (cancelled) return;
+
+        const spans: PdfTextSpanBox[] = [];
+        try {
+          const tc = await page.getTextContent();
+          for (const item of tc?.items || []) {
+            const txt = String(item?.str ?? "");
+            if (!txt.trim()) continue;
+            const tr = pdfjsLib.Util.transform(vp1.transform, item.transform);
+            const fontH = Math.hypot(tr[2], tr[3]) || Math.abs(Number(item.height)) || 11;
+            const sx1 = Number(tr[4]);
+            const syBase = Number(tr[5]);
+            const sw = Math.max(2, Number(item.width) || txt.length * fontH * 0.55);
+            spans.push({
+              x1: sx1,
+              y1: syBase - fontH * 0.88,
+              x2: sx1 + sw,
+              y2: syBase + fontH * 0.22,
+              str: txt,
+            });
+          }
+        } catch {
+          /* 텍스트 레이어가 없어도 드래그 및 coords.json 기반 타겟팅 동작 */
+        }
+
+        hiDpiCanvasRef.current = offCanvas;
+        setPageSize({ w: pw, h: ph });
+        setPageLabel(String(ctxJson.page_name || pageNumForCrop));
+        const figs: Array<PdfPtRect & { type?: string }> = Array.isArray(ctxJson.figure_boxes)
+          ? ctxJson.figure_boxes
+          : [];
+        const rects: PdfPtRect[] = Array.isArray(ctxJson.blank_rects) ? ctxJson.blank_rects : [];
+        setFigureBoxes(figs);
+        setBlankRects(rects);
+        setTextSpans(spans);
+
+        const isSameAsInitialBoxPage =
+          !initialBox?.page || Number(initialBox.page) === Number(activePdfPage);
+        let initRect: PdfPtRect;
+        if (
+          isSameAsInitialBoxPage &&
+          initialBox &&
+          Number.isFinite(Number(initialBox.x1)) &&
+          Number.isFinite(Number(initialBox.y1)) &&
+          Number.isFinite(Number(initialBox.x2)) &&
+          Number.isFinite(Number(initialBox.y2)) &&
+          Number(initialBox.x2) > Number(initialBox.x1) + 4 &&
+          Number(initialBox.y2) > Number(initialBox.y1) + 4
+        ) {
+          initRect = {
+            x1: Number(initialBox.x1),
+            y1: Number(initialBox.y1),
+            x2: Number(initialBox.x2),
+            y2: Number(initialBox.y2),
+          };
+        } else if (figs.length > 0) {
+          const f0 = figs[0];
+          initRect = { x1: f0.x1 - 4, y1: f0.y1 - 4, x2: f0.x2 + 4, y2: f0.y2 + 4 };
+        } else {
+          initRect = { x1: 75, y1: 140, x2: Math.min(pw - 60, 480), y2: 310 };
+        }
+        const safeInit = {
+          x1: Math.max(0, Math.min(pw - 10, initRect.x1)),
+          y1: Math.max(0, Math.min(ph - 10, initRect.y1)),
+          x2: Math.min(pw, Math.max(initRect.x1 + 10, initRect.x2)),
+          y2: Math.min(ph, Math.max(initRect.y1 + 10, initRect.y2)),
+        };
+        setOriginBox(safeInit);
+        setCropBox(safeInit);
+        setLoading(false);
+
+        requestAnimationFrame(() => {
+          const disp = displayCanvasRef.current;
+          if (disp && hiDpiCanvasRef.current) {
+            disp.width = hiDpiCanvasRef.current.width;
+            disp.height = hiDpiCanvasRef.current.height;
+            const dCtx = disp.getContext("2d");
+            if (dCtx) dCtx.drawImage(hiDpiCanvasRef.current, 0, 0);
+          }
+          const wrap = scrollWrapRef.current;
+          if (wrap && disp) {
+            const centerRatio = ((safeInit.y1 + safeInit.y2) * 0.5) / ph;
+            const targetScroll = centerRatio * wrap.scrollHeight - wrap.clientHeight * 0.45;
+            wrap.scrollTop = Math.max(0, targetScroll);
+          }
+        });
+      } catch (e: any) {
+        if (!cancelled) {
+          setErrMsg(e?.message || "원본 PDF 로드 실패");
+          setLoading(false);
+        }
+      }
+    };
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activePdfPage,
+    pageNumForCrop,
+    problem.page_number,
+    problem.question_id,
+    problem.staging_id,
+    sourceMeta,
+    initialBox,
+    PT_TO_PX,
+  ]);
+
+  // 선택 영역 변경 시 실시간 300dpi 크롭 미리보기 갱신
+  useEffect(() => {
+    const srcCanvas = hiDpiCanvasRef.current;
+    if (!srcCanvas || loading) return;
+    const sx = Math.max(0, Math.round(cropBox.x1 * PT_TO_PX));
+    const sy = Math.max(0, Math.round(cropBox.y1 * PT_TO_PX));
+    const sw = Math.max(12, Math.min(srcCanvas.width - sx, Math.round((cropBox.x2 - cropBox.x1) * PT_TO_PX)));
+    const sh = Math.max(12, Math.min(srcCanvas.height - sy, Math.round((cropBox.y2 - cropBox.y1) * PT_TO_PX)));
+    const pv = document.createElement("canvas");
+    pv.width = sw;
+    pv.height = sh;
+    const pCtx = pv.getContext("2d");
+    if (!pCtx) return;
+    pCtx.fillStyle = "#ffffff";
+    pCtx.fillRect(0, 0, sw, sh);
+    pCtx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+    setPreviewDataUrl(pv.toDataURL("image/png"));
+  }, [cropBox, loading, PT_TO_PX]);
+
+  // 인디자인 PDF에서 (1)~(9)의 숫자가 외곽선 벡터로 분리되어 '(' 와 ')' 만 텍스트 레이어에 남는 경우까지 모두 감지
+  const findNearestParenSubMarker = (base: PdfPtRect): PdfPtRect | null => {
+    const boxW = base.x2 - base.x1;
+    const midX = (base.x1 + base.x2) * 0.5;
+    const colMinX = boxW > 280 ? 42 : midX < pageSize.w * 0.5 ? 42 : pageSize.w * 0.49;
+    const colMaxX = boxW > 280 ? pageSize.w - 38 : midX < pageSize.w * 0.5 ? pageSize.w * 0.515 : pageSize.w - 38;
+
+    const candidates: PdfPtRect[] = [];
+    for (const sp of textSpans) {
+      const t = sp.str.trim();
+      if (/^\(\s*\d{1,2}\s*\)$/.test(t)) {
+        candidates.push({ x1: sp.x1, y1: sp.y1, x2: sp.x2, y2: sp.y2 });
+      }
+    }
+    const opens = textSpans.filter((s) => s.str.includes("("));
+    const closes = textSpans.filter((s) => s.str.includes(")"));
+    for (const ob of opens) {
+      for (const cb of closes) {
+        if (Math.abs(cb.y1 - ob.y1) <= 3.0 && cb.x1 - ob.x1 >= 4.0 && cb.x2 - ob.x1 <= 30.0) {
+          candidates.push({
+            x1: ob.x1,
+            y1: Math.min(ob.y1, cb.y1),
+            x2: cb.x2,
+            y2: Math.max(ob.y2, cb.y2),
+          });
+        }
+      }
+    }
+
+    const valid = candidates.filter(
+      (mk) =>
+        mk.x1 >= colMinX &&
+        mk.x2 <= Math.min(colMaxX, base.x1 + 45) &&
+        mk.x1 >= base.x1 - 88 &&
+        mk.y1 >= base.y1 - 72 &&
+        mk.y2 <= base.y2 + 12
+    );
+    if (valid.length === 0) return null;
+    valid.sort(
+      (a, b) =>
+        Math.abs(a.x1 - base.x1) +
+        Math.abs(a.y1 - base.y1) -
+        (Math.abs(b.x1 - base.x1) + Math.abs(b.y1 - base.y1))
+    );
+    return valid[0];
+  };
+
+  // 0) 원클릭: 우측·하단은 그대로 두고 좌상단 서브번호 '(1)'~'(6)' 만 잘림 없이 포함하도록 타겟팅
+  const handleAutoIncludeSubMarkerOnly = () => {
+    const mk = findNearestParenSubMarker(cropBox);
+    if (!mk) {
+      setCropBox((b) => clampRect({ ...b, x1: b.x1 - 18, y1: b.y1 - 12 }));
+      return;
+    }
+    setCropBox((b) =>
+      clampRect({
+        x1: Math.min(b.x1, mk.x1 - 3.6),
+        y1: Math.min(b.y1, mk.y1 - 3.2),
+        x2: Math.max(b.x2, mk.x2 + 2.5),
+        y2: Math.max(b.y2, mk.y2 + 2.5),
+      })
+    );
+  };
+
+  // 1) 원클릭: 소문항 번호((1)/(2)) + 도형 + 옆/아래 식·빈칸까지 잘림 없이 전체 포함 타겟팅
+  const handleAutoTargetFullExpression = () => {
+    const base = cropBox;
+    const boxW = base.x2 - base.x1;
+    const midX = (base.x1 + base.x2) * 0.5;
+    const colMinX = boxW > 270 ? 48 : midX < pageSize.w * 0.5 ? 48 : pageSize.w * 0.5;
+    const colMaxX = boxW > 270 ? pageSize.w - 42 : midX < pageSize.w * 0.5 ? pageSize.w * 0.515 : pageSize.w - 38;
+
+    let nx1 = base.x1;
+    let ny1 = base.y1;
+    let nx2 = base.x2;
+    let ny2 = base.y2;
+
+    // (a) 좌상단 소문항 번호 '(1)'~'(6)' 포함 (숫자가 외곽선 벡터인 경우도 포함)
+    const subMk = findNearestParenSubMarker(base);
+    if (subMk) {
+      nx1 = Math.min(nx1, subMk.x1);
+      ny1 = Math.min(ny1, subMk.y1);
+      nx2 = Math.max(nx2, subMk.x2);
+      ny2 = Math.max(ny2, subMk.y2);
+    }
+
+    // (b) 같은 행(우측 인라인) 또는 바로 아래(<= 20pt) 빈칸 사각형(Rectangle) 포함
+    for (const r of blankRects) {
+      if (r.x1 < colMinX || r.x2 > colMaxX) continue;
+      const sameRow = r.y2 >= ny1 - 4 && r.y1 <= ny2 + 4;
+      const rightBelow =
+        r.y1 >= ny2 - 4 && r.y1 <= ny2 + 20 && r.x1 >= nx1 - 24 && r.x2 <= Math.max(nx2 + 45, colMaxX);
+      if (sameRow || rightBelow) {
+        nx1 = Math.min(nx1, r.x1);
+        ny1 = Math.min(ny1, r.y1);
+        nx2 = Math.max(nx2, r.x2);
+        ny2 = Math.max(ny2, r.y2);
+      }
+    }
+
+    // (c) 확장된 y 밴드와 같은 행에 있는 인라인 텍스트('예각 : ... 개', '㉠=...°' 등) 및 경계에 걸친 글자 전체 포함
+    for (let pass = 0; pass < 2; pass++) {
+      for (const sp of textSpans) {
+        if (sp.x1 < colMinX - 4 || sp.x2 > colMaxX + 4) continue;
+        const sameBand =
+          sp.y2 >= ny1 + 1 &&
+          sp.y1 <= ny2 - 1 &&
+          sp.x1 >= nx1 - 12 &&
+          sp.x2 <= colMaxX;
+        const ix1 = Math.max(nx1, sp.x1);
+        const iy1 = Math.max(ny1, sp.y1);
+        const ix2 = Math.min(nx2, sp.x2);
+        const iy2 = Math.min(ny2, sp.y2);
+        const partiallySliced = ix2 > ix1 + 0.3 && iy2 > iy1 + 0.3;
+        if (sameBand || partiallySliced) {
+          nx1 = Math.min(nx1, sp.x1);
+          ny1 = Math.min(ny1, sp.y1);
+          nx2 = Math.max(nx2, sp.x2);
+          ny2 = Math.max(ny2, sp.y2);
+        }
+      }
+    }
+
+    setAttachStrippedToQ2(false);
+    setCropBox(clampRect({ x1: nx1 - 3.8, y1: ny1 - 3.5, x2: nx2 + 4.0, y2: ny2 + 3.5 }));
+  };
+
+  // 2) 원클릭: 글자('예', '둔', '(2)' 등) 침범 없이 순수 도형만 타이트하게 타겟팅 (+생략된 식은 하단 발문으로 복원)
+  const handleAutoTargetPureFigure = () => {
+    const base = cropBox;
+    const candidates = figureBoxes.filter((f) => {
+      const w = f.x2 - f.x1;
+      const h = f.y2 - f.y1;
+      if (w < 32 && h < 32) return false;
+      const ix1 = Math.max(base.x1, f.x1);
+      const iy1 = Math.max(base.y1, f.y1);
+      const ix2 = Math.min(base.x2, f.x2);
+      const iy2 = Math.min(base.y2, f.y2);
+      if (ix2 <= ix1 || iy2 <= iy1) return false;
+      const inter = (ix2 - ix1) * (iy2 - iy1);
+      const fArea = Math.max(1, w * h);
+      return inter / fArea >= 0.3 && w <= (base.x2 - base.x1) * 1.65 && h <= (base.y2 - base.y1) * 1.65;
+    });
+
+    let fx1 = base.x1;
+    let fy1 = base.y1;
+    let fx2 = base.x2;
+    let fy2 = base.y2;
+
+    if (candidates.length > 0) {
+      fx1 = Math.min(...candidates.map((c) => c.x1));
+      fy1 = Math.min(...candidates.map((c) => c.y1));
+      fx2 = Math.max(...candidates.map((c) => c.x2));
+      fy2 = Math.max(...candidates.map((c) => c.y2));
+    }
+
+    let padLeft = 3.2;
+    let padRight = 3.2;
+    let padTop = 3.2;
+    let padBottom = 3.2;
+    for (const sp of textSpans) {
+      const cx = (sp.x1 + sp.x2) * 0.5;
+      const cy = (sp.y1 + sp.y2) * 0.5;
+      const insideFigure = cx >= fx1 + 1 && cx <= fx2 - 1 && cy >= fy1 + 1 && cy <= fy2 - 1;
+      if (insideFigure) continue;
+      if (sp.y2 >= fy1 - 3 && sp.y1 <= fy2 + 3) {
+        if (sp.x1 >= fx2 - 1 && sp.x1 - fx2 < padRight + 1) {
+          padRight = Math.max(0.8, sp.x1 - fx2 - 1.2);
+        }
+        if (sp.x2 <= fx1 + 1 && fx1 - sp.x2 < padLeft + 1) {
+          padLeft = Math.max(0.8, fx1 - sp.x2 - 1.2);
+        }
+      }
+      if (sp.x2 >= fx1 - 3 && sp.x1 <= fx2 + 3) {
+        if (sp.y1 >= fy2 - 1 && sp.y1 - fy2 < padBottom + 1) {
+          padBottom = Math.max(0.8, sp.y1 - fy2 - 1.2);
+        }
+        if (sp.y2 <= fy1 + 1 && fy1 - sp.y2 < padTop + 1) {
+          padTop = Math.max(0.8, fy1 - sp.y2 - 1.2);
+        }
+      }
+    }
+
+    if (recoverableText) setAttachStrippedToQ2(true);
+    setCropBox(
+      clampRect({
+        x1: fx1 - padLeft,
+        y1: fy1 - padTop,
+        x2: fx2 + padRight,
+        y2: fy2 + padBottom,
+      })
+    );
+  };
+
+  const clientToPdfPt = (clientX: number, clientY: number): { x: number; y: number } => {
+    const el = overlayRef.current;
+    if (!el) return { x: 0, y: 0 };
+    const r = el.getBoundingClientRect();
+    const rx = r.width > 0 ? (clientX - r.left) / r.width : 0;
+    const ry = r.height > 0 ? (clientY - r.top) / r.height : 0;
+    return {
+      x: Math.max(0, Math.min(pageSize.w, rx * pageSize.w)),
+      y: Math.max(0, Math.min(pageSize.h, ry * pageSize.h)),
+    };
+  };
+
+  const startPointerDrag = (e: React.PointerEvent<HTMLElement>, handle: CropDragHandle) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const pt = clientToPdfPt(e.clientX, e.clientY);
+    const startBox =
+      handle === "draw" ? { x1: pt.x, y1: pt.y, x2: pt.x + 8, y2: pt.y + 8 } : { ...cropBox };
+    dragRef.current = {
+      handle,
+      startPtX: pt.x,
+      startPtY: pt.y,
+      startBox,
+    };
+    if (handle === "draw") {
+      setCropBox(clampRect(startBox));
+    }
+    try {
+      overlayRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragRef.current;
+    if (!st) return;
+    const pt = clientToPdfPt(e.clientX, e.clientY);
+    const dx = pt.x - st.startPtX;
+    const dy = pt.y - st.startPtY;
+    const b = st.startBox;
+
+    if (st.handle === "move") {
+      const w = b.x2 - b.x1;
+      const h = b.y2 - b.y1;
+      const nx1 = Math.max(0, Math.min(pageSize.w - w, b.x1 + dx));
+      const ny1 = Math.max(0, Math.min(pageSize.h - h, b.y1 + dy));
+      setCropBox(clampRect({ x1: nx1, y1: ny1, x2: nx1 + w, y2: ny1 + h }));
+      return;
+    }
+
+    if (st.handle === "draw") {
+      setCropBox(clampRect({ x1: st.startPtX, y1: st.startPtY, x2: pt.x, y2: pt.y }));
+      return;
+    }
+
+    let { x1, y1, x2, y2 } = b;
+    if (st.handle.includes("w")) x1 = Math.min(x2 - 8, b.x1 + dx);
+    if (st.handle.includes("e")) x2 = Math.max(x1 + 8, b.x2 + dx);
+    if (st.handle.includes("n")) y1 = Math.min(y2 - 8, b.y1 + dy);
+    if (st.handle.includes("s")) y2 = Math.max(y1 + 8, b.y2 + dy);
+    setCropBox(clampRect({ x1, y1, x2, y2 }));
+  };
+
+  const handlePointerEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    try {
+      overlayRef.current?.releasePointerCapture(e.pointerId);
+    } catch {
+      /* ignore */
+    }
+  };
+
+  const handleConfirmApply = async () => {
+    const srcCanvas = hiDpiCanvasRef.current;
+    if (!srcCanvas) return;
+    setApplying(true);
+    try {
+      const sx = Math.max(0, Math.round(cropBox.x1 * PT_TO_PX));
+      const sy = Math.max(0, Math.round(cropBox.y1 * PT_TO_PX));
+      const sw = Math.max(12, Math.min(srcCanvas.width - sx, Math.round((cropBox.x2 - cropBox.x1) * PT_TO_PX)));
+      const sh = Math.max(12, Math.min(srcCanvas.height - sy, Math.round((cropBox.y2 - cropBox.y1) * PT_TO_PX)));
+
+      const outCanvas = document.createElement("canvas");
+      outCanvas.width = sw;
+      outCanvas.height = sh;
+      const outCtx = outCanvas.getContext("2d");
+      if (!outCtx) throw new Error("출력 캔버스 생성 실패");
+      outCtx.fillStyle = "#ffffff";
+      outCtx.fillRect(0, 0, sw, sh);
+      outCtx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+
+      const dataUrl = outCanvas.toDataURL("image/png");
+      const fileName = `recrop_p${pageLabel}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.png`;
+
+      const res = await fetch("/api/board-preview", {
+        method: "PATCH",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: "upload_image",
+          imageBase64: dataUrl,
+          fileName,
+          contentType: "image/png",
+          hiDpiIngest: true,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success || !json?.publicUrl) {
+        throw new Error(json?.error || "300dpi 재크롭 이미지 업로드에 실패했습니다.");
+      }
+
+      const nextBox: Record<string, any> = {
+        ...(initialBox && typeof initialBox === "object" ? initialBox : {}),
+        x1: cropBox.x1,
+        y1: cropBox.y1,
+        x2: cropBox.x2,
+        y2: cropBox.y2,
+        width: Math.round((cropBox.x2 - cropBox.x1) * 100) / 100,
+        height: Math.round((cropBox.y2 - cropBox.y1) * 100) / 100,
+        page: pageLabel,
+        page_width: pageSize.w,
+        page_height: pageSize.h,
+        dpi: DPI,
+        file: json.storagePath || `ingest/${fileName}`,
+        norm: [
+          Number((cropBox.x1 / pageSize.w).toFixed(4)),
+          Number((cropBox.y1 / pageSize.h).toFixed(4)),
+          Number((cropBox.x2 / pageSize.w).toFixed(4)),
+          Number((cropBox.y2 / pageSize.h).toFixed(4)),
+        ],
+      };
+
+      onApplyCrop(
+        slot,
+        json.publicUrl,
+        nextBox,
+        attachStrippedToQ2 && recoverableText ? recoverableText : undefined
+      );
+    } catch (e: any) {
+      alert(e?.message || "원본 PDF 재타겟팅 적용 중 오류가 발생했습니다.");
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const handleUploadAndInsertStemTag = async (tagType: "도형" | "오른쪽도형") => {
+    if (!onInsertStemFigure) return;
+    const srcCanvas = hiDpiCanvasRef.current;
+    if (!srcCanvas) return;
+    setApplying(true);
+    try {
+      const sx = Math.max(0, Math.round(cropBox.x1 * PT_TO_PX));
+      const sy = Math.max(0, Math.round(cropBox.y1 * PT_TO_PX));
+      const sw = Math.max(12, Math.min(srcCanvas.width - sx, Math.round((cropBox.x2 - cropBox.x1) * PT_TO_PX)));
+      const sh = Math.max(12, Math.min(srcCanvas.height - sy, Math.round((cropBox.y2 - cropBox.y1) * PT_TO_PX)));
+
+      const outCanvas = document.createElement("canvas");
+      outCanvas.width = sw;
+      outCanvas.height = sh;
+      const outCtx = outCanvas.getContext("2d");
+      if (!outCtx) throw new Error("출력 캔버스 생성 실패");
+      outCtx.fillStyle = "#ffffff";
+      outCtx.fillRect(0, 0, sw, sh);
+      outCtx.drawImage(srcCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+
+      const dataUrl = outCanvas.toDataURL("image/png");
+      const fileName = `stemfig_p${pageLabel}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}.png`;
+
+      const res = await fetch("/api/board-preview", {
+        method: "PATCH",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: "upload_image",
+          imageBase64: dataUrl,
+          fileName,
+          contentType: "image/png",
+          hiDpiIngest: true,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success || !json?.publicUrl) {
+        throw new Error(json?.error || "300dpi 본문 도형 업로드에 실패했습니다.");
+      }
+      onInsertStemFigure(tagType, json.publicUrl);
+    } catch (e: any) {
+      alert(e?.message || "본문 도형 삽입 중 오류가 발생했습니다.");
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const leftPct = (cropBox.x1 / pageSize.w) * 100;
+  const topPct = (cropBox.y1 / pageSize.h) * 100;
+  const widthPct = ((cropBox.x2 - cropBox.x1) / pageSize.w) * 100;
+  const heightPct = ((cropBox.y2 - cropBox.y1) / pageSize.h) * 100;
+
+  return (
+    <div className="rounded-xl border-2 border-indigo-400 bg-white p-3.5 space-y-3 shadow-md">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2.5">
+        <div className="flex items-center gap-2 flex-wrap">
+          <span className="px-2.5 py-0.5 rounded-md bg-indigo-600 text-white text-xs font-black">
+            🎯 원본 PDF 300dpi 정밀 재타겟팅 ({slot === "img1" ? "메인 이미지" : "보조 이미지"} · p.{pageLabel})
+          </span>
+          <div className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 overflow-hidden">
+            <button
+              type="button"
+              disabled={loading || activePdfPage <= 1}
+              onClick={() => setActivePdfPage((p) => Math.max(1, p - 1))}
+              className="px-2 py-0.5 text-[11px] font-extrabold text-slate-700 hover:bg-slate-200 disabled:opacity-40"
+              title="인디자인 양면 펼침 등으로 도형이 이전 쪽에 있을 때 이전 PDF 쪽을 엽니다"
+            >
+              ◀ 이전 쪽
+            </button>
+            <span className="px-2 py-0.5 text-[11px] font-black text-indigo-700 border-x border-slate-200 bg-white">
+              p.{activePdfPage}
+            </span>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => setActivePdfPage((p) => p + 1)}
+              className="px-2 py-0.5 text-[11px] font-extrabold text-slate-700 hover:bg-slate-200 disabled:opacity-40"
+              title="인디자인 양면 펼침 등으로 도형이 다음 쪽(예: 62쪽 문항의 63쪽 도형)에 있을 때 다음 PDF 쪽을 엽니다"
+            >
+              다음 쪽 ▶
+            </button>
+          </div>
+          <span className="text-[11px] font-semibold text-slate-500">
+            파란 테두리·모서리를 드래그하거나 아래 원클릭 자동 타겟팅 버튼을 누르세요
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-xs font-extrabold"
+        >
+          ✕ 접기
+        </button>
+      </div>
+
+      {loading ? (
+        <div className="py-12 text-center text-xs font-bold text-indigo-700 animate-pulse">
+          원본 벡터 PDF 페이지(p.{activePdfPage})를 300dpi로 불러오는 중입니다...
+        </div>
+      ) : errMsg ? (
+        <div className="rounded-lg bg-rose-50 border border-rose-200 p-3 text-xs font-bold text-rose-700">
+          ⚠️ {errMsg}
+        </div>
+      ) : (
+        <>
+          {/* 원클릭 스마트 자동 타겟팅 + 미세 확장 툴바 */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleAutoIncludeSubMarkerOnly}
+              className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-black shadow-2xs"
+              title="우측·하단 경계는 유지하고 좌상단의 잘리거나 빠진 서브번호 '(1)'~'(6)' 만 온전히 포함하도록 잡습니다"
+            >
+              🔢 서브번호 포함 타겟팅
+            </button>
+            <button
+              type="button"
+              onClick={handleAutoTargetFullExpression}
+              className="px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-2xs"
+              title="소문항 번호((1)/(2)) + 도형 + 같은 줄/바로 아래의 잘린 식·빈칸('예각 : □개' 등)까지 글자 잘림 없이 한 번에 감쌉니다"
+            >
+              🎯 식·빈칸·번호까지 전체 포함
+            </button>
+            <button
+              type="button"
+              onClick={handleAutoTargetPureFigure}
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-2xs"
+              title="주변 글자('예', '둔', '(2)' 등)가 끼어들지 않게 순수 도형만 타이트하게 잡고, 잘린 식은 하단 텍스트로 분리합니다"
+            >
+              🎯 순수 도형만 타겟팅{recoverableText ? " (+식 텍스트 분리)" : ""}
+            </button>
+            <div className="h-4 w-px bg-slate-200 mx-0.5" />
+            <button
+              type="button"
+              onClick={() => setCropBox((b) => clampRect({ ...b, x1: b.x1 - 16 }))}
+              className="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-extrabold"
+            >
+              ◀ 좌 확장
+            </button>
+            <button
+              type="button"
+              onClick={() => setCropBox((b) => clampRect({ ...b, x2: b.x2 + 24 }))}
+              className="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-extrabold"
+            >
+              우 확장 ▶
+            </button>
+            <button
+              type="button"
+              onClick={() => setCropBox((b) => clampRect({ ...b, y1: b.y1 - 14 }))}
+              className="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-extrabold"
+            >
+              ▲ 상 확장
+            </button>
+            <button
+              type="button"
+              onClick={() => setCropBox((b) => clampRect({ ...b, y2: b.y2 + 20 }))}
+              className="px-2 py-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-extrabold"
+            >
+              ▼ 하 확장
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAttachStrippedToQ2(false);
+                setCropBox(originBox);
+              }}
+              className="px-2 py-1 rounded-md bg-white hover:bg-slate-100 border border-slate-200 text-slate-500 text-[11px] font-bold"
+            >
+              ↺ 초기 영역
+            </button>
+          </div>
+
+          {recoverableText && (
+            <label className="flex items-center gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3 py-1.5 text-xs font-bold text-amber-900 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={attachStrippedToQ2}
+                onChange={(e) => setAttachStrippedToQ2(e.target.checked)}
+                className="rounded border-amber-400 text-indigo-600"
+              />
+              <span>
+                크롭 적용 시 원본에서 생략된 식·빈칸(<code className="px-1 rounded bg-white border">{recoverableText}</code>)을{" "}
+                <strong>3. 하단 추가 발문</strong>에 함께 채우기 (도형만 크롭할 때 유용)
+              </span>
+            </label>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+            {/* 좌측: 원본 PDF 페이지 드래그 뷰어 */}
+            <div
+              ref={scrollWrapRef}
+              className="lg:col-span-8 max-h-[380px] overflow-y-auto rounded-xl border border-slate-300 bg-slate-200 p-2"
+            >
+              <div
+                ref={overlayRef}
+                onPointerDown={(e) => startPointerDrag(e, "draw")}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerEnd}
+                onPointerCancel={handlePointerEnd}
+                className="relative w-full bg-white shadow-sm cursor-crosshair select-none touch-none overflow-hidden"
+              >
+                <canvas ref={displayCanvasRef} className="w-full h-auto block pointer-events-none" />
+
+                {/* 크롭 선택 박스 + 8방향 드래그 핸들 */}
+                <div
+                  onPointerDown={(e) => startPointerDrag(e, "move")}
+                  style={{
+                    left: `${leftPct}%`,
+                    top: `${topPct}%`,
+                    width: `${widthPct}%`,
+                    height: `${heightPct}%`,
+                    boxShadow: "0 0 0 9999px rgba(15, 23, 42, 0.42)",
+                  }}
+                  className="absolute border-2 border-indigo-500 cursor-move"
+                >
+                  {(
+                    [
+                      ["nw", "-top-1.5 -left-1.5 cursor-nwse-resize"],
+                      ["n", "-top-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize"],
+                      ["ne", "-top-1.5 -right-1.5 cursor-nesw-resize"],
+                      ["e", "top-1/2 -right-1.5 -translate-y-1/2 cursor-ew-resize"],
+                      ["se", "-bottom-1.5 -right-1.5 cursor-nwse-resize"],
+                      ["s", "-bottom-1.5 left-1/2 -translate-x-1/2 cursor-ns-resize"],
+                      ["sw", "-bottom-1.5 -left-1.5 cursor-nesw-resize"],
+                      ["w", "top-1/2 -left-1.5 -translate-y-1/2 cursor-ew-resize"],
+                    ] as const
+                  ).map(([hKey, posCls]) => (
+                    <div
+                      key={hKey}
+                      onPointerDown={(e) => startPointerDrag(e, hKey)}
+                      className={`absolute w-3 h-3 rounded-xs bg-white border-2 border-indigo-600 shadow-xs ${posCls}`}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* 우측: 실시간 300dpi 크롭 결과 미리보기 + 확정 버튼 */}
+            <div className="lg:col-span-4 rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black text-indigo-900">🔍 300dpi 크롭 미리보기</span>
+                <span className="text-[10px] font-mono font-bold text-slate-500">
+                  {Math.round(cropBox.x2 - cropBox.x1)}×{Math.round(cropBox.y2 - cropBox.y1)}pt
+                </span>
+              </div>
+              <div className="rounded-lg border border-slate-200 bg-white p-2.5 min-h-[120px] max-h-[230px] overflow-auto flex items-center justify-center">
+                {previewDataUrl ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img src={previewDataUrl} alt="300dpi 크롭 미리보기" className="max-w-full max-h-[205px] object-contain" />
+                ) : (
+                  <span className="text-xs text-slate-400">영역을 선택하세요</span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={applying}
+                onClick={() => void handleConfirmApply()}
+                className="w-full py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm disabled:opacity-50"
+              >
+                {applying ? "300dpi 크롭 업로드 중..." : "✅ 이 영역으로 300dpi 고화질 적용"}
+              </button>
+              {onInsertStemFigure && (
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={applying}
+                    onClick={() => void handleUploadAndInsertStemTag("도형")}
+                    className="py-1.5 px-2 rounded-lg bg-white hover:bg-emerald-50 border border-emerald-300 text-emerald-800 text-[11px] font-black shadow-2xs disabled:opacity-50"
+                    title="메인/보조 슬롯을 덮어쓰지 않고 1. 문제 텍스트 커서 위치에 독립 [도형:URL] 카드로 추가합니다 (발문 안에 그림이 2개 이상일 때 유용)"
+                  >
+                    ➕ 본문 [도형] 삽입
+                  </button>
+                  <button
+                    type="button"
+                    disabled={applying}
+                    onClick={() => void handleUploadAndInsertStemTag("오른쪽도형")}
+                    className="py-1.5 px-2 rounded-lg bg-white hover:bg-sky-50 border border-sky-300 text-sky-800 text-[11px] font-black shadow-2xs disabled:opacity-50"
+                    title="'오른쪽 그림에서...' 문단 바로 뒤에 넣으면 왼쪽에 발문 텍스트, 오른쪽에 300dpi 순수 도형을 나란히 배치합니다"
+                  >
+                    ◫ [오른쪽도형] 삽입
+                  </button>
+                </div>
+              )}
+              <p className="text-[11px] leading-snug text-slate-500 font-medium">
+                적용 후 하단 <strong>💾 DB 저장 및 칠판 즉시 반영</strong>을 누르면 교재와 문제은행에 영구 저장됩니다.
+              </p>
+            </div>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 function normalizeMathBlanksBeforeEscape(raw: string): string {
-  // 1) 단독 수식 빈칸 및 원형 부등호 빈칸($\bigcirc$, $○$)
-  let s = raw.replace(/\$\s*\\boxed\{\\phantom\{([0\s]*)\}\}\s*\$/g, (_m, ph: string) => {
+  // 0) 명시적 필기용 둥근 큰 빈칸 태그([큰빈칸], [큰빈칸:2], [둥근빈칸], [넓은빈칸], [큰네모], [필기칸]) 선변환
+  let s = raw
+    .replace(
+      /\[(?:큰\s*빈칸|둥근\s*빈칸|큰\s*네모|필기\s*빈칸|필기칸)(?:\s*:\s*([1-8]))?\]/g,
+      (_m, wStr?: string) => `@@BIG_BLANK_${wStr || "1"}@@`
+    )
+    .replace(/\[넓은\s*빈칸(?:\s*:\s*([2-8]))?\]/g, (_m, wStr?: string) => `@@BIG_BLANK_${wStr || "2"}@@`);
+
+  // 1) 단독 수식 빈칸, 둥근 큰 빈칸($▢$) 및 원형 부등호 빈칸($\bigcirc$, $○$)
+  s = s.replace(/\$\s*\\boxed\{\\phantom\{([0\s]*)\}\}\s*\$/g, (_m, ph: string) => {
     const len = Math.max(1, Math.min(6, (ph || "").length || 2));
     return `@@BLANK_${len}@@`;
   });
   s = s.replace(/\$\s*\\square\s*\$/g, "@@BLANK_1@@");
+  s = s.replace(/\$\s*▢\s*\$/g, "@@BIG_BLANK_1@@");
   s = s.replace(/\$\s*(?:\\bigcirc|○)\s*\$(?=\s*표)/g, "○");
   s = s.replace(/\$\s*(?:\\bigcirc|○)\s*\$/g, "@@CIRCLE_BLANK@@");
 
-  // 2) 일반 수식($$...$$ 또는 $...$) 안에 섞여 있는 \square / \boxed{\phantom{...}} / \bigcirc / □ 처리
+  // 2) 일반 수식($$...$$ 또는 $...$) 안에 섞여 있는 \square / \boxed{\phantom{...}} / \bigcirc / □ / ▢ 처리
   s = s.replace(/\$\$([\s\S]+?)\$\$|\$([^$]+)\$/g, (full, dispBody?: string, inlBody?: string) => {
     const isDisp = dispBody !== undefined;
     const mathBody = isDisp ? dispBody! : inlBody!;
@@ -832,14 +1904,16 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
       !mathBody.includes("\\boxed") &&
       !mathBody.includes("\\bigcirc") &&
       !mathBody.includes("○") &&
-      !mathBody.includes("□")
+      !mathBody.includes("□") &&
+      !mathBody.includes("▢")
     ) {
       return full;
     }
     if (isDisp || /\\begin\s*\{/.test(mathBody) || mathBody.includes("\n")) {
       const safeEnvBody = mathBody
         .replace(/\\square\b/g, "\\boxed{\\phantom{0}}")
-        .replace(/□/g, "\\boxed{\\phantom{0}}");
+        .replace(/□/g, "\\boxed{\\phantom{0}}")
+        .replace(/▢/g, "\\boxed{\\phantom{00}}");
       return isDisp ? `$$${safeEnvBody}$$` : `$${safeEnvBody}$`;
     }
 
@@ -866,6 +1940,17 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
         if (buf.trim()) segments.push(`$${buf.trim()}$`);
         buf = "";
         segments.push("@@CIRCLE_BLANK@@");
+        i++;
+        continue;
+      }
+      if (ch === "▢") {
+        if (depth === 0) {
+          if (buf.trim()) segments.push(`$${buf.trim()}$`);
+          buf = "";
+          segments.push("@@BIG_BLANK_1@@");
+        } else {
+          buf += "\\boxed{\\phantom{00}}";
+        }
         i++;
         continue;
       }
@@ -924,7 +2009,8 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
       .replace(/\\bigcirc(?=\s*표)/g, "○")
       .replace(/\\bigcirc/g, "@@CIRCLE_BLANK@@")
       .replace(/\\square\b/g, "@@BLANK_1@@")
-      .replace(/□/g, "@@BLANK_1@@");
+      .replace(/□/g, "@@BLANK_1@@")
+      .replace(/▢/g, "@@BIG_BLANK_1@@");
 
   while ((m = MATH_SPAN_TOKEN_RE.exec(s)) !== null) {
     out += replaceOutsideBlanks(s.slice(last, m.index));
@@ -943,13 +2029,13 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
   if (!raw) return "";
   let s = String(raw);
 
-  // 잔여 노이즈 태그, 빈 수식 꼬리($ $), 인라인 일러스트 링크 표기(⟨자_100.ai⟩ 등) 제거
+  // 잔여 노이즈 태그, 빈 수식 꼬리($ $), 인라인 일러스트 링크 표기(⟨자_100.ai⟩ 등) 제거 (첫 줄 앞쪽 의도적 들여쓰기 공백은 보존)
   s = s
     .replace(/\s*\$\s*\$\s*$/g, "")
     .replace(/⟨[^⟩]*⟩/g, " ")
-    .replace(/\[도형\]/g, " ")
+    .replace(/\[(?:도형|서브번호표시)\]/g, " ")
     .replace(/[◀◁]\s*\|?\s*[▶▷]/g, "□")
-    .trim();
+    .replace(/^[\r\n]+|\s+$/g, "");
 
   // 0) 깨진 LaTeX 구문 선행 보정
   s = preSanitizeBoardLatex(s);
@@ -988,8 +2074,8 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
   // 4-b) 글자 색칠·형광 강조([색칠:...], ==...==, [노랑:...], [빨강:...], [파랑:...], [초록:...]) 변환
   s = applyInlineColorHighlightHtml(s, dark);
 
-  // 5) 줄바꿈 처리
-  s = s.replace(/\t/g, " ").replace(/\n/g, "<br/>");
+  // 5) 줄바꿈 처리 (CRLF 정규화 포함)
+  s = s.replace(/\r\n?/g, "\n").replace(/\t/g, " ").replace(/\n/g, "<br/>");
 
   // 6) 단계/개념 리본 및 서술형/식/나눗셈식/문제/답 화살표 라벨 배지 변환
   const badgeBase =
@@ -1065,6 +2151,95 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
     `<span style="${badgeBase}background:${dark ? "#881337" : "#ffe4e6"};color:${dark ? "#ffe4e6" : "#9f1239"};">읽기</span> `
   );
 
+  // 인라인 [각도2] 빨간 곡선 양방향 화살표 기호 (인디자인 원본 베지어 벡터 추출본)
+  s = s.replace(/\[각도2(?:\s*:\s*([^\[\]]+))?\]/g, (_m, rawOpt?: string) => {
+    const opt = String(rawOpt || "").trim();
+    const col =
+      opt === "파랑" || opt === "하늘"
+        ? dark ? "#60a5fa" : "#2563eb"
+        : opt === "초록"
+          ? dark ? "#34d399" : "#15803d"
+          : opt === "보라"
+            ? dark ? "#c4b5fd" : "#6d28d9"
+            : opt === "주황"
+              ? dark ? "#fb923c" : "#ea580c"
+              : dark
+                ? "#fb7185"
+                : "#b10242";
+    return (
+      `<span style="display:inline-block;vertical-align:-0.11em;margin:0 0.08em 0 0.12em;line-height:1;">` +
+      `<svg viewBox="0 0 18.2 15.4" style="display:block;height:0.96em;width:auto;overflow:visible;" aria-label="각도 화살표">` +
+      `<path d="M 16.70 13.23 C 12.82 6.72 9.34 3.75 2.21 1.14" fill="none" stroke="${col}" stroke-width="0.76" stroke-linecap="round"/>` +
+      `<path d="M 17.59 14.71 L 17.05 11.91 C 17.05 11.91 16.70 13.23 15.38 12.91 Z" fill="${col}"/>` +
+      `<path d="M 0.58 0.54 L 2.76 2.38 C 2.76 2.38 2.21 1.14 3.43 0.55 Z" fill="${col}"/>` +
+      `</svg></span>`
+    );
+  });
+
+  // 인라인 [각도] 부채꼴/각 기호 및 문장 내 삽입형 미니 이미지([미니그림:URL], [미니그림:1.5:URL]) 렌더링
+  // ((6-a) 빈 가이드 줄 판별 전에 먼저 HTML 태그로 치환하여 '[풀이] [각도]는...' 문장이 빈 줄로 오인되지 않도록 처리)
+  s = s.replace(/\[각도(?:\s*:\s*([^\[\]]+))?\]/g, (_m, rawOpt?: string) => {
+    const opt = String(rawOpt || "").trim();
+    if (opt === "선" || opt === "호") {
+      const rayCol = dark ? "#e2e8f0" : "#334155";
+      const arcCol = dark ? "#f472b6" : "#b84a6a";
+      return (
+        `<span style="display:inline-block;vertical-align:-0.13em;margin:0 0.08em 0 0.14em;line-height:1;">` +
+        `<svg viewBox="0 0 37 24" style="display:block;height:0.96em;width:auto;overflow:visible;" aria-label="각도">` +
+        `<path d="M17 22 A15 15 0 0 0 14.6 13.8" fill="none" stroke="${arcCol}" stroke-width="2.2" stroke-linecap="round"/>` +
+        `<path d="M29.5 4 L2 22 L35 22" fill="none" stroke="${rayCol}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>` +
+        `</svg></span>`
+      );
+    }
+    const fillCol =
+      opt === "분홍" || opt === "빨강"
+        ? dark ? "#f472b6" : "#c85a7c"
+        : opt === "파랑" || opt === "하늘"
+          ? dark ? "#60a5fa" : "#4b83c3"
+          : opt === "주황"
+            ? dark ? "#fb923c" : "#e07b39"
+            : opt === "초록"
+              ? dark ? "#34d399" : "#4d9a73"
+              : opt === "노랑"
+                ? dark ? "#facc15" : "#eab308"
+                : dark
+                  ? "#9d97cc"
+                  : "#7a75a1";
+    return (
+      `<span style="display:inline-block;vertical-align:-0.13em;margin:0 0.08em 0 0.14em;line-height:1;">` +
+      `<svg viewBox="0 0 37 24" style="display:block;height:0.96em;width:auto;overflow:visible;" aria-label="각도">` +
+      `<path d="M1 22.5 L29.5 4 A34 34 0 0 1 35 22.5 Z" fill="${fillCol}"/>` +
+      `</svg></span>`
+    );
+  });
+
+  s = s.replace(
+    /\[(?:미니\s*그림|인라인\s*그림|작은\s*그림|기호\s*그림):(?:([0-9]+(?:\.[0-9]+)?):)?([^\[\]\s]+)\]/g,
+    (_m, scaleStr: string | undefined, rawUrlEscaped: string) => {
+      const unescapedUrl = rawUrlEscaped.replace(/&amp;/g, "&");
+      const cleanUrl = getCleanUrl(unescapedUrl);
+      if (!/^https?:\/\//i.test(cleanUrl)) return "";
+      const safeSrc = cleanUrl.replace(/"/g, "&quot;").replace(/</g, "%3C").replace(/>/g, "%3E");
+      const mult = scaleStr ? Math.min(5.0, Math.max(0.5, parseFloat(scaleStr) || 1)) : 1;
+      const hEm = 1.18 * mult;
+      const vAlignEm = -0.18 * Math.min(2.2, mult);
+      return `<img src="${safeSrc}" alt="기호" style="display:inline-block;height:${hEm.toFixed(2)}em;width:auto;vertical-align:${vAlignEm.toFixed(2)}em;margin:0 0.1em;object-fit:contain;" />`;
+    }
+  );
+
+  // 발문 중간/우측 배치용 300dpi 독립 도형 카드([도형:URL], [그림:URL], [오른쪽도형:URL], [도형:0.9:URL]) 마커 변환
+  s = s.replace(
+    /(?:<br\/>)?[ \t]*\[(오른쪽\s*(?:도형|그림)|우측\s*(?:도형|그림)|도형|그림):(?:([0-9]+(?:\.[0-9]+)?):)?([^\[\]\s]+)\][ \t]*(?:<br\/>)?/g,
+    (_m, rawKind: string, scaleStr: string | undefined, rawUrlEscaped: string) => {
+      const unescapedUrl = rawUrlEscaped.replace(/&amp;/g, "&");
+      const cleanUrl = getCleanUrl(unescapedUrl);
+      if (!/^https?:\/\//i.test(cleanUrl)) return "";
+      const mode = /^(?:오른쪽|우측)/.test(rawKind.trim()) ? "right" : "block";
+      const mult = scaleStr ? Math.min(3.0, Math.max(0.35, parseFloat(scaleStr) || 1)) : 1;
+      return `<!--@@BOARD_FIG:${mode}:${mult}:${encodeURIComponent(cleanUrl)}@@-->`;
+    }
+  );
+
   const arrowGuideColor = (lbl: string): string => {
     const clean = lbl.replace(/\s+/g, "");
     if (clean === "나눗셈식" || clean === "덧셈식" || clean === "뺄셈식") return "#7d6e5d";
@@ -1085,19 +2260,76 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
   const makeArrowBadgeSpan = (lbl: string): string =>
     `<span style="display:inline-block;flex-shrink:0;vertical-align:middle;padding:2px 15px 2px 10px;border-radius:5px 0 0 5px;clip-path:polygon(0 0,calc(100% - 7px) 0,100% 50%,calc(100% - 7px) 100%,0 100%);font-size:0.72em;font-weight:800;line-height:1.45;letter-spacing:-0.01em;background:${arrowGuideColor(lbl)};color:#ffffff;">${lbl}</span>`;
 
-  // (6-a) 뒤에 작성 내용이 비어 있는 판서용 가이드 줄('[문제]', '[식]', '[나눗셈식]', '[계산 원리]', '[방법]', '[이유]', '[풀이]', '[답]')은 교재 원본처럼 화살표 배지 + 점선 필기선으로 표시
+  // (6-a-0) '[예] 각 ㄴㄱㄷ의 크기와 ...' 또는 '[예시] ...' — 원본 교재 스타일 하늘색 원형 '예' 배지 + 전체 폭 점선 필기선 위에 예시 문장 조판
   const dotBorder = dark ? "rgba(148,163,184,0.45)" : "rgba(148,163,184,0.75)";
-  const GUIDE_LINE_LABELS_PAT =
-    "문제|식|나눗셈식|곱셈식|덧셈식|뺄셈식|풀이|답|이유|설명|방법|계산\\s*원리|계산\\s*방법|계산\\s*과정|풀이\\s*과정|풀이\\s*방법|해결\\s*방법|해결\\s*과정|구하는\\s*방법|생각한\\s*이유|생각한\\s*방법|틀린\\s*이유|바른\\s*계산|바르게\\s*계산하기|확인하기|검산하기|어림한\\s*값|계산한\\s*값";
+  const makeExampleCircleBadgeSpan = (lbl = "예"): string =>
+    `<span style="display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:1.46em;height:1.46em;border-radius:9999px;font-size:0.74em;font-weight:800;line-height:1;background:#58aee0;color:#ffffff;margin-bottom:2px;">${lbl}</span>`;
+
   s = s.replace(
-    new RegExp(`(?:<br\\/>)?\\s*\\[(${GUIDE_LINE_LABELS_PAT})\\](?=\\s*(?:<br\\/>|\\[|<div|$))`, "g"),
-    (_m, lbl: string) => {
-      const isAns = lbl.trim() === "답";
-      const leftPad = isAns ? "padding-left:42%;" : "padding-left:10px;";
-      const topGap = "margin-top:12px;";
-      return `<div style="display:flex;align-items:flex-end;gap:10px;${topGap}margin-bottom:4px;${leftPad}">${makeArrowBadgeSpan(lbl)}<span style="flex:1;min-width:120px;height:1.15em;border-bottom:2px dashed ${dotBorder};"></span></div>`;
+    /(?:^|<br\/>)[ \t]*\[(예|예시)\][ \t]*([\s\S]*?)(?=<br\/>|<div|$)/g,
+    (_m, exLbl: string, exBodyRaw: string) => {
+      const exBody = (exBodyRaw || "").trim();
+      const shortLbl = exLbl.trim() === "예시" ? "예" : exLbl.trim();
+      return (
+        `<div style="display:flex;align-items:flex-end;gap:9px;margin-top:12px;margin-bottom:4px;padding-left:10px;">` +
+        `${makeExampleCircleBadgeSpan(shortLbl)}` +
+        `<span data-board-guide-line="1" style="flex:1;min-width:120px;min-height:1.22em;padding:0 4px 2px 2px;border-bottom:2px dashed ${dotBorder};">${exBody}</span>` +
+        `</div>`
+      );
     }
   );
+
+  // (6-a) 뒤에 작성 내용이 비어 있는 판서용 가이드 줄('[문제]', '[식]', '[풀이]', '[답]', '[풀이:3]', '[풀이 3줄]') 및
+  //       배지 없이 언더라인만 표시하는 줄('___', '[___]', '[언더라인]', '[밑줄]', '[필기선]', '[언더라인:2]')을 점선 필기선으로 조판
+  const GUIDE_LINE_LABELS_PAT =
+    "문제|식|나눗셈식|곱셈식|덧셈식|뺄셈식|풀이|답|이유|설명|방법|계산\\s*원리|계산\\s*방법|계산\\s*과정|풀이\\s*과정|풀이\\s*방법|해결\\s*방법|해결\\s*과정|구하는\\s*방법|생각한\\s*이유|생각한\\s*방법|틀린\\s*이유|바른\\s*계산|바르게\\s*계산하기|확인하기|검산하기|어림한\\s*값|계산한\\s*값";
+  const UNDERLINE_ONLY_TAG_PAT = "답[ \\t]*(?:언더라인|밑줄|필기선)|_{2,}|언더라인|밑줄|필기선|빈줄";
+  const LINE_COUNT_SUFFIX_PAT = "(?:[ \\t]*:[ \\t]*([1-9]|10)[ \\t]*줄?|[ \\t]+([1-9]|10)[ \\t]*줄)?";
+
+  const makeGuideLineWithBadgeDiv = (lbl: string, leftPad: string): string =>
+    `<div style="display:flex;align-items:flex-end;gap:10px;margin-top:12px;margin-bottom:4px;${leftPad}">${makeArrowBadgeSpan(lbl)}<span data-board-guide-line="1" style="flex:1;min-width:120px;height:1.15em;border-bottom:2px dashed ${dotBorder};"></span></div>`;
+
+  const makeGuideUnderlineOnlyDiv = (leftPad = "padding-left:10px;"): string =>
+    `<div style="display:flex;align-items:flex-end;margin-top:12px;margin-bottom:4px;${leftPad}"><span data-board-guide-line="1" style="flex:1;min-width:120px;height:1.22em;border-bottom:2px dashed ${dotBorder};"></span></div>`;
+
+  const combinedGuideOrUnderlineRe = new RegExp(
+    `(?:<br\\/>)?[ \\t]*\\[(${GUIDE_LINE_LABELS_PAT})${LINE_COUNT_SUFFIX_PAT}\\](?:[ \\t]*_{3,})?(?=[ \\t]*(?:<br\\/>|\\[|<div|$))` +
+      `|(?:<br\\/>)?[ \\t]*\\[(${UNDERLINE_ONLY_TAG_PAT})${LINE_COUNT_SUFFIX_PAT}\\](?:[ \\t]*_{3,})?(?=[ \\t]*(?:<br\\/>|\\[|<div|$))` +
+      `|(?:^|<br\\/>)[ \\t]*(_{3,})[ \\t]*(?=<br\\/>|\\[|<div|$)`,
+    "g"
+  );
+
+  s = s.replace(
+    combinedGuideOrUnderlineRe,
+    (
+      _m,
+      guideLbl?: string,
+      guideCntColon?: string,
+      guideCntSpace?: string,
+      ulineTag?: string,
+      ulineCntColon?: string,
+      ulineCntSpace?: string
+    ) => {
+      if (guideLbl) {
+        const isAns = guideLbl.trim() === "답";
+        const leftPad = isAns ? "padding-left:42%;" : "padding-left:10px;";
+        const totalLines = Math.max(1, Math.min(10, parseInt(guideCntColon || guideCntSpace || "1", 10) || 1));
+        let html = makeGuideLineWithBadgeDiv(guideLbl, leftPad);
+        for (let k = 1; k < totalLines; k++) {
+          html += makeGuideUnderlineOnlyDiv(leftPad);
+        }
+        return html;
+      }
+      if (ulineTag) {
+        const isAns = /^답/.test(ulineTag.trim());
+        const leftPad = isAns ? "padding-left:42%;" : "padding-left:10px;";
+        const totalLines = Math.max(1, Math.min(10, parseInt(ulineCntColon || ulineCntSpace || "1", 10) || 1));
+        return makeGuideUnderlineOnlyDiv(leftPad).repeat(totalLines);
+      }
+      return makeGuideUnderlineOnlyDiv("padding-left:10px;");
+    }
+  );
+  s = s.replace(/(data-board-guide-line="1"><\/span><\/div>)<br\/>(?!<div)/g, "$1");
 
   // (6-b) 뒤에 본문/수식이 이어지는 일반 가이드 라벨 배지
   s = s.replace(
@@ -1105,10 +2337,26 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
       `(?:<br\\/>)?\\s*\\[(${GUIDE_LINE_LABELS_PAT}|나눗셈|곱셈|덧셈|뺄셈|특징|규칙|물건|장소|편리한\\s*점|같은\\s*점|다른\\s*점)\\]`,
       "g"
     ),
-    (_m, lbl: string) => `<br/><span style="display:inline-block;margin-top:8px;margin-right:6px;">${makeArrowBadgeSpan(lbl)}</span> `
+    (_m, lbl: string, offset: number, fullStr: string) => {
+      const needBr = offset > 0 && !fullStr.slice(0, offset).endsWith("</div>");
+      return `${needBr ? "<br/>" : ""}<span style="display:inline-block;margin-top:8px;margin-right:6px;">${makeArrowBadgeSpan(lbl)}</span> `;
+    }
   );
 
-  // 7) [[BLANK_N]] 플레이스홀더를 실제 초등 교재 스타일 둥근 네모 빈칸으로 치환 (나눔스퀘어 한글·등호(=) 중심축에 맞춰 수직 하향 보정)
+  // 7) [[BLANK_N]] 및 필기용 둥근 큰 빈칸(@@BIG_BLANK_N@@ / ▢) 치환
+  // - 줄 맨 앞(또는 <br/> 직후)에 빈칸 정렬용으로 입력한 연속 공백(2칸 이상)을 보존하고, 연속된 큰 빈칸 사이에는 여유 간격을 자동 부여
+  s = s.replace(/(^|<br\/>)( {2,})(?=@@(?:BIG_)?BLANK_\d+@@)/g, (_m, pre: string, sp: string) => {
+    return `${pre}${sp.replace(/ /g, "&nbsp;")}`;
+  });
+  s = s.replace(/(@@BIG_BLANK_\d+@@)( +)(?=@@BIG_BLANK_\d+@@)/g, (_m, tok: string, sp: string) => {
+    const gapEm = Math.min(8.0, 1.15 + Math.max(0, sp.length - 1) * 0.36);
+    return `${tok}<span style="display:inline-block;width:${gapEm.toFixed(2)}em;"></span>`;
+  });
+  s = s.replace(/(@@BLANK_\d+@@)( {2,})(?=@@BLANK_\d+@@)/g, (_m, tok: string, sp: string) => {
+    const gapEm = Math.min(8.0, sp.length * 0.34);
+    return `${tok}<span style="display:inline-block;width:${gapEm.toFixed(2)}em;"></span>`;
+  });
+
   const boxStyle = dark
     ? "display:inline-block;vertical-align:-0.33em;height:1.26em;margin:0 0.14em;border:2.2px solid #94a3b8;border-radius:6px;background:rgba(255,255,255,0.08);"
     : "display:inline-block;vertical-align:-0.33em;height:1.26em;margin:0 0.14em;border:2.2px solid #475569;border-radius:6px;background:#ffffff;box-shadow:inset 0 1px 2px rgba(15,23,42,0.08);";
@@ -1117,6 +2365,17 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
     const n = parseInt(a || b || "1", 10) || 1;
     const wEm = n <= 1 ? 1.36 : Math.min(4.8, 1.1 + n * 0.58);
     return `<span style="${boxStyle}min-width:${wEm.toFixed(2)}em;"></span>`;
+  });
+
+  // 원본 교재의 답안 기입용 둥근 모서리 큰 네모 빈칸(▢ / [큰빈칸] / [큰빈칸:2] 등) — 전자칠판 판서 필기가 편하도록 넉넉한 크기와 부드러운 라운드 적용
+  const bigBoxStyle = dark
+    ? "display:inline-block;vertical-align:-0.78em;height:2.18em;margin:0.22em 0.24em;border:2.2px solid #94a3b8;border-radius:0.52em;background:rgba(255,255,255,0.09);"
+    : "display:inline-block;vertical-align:-0.78em;height:2.18em;margin:0.22em 0.24em;border:2.2px solid #94a3b8;border-radius:0.52em;background:#ffffff;box-shadow:0 1px 2px rgba(15,23,42,0.05),inset 0 1px 2px rgba(15,23,42,0.04);";
+
+  s = s.replace(/(?:@@BIG_BLANK_(\d+)@@|\[\[BIG_BLANK_(\d+)\]\])/g, (_m, a?: string, b?: string) => {
+    const n = parseInt(a || b || "1", 10) || 1;
+    const wEm = n <= 1 ? 2.38 : Math.min(14.0, 2.38 + (n - 1) * 1.72);
+    return `<span style="${bigBoxStyle}min-width:${wEm.toFixed(2)}em;"></span>`;
   });
 
   const circleStyle = dark
@@ -1134,6 +2393,73 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
   return s;
 }
 
+type BoardStemParsedSegment =
+  | { kind: "html"; html: string }
+  | { kind: "fig"; url: string; mult: number }
+  | { kind: "right_row"; leftHtml: string; url: string; mult: number };
+
+function parseBoardHtmlWithStemFigures(html: string): BoardStemParsedSegment[] | null {
+  if (!html.includes("<!--@@BOARD_FIG:")) return null;
+  const trimEdgeBrs = (src: string) => src.replace(/^(?:<br\/>\s*)+|(?:\s*<br\/>)+$/g, "").trim();
+  const re = /<!--@@BOARD_FIG:(block|right):([0-9.]+):([^@]+)@@-->/g;
+  const textParts: string[] = [];
+  const figs: Array<{ mode: "block" | "right"; mult: number; url: string }> = [];
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null) {
+    textParts.push(html.slice(lastIdx, m.index));
+    let decodedUrl = m[3];
+    try {
+      decodedUrl = decodeURIComponent(m[3]);
+    } catch {
+      /* keep raw */
+    }
+    figs.push({
+      mode: m[1] === "right" ? "right" : "block",
+      mult: parseFloat(m[2]) || 1,
+      url: decodedUrl,
+    });
+    lastIdx = m.index + m[0].length;
+  }
+  textParts.push(html.slice(lastIdx));
+  if (figs.length === 0) return null;
+
+  const segments: BoardStemParsedSegment[] = [];
+  let pendingText = trimEdgeBrs(textParts[0] || "");
+
+  for (let i = 0; i < figs.length; i++) {
+    const fig = figs[i];
+    const nextRaw = trimEdgeBrs(textParts[i + 1] || "");
+    if (fig.mode === "right") {
+      if (pendingText) {
+        segments.push({ kind: "right_row", leftHtml: pendingText, url: fig.url, mult: fig.mult });
+        pendingText = nextRaw;
+      } else {
+        const paraSplitIdx = nextRaw.indexOf("<br/><br/>");
+        if (paraSplitIdx >= 0) {
+          const leftPart = trimEdgeBrs(nextRaw.slice(0, paraSplitIdx));
+          const restPart = trimEdgeBrs(nextRaw.slice(paraSplitIdx + 10));
+          segments.push({ kind: "right_row", leftHtml: leftPart, url: fig.url, mult: fig.mult });
+          pendingText = restPart;
+        } else {
+          segments.push({ kind: "right_row", leftHtml: nextRaw, url: fig.url, mult: fig.mult });
+          pendingText = "";
+        }
+      }
+    } else {
+      if (pendingText) {
+        segments.push({ kind: "html", html: pendingText });
+      }
+      segments.push({ kind: "fig", url: fig.url, mult: fig.mult });
+      pendingText = nextRaw;
+    }
+  }
+  if (pendingText) {
+    segments.push({ kind: "html", html: pendingText });
+  }
+  return segments;
+}
+
 /**
  * React 19 에서 부모 재렌더 시 새 `{ __html }` 객체가 전달되어 MathJax `<mjx-container>` 가 초기화되는 현상을 방지하는 메모이즈 수식 블록
  */
@@ -1147,6 +2473,11 @@ const PreviewMathHtml = React.memo(function PreviewMathHtml({
   as?: "div" | "span";
 }) {
   const ref = useRef<HTMLElement>(null);
+  const scaleCtx = React.useContext(BoardImageScaleContext);
+  const parsedSegments = useMemo(
+    () => (as === "span" ? null : parseBoardHtmlWithStemFigures(html)),
+    [html, as]
+  );
   const innerHtml = useMemo(() => ({ __html: html }), [html]);
 
   useEffect(() => {
@@ -1159,6 +2490,41 @@ const PreviewMathHtml = React.memo(function PreviewMathHtml({
 
   if (as === "span") {
     return <span ref={ref as React.RefObject<HTMLSpanElement>} className={className} dangerouslySetInnerHTML={innerHtml} />;
+  }
+  if (parsedSegments) {
+    const baseScale = scaleCtx.globalScale ?? 0.95;
+    return (
+      <div ref={ref as React.RefObject<HTMLDivElement>} className={`${className || ""} space-y-2.5`}>
+        {parsedSegments.map((seg, idx) => {
+          if (seg.kind === "html") {
+            return <div key={idx} dangerouslySetInnerHTML={{ __html: seg.html }} />;
+          }
+          if (seg.kind === "fig") {
+            return (
+              <div key={idx} className="pt-1 pb-0.5 max-w-full flex flex-col items-start">
+                <SmartCropImg
+                  src={seg.url}
+                  scale={baseScale * seg.mult}
+                  className="rounded-xl bg-white p-2.5 border border-slate-200/90"
+                />
+              </div>
+            );
+          }
+          return (
+            <div key={idx} className="flex flex-col md:flex-row md:items-start justify-between gap-5">
+              <div className="flex-1 min-w-0" dangerouslySetInnerHTML={{ __html: seg.leftHtml }} />
+              <div className="shrink-0 max-w-full flex items-start">
+                <SmartCropImg
+                  src={seg.url}
+                  scale={baseScale * seg.mult}
+                  className="rounded-xl bg-white p-2.5 border border-slate-200/90"
+                />
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
   }
   return <div ref={ref as React.RefObject<HTMLDivElement>} className={className} dangerouslySetInnerHTML={innerHtml} />;
 });
@@ -1199,6 +2565,7 @@ function splitInquiryLeadFromCommonStem(
       firstPara
     );
   const restIsCompleteStem =
+    !/^\s*\[(?:오른쪽\s*(?:도형|그림)|우측\s*(?:도형|그림)|도형|그림):/.test(restParas) &&
     /[가-힣]{4,}/.test(restParas) &&
     /(?:답하세요|답하시오|구하세요|써넣으세요|봅시다|나타내세요|그리세요|고르세요|찾으세요|\?)\s*$/.test(restParas);
   if (looksLikeInquiryLead && restIsCompleteStem) {
@@ -1213,11 +2580,40 @@ function splitInquiryLeadFromCommonStem(
  */
 function normalizeStemForComparison(raw: string): string {
   return String(raw || "")
-    .replace(/\$\s*\\boxed\{\\phantom\{[0\s]*\}\}\s*\$|\$\s*\\square\s*\$|\\square\b/g, "□")
+    .replace(/\[(?:오른쪽\s*(?:도형|그림)|우측\s*(?:도형|그림)|도형|그림)\s*:\s*[^\]]+\]|\[서브번호표시\]/g, " ")
+    .replace(
+      /\$\s*\\boxed\{\\phantom\{[0\s]*\}\}\s*\$|\$\s*\\square\s*\$|\\square\b|▢|\[(?:큰\s*빈칸|둥근\s*빈칸|넓은\s*빈칸|큰\s*네모|필기\s*빈칸|필기칸|각도2?|미니\s*그림|인라인\s*그림|작은\s*그림|기호\s*그림)(?:\s*:\s*[^\]]+)?\]/g,
+      "□"
+    )
+    .replace(/\[(?:색칠|주황|노랑|빨강|파랑|초록):([^\[\]\n]+)\]/g, "$1")
+    .replace(/==([^=\n]+)==/g, "$1")
     .replace(/\$\s*(?:\\bigcirc|○)\s*\$|\\bigcirc\b/g, "○")
     .replace(/\$\s*([0-9]+(?:[.,][0-9]+)?|[A-Za-z]|[ㄱ-ㅎ가-힣]|[+\-=<>×÷])\s*\$/g, "$1")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function scoreRichInlineStemTags(s: string): number {
+  let score = 0;
+  const figRe = /\[(?:오른쪽\s*(?:도형|그림)|우측\s*(?:도형|그림)|도형|그림):[^\]]+\]/g;
+  while (figRe.exec(s) !== null) score += 2;
+  const re =
+    /\[(?:각도2?|미니\s*그림|인라인\s*그림|작은\s*그림|기호\s*그림|색칠|주황|노랑|빨강|파랑|초록|큰\s*빈칸|둥근\s*빈칸|넓은\s*빈칸)(?::[^\]]*)?\]|▢|==[^=\n]+==/g;
+  while (re.exec(s) !== null) score++;
+  return score;
+}
+
+function pickRichestStemCandidate(candidates: string[]): string {
+  let best = candidates[0] || "";
+  let bestScore = scoreRichInlineStemTags(best);
+  for (let i = 1; i < candidates.length; i++) {
+    const sc = scoreRichInlineStemTags(candidates[i]);
+    if (sc > bestScore) {
+      best = candidates[i];
+      bestScore = sc;
+    }
+  }
+  return best;
 }
 
 /** 다중 소문항(예: 1(1),(2) 또는 22(1)~(3))에서 공통 발문과 소문항별 발문을 분리 */
@@ -1228,14 +2624,20 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
   sharedImages: string[];
   ownImagesList: string[][];
 } {
-  const cleanedQuestions = members.map((m) => extractLeadingSubTopicHeader(m?.question || ""));
+  const cleanedQuestions = members.map((m) =>
+    extractLeadingSubTopicHeader(String(m?.question || "").replace(/\s*\[서브번호표시\]\s*/g, " ").trim())
+  );
   const extractedSubTopic = cleanedQuestions.find((c) => Boolean(c.subTopic))?.subTopic || null;
 
   if (members.length <= 1) {
     const p = members[0];
     const sNum = Number(p?.sub_num) || 0;
-    const hasShared1 = Boolean(p?.is_shared_stem && p?.image_url && sNum > 0);
-    const hasShared2 = Boolean(p?.is_shared_stem_2 && p?.image_2_url && sNum > 0);
+    const hasShared1 = Boolean(
+      p?.is_shared_stem && !p?.image_box?.user_detached_shared && p?.image_url && sNum > 0
+    );
+    const hasShared2 = Boolean(
+      p?.is_shared_stem_2 && !p?.image_2_box?.user_detached_shared && p?.image_2_url && sNum > 0
+    );
     const singleShared = Array.from(
       new Set([hasShared1 ? p?.image_url : null, hasShared2 ? p?.image_2_url : null].filter(Boolean) as string[])
     );
@@ -1273,24 +2675,46 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
     };
   }
 
-  const explicitShared1 = members.find((m) => Boolean(m?.is_shared_stem && m?.image_url));
+  const nonEmptyImg1 = members.map((m) => m.image_url).filter(Boolean) as string[];
+  const distinctImg1 = Array.from(new Set(nonEmptyImg1));
+  const anyDetached1 = members.some((m) => Boolean(m?.image_box?.user_detached_shared));
+  const explicitShared1 = members.find(
+    (m) => Boolean(m?.is_shared_stem && !m?.image_box?.user_detached_shared && m?.image_url)
+  );
   const firstImg1 = members[0]?.image_url || null;
-  const allSameFirstImg = Boolean(firstImg1 && members.every((m) => m.image_url === firstImg1));
-  const sharedImg1 = explicitShared1?.image_url || (allSameFirstImg ? firstImg1 : null);
+  const allSameFirstImg = Boolean(firstImg1 && !anyDetached1 && members.every((m) => m.image_url === firstImg1));
+  const sharedImg1 =
+    !anyDetached1 && distinctImg1.length === 1 && nonEmptyImg1.length >= 2
+      ? allSameFirstImg
+        ? firstImg1
+        : explicitShared1?.image_url || null
+      : null;
 
-  const explicitShared2 = members.find((m) => Boolean(m?.is_shared_stem_2 && m?.image_2_url));
+  const nonEmptyImg2 = members.map((m) => m.image_2_url).filter(Boolean) as string[];
+  const distinctImg2 = Array.from(new Set(nonEmptyImg2));
+  const anyDetached2 = members.some((m) => Boolean(m?.image_2_box?.user_detached_shared));
+  const explicitShared2 = members.find(
+    (m) => Boolean(m?.is_shared_stem_2 && !m?.image_2_box?.user_detached_shared && m?.image_2_url)
+  );
   const firstImg2 = members[0]?.image_2_url || null;
-  const allSameSecondImg = Boolean(firstImg2 && sharedImg1 && members.every((m) => m.image_2_url === firstImg2));
-  const sharedImg2 = explicitShared2?.image_2_url || (allSameSecondImg ? firstImg2 : null);
+  const allSameSecondImg = Boolean(
+    firstImg2 && sharedImg1 && !anyDetached2 && members.every((m) => m.image_2_url === firstImg2)
+  );
+  const sharedImg2 =
+    !anyDetached2 && distinctImg2.length === 1 && nonEmptyImg2.length >= 2
+      ? allSameSecondImg
+        ? firstImg2
+        : explicitShared2?.image_2_url || null
+      : null;
 
   const sharedImages = Array.from(new Set([sharedImg1, sharedImg2].filter(Boolean) as string[]));
   const sharedSet = new Set(sharedImages);
   const ownImagesList = members.map((m) => {
     const out: string[] = [];
-    if (m.image_url && !sharedSet.has(m.image_url) && !m.is_shared_stem) {
+    if (m.image_url && !sharedSet.has(m.image_url)) {
       out.push(m.image_url);
     }
-    if (m.image_2_url && !sharedSet.has(m.image_2_url) && !m.is_shared_stem_2) {
+    if (m.image_2_url && !sharedSet.has(m.image_2_url)) {
       out.push(m.image_2_url);
     }
     return out;
@@ -1305,10 +2729,8 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
   if (firstNorm.length > 0 && texts.every((t) => normWs(t) === firstNorm)) {
     return {
       extractedSubTopic,
-      commonStem: texts[0],
-      subPrompts: members.map((m, idx) =>
-        ownImagesList[idx].length > 0 ? "" : `(${m.sub_num || idx + 1})`
-      ),
+      commonStem: pickRichestStemCandidate(texts),
+      subPrompts: members.map((m, idx) => `(${m.sub_num || idx + 1})`),
       sharedImages,
       ownImagesList,
     };
@@ -1341,9 +2763,10 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
       (prefix0Norm.length === 0 || prefix0Norm.length >= 4) &&
       texts.every((qText, i) => normWs(qText.slice(0, markerIndices[i])) === prefix0Norm);
     if (allSharePrefix) {
+      const prefixes = texts.map((qText, i) => qText.slice(0, markerIndices[i]).trim());
       return {
         extractedSubTopic,
-        commonStem: prefix0,
+        commonStem: pickRichestStemCandidate(prefixes),
         subPrompts: texts.map((qText, i) => qText.slice(markerIndices[i]).trim()),
         sharedImages,
         ownImagesList,
@@ -1391,7 +2814,8 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
     }
 
     if (safeTokCnt > 0) {
-      const stemText = texts[0].slice(0, tokenized[0][safeTokCnt - 1].end).trim();
+      const stemCandidates = texts.map((t, idx) => t.slice(0, tokenized[idx][safeTokCnt - 1].end).trim());
+      const stemText = pickRichestStemCandidate(stemCandidates);
       if (stemText.length >= 4) {
         return {
           extractedSubTopic,
@@ -1423,6 +2847,29 @@ function bandName(idx: number, total: number): string {
   if (total === 2) return idx === 0 ? "상단" : "하단";
   if (total === 3) return idx === 0 ? "상단" : idx === 1 ? "중단" : "하단";
   return `구간 ${idx + 1}`;
+}
+
+function sortClientPreviewProblems(list: PreviewProblem[]): PreviewProblem[] {
+  return [...list].sort((a, b) => {
+    const pA = Number(a.page_number) || 9999;
+    const pB = Number(b.page_number) || 9999;
+    if (pA !== pB) return pA - pB;
+
+    const soA = Number(a.sort_order) || 0;
+    const soB = Number(b.sort_order) || 0;
+    if (soA > 0 && soB > 0 && soA !== soB) return soA - soB;
+
+    const qA = String(a.question_number ?? "").trim().replace(/-0$/, "");
+    const qB = String(b.question_number ?? "").trim().replace(/-0$/, "");
+    const qCmp = qA.localeCompare(qB, "ko", { numeric: true });
+    if (qCmp !== 0) return qCmp;
+
+    const sA = Number(a.sub_num) || 0;
+    const sB = Number(b.sub_num) || 0;
+    if (sA !== sB) return sA - sB;
+
+    return (Number(a.sub_sub_num) || 0) - (Number(b.sub_sub_num) || 0);
+  });
 }
 
 /**
@@ -1529,6 +2976,7 @@ function buildLandscapeSlidesForPage(
   let pendingGoal: string | null = null;
   let pendingGoalNp: PreviewNonProblem | null = null;
   const goalsByRelQ = new Map<string, string>();
+  const activeQnumsOnPage = new Set(probGroups.map((g) => g.qnum));
 
   const partitionHeaderAndLead = (
     candidates: Array<string | null | undefined>,
@@ -1560,12 +3008,19 @@ function buildLandscapeSlidesForPage(
 
   for (const item of stream) {
     if (item.type === "NP_RAW" && String(item.np.block_type || "").toUpperCase() === "LEARNING_GOAL") {
+      const relQ = String(item.np.related_question_number || "").trim();
+      if (relQ) {
+        // 연결 대상 문항(예: 1번)이 제외(커트)되어 현재 페이지 활성 문항에 없으면 확인1 등 다른 문항으로 절대 넘어가 붙지 않도록 차단
+        if (item.np.content && activeQnumsOnPage.has(relQ)) {
+          const prev = goalsByRelQ.get(relQ);
+          goalsByRelQ.set(relQ, prev ? `${prev} · ${item.np.content}` : item.np.content);
+          pendingGoal = item.np.content;
+          pendingGoalNp = item.np;
+        }
+        continue;
+      }
       pendingGoal = pendingGoal ? `${pendingGoal} · ${item.np.content}` : item.np.content;
       pendingGoalNp = item.np;
-      const relQ = String(item.np.related_question_number || "").trim();
-      if (relQ && item.np.content) {
-        goalsByRelQ.set(relQ, item.np.content);
-      }
       continue;
     }
 
@@ -1609,9 +3064,13 @@ function buildLandscapeSlidesForPage(
     const allMems = item.members;
     const { extractedSubTopic, commonStem: rawCommonStem, subPrompts, sharedImages, ownImagesList } =
       splitCommonStemAndSubPrompts(allMems);
-    const groupPendingGoal = pendingGoal || goalsByRelQ.get(item.qnum) || null;
-    pendingGoal = null;
-    pendingGoalNp = null;
+    const pendingRelQ = String(pendingGoalNp?.related_question_number || "").trim();
+    const matchingPendingGoal = !pendingRelQ || pendingRelQ === item.qnum ? pendingGoal : null;
+    const groupPendingGoal = goalsByRelQ.get(item.qnum) || matchingPendingGoal || null;
+    if (!pendingRelQ || pendingRelQ === item.qnum) {
+      pendingGoal = null;
+      pendingGoalNp = null;
+    }
 
     const { subTopicRibbon, inquiryLead, cleanCommonStem } = partitionHeaderAndLead(
       [groupPendingGoal, allMems[0]?.learning_goal, extractedSubTopic],
@@ -1930,6 +3389,10 @@ function BoardPreviewInner() {
   // 전자칠판 화면 내 즉시 문항·비문항 수정 모달 상태
   const [editingProb, setEditingProb] = useState<PreviewProblem | null>(null);
   const [probForm, setProbForm] = useState<{
+    page_number: string;
+    question_number: string;
+    sub_num: string;
+    inquiry_lead: string;
     question: string;
     question_2: string;
     answer: string;
@@ -1938,7 +3401,13 @@ function BoardPreviewInner() {
     visual_desc: string;
     image_url: string;
     image_2_url: string;
+    image_box: Record<string, any> | null;
+    image_2_box: Record<string, any> | null;
   }>({
+    page_number: "",
+    question_number: "",
+    sub_num: "",
+    inquiry_lead: "",
     question: "",
     question_2: "",
     answer: "",
@@ -1947,16 +3416,48 @@ function BoardPreviewInner() {
     visual_desc: "",
     image_url: "",
     image_2_url: "",
+    image_box: null,
+    image_2_box: null,
   });
+  const [editingLinkedGoalNps, setEditingLinkedGoalNps] = useState<PreviewNonProblem[]>([]);
+  const [showInquiryLeadField, setShowInquiryLeadField] = useState<boolean>(false);
+  const inquiryLeadTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const [pdfRetargetSlot, setPdfRetargetSlot] = useState<"" | "img1" | "img2">("");
   const [editingNp, setEditingNp] = useState<PreviewNonProblem | null>(null);
+  const [npPdfRetargetOpen, setNpPdfRetargetOpen] = useState<boolean>(false);
   const [npForm, setNpForm] = useState<{
+    block_type: string;
+    page_number: string;
+    sort_order: string;
     title: string;
     content: string;
     card_image_url: string;
-  }>({ title: "", content: "", card_image_url: "" });
+    image_box: Record<string, any> | null;
+  }>({
+    block_type: "CONCEPT_NOTE",
+    page_number: "",
+    sort_order: "",
+    title: "",
+    content: "",
+    card_image_url: "",
+    image_box: null,
+  });
+  const [mergingNpId, setMergingNpId] = useState<string>("");
+  const [mergeTargetQid, setMergeTargetQid] = useState<string>("");
+  const [mergeFormat, setMergeFormat] = useState<"example_line" | "plain_q2" | "image_2">("example_line");
+  const [movingImgState, setMovingImgState] = useState<{
+    sourceQid: string;
+    sourceSlot: "img1" | "img2";
+    targetQid: string;
+    mode: "move" | "swap" | "copy";
+    inModal?: boolean;
+  } | null>(null);
   const [editSaving, setEditSaving] = useState(false);
-  const [editUploadingSlot, setEditUploadingSlot] = useState<"" | "img1" | "img2" | "np">("");
+  const [editUploadingSlot, setEditUploadingSlot] = useState<
+    "" | "img1" | "img2" | "np" | "inline_q1" | "inline_q2"
+  >("");
   const questionTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const question2TextareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   // 슬라이드 위 판서 캔버스
   const [inkTool, setInkTool] = useState<InkTool>("pointer");
@@ -1995,7 +3496,16 @@ function BoardPreviewInner() {
         setBatches(bts);
 
         if (initBatchId) {
-          setSelectedSourceKey(`batch:${initBatchId}`);
+          const matchedBatch = bts.find((x: any) => String(x?.batch_id) === initBatchId);
+          if (
+            matchedBatch?.status === "APPLIED" &&
+            matchedBatch?.target_book_id &&
+            bks.some((bk: any) => String(bk?.book_id) === String(matchedBatch.target_book_id))
+          ) {
+            setSelectedSourceKey(`book:${matchedBatch.target_book_id}`);
+          } else {
+            setSelectedSourceKey(`batch:${initBatchId}`);
+          }
         } else if (initBookId) {
           setSelectedSourceKey(`book:${initBookId}`);
         } else if (initBookName) {
@@ -2352,9 +3862,10 @@ function BoardPreviewInner() {
     () => ({
       scales: imageScales,
       interactive: inkTool === "pointer",
+      globalScale: imgScale,
       onCommitScale: commitImageScale,
     }),
-    [imageScales, inkTool, commitImageScale]
+    [imageScales, inkTool, imgScale, commitImageScale]
   );
 
   const commitItemGaps = useCallback(
@@ -2918,12 +4429,42 @@ function BoardPreviewInner() {
   const openProblemEditor = (prob: PreviewProblem) => {
     setEditingNp(null);
     const { subTopic, restText } = extractLeadingSubTopicHeader(prob.question || "");
+    const targetQNum = String(prob.question_number || "").trim();
+    const pgProbsSorted = problems
+      .filter((p) => p.page_number === prob.page_number)
+      .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+    const firstQNumOnPage = String(pgProbsSorted[0]?.question_number || "").trim();
+
+    const linkedGoalNps = nonProblems
+      .filter((np) => {
+        if (np.is_hidden || np.page_number !== prob.page_number) return false;
+        if (String(np.block_type || "").toUpperCase() !== "LEARNING_GOAL") return false;
+        const rel = String(np.related_question_number || "").trim();
+        if (rel) return rel === targetQNum;
+        return targetQNum !== "" && targetQNum === firstQNumOnPage;
+      })
+      .sort((a, b) => a.sort_order - b.sort_order);
+
+    const effectiveProbLg = subTopic && !prob.learning_goal ? subTopic : prob.learning_goal;
+    const proseLgFromProb =
+      effectiveProbLg && !isNumberedSubTopicText(effectiveProbLg) ? String(effectiveProbLg).trim() : "";
+    const initialInquiryLead =
+      linkedGoalNps.length > 0
+        ? linkedGoalNps.map((n) => String(n.content || "").trim()).filter(Boolean).join("\n")
+        : proseLgFromProb;
+
+    setEditingLinkedGoalNps(linkedGoalNps);
+    setShowInquiryLeadField(Boolean(initialInquiryLead) || linkedGoalNps.length > 0);
     setEditingProb(
       subTopic && !prob.learning_goal
         ? { ...prob, learning_goal: subTopic }
         : prob
     );
     setProbForm({
+      page_number: String(prob.page_number || 1),
+      question_number: String(prob.question_number || "1"),
+      sub_num: prob.sub_num && Number(prob.sub_num) > 0 ? String(prob.sub_num) : "",
+      inquiry_lead: initialInquiryLead,
       question: restText || prob.question || "",
       question_2: prob.question_2 || "",
       answer: prob.answer || "",
@@ -2932,36 +4473,235 @@ function BoardPreviewInner() {
       visual_desc: prob.visual_desc || "",
       image_url: prob.image_url || "",
       image_2_url: prob.image_2_url || "",
+      image_box: prob.image_box || null,
+      image_2_box: prob.image_2_box || null,
     });
+    setPdfRetargetSlot("");
+    setMovingImgState(null);
   };
 
-  const openNonProblemEditor = (np: PreviewNonProblem) => {
-    setEditingProb(null);
-    setEditingNp(np);
-    setNpForm({
-      title: np.title || "",
-      content: np.content || "",
-      card_image_url: np.card_image_url || np.image_url || "",
-    });
-  };
-
-  const wrapQuestionSelection = (openTag: string, closeTag: string, fallbackInner = "5") => {
-    const el = questionTextareaRef.current;
-    const val = probForm.question;
+  const wrapInquiryLeadSelection = (openTag: string, closeTag: string, fallbackInner = "□") => {
+    const el = inquiryLeadTextareaRef.current;
+    const val = probForm.inquiry_lead;
     if (!el) {
-      setProbForm((prev) => ({ ...prev, question: `${prev.question}${openTag}${fallbackInner}${closeTag}` }));
+      setProbForm((prev) => ({ ...prev, inquiry_lead: `${prev.inquiry_lead}${openTag}${fallbackInner}${closeTag}` }));
       return;
     }
     const start = el.selectionStart ?? val.length;
     const end = el.selectionEnd ?? val.length;
     const selected = val.slice(start, end) || fallbackInner;
     const nextVal = `${val.slice(0, start)}${openTag}${selected}${closeTag}${val.slice(end)}`;
-    setProbForm((prev) => ({ ...prev, question: nextVal }));
+    setProbForm((prev) => ({ ...prev, inquiry_lead: nextVal }));
+  };
+
+  const openNonProblemEditor = (np: PreviewNonProblem) => {
+    setEditingProb(null);
+    setEditingNp(np);
+    setNpPdfRetargetOpen(false);
+    setNpForm({
+      block_type: String(np.block_type || "CONCEPT_NOTE").toUpperCase(),
+      page_number: String(np.page_number || selectedPage || 1),
+      sort_order: String(np.sort_order ?? 1),
+      title: np.title || "",
+      content: np.content || "",
+      card_image_url: np.card_image_url || np.image_url || "",
+      image_box: np.image_box || null,
+    });
+  };
+
+  const wrapQuestionSelection = (
+    openTag: string,
+    closeTag: string,
+    fallbackInner = "5",
+    field: "question" | "question_2" = "question"
+  ) => {
+    const el = field === "question" ? questionTextareaRef.current : question2TextareaRef.current;
+    const val = probForm[field];
+    if (!el) {
+      setProbForm((prev) => ({ ...prev, [field]: `${prev[field]}${openTag}${fallbackInner}${closeTag}` }));
+      return;
+    }
+    const start = el.selectionStart ?? val.length;
+    const end = el.selectionEnd ?? val.length;
+    const selected = val.slice(start, end) || fallbackInner;
+    const nextVal = `${val.slice(0, start)}${openTag}${selected}${closeTag}${val.slice(end)}`;
+    setProbForm((prev) => ({ ...prev, [field]: nextVal }));
     setTimeout(() => {
       el.focus();
       const cursor = start + openTag.length + selected.length + closeTag.length;
       el.setSelectionRange(cursor, cursor);
     }, 10);
+  };
+
+  /**
+   * '___' (배지 없는 점선 언더라인 전용 줄) 또는 '[풀이]', '[식]', '[답]' 가이드 줄을 원클릭으로 삽입합니다.
+   * - 입력창에 커서가 놓여 있으면 현재 줄이 빈 줄일 때 그 자리에 채우고, 글자가 있으면 현재 줄 바로 아래 줄에 삽입합니다.
+   * - 커서가 없을 때 '[답]' 줄이 맨 끝에 있으면 '[답]' 바로 윗줄(풀이 영역)에 자동 삽입하여 연속 클릭만으로 2줄·3줄 언더라인을 만들 수 있습니다.
+   */
+  const insertGuideLineInField = (field: "question" | "question_2", lineToken: string) => {
+    const el = field === "question" ? questionTextareaRef.current : question2TextareaRef.current;
+    const val = probForm[field];
+    const isFocused = typeof document !== "undefined" && Boolean(el && document.activeElement === el);
+
+    let nextVal = "";
+    let nextCursor = 0;
+
+    if (isFocused && el) {
+      const selEnd = el.selectionEnd ?? val.length;
+      const prevNl = val.lastIndexOf("\n", Math.max(0, selEnd - 1));
+      const lineStart = prevNl === -1 ? 0 : prevNl + 1;
+      const nextNl = val.indexOf("\n", selEnd);
+      const lineEnd = nextNl === -1 ? val.length : nextNl;
+      const curLine = val.slice(lineStart, lineEnd);
+
+      if (curLine.trim().length === 0) {
+        nextVal = `${val.slice(0, lineStart)}${lineToken}${val.slice(lineEnd)}`;
+        nextCursor = lineStart + lineToken.length;
+      } else {
+        nextVal = `${val.slice(0, lineEnd)}\n${lineToken}${val.slice(lineEnd)}`;
+        nextCursor = lineEnd + 1 + lineToken.length;
+      }
+    } else if (!val.trim()) {
+      nextVal = lineToken;
+      nextCursor = lineToken.length;
+    } else {
+      const trimmedEnd = val.replace(/[ \t]+$/g, "");
+      const ansTailMatch =
+        lineToken !== "[답]" ? /(?:^|\n)([ \t]*\[답(?::[^\]]*)?\][ \t]*_*[ \t]*)$/.exec(trimmedEnd) : null;
+      if (ansTailMatch) {
+        const hasLeadingNl = ansTailMatch[0].startsWith("\n");
+        const insertAt = hasLeadingNl ? ansTailMatch.index + 1 : ansTailMatch.index;
+        const beforeAns = trimmedEnd.slice(0, insertAt).replace(/(?:\r?\n[ \t]*)+$/, "");
+        const prefix = beforeAns.length > 0 ? `${beforeAns}\n` : "";
+        const ansLine = ansTailMatch[1];
+        nextVal = `${prefix}${lineToken}\n${ansLine}`;
+        nextCursor = prefix.length + lineToken.length;
+      } else {
+        const cleanBase = trimmedEnd.replace(/\n+$/, "");
+        nextVal = `${cleanBase}\n${lineToken}`;
+        nextCursor = nextVal.length;
+      }
+    }
+
+    setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+    setTimeout(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    }, 10);
+  };
+
+  const ANY_BLANK_IN_SELECTION_RE =
+    /\$\s*\\boxed\{\\phantom\{[^{}]*\}\}\s*\$|\$\s*\\square\s*\$|\\square\b|□|▢|\[(?:큰\s*빈칸|둥근\s*빈칸|넓은\s*빈칸|큰\s*네모|필기\s*빈칸|필기칸)(?:\s*:\s*\d+)?\]/g;
+
+  /**
+   * 작은 빈칸(□), 필기용 둥근 큰 빈칸(▢), 가로로 넓은 둥근 큰 빈칸([큰빈칸:2])을 삽입하거나 선택 영역 내 기존 빈칸을 일괄 변환합니다.
+   */
+  const insertOrConvertBlankInField = (
+    field: "question" | "question_2",
+    targetToken: "□" | "▢" | "[큰빈칸:2]"
+  ) => {
+    const el = field === "question" ? questionTextareaRef.current : question2TextareaRef.current;
+    const val = probForm[field];
+    const wasFocused = typeof document !== "undefined" && Boolean(el && document.activeElement === el);
+
+    if (el && wasFocused) {
+      const start = el.selectionStart ?? val.length;
+      const end = el.selectionEnd ?? val.length;
+      if (start < end) {
+        const selected = val.slice(start, end);
+        ANY_BLANK_IN_SELECTION_RE.lastIndex = 0;
+        const replaced = ANY_BLANK_IN_SELECTION_RE.test(selected)
+          ? selected.replace(ANY_BLANK_IN_SELECTION_RE, targetToken)
+          : targetToken;
+        const nextVal = `${val.slice(0, start)}${replaced}${val.slice(end)}`;
+        setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+        setTimeout(() => {
+          el.focus();
+          const cursor = start + replaced.length;
+          el.setSelectionRange(start, cursor);
+        }, 10);
+        return;
+      }
+
+      const prevCh = start > 0 ? val[start - 1] : "";
+      const needsGapSpace = prevCh === "▢" || prevCh === "□" || prevCh === "]";
+      const inserted = `${needsGapSpace ? " " : ""}${targetToken}`;
+      const nextVal = `${val.slice(0, start)}${inserted}${val.slice(end)}`;
+      const cursor = start + inserted.length;
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+      setTimeout(() => {
+        el.focus();
+        el.setSelectionRange(cursor, cursor);
+      }, 10);
+      return;
+    }
+
+    const trimmedEnd = val.replace(/[ \t]+$/g, "");
+    const sep = !trimmedEnd ? "" : /(?:▢|□|\]|\S)$/.test(trimmedEnd) && !trimmedEnd.endsWith("\n") ? " " : "";
+    const nextVal = `${trimmedEnd}${sep}${targetToken}`;
+    setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+    setTimeout(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextVal.length, nextVal.length);
+      }
+    }, 10);
+  };
+
+  /** 발문 안내용('□ 안에', '□표')을 제외한 답안 기입용 작은 □ / \square 를 필기용 둥근 큰 빈칸(▢)으로 한 번에 변환합니다. */
+  const convertAnswerSmallBlanksToBig = (field: "question" | "question_2") => {
+    setProbForm((prev) => ({
+      ...prev,
+      [field]: replaceConvertibleSmallBlanksWithBig(prev[field]),
+    }));
+  };
+
+  const hasConvertibleSmallBlanksInQ1 = useMemo(
+    () => hasConvertibleSmallBlanks(probForm.question),
+    [probForm.question]
+  );
+
+  const hasConvertibleSmallBlanksInQ2 = useMemo(
+    () => hasConvertibleSmallBlanks(probForm.question_2),
+    [probForm.question_2]
+  );
+  /** '[풀이] + 언더라인 2줄(___) = 총 3줄 풀이선 + [답]' 세트를 원클릭으로 삽입·변환합니다. */
+  const applyThreeLineSolutionPreset = (field: "question" | "question_2") => {
+    const preset = "[풀이]\n___\n___\n[답]";
+    const cur = probForm[field];
+    const existingSolAnsRe = /\[풀이(?::[^\]]*)?\][ \t]*_*[ \t]*(?:\r?\n[ \t]*(?:_{3,}|\[(?:_{2,}|언더라인|밑줄|필기선|빈줄)(?::[^\]]*)?\])?[ \t]*)*\r?\n[ \t]*\[답(?::[^\]]*)?\][ \t]*_*/;
+    let nextVal = "";
+    if (!cur.trim()) {
+      nextVal = preset;
+    } else if (existingSolAnsRe.test(cur)) {
+      nextVal = cur.replace(existingSolAnsRe, preset);
+    } else {
+      nextVal = `${cur.replace(/\s+$/, "")}\n${preset}`;
+    }
+    setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+  };
+
+  const TRAILING_GUIDE_BLOCK_RE =
+    /(?:\r?\n)+((?:[ \t]*(?:\[(?:풀이|식|나눗셈식|곱셈식|덧셈식|뺄셈식|답|이유|설명|방법|언더라인|밑줄|필기선|빈줄|_{2,})[^\]]*\][ \t]*_*|_{3,})[ \t]*(?:\r?\n|$))+)$/;
+
+  const canMoveTrailingGuidesToQuestion2 = Boolean(
+    (probForm.image_url || probForm.image_2_url) && TRAILING_GUIDE_BLOCK_RE.test(probForm.question)
+  );
+
+  const moveTrailingGuidesToQuestion2 = () => {
+    const m = TRAILING_GUIDE_BLOCK_RE.exec(probForm.question);
+    if (!m) return;
+    const extracted = m[1].trim();
+    const cleanedQ = probForm.question.slice(0, m.index).trim();
+    const curQ2 = probForm.question_2.trim();
+    const nextQ2 = curQ2 ? `${curQ2}\n${extracted}` : extracted;
+    setProbForm((prev) => ({
+      ...prev,
+      question: cleanedQ,
+      question_2: nextQ2,
+    }));
   };
 
   const clearColorHighlightInSelection = () => {
@@ -2984,19 +4724,22 @@ function BoardPreviewInner() {
 
   const moveDuplicateSubTextToVisualDesc = () => {
     if (!editingProb) return;
-    const sNum = Number(editingProb.sub_num) || 0;
-    const qVal = probForm.question;
+    const sNum = parsedFormSubNum || Number(editingProb.sub_num) || 0;
+    const qVal = probForm.question.replace(/\s*\[서브번호표시\]\s*/g, " ").trim();
     if (sNum > 0) {
       const re = new RegExp(`(\\(\\s*${sNum}\\s*\\))([\\s\\S]*)$`);
       const m = re.exec(qVal);
-      if (m && m[2] && m[2].trim()) {
-        const moved = m[2].trim();
-        const trimmedQ = `${qVal.slice(0, m.index)}${m[1]}`.trim();
-        const nextVd = probForm.visual_desc
-          ? probForm.visual_desc.includes(moved)
-            ? probForm.visual_desc
-            : `${probForm.visual_desc}\n(${sNum}) ${moved}`
-          : `(${sNum}) ${moved}`;
+      if (m) {
+        const moved = (m[2] || "").trim();
+        const stemOnly = qVal.slice(0, m.index).trim();
+        const trimmedQ = stemOnly.length >= 4 ? stemOnly : `${qVal.slice(0, m.index)}${m[1]}`.trim();
+        const nextVd = moved
+          ? probForm.visual_desc
+            ? probForm.visual_desc.includes(moved)
+              ? probForm.visual_desc
+              : `${probForm.visual_desc}\n(${sNum}) ${moved}`
+            : `(${sNum}) ${moved}`
+          : probForm.visual_desc;
         setProbForm((prev) => ({
           ...prev,
           question: trimmedQ,
@@ -3028,6 +4771,174 @@ function BoardPreviewInner() {
     );
   };
 
+  const ANGLE_PLACEHOLDER_BLANK_RE =
+    /(?:\$\s*(?:\\square|\\boxed\{\\phantom\{[^{}]*\}\})\s*\$|\\square\b|□|▢|\[각도2?(?::[^\[\]]+)?\])(?=\s*(?:(?:로|으로)\s*표시한\s*각|부분의\s*각도))/;
+
+  /**
+   * '[각도]' 부채꼴 기호, '[각도2]' 빨간 곡선 양방향 화살표 또는 '[미니그림:URL]' 인라인 이미지를 삽입합니다.
+   * - 드래그 선택한 텍스트(예: '□')가 있으면 해당 부분을 대체합니다.
+   * - 선택 영역이 없어도 문장 안에 '□로 표시한 각(도)' 패턴이 있으면 그 □를 즉시 대체해 원클릭으로 복원합니다.
+   */
+  const insertInlineSymbolOrMiniImage = (
+    field: "inquiry_lead" | "question" | "question_2",
+    token: string
+  ) => {
+    const el =
+      field === "inquiry_lead"
+        ? inquiryLeadTextareaRef.current
+        : field === "question"
+          ? questionTextareaRef.current
+          : question2TextareaRef.current;
+    const val = probForm[field];
+    const wasFocused = typeof document !== "undefined" && Boolean(el && document.activeElement === el);
+
+    if (el && wasFocused && (el.selectionStart ?? 0) < (el.selectionEnd ?? 0)) {
+      const start = el.selectionStart ?? 0;
+      const end = el.selectionEnd ?? 0;
+      const nextVal = `${val.slice(0, start)}${token}${val.slice(end)}`;
+      const cursor = start + token.length;
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+      setTimeout(() => {
+        el.focus();
+        el.setSelectionRange(cursor, cursor);
+      }, 10);
+      return;
+    }
+
+    const angleBlankMatch = ANGLE_PLACEHOLDER_BLANK_RE.exec(val);
+    if (angleBlankMatch) {
+      const start = angleBlankMatch.index;
+      const end = start + angleBlankMatch[0].length;
+      const nextVal = `${val.slice(0, start)}${token}${val.slice(end)}`;
+      const cursor = start + token.length;
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+      setTimeout(() => {
+        if (el) {
+          el.focus();
+          el.setSelectionRange(cursor, cursor);
+        }
+      }, 10);
+      return;
+    }
+
+    if (el && wasFocused) {
+      const pos = el.selectionStart ?? val.length;
+      const nextVal = `${val.slice(0, pos)}${token}${val.slice(pos)}`;
+      const cursor = pos + token.length;
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+      setTimeout(() => {
+        el.focus();
+        el.setSelectionRange(cursor, cursor);
+      }, 10);
+      return;
+    }
+
+    const trimmed = val.replace(/[ \t]+$/g, "");
+    const sep = !trimmed || trimmed.endsWith("\n") ? "" : " ";
+    const nextVal = `${trimmed}${sep}${token}`;
+    setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+    setTimeout(() => {
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextVal.length, nextVal.length);
+      }
+    }, 10);
+  };
+
+  const uploadInlineMiniImageBlob = async (
+    fileOrBlob: Blob,
+    field: "question" | "question_2",
+    savedRange?: { start: number; end: number; hasSelection: boolean }
+  ) => {
+    const slotKey = field === "question" ? "inline_q1" : "inline_q2";
+    setEditUploadingSlot(slotKey);
+    try {
+      const base64DataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(String(reader.result || ""));
+        reader.onerror = reject;
+        reader.readAsDataURL(fileOrBlob);
+      });
+      const ext = fileOrBlob.type.includes("jpeg") ? "jpg" : "png";
+      const fileName = `board_inline_${Date.now()}_${Math.random().toString(36).slice(2, 7)}.${ext}`;
+      const res = await fetch("/api/board-preview", {
+        method: "PATCH",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: "upload_image",
+          imageBase64: base64DataUrl,
+          fileName,
+          contentType: fileOrBlob.type || "image/png",
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success || !json.publicUrl) {
+        throw new Error(json?.error || "미니 이미지 업로드 실패");
+      }
+      const token = `[미니그림:${json.publicUrl}]`;
+      setProbForm((prev) => {
+        const cur = prev[field];
+        if (savedRange?.hasSelection && savedRange.start >= 0 && savedRange.end <= cur.length) {
+          return {
+            ...prev,
+            [field]: `${cur.slice(0, savedRange.start)}${token}${cur.slice(savedRange.end)}`,
+          };
+        }
+        const angleBlankMatch = ANGLE_PLACEHOLDER_BLANK_RE.exec(cur);
+        if (angleBlankMatch) {
+          const idx = angleBlankMatch.index;
+          return {
+            ...prev,
+            [field]: `${cur.slice(0, idx)}${token}${cur.slice(idx + angleBlankMatch[0].length)}`,
+          };
+        }
+        if (savedRange && savedRange.start >= 0 && savedRange.start <= cur.length) {
+          return {
+            ...prev,
+            [field]: `${cur.slice(0, savedRange.start)}${token}${cur.slice(savedRange.start)}`,
+          };
+        }
+        const trimmed = cur.replace(/[ \t]+$/g, "");
+        const sep = !trimmed || trimmed.endsWith("\n") ? "" : " ";
+        return { ...prev, [field]: `${trimmed}${sep}${token}` };
+      });
+    } catch (e: any) {
+      alert(e?.message || "문장 내 미니그림 업로드 중 오류가 발생했습니다.");
+    } finally {
+      setEditUploadingSlot("");
+    }
+  };
+
+  const pasteClipboardAsInlineMiniImage = async (field: "question" | "question_2") => {
+    const el = field === "question" ? questionTextareaRef.current : question2TextareaRef.current;
+    const savedRange = el
+      ? {
+          start: el.selectionStart ?? probForm[field].length,
+          end: el.selectionEnd ?? probForm[field].length,
+          hasSelection: (el.selectionStart ?? 0) < (el.selectionEnd ?? 0),
+        }
+      : undefined;
+
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.read !== "function") {
+        alert("이 브라우저에서는 클립보드 직접 읽기를 지원하지 않습니다. 옆의 '🖼️ 미니그림' 파일 선택 버튼을 이용해 주세요.");
+        return;
+      }
+      const clipItems = await navigator.clipboard.read();
+      for (const item of clipItems) {
+        const imgType = item.types.find((t) => t.startsWith("image/"));
+        if (imgType) {
+          const blob = await item.getType(imgType);
+          await uploadInlineMiniImageBlob(blob, field, savedRange);
+          return;
+        }
+      }
+      alert("클립보드에 복사된 이미지가 없습니다. 원하는 기호 영역을 캡처(Win+Shift+S)한 뒤 다시 눌러 주세요.");
+    } catch {
+      alert("클립보드 이미지 접근 권한이 없거나 이미지가 없습니다. 옆의 '🖼️ 미니그림' 파일 선택 버튼을 이용해 주세요.");
+    }
+  };
+
   const uploadBoardImageBlob = async (fileOrBlob: Blob, slot: "img1" | "img2" | "np") => {
     setEditUploadingSlot(slot);
     try {
@@ -3054,9 +4965,47 @@ function BoardPreviewInner() {
         throw new Error(json?.error || "이미지 업로드 실패");
       }
       if (slot === "img1") {
-        setProbForm((prev) => ({ ...prev, image_url: json.publicUrl }));
+        setProbForm((prev) => {
+          const wasShared =
+            editingProb && prev.image_url
+              ? isSlotSharedStemOnPage(
+                  {
+                    ...editingProb,
+                    image_url: prev.image_url || null,
+                    image_2_url: prev.image_2_url || null,
+                    image_box: prev.image_box,
+                    image_2_box: prev.image_2_box,
+                  },
+                  "img1",
+                  problems
+                )
+              : false;
+          const nextBox = prev.image_box
+            ? { ...prev.image_box, is_shared_stem: wasShared }
+            : { is_shared_stem: wasShared };
+          return { ...prev, image_url: json.publicUrl, image_box: nextBox };
+        });
       } else if (slot === "img2") {
-        setProbForm((prev) => ({ ...prev, image_2_url: json.publicUrl }));
+        setProbForm((prev) => {
+          const wasShared =
+            editingProb && prev.image_2_url
+              ? isSlotSharedStemOnPage(
+                  {
+                    ...editingProb,
+                    image_url: prev.image_url || null,
+                    image_2_url: prev.image_2_url || null,
+                    image_box: prev.image_box,
+                    image_2_box: prev.image_2_box,
+                  },
+                  "img2",
+                  problems
+                )
+              : false;
+          const nextBox = prev.image_2_box
+            ? { ...prev.image_2_box, is_shared_stem: wasShared }
+            : { is_shared_stem: wasShared };
+          return { ...prev, image_2_url: json.publicUrl, image_2_box: nextBox };
+        });
       } else {
         setNpForm((prev) => ({ ...prev, card_image_url: json.publicUrl }));
       }
@@ -3084,10 +5033,60 @@ function BoardPreviewInner() {
     }
   };
 
+  const parsedFormPageNum = useMemo(() => {
+    const n = parseInt(String(probForm.page_number || "").trim(), 10);
+    return Number.isFinite(n) && n >= 1 ? n : editingProb?.page_number || 1;
+  }, [probForm.page_number, editingProb]);
+
+  const cleanedFormQNum = useMemo(() => {
+    const t = String(probForm.question_number || "").trim();
+    return t || editingProb?.question_number || "1";
+  }, [probForm.question_number, editingProb]);
+
+  const parsedFormSubNum = useMemo(() => {
+    const raw = String(probForm.sub_num || "").trim();
+    if (!raw) return 0;
+    const n = parseInt(raw, 10);
+    return Number.isFinite(n) && n >= 0 ? Math.min(99, n) : 0;
+  }, [probForm.sub_num]);
+
+  const detectedSingleSubMarkerInText = useMemo(() => {
+    const matches = Array.from(probForm.question.matchAll(/(?:^|\n|\s)\(\s*([1-9]|1[0-5])\s*\)(?=\s|\S)/g));
+    const nums = Array.from(new Set(matches.map((m) => parseInt(m[1], 10)).filter((n) => n >= 1 && n <= 15)));
+    return nums.length === 1 ? nums[0] : null;
+  }, [probForm.question]);
+
   const saveProblemEdit = async () => {
     if (!editingProb) return;
+    const rawPageTrim = String(probForm.page_number || "").trim();
+    const targetPageNum = parseInt(rawPageTrim, 10);
+    if (!Number.isFinite(targetPageNum) || targetPageNum < 1 || targetPageNum > 9999) {
+      alert("유효한 페이지(쪽) 번호(1~9999)를 입력해 주세요.");
+      return;
+    }
+    const targetQNum = String(probForm.question_number || "").trim();
+    if (!targetQNum) {
+      alert("메인 문항 번호를 입력해 주세요. (예: 1, 2, 확인1, 도전1)");
+      return;
+    }
+    const rawSubTrim = String(probForm.sub_num || "").trim();
+    const targetSubNum = rawSubTrim === "" ? 0 : parseInt(rawSubTrim, 10);
+    if (!Number.isFinite(targetSubNum) || targetSubNum < 0 || targetSubNum > 99) {
+      alert("서브 번호는 0~99 사이의 숫자로 입력해 주세요. (단일 문항은 비우거나 0)");
+      return;
+    }
+
     setEditSaving(true);
     try {
+      const nextLeadTrim = probForm.inquiry_lead.trim();
+      const origHasSubTopicLg = Boolean(
+        editingProb.learning_goal && isNumberedSubTopicText(editingProb.learning_goal)
+      );
+      const shouldSaveLeadOnProb =
+        editingLinkedGoalNps.length === 0 &&
+        !origHasSubTopicLg &&
+        (Boolean(nextLeadTrim) || Boolean(editingProb.learning_goal));
+
       const res = await fetch("/api/board-preview", {
         method: "PATCH",
         headers: await authHeaders(),
@@ -3100,14 +5099,20 @@ function BoardPreviewInner() {
           page_number: editingProb.page_number,
           question_number: editingProb.question_number,
           sub_num: editingProb.sub_num || 0,
+          next_page_number: targetPageNum,
+          next_question_number: targetQNum,
+          next_sub_num: targetSubNum,
           question: probForm.question,
           question_2: probForm.question_2 || null,
           answer: probForm.answer || null,
           explanation: probForm.explanation || null,
           difficulty: probForm.difficulty || "중",
           visual_desc: probForm.visual_desc || null,
+          ...(shouldSaveLeadOnProb ? { learning_goal: nextLeadTrim || null } : {}),
           image_url: probForm.image_url.trim() || null,
           image_2_url: probForm.image_2_url.trim() || null,
+          image_box: probForm.image_url.trim() ? probForm.image_box : null,
+          image_2_box: probForm.image_2_url.trim() ? probForm.image_2_box : null,
         }),
       });
       const json = await res.json();
@@ -3115,25 +5120,321 @@ function BoardPreviewInner() {
         throw new Error(json?.error || "문항 저장 실패");
       }
 
+      // 연결된 LEARNING_GOAL(파란 공통 대표발문) 비문항 행이 있는 경우 내용 수정 또는 비움(숨김) 즉시 반영
+      if (editingLinkedGoalNps.length > 0) {
+        const prevJoinedLead = editingLinkedGoalNps
+          .map((n) => String(n.content || "").trim())
+          .filter(Boolean)
+          .join("\n");
+        if (nextLeadTrim !== prevJoinedLead) {
+          if (!nextLeadTrim) {
+            const hideIds = editingLinkedGoalNps.map((n) => n.non_problem_id);
+            const npRes = await fetch("/api/board-preview", {
+              method: "PATCH",
+              headers: await authHeaders(),
+              body: JSON.stringify({
+                action: "update_non_problem",
+                non_problem_ids: hideIds,
+                batch_id: sourceMeta?.batch_id || null,
+                is_hidden: true,
+              }),
+            });
+            const npJson = await npRes.json();
+            if (npRes.ok && npJson?.success) {
+              const hideSet = new Set(hideIds);
+              setNonProblems((prev) => prev.map((n) => (hideSet.has(n.non_problem_id) ? { ...n, is_hidden: true } : n)));
+            }
+          } else {
+            const primaryNp = editingLinkedGoalNps[0];
+            const extraIds = editingLinkedGoalNps.slice(1).map((n) => n.non_problem_id);
+            const npRes = await fetch("/api/board-preview", {
+              method: "PATCH",
+              headers: await authHeaders(),
+              body: JSON.stringify({
+                action: "update_non_problem",
+                non_problem_id: primaryNp.non_problem_id,
+                batch_id: sourceMeta?.batch_id || null,
+                content: nextLeadTrim,
+                is_hidden: false,
+              }),
+            });
+            const npJson = await npRes.json();
+            if (npRes.ok && npJson?.success) {
+              if (extraIds.length > 0) {
+                await fetch("/api/board-preview", {
+                  method: "PATCH",
+                  headers: await authHeaders(),
+                  body: JSON.stringify({
+                    action: "update_non_problem",
+                    non_problem_ids: extraIds,
+                    batch_id: sourceMeta?.batch_id || null,
+                    is_hidden: true,
+                  }),
+                });
+              }
+              const extraSet = new Set(extraIds);
+              setNonProblems((prev) =>
+                prev.map((n) => {
+                  if (n.non_problem_id === primaryNp.non_problem_id) {
+                    return { ...n, content: nextLeadTrim, is_hidden: false };
+                  }
+                  if (extraSet.has(n.non_problem_id)) {
+                    return { ...n, is_hidden: true };
+                  }
+                  return n;
+                })
+              );
+            }
+          }
+        }
+      }
+
       const nextQid = String(json.question_id || editingProb.question_id);
+      const appliedPageNum = Number(json.page_number) || targetPageNum;
+      const appliedQNum = String(json.question_number || targetQNum).trim();
+      const appliedSubNum =
+        json.sub_num !== undefined && json.sub_num !== null ? Number(json.sub_num) || 0 : targetSubNum;
+      const appliedSortOrder = Number(json.sort_order) || editingProb.sort_order;
+      const shiftedMap: Record<string, number> =
+        json.shifted_sort_orders && typeof json.shifted_sort_orders === "object"
+          ? json.shifted_sort_orders
+          : {};
+
+      // 다중 소문항((1), (2), ...)에서 공통 발문(소문항 번호 앞부분) 텍스트·도형 태그 또는 공유 대표 이미지(is_shared_stem)를 수정/전환한 경우 형제 소문항도 함께 동기화
+      const siblingUpdates = new Map<
+        string,
+        {
+          nextQid?: string;
+          question?: string;
+          learning_goal?: string | null;
+          image_url?: string | null;
+          image_box?: Record<string, any> | null;
+          image_2_url?: string | null;
+          image_2_box?: Record<string, any> | null;
+          is_shared_stem?: boolean;
+          is_shared_stem_2?: boolean;
+        }
+      >();
+      const oldSubNum = Number(editingProb.sub_num) || 0;
+      const nextImg1Trim = probForm.image_url.trim() || null;
+      const nextImg2Trim = probForm.image_2_url.trim() || null;
+      const wantDetachShared1 = Boolean(probForm.image_box?.user_detached_shared);
+      const wantPromoteShared1 = Boolean(
+        nextImg1Trim && probForm.image_box?.user_promoted_shared && !wantDetachShared1
+      );
+      const wasShared1OnPage = isSlotSharedStemOnPage(editingProb, "img1", problems);
+      const sharedImg1Changed =
+        !wantDetachShared1 &&
+        (wantPromoteShared1 || (wasShared1OnPage && nextImg1Trim !== (editingProb.image_url || null)));
+
+      const wantDetachShared2 = Boolean(probForm.image_2_box?.user_detached_shared);
+      const wantPromoteShared2 = Boolean(
+        nextImg2Trim && probForm.image_2_box?.user_promoted_shared && !wantDetachShared2
+      );
+      const wasShared2OnPage = isSlotSharedStemOnPage(editingProb, "img2", problems);
+      const sharedImg2Changed =
+        !wantDetachShared2 &&
+        (wantPromoteShared2 || (wasShared2OnPage && nextImg2Trim !== (editingProb.image_2_url || null)));
+
+      const probLeadChanged =
+        shouldSaveLeadOnProb && (nextLeadTrim || null) !== (editingProb.learning_goal || null);
+      if (appliedSubNum > 0 || wantPromoteShared1 || wantPromoteShared2) {
+        const oldMarkerNum = oldSubNum > 0 ? oldSubNum : appliedSubNum;
+        const oldMarkerRe = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${oldMarkerNum}\\s*\\))`);
+        const newMarkerRe = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${appliedSubNum}\\s*\\))`);
+        const oldOrig = extractLeadingSubTopicHeader(editingProb.question || "").restText || editingProb.question || "";
+        const oldM = appliedSubNum > 0 ? oldMarkerRe.exec(oldOrig) : null;
+        const newM = appliedSubNum > 0 ? newMarkerRe.exec(probForm.question) : null;
+        const oldCut = oldM ? oldM.index + (oldM[0].length - oldM[1].length) : -1;
+        const newCut = newM ? newM.index + (newM[0].length - newM[1].length) : -1;
+        const oldPrefix = oldCut >= 0 ? oldOrig.slice(0, oldCut).trim() : "";
+        const newPrefix = newCut >= 0 ? probForm.question.slice(0, newCut).trim() : "";
+        const prefixChanged = oldPrefix.length >= 4 && newPrefix.length >= 4 && oldPrefix !== newPrefix;
+
+        if (prefixChanged || sharedImg1Changed || sharedImg2Changed || probLeadChanged) {
+          const siblings = problems.filter(
+            (p) =>
+              p.question_id !== editingProb.question_id &&
+              p.page_number === appliedPageNum &&
+              p.question_number === appliedQNum &&
+              (Number(p.sub_num) > 0 || wantPromoteShared1 || wantPromoteShared2)
+          );
+          for (const sib of siblings) {
+            let nextSibQ = sib.question;
+            if (prefixChanged) {
+              const sibSub = Number(sib.sub_num) || 0;
+              const sibRe = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${sibSub}\\s*\\))`);
+              const { subTopic: sibTop, restText: sibRest } = extractLeadingSubTopicHeader(sib.question || "");
+              const sibM = sibRe.exec(sibRest);
+              if (sibM) {
+                const sibCut = sibM.index + (sibM[0].length - sibM[1].length);
+                const sibPrefix = sibRest.slice(0, sibCut).trim();
+                if (normalizeStemForComparison(sibPrefix) === normalizeStemForComparison(oldPrefix)) {
+                  const sepBetween = newPrefix.includes("\n") ? "\n" : sibRest.slice(sibPrefix.length, sibCut) || " ";
+                  const rebuiltRest = `${newPrefix}${sepBetween}${sibRest.slice(sibCut)}`;
+                  nextSibQ = sibTop ? `${sibTop}\n${rebuiltRest}` : rebuiltRest;
+                }
+              }
+            }
+            const syncSibSharedImg1 =
+              sharedImg1Changed && (wantPromoteShared1 || sib.image_url === editingProb.image_url);
+            const syncSibSharedImg2 =
+              sharedImg2Changed && (wantPromoteShared2 || sib.image_2_url === editingProb.image_2_url);
+            if (nextSibQ === sib.question && !syncSibSharedImg1 && !syncSibSharedImg2 && !probLeadChanged) continue;
+            try {
+              const syncedBox1 = nextImg1Trim
+                ? { ...(probForm.image_box || {}), is_shared_stem: true, user_detached_shared: false }
+                : null;
+              const syncedBox2 = nextImg2Trim
+                ? { ...(probForm.image_2_box || {}), is_shared_stem: true, user_detached_shared: false }
+                : null;
+              const sibBody: Record<string, any> = {
+                action: "update_problem",
+                question_id: sib.question_id,
+                staging_id: sib.staging_id || null,
+                book_id: sourceMeta?.book_id || null,
+                batch_id: sourceMeta?.batch_id || null,
+                page_number: sib.page_number,
+                question_number: sib.question_number,
+                sub_num: sib.sub_num || 0,
+                question: nextSibQ,
+              };
+              if (probLeadChanged) {
+                sibBody.learning_goal = nextLeadTrim || null;
+              }
+              if (syncSibSharedImg1) {
+                sibBody.image_url = nextImg1Trim;
+                sibBody.image_box = syncedBox1;
+              }
+              if (syncSibSharedImg2) {
+                sibBody.image_2_url = nextImg2Trim;
+                sibBody.image_2_box = syncedBox2;
+              }
+              const sibRes = await fetch("/api/board-preview", {
+                method: "PATCH",
+                headers: await authHeaders(),
+                body: JSON.stringify(sibBody),
+              });
+              const sibJson = await sibRes.json();
+              if (sibRes.ok && sibJson?.success) {
+                siblingUpdates.set(sib.question_id, {
+                  nextQid: sibJson.question_id ? String(sibJson.question_id) : undefined,
+                  question: nextSibQ,
+                  ...(probLeadChanged ? { learning_goal: nextLeadTrim || null } : {}),
+                  ...(syncSibSharedImg1
+                    ? {
+                        image_url: nextImg1Trim,
+                        image_box: syncedBox1,
+                        is_shared_stem: Boolean(nextImg1Trim),
+                      }
+                    : {}),
+                  ...(syncSibSharedImg2
+                    ? {
+                        image_2_url: nextImg2Trim,
+                        image_2_box: syncedBox2,
+                        is_shared_stem_2: Boolean(nextImg2Trim),
+                      }
+                    : {}),
+                });
+              }
+            } catch {
+              /* 형제 소문항 동기화 실패 시 화면 공통 발문 병합으로 폴백 */
+            }
+          }
+        }
+      }
+
+      const finalBox1 = nextImg1Trim ? probForm.image_box : null;
+      const finalBox2 = nextImg2Trim ? probForm.image_2_box : null;
+      const finalIsShared1 = Boolean(
+        nextImg1Trim &&
+          !finalBox1?.user_detached_shared &&
+          (finalBox1?.is_shared_stem || wantPromoteShared1)
+      );
+      const finalIsShared2 = Boolean(
+        nextImg2Trim &&
+          !finalBox2?.user_detached_shared &&
+          (finalBox2?.is_shared_stem || wantPromoteShared2)
+      );
+
       setProblems((prev) =>
-        prev.map((p) =>
-          p.question_id === editingProb.question_id
-            ? {
+        sortClientPreviewProblems(
+          prev.map((p) => {
+            if (p.question_id === editingProb.question_id) {
+              return {
                 ...p,
                 question_id: nextQid,
+                page_number: appliedPageNum,
+                final_printed_page: String(appliedPageNum),
+                question_number: appliedQNum,
+                sub_num: appliedSubNum,
+                sort_order: appliedSortOrder,
                 question: probForm.question,
+                ...(shouldSaveLeadOnProb ? { learning_goal: nextLeadTrim || null } : {}),
                 question_2: probForm.question_2.trim() || null,
                 answer: probForm.answer.trim() || null,
                 explanation: probForm.explanation.trim() || null,
                 difficulty: probForm.difficulty || "중",
                 visual_desc: probForm.visual_desc.trim() || null,
-                image_url: probForm.image_url.trim() || null,
-                image_2_url: probForm.image_2_url.trim() || null,
-              }
-            : p
+                image_url: nextImg1Trim,
+                image_2_url: nextImg2Trim,
+                image_box: finalBox1,
+                image_2_box: finalBox2,
+                is_shared_stem: finalIsShared1,
+                is_shared_stem_2: finalIsShared2,
+              };
+            }
+            const shiftedSort =
+              shiftedMap[p.question_id] ??
+              (p.staging_id ? shiftedMap[`staging-${p.staging_id}`] : undefined);
+            const sibUpd = siblingUpdates.get(p.question_id);
+            if (sibUpd || shiftedSort !== undefined) {
+              return {
+                ...p,
+                ...(sibUpd
+                  ? {
+                      question_id: sibUpd.nextQid || p.question_id,
+                      question: sibUpd.question ?? p.question,
+                      ...(sibUpd.learning_goal !== undefined ? { learning_goal: sibUpd.learning_goal } : {}),
+                      ...(sibUpd.image_url !== undefined ? { image_url: sibUpd.image_url } : {}),
+                      ...(sibUpd.image_box !== undefined ? { image_box: sibUpd.image_box } : {}),
+                      ...(sibUpd.image_2_url !== undefined ? { image_2_url: sibUpd.image_2_url } : {}),
+                      ...(sibUpd.image_2_box !== undefined ? { image_2_box: sibUpd.image_2_box } : {}),
+                      ...(sibUpd.is_shared_stem !== undefined ? { is_shared_stem: sibUpd.is_shared_stem } : {}),
+                      ...(sibUpd.is_shared_stem_2 !== undefined
+                        ? { is_shared_stem_2: sibUpd.is_shared_stem_2 }
+                        : {}),
+                    }
+                  : {}),
+                ...(shiftedSort !== undefined ? { sort_order: shiftedSort } : {}),
+              };
+            }
+            return p;
+          })
         )
       );
+
+      // 페이지가 변경되었거나 개편으로 question_id 가 교체된 경우 로컬 수동 구간 플랜(slidePlansByPage)도 즉시 동기화
+      if (appliedPageNum !== editingProb.page_number || nextQid !== editingProb.question_id) {
+        setSlidePlansByPage((prev) => {
+          const copy = { ...prev };
+          const oldPk = String(editingProb.page_number);
+          const newPk = String(appliedPageNum);
+          const oldItemKey = `prob:${editingProb.question_id}`;
+          const newItemKey = `prob:${nextQid}`;
+          if (appliedPageNum !== editingProb.page_number && Array.isArray(copy[oldPk])) {
+            const cleaned = copy[oldPk]
+              .map((g) => g.filter((k) => k !== oldItemKey && k !== newItemKey))
+              .filter((g) => g.length > 0);
+            if (cleaned.length > 0) copy[oldPk] = cleaned;
+            else delete copy[oldPk];
+          } else if (nextQid !== editingProb.question_id && Array.isArray(copy[newPk])) {
+            copy[newPk] = copy[newPk].map((g) => g.map((k) => (k === oldItemKey ? newItemKey : k)));
+          }
+          return copy;
+        });
+      }
+
       setEditingProb(null);
     } catch (e: any) {
       alert(e?.message || "문항 저장 중 오류");
@@ -3142,8 +5443,199 @@ function BoardPreviewInner() {
     }
   };
 
+  const mergeWithNextNonProblem = async (np1: PreviewNonProblem, np2: PreviewNonProblem) => {
+    if (
+      !window.confirm(
+        "쪼개진 두 개념 노트를 하나로 합치고, 원본 PDF에서 통합 영역을 300dpi로 다시 잘라 반영하시겠습니까?"
+      )
+    ) {
+      return;
+    }
+
+    const pgNum = np1.page_number || selectedPage || 1;
+    const mergedContent = [String(np1.content || "").trim(), String(np2.content || "").trim()]
+      .filter(Boolean)
+      .join("\n");
+
+    const b1 = np1.image_box;
+    const b2 = np2.image_box;
+    const hasValidB1 =
+      b1 && Number.isFinite(Number(b1.x1)) && Number.isFinite(Number(b1.y1)) && Number(b1.x2) > Number(b1.x1);
+    const hasValidB2 =
+      b2 && Number.isFinite(Number(b2.x1)) && Number.isFinite(Number(b2.y1)) && Number(b2.x2) > Number(b2.x1);
+
+    let unionBox: Record<string, any> | null =
+      hasValidB1 && hasValidB2
+        ? {
+            x1: Math.min(Number(b1!.x1), Number(b2!.x1)),
+            y1: Math.min(Number(b1!.y1), Number(b2!.y1)),
+            x2: Math.max(Number(b1!.x2), Number(b2!.x2)),
+            y2: Math.max(Number(b1!.y2), Number(b2!.y2)),
+            page: String(pgNum),
+          }
+        : (b1 || b2 || null);
+
+    let mergedCardUrl = np1.card_image_url || np1.image_url || np2.card_image_url || np2.image_url || "";
+
+    setActionBusy(true);
+    try {
+      // 원본 벡터 PDF가 연결된 교재/배치이고 두 영역 좌표가 있으면 통합 영역을 자동으로 300dpi 재렌더링
+      if (unionBox && (sourceMeta?.book_id || sourceMeta?.batch_id)) {
+        try {
+          const qs = new URLSearchParams({
+            mode: "pdf_crop_context",
+            page_number: String(pgNum),
+            question_id: np1.non_problem_id,
+          });
+          if (sourceMeta?.book_id) qs.set("book_id", String(sourceMeta.book_id));
+          if (sourceMeta?.batch_id) qs.set("batch_id", String(sourceMeta.batch_id));
+
+          const [ctxRes, pdfjsLib] = await Promise.all([
+            fetch(`/api/board-preview?${qs.toString()}`, { headers: await authHeaders() }),
+            ensurePdfJs3Loaded(),
+          ]);
+          const ctxJson = await ctxRes.json();
+          if (ctxRes.ok && ctxJson?.success && ctxJson?.pdf_base64) {
+            const binStr = atob(ctxJson.pdf_base64);
+            const pdfData = new Uint8Array(binStr.length);
+            for (let i = 0; i < binStr.length; i++) pdfData[i] = binStr.charCodeAt(i);
+            const pdfDoc = await pdfjsLib.getDocument({
+              data: pdfData,
+              cMapUrl: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/cmaps/",
+              cMapPacked: true,
+              standardFontDataUrl: "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/standard_fonts/",
+            }).promise;
+            const page = await pdfDoc.getPage(1);
+            const vp1 = page.getViewport({ scale: 1.0 });
+            const pw = Number(ctxJson.page_width) || vp1.width || 637.8;
+            const ph = Number(ctxJson.page_height) || vp1.height || 850.39;
+            const scale300 = 300 / 72;
+            const hiVp = page.getViewport({ scale: scale300 });
+            const fullCanvas = document.createElement("canvas");
+            fullCanvas.width = Math.round(hiVp.width);
+            fullCanvas.height = Math.round(hiVp.height);
+            const fCtx = fullCanvas.getContext("2d");
+            if (fCtx) {
+              fCtx.fillStyle = "#ffffff";
+              fCtx.fillRect(0, 0, fullCanvas.width, fullCanvas.height);
+              await page.render({ canvasContext: fCtx, viewport: hiVp }).promise;
+
+              const sx = Math.max(0, Math.round(Number(unionBox.x1) * scale300));
+              const sy = Math.max(0, Math.round(Number(unionBox.y1) * scale300));
+              const sw = Math.min(fullCanvas.width - sx, Math.max(16, Math.round((Number(unionBox.x2) - Number(unionBox.x1)) * scale300)));
+              const sh = Math.min(fullCanvas.height - sy, Math.max(16, Math.round((Number(unionBox.y2) - Number(unionBox.y1)) * scale300)));
+
+              const cropCanvas = document.createElement("canvas");
+              cropCanvas.width = sw;
+              cropCanvas.height = sh;
+              const cCtx = cropCanvas.getContext("2d");
+              if (cCtx) {
+                cCtx.fillStyle = "#ffffff";
+                cCtx.fillRect(0, 0, sw, sh);
+                cCtx.drawImage(fullCanvas, sx, sy, sw, sh, 0, 0, sw, sh);
+                const dataUrl = cropCanvas.toDataURL("image/png");
+                const upRes = await fetch("/api/board-preview", {
+                  method: "PATCH",
+                  headers: await authHeaders(),
+                  body: JSON.stringify({
+                    action: "upload_image",
+                    imageBase64: dataUrl,
+                    fileName: `recrop_np_merge_p${pgNum}_${Date.now()}.png`,
+                    contentType: "image/png",
+                    hiDpiIngest: true,
+                  }),
+                });
+                const upJson = await upRes.json();
+                if (upRes.ok && upJson?.success && upJson?.publicUrl) {
+                  mergedCardUrl = String(upJson.publicUrl);
+                  unionBox = {
+                    x1: Number(unionBox.x1),
+                    y1: Number(unionBox.y1),
+                    x2: Number(unionBox.x2),
+                    y2: Number(unionBox.y2),
+                    page: String(pgNum),
+                    width: Math.round((Number(unionBox.x2) - Number(unionBox.x1)) * 100) / 100,
+                    height: Math.round((Number(unionBox.y2) - Number(unionBox.y1)) * 100) / 100,
+                    page_width: pw,
+                    page_height: ph,
+                  };
+                }
+              }
+            }
+          }
+        } catch {
+          /* 원본 PDF 자동 크롭 실패 시에도 텍스트 통합 및 수동 타겟팅 가능 */
+        }
+      }
+
+      const [res1, res2] = await Promise.all([
+        fetch("/api/board-preview", {
+          method: "PATCH",
+          headers: await authHeaders(),
+          body: JSON.stringify({
+            action: "update_non_problem",
+            non_problem_id: np1.non_problem_id,
+            batch_id: sourceMeta?.batch_id || null,
+            content: mergedContent,
+            card_image_url: mergedCardUrl || null,
+            ...(unionBox ? { image_box: unionBox } : {}),
+          }),
+        }),
+        fetch("/api/board-preview", {
+          method: "PATCH",
+          headers: await authHeaders(),
+          body: JSON.stringify({
+            action: "update_non_problem",
+            non_problem_id: np2.non_problem_id,
+            batch_id: sourceMeta?.batch_id || null,
+            is_hidden: true,
+          }),
+        }),
+      ]);
+      const [j1, j2] = await Promise.all([res1.json(), res2.json()]);
+      if (!res1.ok || !j1?.success) throw new Error(j1?.error || "상단 개념 노트 통합 저장 실패");
+      if (!res2.ok || !j2?.success) throw new Error(j2?.error || "하단 조각 숨김 처리 실패");
+
+      setNonProblems((prev) =>
+        prev.map((item) => {
+          if (item.non_problem_id === np1.non_problem_id) {
+            return {
+              ...item,
+              content: mergedContent,
+              card_image_url: mergedCardUrl || item.card_image_url || null,
+              image_url: mergedCardUrl || item.image_url || null,
+              image_box: unionBox || item.image_box || null,
+            };
+          }
+          if (item.non_problem_id === np2.non_problem_id) {
+            return { ...item, is_hidden: true };
+          }
+          return item;
+        })
+      );
+      setSlidePlansByPage((prev) => {
+        const pk = String(pgNum);
+        if (!prev[pk]) return prev;
+        const copy = { ...prev };
+        delete copy[pk];
+        return copy;
+      });
+    } catch (e: any) {
+      alert(e?.message || "개념 노트 병합 중 오류");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const saveNonProblemEdit = async () => {
     if (!editingNp) return;
+    const nextPg = parseInt(String(npForm.page_number || "").trim(), 10);
+    if (!Number.isFinite(nextPg) || nextPg < 1 || nextPg > 9999) {
+      alert("유효한 쪽(페이지) 번호(1~9999)를 입력해 주세요.");
+      return;
+    }
+    const parsedSort = parseInt(String(npForm.sort_order || "").trim(), 10);
+    const nextSort = Number.isFinite(parsedSort) ? parsedSort : editingNp.sort_order;
     setEditSaving(true);
     try {
       const res = await fetch("/api/board-preview", {
@@ -3153,9 +5645,13 @@ function BoardPreviewInner() {
           action: "update_non_problem",
           non_problem_id: editingNp.non_problem_id,
           batch_id: sourceMeta?.batch_id || null,
+          block_type: npForm.block_type || editingNp.block_type,
+          page_number: nextPg,
+          sort_order: nextSort,
           title: npForm.title.trim() || null,
           content: npForm.content,
           card_image_url: npForm.card_image_url.trim() || null,
+          ...(npForm.image_box ? { image_box: npForm.image_box } : {}),
         }),
       });
       const json = await res.json();
@@ -3163,21 +5659,123 @@ function BoardPreviewInner() {
         throw new Error(json?.error || "비문항 저장 실패");
       }
       setNonProblems((prev) =>
-        prev.map((n) =>
-          n.non_problem_id === editingNp.non_problem_id
-            ? {
-                ...n,
-                title: npForm.title.trim() || null,
-                content: npForm.content,
-                card_image_url: npForm.card_image_url.trim() || null,
-                image_url: npForm.card_image_url.trim() || null,
-              }
-            : n
-        )
+        [...prev]
+          .map((n) =>
+            n.non_problem_id === editingNp.non_problem_id
+              ? {
+                  ...n,
+                  block_type: npForm.block_type || n.block_type,
+                  page_number: nextPg,
+                  final_printed_page: String(nextPg),
+                  sort_order: nextSort,
+                  related_question_number:
+                    nextPg !== editingNp.page_number || nextSort !== editingNp.sort_order
+                      ? null
+                      : n.related_question_number,
+                  title: npForm.title.trim() || null,
+                  content: npForm.content,
+                  card_image_url: npForm.card_image_url.trim() || null,
+                  image_url: npForm.card_image_url.trim() || n.image_url || null,
+                  image_box: npForm.card_image_url.trim() ? npForm.image_box || n.image_box || null : null,
+                }
+              : n
+          )
+          .sort((a, b) => a.page_number - b.page_number || a.sort_order - b.sort_order)
       );
+      setNpPdfRetargetOpen(false);
       setEditingNp(null);
     } catch (e: any) {
       alert(e?.message || "비문항 저장 중 오류");
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const extractProblemImageToConceptNote = async (slot: "img1" | "img2") => {
+    if (!editingProb) return;
+    const targetUrl = slot === "img2" ? probForm.image_2_url : probForm.image_url;
+    const targetBox = slot === "img2" ? probForm.image_2_box : probForm.image_box;
+    if (!targetUrl) return;
+    if (
+      !window.confirm(
+        "이 이미지를 현재 문항에서 떼어내어 문항 바로 아래의 독립된 '개념 노트(핵심 개념 정리)' 카드로 분리하시겠습니까?"
+      )
+    ) {
+      return;
+    }
+
+    const pgNum = parsedFormPageNum || editingProb.page_number || 1;
+    const sameQGroup = problems.filter(
+      (p) => p.page_number === pgNum && p.question_number === editingProb.question_number
+    );
+    const maxGroupSort = sameQGroup.reduce(
+      (mx, p) => Math.max(mx, Number(p.sort_order) || 0),
+      Number(editingProb.sort_order) || 10
+    );
+    const nextProbsAfter = problems
+      .filter((p) => p.page_number === pgNum && (Number(p.sort_order) || 0) > maxGroupSort)
+      .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0));
+    const nextSortOrder =
+      nextProbsAfter.length > 0 && (Number(nextProbsAfter[0].sort_order) || 0) > maxGroupSort + 1
+        ? Math.floor((maxGroupSort + (Number(nextProbsAfter[0].sort_order) || 0)) / 2)
+        : maxGroupSort + 5;
+
+    setEditSaving(true);
+    try {
+      const res = await fetch("/api/board-preview", {
+        method: "PATCH",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: "extract_image_to_concept_note",
+          book_id: sourceMeta?.book_id || null,
+          batch_id: sourceMeta?.batch_id || null,
+          question_id: editingProb.question_id,
+          slot,
+          image_url: targetUrl,
+          image_box: targetBox || null,
+          page_number: pgNum,
+          base_sort_order: maxGroupSort,
+          target_sort_order: nextSortOrder,
+          title: "핵심 개념 정리",
+          corner_name: editingProb.corner_name || "스스로 개념 탐구",
+          major_unit: editingProb.major_unit || "",
+          sub_unit: editingProb.sub_unit || "",
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success || !json?.non_problem) {
+        throw new Error(json?.error || "개념 노트 분리 실패");
+      }
+
+      const fieldKey = slot === "img2" ? "image_2_url" : "image_url";
+      const boxKey = slot === "img2" ? "image_2_box" : "image_box";
+      setProbForm((prev) => ({
+        ...prev,
+        [fieldKey]: "",
+        [boxKey]: null,
+      }));
+      setProblems((prev) =>
+        prev.map((p) =>
+          p.question_id === editingProb.question_id
+            ? { ...p, [fieldKey]: null, [boxKey]: null }
+            : p
+        )
+      );
+      setEditingProb((prev) => (prev ? { ...prev, [fieldKey]: null, [boxKey]: null } : null));
+      setNonProblems((prev) =>
+        [...prev, json.non_problem as PreviewNonProblem].sort(
+          (a, b) => a.page_number - b.page_number || a.sort_order - b.sort_order
+        )
+      );
+      setSlidePlansByPage((prev) => {
+        const pk = String(pgNum);
+        if (!prev[pk]) return prev;
+        const copy = { ...prev };
+        delete copy[pk];
+        return copy;
+      });
+    } catch (e: any) {
+      alert(e?.message || "개념 노트 분리 중 오류");
     } finally {
       setEditSaving(false);
     }
@@ -3260,6 +5858,397 @@ function BoardPreviewInner() {
       );
     } catch (e: any) {
       alert(e?.message || "비문항 숨김 처리 중 오류가 발생했습니다.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const openMergeNpSelector = (np: PreviewNonProblem) => {
+    if (mergingNpId === np.non_problem_id) {
+      setMergingNpId("");
+      return;
+    }
+    const samePage = problems.filter((p) => Number(p.page_number) === Number(np.page_number));
+    if (samePage.length === 0) {
+      alert("이 쪽에 편입할 대상 문항이 없습니다.");
+      return;
+    }
+    const byRel = np.related_question_number
+      ? samePage.find((p) => String(p.question_number).trim() === String(np.related_question_number).trim())
+      : undefined;
+    const preceding = samePage.filter((p) => (Number(p.sort_order) || 0) <= (Number(np.sort_order) || 9999));
+    const defaultTarget = byRel || preceding[preceding.length - 1] || samePage[samePage.length - 1];
+    setMergeTargetQid(defaultTarget.question_id);
+    setMergeFormat("example_line");
+    setMergingNpId(np.non_problem_id);
+  };
+
+  const executeMergeNonProblemIntoProblem = async (np: PreviewNonProblem) => {
+    const targetProb = problems.find((p) => p.question_id === mergeTargetQid);
+    if (!targetProb) {
+      alert("편입할 대상 문항을 선택해 주세요.");
+      return;
+    }
+    const rawContent = String(np.content || "").trim().replace(/^\[(예|예시)\]\s*/, "");
+    const npImg = np.card_image_url || np.image_url || "";
+
+    let nextQ2 = String(targetProb.question_2 || "").trim();
+    let nextImg2 = targetProb.image_2_url || null;
+
+    if (mergeFormat === "image_2" && npImg) {
+      nextImg2 = npImg;
+    } else if (mergeFormat === "example_line") {
+      const exLine = `[예] ${rawContent}`;
+      // 대상 문항 발문이 '3가지를 써 보세요', '2가지를 써 보세요' 등이고 아직 언더라인 필기선이 없으면 개수만큼 자동 추가
+      const countMatch = String(targetProb.question || "").match(/([2-5])\s*가지(?:를|씩)?\s*써\s*보세요/);
+      const alreadyHasUnderlines = /_{3,}|\[(?:언더라인|밑줄|필기선|풀이)/.test(nextQ2);
+      const extraLines =
+        countMatch && !alreadyHasUnderlines
+          ? "\n" + Array.from({ length: Number(countMatch[1]) }, () => "___").join("\n")
+          : "";
+      nextQ2 = nextQ2 ? `${exLine}\n${nextQ2}` : `${exLine}${extraLines}`;
+    } else {
+      nextQ2 = nextQ2 ? `${nextQ2}\n${rawContent}` : rawContent;
+    }
+
+    setActionBusy(true);
+    try {
+      const probRes = await fetch("/api/board-preview", {
+        method: "PATCH",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: "update_problem",
+          question_id: targetProb.question_id,
+          staging_id: targetProb.staging_id || null,
+          book_id: sourceMeta?.book_id || null,
+          batch_id: sourceMeta?.batch_id || null,
+          page_number: targetProb.page_number,
+          question_number: targetProb.question_number,
+          sub_num: targetProb.sub_num || 0,
+          question_2: nextQ2 || null,
+          ...(mergeFormat === "image_2" && npImg ? { image_2_url: nextImg2 } : {}),
+        }),
+      });
+      const probJson = await probRes.json();
+      if (!probRes.ok || !probJson?.success) {
+        throw new Error(probJson?.error || "대상 문항에 내용 편입 실패");
+      }
+
+      const npRes = await fetch("/api/board-preview", {
+        method: "PATCH",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: "update_non_problem",
+          non_problem_id: np.non_problem_id,
+          batch_id: sourceMeta?.batch_id || null,
+          is_hidden: true,
+        }),
+      });
+      const npJson = await npRes.json();
+      if (!npRes.ok || !npJson?.success) {
+        throw new Error(npJson?.error || "기존 비문항 숨김 처리 실패");
+      }
+
+      const nextQid = String(probJson.question_id || targetProb.question_id);
+      setProblems((prev) =>
+        prev.map((p) =>
+          p.question_id === targetProb.question_id
+            ? {
+                ...p,
+                question_id: nextQid,
+                question_2: nextQ2 || null,
+                ...(mergeFormat === "image_2" && npImg ? { image_2_url: nextImg2 } : {}),
+              }
+            : p
+        )
+      );
+      setNonProblems((prev) =>
+        prev.map((item) => (item.non_problem_id === np.non_problem_id ? { ...item, is_hidden: true } : item))
+      );
+      setMergingNpId("");
+    } catch (e: any) {
+      alert(e?.message || "문항 편입 처리 중 오류가 발생했습니다.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const isSlotSharedStemOnPage = (prob: PreviewProblem, slot: "img1" | "img2", pool: PreviewProblem[]): boolean => {
+    const url = slot === "img1" ? prob.image_url : prob.image_2_url;
+    if (!url) return false;
+    const box = slot === "img1" ? prob.image_box : prob.image_2_box;
+    if (box?.user_detached_shared) return false;
+    const siblings = pool.filter(
+      (other) =>
+        other.question_id !== prob.question_id &&
+        other.page_number === prob.page_number &&
+        other.question_number === prob.question_number
+    );
+    if (siblings.length === 0) {
+      return slot === "img1" ? Boolean(prob.is_shared_stem) : Boolean(prob.is_shared_stem_2);
+    }
+    if (box?.user_promoted_shared) return true;
+    if (siblings.some((s) => Boolean((slot === "img1" ? s.image_box : s.image_2_box)?.user_detached_shared))) {
+      return false;
+    }
+    const nonEmptyUrls = [prob, ...siblings]
+      .map((m) => (slot === "img1" ? m.image_url : m.image_2_url))
+      .filter(Boolean) as string[];
+    const distinctUrls = Array.from(new Set(nonEmptyUrls));
+    if (distinctUrls.length !== 1 || nonEmptyUrls.length < 2) return false;
+    return siblings.some((other) => (slot === "img1" ? other.image_url === url : other.image_2_url === url));
+  };
+
+  const hasOwnNonSharedImage = (prob: PreviewProblem, pool: PreviewProblem[]): boolean => {
+    const own1 = Boolean(prob.image_url && !isSlotSharedStemOnPage(prob, "img1", pool));
+    const own2 = Boolean(prob.image_2_url && !isSlotSharedStemOnPage(prob, "img2", pool));
+    return own1 || own2;
+  };
+
+  const openImageMoveBar = (
+    sourceProb: PreviewProblem,
+    preferredOwnUrl?: string,
+    explicitSlot?: "img1" | "img2",
+    inModal = false
+  ) => {
+    if (
+      movingImgState &&
+      movingImgState.sourceQid === sourceProb.question_id &&
+      Boolean(movingImgState.inModal) === inModal &&
+      (!explicitSlot || movingImgState.sourceSlot === explicitSlot)
+    ) {
+      setMovingImgState(null);
+      return;
+    }
+
+    const pool = problems.filter((p) => p.page_number === sourceProb.page_number);
+    const others = pool.filter((p) => p.question_id !== sourceProb.question_id);
+    if (others.length === 0) {
+      alert("이 쪽에 그림을 옮길 다른 문항/소문항이 없습니다.");
+      return;
+    }
+
+    let sourceSlot: "img1" | "img2" = explicitSlot || "img1";
+    if (!explicitSlot) {
+      if (preferredOwnUrl && sourceProb.image_2_url === preferredOwnUrl) {
+        sourceSlot = "img2";
+      } else if (preferredOwnUrl && sourceProb.image_url === preferredOwnUrl) {
+        sourceSlot = "img1";
+      } else if (sourceProb.image_2_url && isSlotSharedStemOnPage(sourceProb, "img1", pool)) {
+        sourceSlot = "img2";
+      } else if (!sourceProb.image_url && sourceProb.image_2_url) {
+        sourceSlot = "img2";
+      }
+    }
+
+    // 기본 대상 추천: 같은 대문항의 소문항 중 개별 그림이 비어 있는 직전 번호(예: 1(3) -> 1(2)) 최우선
+    const siblings = others.filter((p) => p.question_number === sourceProb.question_number);
+    const emptyPrevSib = [...siblings]
+      .filter((p) => (p.sub_num || 0) < (sourceProb.sub_num || 0) && !hasOwnNonSharedImage(p, pool))
+      .pop();
+    const emptyAnySib = siblings.find((p) => !hasOwnNonSharedImage(p, pool));
+    const prevSib = [...siblings].filter((p) => (p.sub_num || 0) < (sourceProb.sub_num || 0)).pop();
+    const defaultTarget = emptyPrevSib || emptyAnySib || prevSib || siblings[0] || others[0];
+
+    setMovingImgState({
+      sourceQid: sourceProb.question_id,
+      sourceSlot,
+      targetQid: defaultTarget.question_id,
+      mode: "move",
+      inModal,
+    });
+  };
+
+  const executeImageTransferBetweenProblems = async () => {
+    if (!movingImgState) return;
+    const srcProbBase = problems.find((p) => p.question_id === movingImgState.sourceQid);
+    const dstProb = problems.find((p) => p.question_id === movingImgState.targetQid);
+    if (!srcProbBase || !dstProb || srcProbBase.question_id === dstProb.question_id) return;
+
+    // 모달 안에서 실행한 경우 현재 편집 폼의 최신 이미지·박스 상태를 기준으로 반영
+    const srcProb: PreviewProblem =
+      movingImgState.inModal && editingProb && editingProb.question_id === srcProbBase.question_id
+        ? {
+            ...srcProbBase,
+            image_url: probForm.image_url.trim() || null,
+            image_2_url: probForm.image_2_url.trim() || null,
+            image_box: probForm.image_url.trim() ? probForm.image_box : null,
+            image_2_box: probForm.image_2_url.trim() ? probForm.image_2_box : null,
+          }
+        : srcProbBase;
+
+    const srcUrl = movingImgState.sourceSlot === "img1" ? srcProb.image_url : srcProb.image_2_url;
+    const srcBoxRaw = movingImgState.sourceSlot === "img1" ? srcProb.image_box : srcProb.image_2_box;
+    if (!srcUrl) {
+      alert("이동할 이미지가 비어 있습니다.");
+      return;
+    }
+    const srcBoxAsOwn = srcBoxRaw && typeof srcBoxRaw === "object" ? { ...srcBoxRaw, is_shared_stem: false } : null;
+
+    const pool = problems.filter((p) => p.page_number === dstProb.page_number);
+    const dstImg1IsShared = isSlotSharedStemOnPage(dstProb, "img1", pool);
+    const dstImg2IsShared = isSlotSharedStemOnPage(dstProb, "img2", pool);
+
+    // 대상 문항에서 공통발문 그림(shared_stem)을 절대 덮어쓰지 않도록 개별 슬롯을 자동 선택
+    let dstSlot: "img1" | "img2";
+    if (movingImgState.mode === "swap") {
+      if (!dstImg1IsShared && dstProb.image_url) dstSlot = "img1";
+      else if (!dstImg2IsShared && dstProb.image_2_url) dstSlot = "img2";
+      else dstSlot = dstImg1IsShared ? "img2" : "img1";
+    } else {
+      if (dstImg1IsShared) {
+        dstSlot = "img2";
+      } else if (!dstProb.image_url) {
+        dstSlot = "img1";
+      } else if (!dstProb.image_2_url && !dstImg2IsShared) {
+        dstSlot = "img2";
+      } else {
+        dstSlot = "img2";
+      }
+    }
+
+    const prevDstUrl = dstSlot === "img1" ? dstProb.image_url : dstProb.image_2_url;
+    const prevDstBoxRaw = dstSlot === "img1" ? dstProb.image_box : dstProb.image_2_box;
+    const prevDstBoxAsOwn =
+      prevDstBoxRaw && typeof prevDstBoxRaw === "object" ? { ...prevDstBoxRaw, is_shared_stem: false } : null;
+
+    if (movingImgState.mode !== "swap" && prevDstUrl && prevDstUrl !== srcUrl) {
+      const dstLbl = `${dstProb.question_number}${dstProb.sub_num ? `(${dstProb.sub_num})` : ""}번`;
+      if (
+        !window.confirm(
+          `${dstLbl}의 ${dstSlot === "img1" ? "메인" : "보조"} 이미지 자리에 이미 다른 그림이 있습니다. 덮어쓸까요?\n(서로 바꾸려면 '🔁 맞교환' 모드를 선택하세요.)`
+        )
+      ) {
+        return;
+      }
+    }
+
+    const nextDstImg1 = dstSlot === "img1" ? srcUrl : dstProb.image_url;
+    const nextDstImg2 = dstSlot === "img2" ? srcUrl : dstProb.image_2_url;
+    const nextDstBox1 = dstSlot === "img1" ? srcBoxAsOwn : dstProb.image_box || null;
+    const nextDstBox2 = dstSlot === "img2" ? srcBoxAsOwn : dstProb.image_2_box || null;
+
+    const replacementForSrcUrl = movingImgState.mode === "copy" ? srcUrl : movingImgState.mode === "swap" ? prevDstUrl || null : null;
+    const replacementForSrcBox =
+      movingImgState.mode === "copy" ? srcBoxRaw || null : movingImgState.mode === "swap" ? prevDstBoxAsOwn : null;
+
+    let nextSrcImg1 = movingImgState.sourceSlot === "img1" ? replacementForSrcUrl : srcProb.image_url;
+    let nextSrcImg2 = movingImgState.sourceSlot === "img2" ? replacementForSrcUrl : srcProb.image_2_url;
+    let nextSrcBox1 = movingImgState.sourceSlot === "img1" ? replacementForSrcBox : srcProb.image_box || null;
+    let nextSrcBox2 = movingImgState.sourceSlot === "img2" ? replacementForSrcBox : srcProb.image_2_box || null;
+
+    // 원본 문항에서 메인 이미지가 비워졌고 보조 이미지(비공통)만 남은 경우 메인 슬롯으로 자연스럽게 당김
+    if (!nextSrcImg1 && nextSrcImg2 && !isSlotSharedStemOnPage(srcProb, "img2", pool)) {
+      nextSrcImg1 = nextSrcImg2;
+      nextSrcBox1 = nextSrcBox2;
+      nextSrcImg2 = null;
+      nextSrcBox2 = null;
+    }
+
+    setActionBusy(true);
+    try {
+      const dstRes = await fetch("/api/board-preview", {
+        method: "PATCH",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: "update_problem",
+          question_id: dstProb.question_id,
+          staging_id: dstProb.staging_id || null,
+          book_id: sourceMeta?.book_id || null,
+          batch_id: sourceMeta?.batch_id || null,
+          page_number: dstProb.page_number,
+          question_number: dstProb.question_number,
+          sub_num: dstProb.sub_num || 0,
+          image_url: nextDstImg1,
+          image_2_url: nextDstImg2,
+          image_box: nextDstImg1 ? nextDstBox1 : null,
+          image_2_box: nextDstImg2 ? nextDstBox2 : null,
+        }),
+      });
+      const dstJson = await dstRes.json();
+      if (!dstRes.ok || !dstJson?.success) {
+        throw new Error(dstJson?.error || "대상 문항으로 그림 저장 실패");
+      }
+      const nextDstQid = String(dstJson.question_id || dstProb.question_id);
+
+      let nextSrcQid = srcProb.question_id;
+      if (movingImgState.mode !== "copy") {
+        const srcRes = await fetch("/api/board-preview", {
+          method: "PATCH",
+          headers: await authHeaders(),
+          body: JSON.stringify({
+            action: "update_problem",
+            question_id: srcProb.question_id,
+            staging_id: srcProb.staging_id || null,
+            book_id: sourceMeta?.book_id || null,
+            batch_id: sourceMeta?.batch_id || null,
+            page_number: srcProb.page_number,
+            question_number: srcProb.question_number,
+            sub_num: srcProb.sub_num || 0,
+            image_url: nextSrcImg1,
+            image_2_url: nextSrcImg2,
+            image_box: nextSrcImg1 ? nextSrcBox1 : null,
+            image_2_box: nextSrcImg2 ? nextSrcBox2 : null,
+          }),
+        });
+        const srcJson = await srcRes.json();
+        if (!srcRes.ok || !srcJson?.success) {
+          throw new Error(srcJson?.error || "원본 문항의 그림 정리 실패");
+        }
+        nextSrcQid = String(srcJson.question_id || srcProb.question_id);
+      }
+
+      setProblems((prev) =>
+        prev.map((p) => {
+          if (p.question_id === dstProb.question_id) {
+            return {
+              ...p,
+              question_id: nextDstQid,
+              image_url: nextDstImg1,
+              image_2_url: nextDstImg2,
+              image_box: nextDstImg1 ? nextDstBox1 : null,
+              image_2_box: nextDstImg2 ? nextDstBox2 : null,
+            };
+          }
+          if (movingImgState.mode !== "copy" && p.question_id === srcProb.question_id) {
+            return {
+              ...p,
+              question_id: nextSrcQid,
+              image_url: nextSrcImg1,
+              image_2_url: nextSrcImg2,
+              image_box: nextSrcImg1 ? nextSrcBox1 : null,
+              image_2_box: nextSrcImg2 ? nextSrcBox2 : null,
+            };
+          }
+          return p;
+        })
+      );
+
+      if (editingProb && editingProb.question_id === srcProb.question_id && movingImgState.mode !== "copy") {
+        setEditingProb((prev) =>
+          prev
+            ? {
+                ...prev,
+                question_id: nextSrcQid,
+                image_url: nextSrcImg1,
+                image_2_url: nextSrcImg2,
+                image_box: nextSrcImg1 ? nextSrcBox1 : null,
+                image_2_box: nextSrcImg2 ? nextSrcBox2 : null,
+              }
+            : null
+        );
+        setProbForm((prev) => ({
+          ...prev,
+          image_url: nextSrcImg1 || "",
+          image_2_url: nextSrcImg2 || "",
+          image_box: nextSrcImg1 ? nextSrcBox1 : null,
+          image_2_box: nextSrcImg2 ? nextSrcBox2 : null,
+        }));
+      }
+
+      setMovingImgState(null);
+    } catch (e: any) {
+      alert(e?.message || "문항 간 그림 이동 처리 중 오류가 발생했습니다.");
     } finally {
       setActionBusy(false);
     }
@@ -3386,7 +6375,7 @@ function BoardPreviewInner() {
               <optgroup label="📥 원고 검수 대기실 배치 (반영 전 미리보기)">
                 {batches.map((bt) => (
                   <option key={`batch:${bt.batch_id}`} value={`batch:${bt.batch_id}`}>
-                    [{bt.status === "APPLIED" ? "반영됨" : "검수대기"}] {bt.label} · 문항 {bt.problems_total} / 비문항 {bt.non_problems_total}
+                    [{bt.status === "APPLIED" ? "초안" : "검수대기"}] {bt.label} · 문항 {bt.problems_total} / 비문항 {bt.non_problems_total}
                   </option>
                 ))}
               </optgroup>
@@ -4118,6 +7107,23 @@ function BoardPreviewInner() {
                     const typeLbl = NP_TYPE_LABEL[np.block_type] || np.block_type;
                     const cardImg = np.card_image_url || np.image_url;
                     const useImageCard = conceptViewMode === "card_image" && Boolean(cardImg);
+                    const visibleCardNpsOnPage = pageNonProblems
+                      .filter((x) => !x.is_hidden && String(x.block_type || "").toUpperCase() !== "LEARNING_GOAL")
+                      .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+                    const curNpIdx = visibleCardNpsOnPage.findIndex((x) => x.non_problem_id === np.non_problem_id);
+                    const candidateNextNp =
+                      curNpIdx >= 0 && curNpIdx + 1 < visibleCardNpsOnPage.length
+                        ? visibleCardNpsOnPage[curNpIdx + 1]
+                        : null;
+                    const nextAdjacentNp =
+                      candidateNextNp &&
+                      !pageProblems.some(
+                        (pr) =>
+                          (pr.sort_order || 0) > (np.sort_order || 0) &&
+                          (pr.sort_order || 0) < (candidateNextNp.sort_order || 0)
+                      )
+                        ? candidateNextNp
+                        : null;
 
                     return (
                       <React.Fragment key={unit.id}>
@@ -4157,6 +7163,32 @@ function BoardPreviewInner() {
                           </div>
                           <div className="flex items-center gap-2">
                             <span className="text-xs font-bold text-sky-600/80">question_db_n</span>
+                            {nextAdjacentNp && (
+                              <button
+                                type="button"
+                                disabled={actionBusy}
+                                onClick={() => void mergeWithNextNonProblem(np, nextAdjacentNp)}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 text-xs font-extrabold text-emerald-800 shadow-2xs disabled:opacity-50"
+                                title="하나의 개념/삽화가 위아래 두 개의 개념 노트로 잘못 쪼개졌을 때, 아래 개념 노트와 텍스트를 합치고 원본 PDF 통합 영역을 300dpi로 다시 잘라 하나로 병합합니다."
+                              >
+                                🔗 아래 개념과 합치기
+                              </button>
+                            )}
+                            {pageProblems.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={actionBusy}
+                                onClick={() => openMergeNpSelector(np)}
+                                className={`px-2.5 py-1 rounded-lg border text-xs font-extrabold shadow-2xs disabled:opacity-50 ${
+                                  mergingNpId === np.non_problem_id
+                                    ? "bg-indigo-600 text-white border-indigo-600"
+                                    : "bg-indigo-50 hover:bg-indigo-100 border-indigo-200 text-indigo-800"
+                                }`}
+                                title="문제의 일부([예] 예시 등)가 개념 노트로 잘못 빠졌을 때, 원하는 문항의 하단 발문으로 즉시 편입하고 이 개념 노트는 숨깁니다."
+                              >
+                                ⤴️ 문항에 편입
+                              </button>
+                            )}
                             <button
                               type="button"
                               disabled={actionBusy}
@@ -4175,6 +7207,61 @@ function BoardPreviewInner() {
                             </button>
                           </div>
                         </div>
+
+                        {mergingNpId === np.non_problem_id && (
+                          <div className="mb-4 rounded-xl bg-white border-2 border-indigo-300 p-3.5 shadow-sm space-y-2.5">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-xs font-black text-indigo-900">
+                                ⤴️ 잘못 분리된 개념 노트/가이드를 문항의 일부로 편입 (편입 후 이 개념 노트는 자동 숨김)
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setMergingNpId("")}
+                                className="text-xs font-bold text-slate-400 hover:text-slate-600"
+                              >
+                                취소
+                              </button>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <label className="text-xs font-extrabold text-slate-600">대상 문항:</label>
+                              <select
+                                value={mergeTargetQid}
+                                onChange={(e) => setMergeTargetQid(e.target.value)}
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
+                              >
+                                {pageProblems.map((pr) => (
+                                  <option key={pr.question_id} value={pr.question_id}>
+                                    {pr.question_number}
+                                    {pr.sub_num ? `(${pr.sub_num})` : ""}번 —{" "}
+                                    {String(pr.question || "").replace(/\s+/g, " ").slice(0, 38)}
+                                  </option>
+                                ))}
+                              </select>
+                              <label className="text-xs font-extrabold text-slate-600 ml-1">편입 형태:</label>
+                              <select
+                                value={mergeFormat}
+                                onChange={(e) =>
+                                  setMergeFormat(e.target.value as "example_line" | "plain_q2" | "image_2")
+                                }
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
+                              >
+                                <option value="example_line">🔵 [예] 예시줄 + 점선 필기선으로 하단 발문 추가</option>
+                                <option value="plain_q2">📝 일반 하단 발문(question_2) 텍스트로 추가</option>
+                                {Boolean(cardImg) && (
+                                  <option value="image_2">🖼️ 문항 보조 이미지(image_2_url)로 추가</option>
+                                )}
+                              </select>
+                              <button
+                                type="button"
+                                disabled={actionBusy}
+                                onClick={() => void executeMergeNonProblemIntoProblem(np)}
+                                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-2xs disabled:opacity-50"
+                              >
+                                {actionBusy ? "편입 중..." : "✅ 선택한 문항에 편입 실행"}
+                              </button>
+                            </div>
+                          </div>
+                        )}
 
                         {useImageCard ? (
                           <div className="w-full max-w-[75%] flex-1 flex items-center justify-start bg-white rounded-xl p-4 border border-sky-100 overflow-hidden">
@@ -4339,8 +7426,33 @@ function BoardPreviewInner() {
                             <span className="text-xs px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 font-bold">
                               난이도 {firstProb?.difficulty || "중"}
                             </span>
+                            {firstProb && (isMultiSub || Boolean(unit.members[0]?.subPrompt)) && (
+                              <button
+                                type="button"
+                                onClick={() => openProblemEditor(firstProb)}
+                                className="text-xs px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-extrabold transition"
+                                title="공통 발문(색칠·[각도] 기호·미니그림) 및 첫 소문항을 바로 수정합니다."
+                              >
+                                ✏️ 공통발문 수정
+                              </button>
+                            )}
                             {firstProb && !isMultiSub && !unit.members[0]?.subPrompt && (
                               <>
+                                {unit.members[0].ownImages.length > 0 && pageProblems.length > 1 && (
+                                  <button
+                                    type="button"
+                                    disabled={actionBusy}
+                                    onClick={() => openImageMoveBar(firstProb, unit.members[0].ownImages[0])}
+                                    className={`text-xs px-2.5 py-1 rounded-lg border font-extrabold transition disabled:opacity-50 ${
+                                      movingImgState?.sourceQid === firstProb.question_id && !movingImgState?.inModal
+                                        ? "bg-sky-600 text-white border-sky-600"
+                                        : "bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200"
+                                    }`}
+                                    title="이 문항의 그림을 같은 쪽의 다른 문항/소문항 번호로 옮기거나 맞교환합니다."
+                                  >
+                                    📤 그림 이동
+                                  </button>
+                                )}
                                 {sourceMeta?.edition_status !== "PUBLISHED" &&
                                   canSplitProblemIntoTwoSubproblems(firstProb) && (
                                     <button
@@ -4391,6 +7503,84 @@ function BoardPreviewInner() {
                           </div>
                         </div>
 
+                        {firstProb &&
+                          !isMultiSub &&
+                          !unit.members[0]?.subPrompt &&
+                          movingImgState?.sourceQid === firstProb.question_id &&
+                          !movingImgState.inModal && (
+                            <div className="rounded-xl bg-sky-50/90 border-2 border-sky-300 p-3 space-y-2 shadow-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-xs font-black text-sky-900">
+                                  📤 이 문항의 그림을 다른 번호로 이동 / 맞교환
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setMovingImgState(null)}
+                                  className="text-xs font-bold text-slate-400 hover:text-slate-600"
+                                >
+                                  취소
+                                </button>
+                              </div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                {firstProb.image_url && firstProb.image_2_url && (
+                                  <select
+                                    value={movingImgState.sourceSlot}
+                                    onChange={(e) =>
+                                      setMovingImgState((prev) =>
+                                        prev ? { ...prev, sourceSlot: e.target.value as "img1" | "img2" } : null
+                                      )
+                                    }
+                                    className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-800"
+                                  >
+                                    <option value="img1">메인 그림 (1번 슬롯)</option>
+                                    <option value="img2">보조 그림 (2번 슬롯)</option>
+                                  </select>
+                                )}
+                                <span className="text-xs font-extrabold text-slate-600">대상 번호:</span>
+                                <select
+                                  value={movingImgState.targetQid}
+                                  onChange={(e) =>
+                                    setMovingImgState((prev) => (prev ? { ...prev, targetQid: e.target.value } : null))
+                                  }
+                                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
+                                >
+                                  {pageProblems
+                                    .filter((pr) => pr.question_id !== firstProb.question_id)
+                                    .map((pr) => {
+                                      const hasOwn = hasOwnNonSharedImage(pr, pageProblems);
+                                      return (
+                                        <option key={pr.question_id} value={pr.question_id}>
+                                          {pr.question_number}
+                                          {pr.sub_num ? `(${pr.sub_num})` : ""}번 {!hasOwn ? "(개별 그림 없음)" : "(그림 있음)"}
+                                        </option>
+                                      );
+                                    })}
+                                </select>
+                                <select
+                                  value={movingImgState.mode}
+                                  onChange={(e) =>
+                                    setMovingImgState((prev) =>
+                                      prev ? { ...prev, mode: e.target.value as "move" | "swap" | "copy" } : null
+                                    )
+                                  }
+                                  className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
+                                >
+                                  <option value="move">📤 이동 (현재 번호에서 빼고 옮김)</option>
+                                  <option value="swap">🔁 맞교환 (두 번호의 그림을 서로 바꿈)</option>
+                                  <option value="copy">📋 복제 (양쪽 번호에 모두 유지)</option>
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={actionBusy}
+                                  onClick={() => void executeImageTransferBetweenProblems()}
+                                  className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-black shadow-2xs disabled:opacity-50"
+                                >
+                                  {actionBusy ? "적용 중..." : "✅ 그림 옮기기 실행"}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
                         {/* 소문항 배치((1), (2), (3)) — 풀폭 상하 배치로 가로로 긴 그림도 축소 없이 큼직하게 표시 (단일 슬라이스 소문항도 공통발문 + 소문항 구분 유지) */}
                         {(isMultiSub || Boolean(unit.members[0]?.subPrompt)) && (
                           <div
@@ -4403,6 +7593,8 @@ function BoardPreviewInner() {
                             {unit.members.map(({ prob, subPrompt, ownImages }, subIdx) => {
                               if (!isMultiSub && !subPrompt) return null;
                               const onlySubMarker = /^\(\s*\d+\s*\)$/.test(subPrompt.trim());
+                              const forceShowSubMarker = /\[서브번호표시\]/.test(prob.question || "");
+                              const q2HasOwnSubMarker = /^\(\s*\d+\s*\)/.test((prob.question_2 || "").trim());
                               const subItemKey = `prob:${prob.question_id}`;
                               return (
                                 <div
@@ -4427,12 +7619,15 @@ function BoardPreviewInner() {
                                   >
                                   <div className="flex items-start justify-between gap-3">
                                     <div className="w-full max-w-[75%] min-w-0 space-y-3">
-                                      {(!onlySubMarker || ownImages.length === 0) && subPrompt && (
-                                        <PreviewMathHtml
-                                          className={`text-[23px] leading-[1.68] font-bold break-keep ${theme.bodyText}`}
-                                          html={renderBoardMathHtml(subPrompt, isDark)}
-                                        />
-                                      )}
+                                      {(!onlySubMarker ||
+                                        (ownImages.length === 0 && !q2HasOwnSubMarker) ||
+                                        forceShowSubMarker) &&
+                                        subPrompt && (
+                                          <PreviewMathHtml
+                                            className={`text-[23px] leading-[1.68] font-bold break-keep ${theme.bodyText}`}
+                                            html={renderBoardMathHtml(subPrompt, isDark)}
+                                          />
+                                        )}
                                       {ownImages.length > 0 && (
                                         <div className="max-w-full flex flex-col items-start gap-3 pt-1">
                                           {ownImages.map((u) => (
@@ -4453,6 +7648,21 @@ function BoardPreviewInner() {
                                       )}
                                     </div>
                                     <div className="shrink-0 flex items-center gap-1.5">
+                                      {ownImages.length > 0 && pageProblems.length > 1 && (
+                                        <button
+                                          type="button"
+                                          disabled={actionBusy}
+                                          onClick={() => openImageMoveBar(prob, ownImages[0])}
+                                          className={`text-xs px-2 py-1 rounded-lg border font-extrabold shadow-2xs transition disabled:opacity-50 ${
+                                            movingImgState?.sourceQid === prob.question_id && !movingImgState?.inModal
+                                              ? "bg-sky-600 text-white border-sky-600"
+                                              : "bg-white hover:bg-sky-50 text-sky-700 border-sky-200 hover:border-sky-300"
+                                          }`}
+                                          title="이 소문항의 그림을 다른 서브번호(예: (3)→(2))나 다른 문항으로 즉시 옮기거나 맞교환합니다 (공통 발문 그림은 자동 보존)."
+                                        >
+                                          📤 그림 이동
+                                        </button>
+                                      )}
                                       {sourceMeta?.edition_status !== "PUBLISHED" && (
                                         <button
                                           type="button"
@@ -4480,6 +7690,84 @@ function BoardPreviewInner() {
                                       </button>
                                     </div>
                                   </div>
+                                  {movingImgState?.sourceQid === prob.question_id && !movingImgState.inModal && (
+                                    <div className="rounded-xl bg-white border-2 border-sky-300 p-3 space-y-2 shadow-xs">
+                                      <div className="flex flex-wrap items-center justify-between gap-2">
+                                        <span className="text-xs font-black text-sky-900">
+                                          📤 ({prob.sub_num || subIdx + 1})번 소문항의 그림을 다른 번호로 이동 / 맞교환 (공통 발문 그림은 그대로 유지됩니다)
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setMovingImgState(null)}
+                                          className="text-xs font-bold text-slate-400 hover:text-slate-600"
+                                        >
+                                          취소
+                                        </button>
+                                      </div>
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        {ownImages.length > 1 && (
+                                          <select
+                                            value={movingImgState.sourceSlot}
+                                            onChange={(e) =>
+                                              setMovingImgState((prev) =>
+                                                prev ? { ...prev, sourceSlot: e.target.value as "img1" | "img2" } : null
+                                              )
+                                            }
+                                            className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-slate-800"
+                                          >
+                                            <option value="img1">메인 그림 (image_url)</option>
+                                            <option value="img2">보조 그림 (image_2_url)</option>
+                                          </select>
+                                        )}
+                                        <span className="text-xs font-extrabold text-slate-600">옮길 대상 번호:</span>
+                                        <select
+                                          value={movingImgState.targetQid}
+                                          onChange={(e) =>
+                                            setMovingImgState((prev) =>
+                                              prev ? { ...prev, targetQid: e.target.value } : null
+                                            )
+                                          }
+                                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
+                                        >
+                                          {pageProblems
+                                            .filter((pr) => pr.question_id !== prob.question_id)
+                                            .map((pr) => {
+                                              const hasOwn = hasOwnNonSharedImage(pr, pageProblems);
+                                              return (
+                                                <option key={pr.question_id} value={pr.question_id}>
+                                                  {pr.question_number}
+                                                  {pr.sub_num ? `(${pr.sub_num})` : ""}번{" "}
+                                                  {!hasOwn ? "— 개별 그림 없음 (추천)" : "— 개별 그림 있음"}
+                                                </option>
+                                              );
+                                            })}
+                                        </select>
+                                        <select
+                                          value={movingImgState.mode}
+                                          onChange={(e) =>
+                                            setMovingImgState((prev) =>
+                                              prev
+                                                ? { ...prev, mode: e.target.value as "move" | "swap" | "copy" }
+                                                : null
+                                            )
+                                          }
+                                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
+                                        >
+                                          <option value="move">📤 이동 (현재 번호에서 빼고 옮김)</option>
+                                          <option value="swap">🔁 맞교환 (두 번호의 그림을 서로 바꿈)</option>
+                                          <option value="copy">📋 복제 (양쪽 번호에 모두 유지)</option>
+                                        </select>
+                                        <button
+                                          type="button"
+                                          disabled={actionBusy}
+                                          onClick={() => void executeImageTransferBetweenProblems()}
+                                          className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-black shadow-2xs disabled:opacity-50"
+                                        >
+                                          {actionBusy ? "적용 중..." : "✅ 그림 옮기기 실행"}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
                                   {showAnswers && (prob.answer || prob.explanation) && (
                                     <div className="pt-2.5 border-t border-amber-300/60 text-base font-bold text-amber-700 dark:text-amber-300">
                                       <span>정답: </span>
@@ -4979,26 +8267,168 @@ function BoardPreviewInner() {
             className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
           >
             <div className="w-full max-w-4xl max-h-[92vh] rounded-2xl bg-white text-slate-800 shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
-              <div className="px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 flex-wrap">
-                  <span className="px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 text-xs font-black">
-                    p.{editingProb.page_number} · {editingProb.question_number}
-                    {editingProb.sub_num ? `(${editingProb.sub_num})` : ""}
-                  </span>
+              <div className="px-5 py-3 bg-slate-900 text-white flex items-center justify-between gap-3 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
+                  {/* 최상단 페이지 번호 · 메인 번호 · 서브 번호 즉시 수정 컨트롤 */}
+                  <div className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 border border-amber-400/60 px-2.5 py-1 shadow-xs">
+                    <span className="text-[11px] font-black text-amber-300">p.</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={probForm.page_number}
+                      onChange={(e) =>
+                        setProbForm((prev) => ({
+                          ...prev,
+                          page_number: e.target.value.replace(/[^\d]/g, "").slice(0, 4),
+                        }))
+                      }
+                      className="w-12 rounded-md bg-slate-950 border border-slate-600 focus:border-amber-400 focus:outline-none px-1.5 py-0.5 text-xs font-black text-center text-amber-300"
+                      title="페이지(쪽) 번호 수정"
+                      placeholder="쪽"
+                    />
+                    <span className="text-slate-500 font-black">·</span>
+                    <span className="text-[11px] font-bold text-slate-300">번호</span>
+                    <input
+                      type="text"
+                      value={probForm.question_number}
+                      onChange={(e) =>
+                        setProbForm((prev) => ({
+                          ...prev,
+                          question_number: e.target.value.slice(0, 20),
+                        }))
+                      }
+                      className="w-16 rounded-md bg-slate-950 border border-slate-600 focus:border-amber-400 focus:outline-none px-2 py-0.5 text-xs font-black text-center text-white"
+                      title="메인 문항 번호 수정 (예: 1, 2, 확인1, 도전2)"
+                      placeholder="예: 1"
+                    />
+                    <span className="text-[11px] font-bold text-slate-300 ml-0.5">(서브</span>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={probForm.sub_num}
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/[^\d]/g, "").slice(0, 2);
+                        setProbForm((prev) => ({
+                          ...prev,
+                          sub_num: digits === "0" ? "" : digits,
+                        }));
+                      }}
+                      className="w-10 rounded-md bg-slate-950 border border-slate-600 focus:border-amber-400 focus:outline-none px-1 py-0.5 text-xs font-black text-center text-sky-300 placeholder:text-slate-600"
+                      title="서브(소문항) 번호 수정 — (1), (2), (3)은 1, 2, 3 입력 / 단일 문항은 비움"
+                      placeholder="없음"
+                    />
+                    <span className="text-[11px] font-bold text-slate-300">)</span>
+                    {probForm.sub_num && (
+                      <button
+                        type="button"
+                        onClick={() => setProbForm((prev) => ({ ...prev, sub_num: "" }))}
+                        className="px-1 py-0.5 rounded text-[10px] font-black text-slate-400 hover:text-rose-300 hover:bg-white/10"
+                        title="서브 번호 제거 (단일 문항으로 설정)"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+
+                  {(() => {
+                    const origSub = Number(editingProb.sub_num) || 0;
+                    const posDiff =
+                      parsedFormPageNum !== editingProb.page_number ||
+                      cleanedFormQNum !== editingProb.question_number ||
+                      parsedFormSubNum !== origSub;
+                    const origLabel = `p.${editingProb.page_number} · ${editingProb.question_number}${origSub ? `(${origSub})` : ""}`;
+                    const nextLabel = `p.${parsedFormPageNum} · ${cleanedFormQNum}${parsedFormSubNum ? `(${parsedFormSubNum})` : ""}`;
+                    return posDiff ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <span className="px-2.5 py-1 rounded-lg bg-emerald-400 text-slate-950 text-xs font-black">
+                          {origLabel} → {nextLabel}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProbForm((prev) => ({
+                              ...prev,
+                              page_number: String(editingProb.page_number || 1),
+                              question_number: String(editingProb.question_number || "1"),
+                              sub_num: origSub > 0 ? String(origSub) : "",
+                            }))
+                          }
+                          className="px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[11px] font-bold text-slate-200"
+                          title="쪽·문항 번호를 원래 값으로 되돌립니다"
+                        >
+                          ↺ 번호 복원
+                        </button>
+                      </div>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-400/20 text-amber-300 border border-amber-400/30 text-[11px] font-extrabold">
+                        현재 {origLabel}
+                      </span>
+                    );
+                  })()}
+
+                  {/* 본문 속 (3) 과 서브번호 2 가 어긋난 경우 원클릭 동기화 도우미 */}
+                  {(() => {
+                    const origSub = Number(editingProb.sub_num) || 0;
+                    if (
+                      detectedSingleSubMarkerInText !== null &&
+                      detectedSingleSubMarkerInText !== parsedFormSubNum &&
+                      parsedFormSubNum === origSub
+                    ) {
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProbForm((prev) => ({
+                              ...prev,
+                              sub_num: String(detectedSingleSubMarkerInText),
+                            }))
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black shadow-xs"
+                          title={`본문 텍스트에 (${detectedSingleSubMarkerInText})번이 적혀 있습니다. 클릭 시 서브 번호를 ${detectedSingleSubMarkerInText}으로 즉시 맞춥니다.`}
+                        >
+                          ⚡ 본문 ({detectedSingleSubMarkerInText})에 맞춰 서브={detectedSingleSubMarkerInText} 적용
+                        </button>
+                      );
+                    }
+                    if (
+                      parsedFormSubNum > 0 &&
+                      parsedFormSubNum !== origSub &&
+                      detectedSingleSubMarkerInText !== null &&
+                      detectedSingleSubMarkerInText === origSub
+                    ) {
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProbForm((prev) => ({
+                              ...prev,
+                              question: prev.question.replace(
+                                new RegExp(`(^|\\n|\\s)\\(\\s*${origSub}\\s*\\)`),
+                                `$1(${parsedFormSubNum})`
+                              ),
+                            }))
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-sky-400 hover:bg-sky-300 text-slate-950 text-xs font-black shadow-xs"
+                          title={`본문 텍스트 안의 (${origSub}) 표기도 (${parsedFormSubNum})으로 함께 바꿉니다.`}
+                        >
+                          ⚡ 본문 속 ({origSub})→({parsedFormSubNum})도 변경
+                        </button>
+                      );
+                    }
+                    return null;
+                  })()}
+
                   {editingProb.learning_goal && (
                     <span className="px-2.5 py-1 rounded-full bg-[#8ca7b5] text-white text-xs font-extrabold">
                       {editingProb.learning_goal}
                     </span>
                   )}
-                  <span className="text-sm font-black">전자칠판 문항 즉시 수정</span>
-                  <span className="text-[11px] text-slate-300">
-                    (글자 드래그 후 색칠 버튼 클릭 또는 스크린샷 Ctrl+V 붙여넣기 가능)
-                  </span>
+                  <span className="text-xs font-black text-slate-200">전자칠판 문항 즉시 수정</span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setEditingProb(null)}
-                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold"
+                  className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold shrink-0"
                 >
                   ✕ 닫기
                 </button>
@@ -5010,8 +8440,20 @@ function BoardPreviewInner() {
                   id="board-edit-live-preview"
                   className="rounded-2xl border-2 border-indigo-200 bg-[#f4f7fb] p-4 space-y-2.5"
                 >
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-black text-indigo-700">🖥️ 칠판 실시간 표시 미리보기</span>
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-black text-indigo-700">🖥️ 칠판 실시간 표시 미리보기</span>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-lg text-xs font-black text-white ${
+                          cleanedFormQNum.includes("확인") || cleanedFormQNum.includes("도전")
+                            ? "bg-amber-500"
+                            : "bg-[#1e3a8a]"
+                        }`}
+                      >
+                        p.{parsedFormPageNum} · {cleanedFormQNum}
+                        {parsedFormSubNum ? `(${parsedFormSubNum})` : ""}
+                      </span>
+                    </div>
                     {editingProb.content_locked && (
                       <span className="text-[11px] px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
                         🔒 학생 이력 잠금 문항 (본문 수정 시 기존 이력은 보존하고 현재 교재용 개편본으로 자동 저장됩니다)
@@ -5035,10 +8477,10 @@ function BoardPreviewInner() {
                     </div>
                   )}
                   <div className="bg-white rounded-xl p-3.5 border border-slate-200 space-y-2">
-                    {editingProb.learning_goal && !isNumberedSubTopicText(editingProb.learning_goal) && (
+                    {probForm.inquiry_lead.trim() && (
                       <PreviewMathHtml
                         className="text-[20px] leading-[1.58] font-extrabold text-[#1a56db]"
-                        html={renderBoardMathHtml(editingProb.learning_goal, false)}
+                        html={renderBoardMathHtml(probForm.inquiry_lead, false)}
                       />
                     )}
                     <PreviewMathHtml
@@ -5047,10 +8489,15 @@ function BoardPreviewInner() {
                     />
                   </div>
                   {(probForm.image_url || probForm.image_2_url) && (
-                    <div className="flex flex-wrap items-start gap-3 bg-white rounded-xl p-3 border border-slate-200">
-                      {[probForm.image_url, probForm.image_2_url].filter(Boolean).map((u) => (
-                        <SmartCropImg key={u} src={u} scale={0.95} maxHeightVh={28} className="rounded-lg border p-1.5" />
-                      ))}
+                    <div className="bg-white rounded-xl p-3 border border-slate-200 space-y-1.5">
+                      {/\[서브번호표시\]/.test(probForm.question) && parsedFormSubNum > 0 && (
+                        <div className="text-[19px] font-bold text-slate-800">({parsedFormSubNum})</div>
+                      )}
+                      <div className="flex flex-wrap items-start gap-3">
+                        {[probForm.image_url, probForm.image_2_url].filter(Boolean).map((u) => (
+                          <SmartCropImg key={u} src={u} scale={0.95} maxHeightVh={28} className="rounded-lg border p-1.5" />
+                        ))}
+                      </div>
                     </div>
                   )}
                   {probForm.question_2.trim() && (
@@ -5061,12 +8508,93 @@ function BoardPreviewInner() {
                   )}
                 </div>
 
+                {/* 상단 파란 대표발문(LEARNING_GOAL / 공통 탐구 학습목표) 편집 */}
+                {(showInquiryLeadField || editingLinkedGoalNps.length > 0 || Boolean(probForm.inquiry_lead.trim())) && (
+                  <div className="rounded-xl border border-sky-300 bg-sky-50/70 p-3 space-y-1.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-xs font-black text-[#1a56db]">
+                        상단 파란 대표발문 / 공통 학습목표 (모든 서브문항 최상단에 파란색으로 표시)
+                      </label>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => wrapInquiryLeadSelection("[색칠:", "]", "5")}
+                          className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-200 text-orange-900 border border-orange-300 text-[11px] font-black"
+                        >
+                          🖍️ 주황 색칠
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => wrapInquiryLeadSelection("", "", "□")}
+                          className="px-2 py-0.5 rounded-md bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-[11px] font-black"
+                        >
+                          □ 작은빈칸
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => wrapInquiryLeadSelection("", "", "▢")}
+                          className="px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-black"
+                        >
+                          ▭ 둥근 큰빈칸
+                        </button>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => insertInlineSymbolOrMiniImage("inquiry_lead", "[각도]")}
+                          className="px-2 py-0.5 rounded-md bg-[#eceaf6] hover:bg-[#dedaf0] text-[#4c4675] border border-[#b8b2d8] text-[11px] font-black"
+                          title="보라색 부채꼴 [각도] 기호 삽입 ('□로 표시한 각도'의 □ 자동 교체)"
+                        >
+                          📐 [각도]
+                        </button>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => insertInlineSymbolOrMiniImage("inquiry_lead", "[각도2]")}
+                          className="px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-[#b10242] border border-rose-300 text-[11px] font-black"
+                          title="빨간색 곡선 양방향 화살표 [각도2] 기호 삽입 ('□로 표시한 각도'의 □ 자동 교체)"
+                        >
+                          🏹 [각도2]
+                        </button>
+                        {probForm.inquiry_lead.trim() && (
+                          <button
+                            type="button"
+                            onClick={() => setProbForm((prev) => ({ ...prev, inquiry_lead: "" }))}
+                            className="px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-extrabold"
+                            title="상단 파란 대표발문을 비우고 저장하면 칠판에서 즉시 숨겨집니다"
+                          >
+                            🗑️ 대표발문 제거(숨김)
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <textarea
+                      ref={inquiryLeadTextareaRef}
+                      rows={2}
+                      value={probForm.inquiry_lead}
+                      onChange={(e) => setProbForm((prev) => ({ ...prev, inquiry_lead: e.target.value }))}
+                      className="w-full rounded-xl border border-sky-300 bg-white px-3.5 py-2 text-sm font-bold text-[#1a56db] focus:outline-none focus:ring-2 focus:ring-sky-500"
+                      placeholder="문항 상단에 파란색으로 표시할 대표 탐구 발문 (비우고 저장하면 칠판에서 숨겨집니다)"
+                    />
+                  </div>
+                )}
+
                 {/* 본문 텍스트 + 원클릭 색칠/형광펜 도구 */}
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-xs font-black text-slate-700">
-                      1. 문제 텍스트 (숫자나 글자를 드래그 선택한 뒤 아래 색칠 버튼을 누르세요)
-                    </label>
+                    <div className="flex items-center gap-2">
+                      <label className="text-xs font-black text-slate-700">
+                        1. 문제 텍스트 (숫자나 글자를 드래그 선택한 뒤 아래 색칠 버튼을 누르세요)
+                      </label>
+                      {!showInquiryLeadField && editingLinkedGoalNps.length === 0 && !probForm.inquiry_lead.trim() && (
+                        <button
+                          type="button"
+                          onClick={() => setShowInquiryLeadField(true)}
+                          className="px-2 py-0.5 rounded-md bg-sky-50 hover:bg-sky-100 text-[#1a56db] border border-sky-200 text-[11px] font-extrabold"
+                        >
+                          ➕ 상단 파란 대표발문 추가
+                        </button>
+                      )}
+                    </div>
                     <div className="flex flex-wrap items-center gap-1">
                       <button
                         type="button"
@@ -5106,11 +8634,120 @@ function BoardPreviewInner() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => wrapQuestionSelection("□", "", "")}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertOrConvertBlankInField("question", "□")}
                         className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-black"
+                        title="문장 안내용 작은 네모 빈칸(□) 삽입 (선택 영역에 큰 빈칸 ▢가 있으면 작은 □로 변환)"
                       >
-                        ⬜ 빈칸(□)
+                        ⬜ 작은빈칸(□)
                       </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertOrConvertBlankInField("question", "▢")}
+                        className="px-2.5 py-1 rounded-lg bg-violet-100 hover:bg-violet-200 text-violet-900 border border-violet-300 text-xs font-black"
+                        title="칠판 필기용 모서리가 둥근 큰 네모 빈칸(▢) 삽입 (기존 □ 구간을 드래그 선택 후 누르면 큰 빈칸으로 변환)"
+                      >
+                        ▢ 둥근 큰빈칸
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertOrConvertBlankInField("question", "[큰빈칸:2]")}
+                        className="px-2 py-1 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-xs font-black"
+                        title="두세 자리 수·각도 등을 쓰기 편한 가로로 넓은 둥근 큰 빈칸([큰빈칸:2]) 삽입 (:3, :4로 폭 조절 가능)"
+                      >
+                        ▭ 넓은 큰빈칸
+                      </button>
+                      {hasConvertibleSmallBlanksInQ1 && (
+                        <button
+                          type="button"
+                          onClick={() => convertAnswerSmallBlanksToBig("question")}
+                          className="px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-black"
+                          title="'□ 안에' 안내문은 유지하고 답안 필기용 □ / \square 만 둥근 큰 빈칸(▢)으로 일괄 변환합니다"
+                        >
+                          🔄 □→▢ 변환
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertInlineSymbolOrMiniImage("question", "[각도]")}
+                        className="px-2.5 py-1 rounded-lg bg-[#eceaf6] hover:bg-[#dedaf0] text-[#4c4675] border border-[#b8b2d8] text-xs font-black"
+                        title="원본 교재의 보라색 부채꼴 [각도] 기호를 삽입합니다 ('□로 표시한 각도' 문장에서 누르면 □를 [각도]로 자동 교체! [각도:분홍], [각도:파랑], [각도:선]도 지원)"
+                      >
+                        📐 [각도] 기호
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertInlineSymbolOrMiniImage("question", "[각도2]")}
+                        className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#b10242] border border-rose-300 text-xs font-black"
+                        title="원본 교재의 빨간색 곡선 양방향 화살표 [각도2] 기호를 삽입합니다 ('□로 표시한 각도' 문장에서 누르면 □를 [각도2]로 자동 교체!)"
+                      >
+                        🏹 [각도2] 빨간호
+                      </button>
+                      <label
+                        onMouseDown={(e) => e.stopPropagation()}
+                        className="cursor-pointer px-2 py-1 rounded-lg bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-800 border border-fuchsia-200 text-xs font-black"
+                        title="작게 잘라낸 기호·도형 이미지 파일을 문장 속 커서 위치(또는 선택한 □ 자리)에 인라인 미니그림으로 삽입합니다 ([미니그림:1.5:URL]로 크기 조절 가능)"
+                      >
+                        {editUploadingSlot === "inline_q1" ? "업로드 중..." : "🖼️ 미니그림"}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            const el = questionTextareaRef.current;
+                            const savedRange = el
+                              ? {
+                                  start: el.selectionStart ?? probForm.question.length,
+                                  end: el.selectionEnd ?? probForm.question.length,
+                                  hasSelection: (el.selectionStart ?? 0) < (el.selectionEnd ?? 0),
+                                }
+                              : undefined;
+                            if (f) void uploadInlineMiniImageBlob(f, "question", savedRange);
+                            e.currentTarget.value = "";
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        disabled={editUploadingSlot === "inline_q1"}
+                        onClick={() => void pasteClipboardAsInlineMiniImage("question")}
+                        className="px-2 py-1 rounded-lg bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-800 border border-fuchsia-200 text-xs font-black disabled:opacity-50"
+                        title="방금 캡처(Win+Shift+S)한 클립보드 이미지를 문장 속 커서 위치(또는 '□로 표시한' 자리)에 인라인 미니그림으로 바로 넣습니다"
+                      >
+                        📋 캡처→미니그림
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => insertGuideLineInField("question", "___")}
+                        className="px-2.5 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-300 text-xs font-black"
+                        title="배지 없이 점선 언더라인만 있는 필기 줄(___)을 한 줄 추가합니다 (연속 클릭 시 여러 줄 추가)"
+                      >
+                        ➖ 언더라인 줄(___)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyThreeLineSolutionPreset("question")}
+                        className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-xs font-black"
+                        title="[풀이] + 추가 언더라인 2줄(총 3줄) + [답] 세트를 한 번에 넣습니다"
+                      >
+                        📝 풀이 3줄+답
+                      </button>
+                      {canMoveTrailingGuidesToQuestion2 && (
+                        <button
+                          type="button"
+                          onClick={moveTrailingGuidesToQuestion2}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-300 text-xs font-black"
+                          title="본문 끝에 붙어 있는 [풀이]·[답]·언더라인 줄을 그림 아래(3. 하단 추가 발문)로 이동합니다"
+                        >
+                          ⬇️ 풀이·답란 그림 아래로
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={clearColorHighlightInSelection}
@@ -5137,30 +8774,182 @@ function BoardPreviewInner() {
                       2. 문제 이미지 (캡처 후 이 창에서 바로 <kbd className="px-1.5 py-0.5 rounded bg-white border text-[11px]">Ctrl+V</kbd> 붙여넣기 가능)
                     </span>
                     {(probForm.image_url || probForm.image_2_url) && (
-                      <button
-                        type="button"
-                        onClick={moveDuplicateSubTextToVisualDesc}
-                        className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-xs"
-                        title="잘라 넣은 그림 안에 이미 소문항 숫자/수식이 들어 있을 때, 중복되는 본문 텍스트를 화면에서 숨기고 AI 쌍둥이 생성 참고용(visual_desc)으로 자동 이동합니다."
-                      >
-                        🖼️ 그림만 표시 (중복 소문항 텍스트 숨김)
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setProbForm((prev) => ({
+                              ...prev,
+                              image_url: prev.image_2_url,
+                              image_2_url: prev.image_url,
+                              image_box: prev.image_2_box,
+                              image_2_box: prev.image_box,
+                            }))
+                          }
+                          className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-extrabold"
+                          title="현재 문항 안에서 메인 이미지(image_url)와 보조 이미지(image_2_url) 순서를 서로 바꿉니다."
+                        >
+                          ⇄ 메인↔보조 교체
+                        </button>
+                        <button
+                          type="button"
+                          onClick={moveDuplicateSubTextToVisualDesc}
+                          className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-xs"
+                          title="잘라 넣은 그림 안에 이미 소문항 숫자/수식이 들어 있을 때, 중복되는 본문 텍스트를 화면에서 숨기고 AI 쌍둥이 생성 참고용(visual_desc)으로 자동 이동합니다."
+                        >
+                          🖼️ 그림만 표시 (중복 소문항 텍스트 숨김)
+                        </button>
+                        {parsedFormSubNum > 0 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setProbForm((prev) => {
+                                const hasFlag = /\[서브번호표시\]/.test(prev.question);
+                                const cleaned = prev.question.replace(/\s*\[서브번호표시\]\s*/g, " ").trim();
+                                return {
+                                  ...prev,
+                                  question: hasFlag ? cleaned : `${cleaned} [서브번호표시]`,
+                                };
+                              })
+                            }
+                            className={`px-2.5 py-1 rounded-lg border text-xs font-extrabold transition ${
+                              /\[서브번호표시\]/.test(probForm.question)
+                                ? "bg-sky-600 hover:bg-sky-700 text-white border-sky-600"
+                                : "bg-white hover:bg-slate-100 text-slate-600 border-slate-300"
+                            }`}
+                            title="기본적으로 그림 안에 (1), (2)가 있으면 칠판에 중복 서브번호를 띄우지 않습니다. 그림에 번호가 없을 때만 이 버튼을 눌러 그림 위에 서브번호를 표시할 수 있습니다."
+                          >
+                            {/\[서브번호표시\]/.test(probForm.question)
+                              ? `🔢 그림 위 (${parsedFormSubNum}) 표시 중 ✕`
+                              : `🔢 그림 위 (${parsedFormSubNum}) 표시`}
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
 
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                     {(
                       [
-                        ["img1", "메인 이미지 (image_url)", "image_url"],
-                        ["img2", "보조 이미지 (image_2_url)", "image_2_url"],
+                        ["img1", "메인 이미지 (image_url)", "image_url", "image_box"],
+                        ["img2", "보조 이미지 (image_2_url)", "image_2_url", "image_2_box"],
                       ] as const
-                    ).map(([slot, label, fieldKey]) => {
+                    ).map(([slot, label, fieldKey, boxKey]) => {
                       const curUrl = probForm[fieldKey];
+                      const curBox = probForm[boxKey];
+                      const isRetargetOpen = pdfRetargetSlot === slot;
+                      const siblingsForFormQ = editingProb
+                        ? problems.filter(
+                            (other) =>
+                              other.question_id !== editingProb.question_id &&
+                              other.page_number === parsedFormPageNum &&
+                              other.question_number === cleanedFormQNum
+                          )
+                        : [];
+                      const isSharedSlot =
+                        editingProb && curUrl
+                          ? isSlotSharedStemOnPage(
+                              {
+                                ...editingProb,
+                                page_number: parsedFormPageNum,
+                                question_number: cleanedFormQNum,
+                                image_url: probForm.image_url || null,
+                                image_2_url: probForm.image_2_url || null,
+                                image_box: probForm.image_box,
+                                image_2_box: probForm.image_2_box,
+                              },
+                              slot,
+                              problems
+                            )
+                          : false;
                       return (
                         <div key={slot} className="rounded-xl bg-white border border-slate-200 p-3 space-y-2">
-                          <div className="flex items-center justify-between">
-                            <span className="text-xs font-extrabold text-slate-600">{label}</span>
-                            <div className="flex items-center gap-1.5">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <span className="text-xs font-extrabold text-slate-600 flex items-center gap-1.5">
+                              {label}
+                              {isSharedSlot ? (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-black">
+                                  공통발문 그림
+                                </span>
+                              ) : curUrl && siblingsForFormQ.length > 0 ? (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-black">
+                                  개별 소문항 그림
+                                </span>
+                              ) : null}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {curUrl && editingProb && siblingsForFormQ.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setProbForm((prev) => ({
+                                      ...prev,
+                                      [boxKey]: isSharedSlot
+                                        ? {
+                                            ...(curBox || {}),
+                                            is_shared_stem: false,
+                                            user_detached_shared: true,
+                                            user_promoted_shared: false,
+                                          }
+                                        : {
+                                            ...(curBox || {}),
+                                            is_shared_stem: true,
+                                            user_detached_shared: false,
+                                            user_promoted_shared: true,
+                                          },
+                                    }))
+                                  }
+                                  className={`px-2 py-1 rounded-lg border text-[11px] font-black transition ${
+                                    isSharedSlot
+                                      ? "bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300"
+                                      : "bg-violet-50 hover:bg-violet-100 text-violet-800 border-violet-200"
+                                  }`}
+                                  title={
+                                    isSharedSlot
+                                      ? "공통발문 영역에 떠 있는 그림을 이 소문항 카드 안의 개별 그림으로 내려 넣습니다."
+                                      : "이 그림을 같은 문항의 모든 소문항이 공유하는 상단 공통발문 그림으로 적용합니다."
+                                  }
+                                >
+                                  {isSharedSlot ? "⤵️ 개별 소문항 그림으로 전환" : "⤴️ 공통발문 그림으로 통일"}
+                                </button>
+                              )}
+                              {curUrl && editingProb && !isSharedSlot && (
+                                <button
+                                  type="button"
+                                  disabled={editSaving}
+                                  onClick={() => void extractProblemImageToConceptNote(slot)}
+                                  className="px-2 py-1 rounded-lg border bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border-emerald-200 text-[11px] font-black transition disabled:opacity-50"
+                                  title="문항 아래에 잘못 붙어 들어간 개념 설명 박스 이미지를 이 문항에서 떼어내 독립된 '개념 노트(핵심 개념 정리)' 카드로 분리합니다."
+                                >
+                                  📘 개념 노트로 분리
+                                </button>
+                              )}
+                              {curUrl && editingProb && pageProblems.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => openImageMoveBar(editingProb, curUrl, slot, true)}
+                                  className={`px-2 py-1 rounded-lg border text-[11px] font-black transition ${
+                                    movingImgState?.inModal && movingImgState?.sourceSlot === slot
+                                      ? "bg-sky-600 text-white border-sky-600"
+                                      : "bg-sky-50 hover:bg-sky-100 text-sky-800 border-sky-200"
+                                  }`}
+                                  title="이 슬롯의 그림을 같은 쪽의 다른 소문항/문항 번호로 즉시 이동·맞교환합니다."
+                                >
+                                  📤 다른 번호로 이동
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setPdfRetargetSlot((prev) => (prev === slot ? "" : slot))}
+                                className={`px-2.5 py-1 rounded-lg border text-[11px] font-black transition ${
+                                  isRetargetOpen
+                                    ? "bg-indigo-600 text-white border-indigo-600 shadow-2xs"
+                                    : "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200"
+                                }`}
+                                title="원본 벡터 PDF 페이지를 열어 잘린 글자·빈칸·도형 경계를 마우스 드래그 또는 원클릭 자동 타겟팅으로 300dpi 고화질 재크롭합니다"
+                              >
+                                🎯 원본 PDF 타겟팅
+                              </button>
                               <label className="cursor-pointer px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-[11px] font-extrabold">
                                 {editUploadingSlot === slot ? "업로드 중..." : "📁 파일 선택"}
                                 <input
@@ -5177,7 +8966,13 @@ function BoardPreviewInner() {
                               {curUrl && (
                                 <button
                                   type="button"
-                                  onClick={() => setProbForm((prev) => ({ ...prev, [fieldKey]: "" }))}
+                                  onClick={() =>
+                                    setProbForm((prev) => ({
+                                      ...prev,
+                                      [fieldKey]: "",
+                                      [boxKey]: null,
+                                    }))
+                                  }
                                   className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-extrabold"
                                 >
                                   🗑️ 삭제
@@ -5192,31 +8987,343 @@ function BoardPreviewInner() {
                             </div>
                           ) : (
                             <div className="rounded-lg border border-dashed border-slate-200 py-5 text-center text-[11px] text-slate-400 font-semibold">
-                              이미지 없음 (파일 선택 또는 캡처 후 Ctrl+V)
+                              이미지 없음 (🎯 원본 PDF 타겟팅, 파일 선택 또는 캡처 후 Ctrl+V)
                             </div>
                           )}
                         </div>
                       );
                     })}
                   </div>
+
+                  {pdfRetargetSlot && editingProb && (
+                    <PdfRetargetCropPanel
+                      key={`${editingProb.question_id}-${pdfRetargetSlot}-${parsedFormPageNum}`}
+                      slot={pdfRetargetSlot}
+                      problem={editingProb}
+                      pageNumForCrop={parsedFormPageNum}
+                      sourceMeta={sourceMeta}
+                      initialBox={pdfRetargetSlot === "img1" ? probForm.image_box : probForm.image_2_box}
+                      recoverableText={extractRecoverableStrippedVisualText(
+                        editingProb.question_with_visual_text,
+                        probForm.question,
+                        probForm.question_2
+                      )}
+                      onApplyCrop={(targetSlot, publicUrl, nextBox, separatedTextForQ2) => {
+                        setProbForm((prev) => {
+                          const wasSharedBeforeCrop =
+                            editingProb && (targetSlot === "img1" ? prev.image_url : prev.image_2_url)
+                              ? isSlotSharedStemOnPage(
+                                  {
+                                    ...editingProb,
+                                    page_number: parsedFormPageNum,
+                                    question_number: cleanedFormQNum,
+                                    image_url: prev.image_url || null,
+                                    image_2_url: prev.image_2_url || null,
+                                    image_box: prev.image_box,
+                                    image_2_box: prev.image_2_box,
+                                  },
+                                  targetSlot,
+                                  problems
+                                )
+                              : false;
+                          const adjustedBox = {
+                            ...nextBox,
+                            is_shared_stem: wasSharedBeforeCrop,
+                          };
+                          const nextQ2 = separatedTextForQ2
+                            ? prev.question_2.trim()
+                              ? `${prev.question_2.trim()}\n${separatedTextForQ2}`
+                              : separatedTextForQ2
+                            : prev.question_2;
+                          return targetSlot === "img1"
+                            ? {
+                                ...prev,
+                                image_url: publicUrl,
+                                image_box: adjustedBox,
+                                question_2: nextQ2,
+                              }
+                            : {
+                                ...prev,
+                                image_2_url: publicUrl,
+                                image_2_box: adjustedBox,
+                                question_2: nextQ2,
+                              };
+                        });
+                        setPdfRetargetSlot("");
+                      }}
+                      onInsertStemFigure={(tagType, publicUrl) => {
+                        const token = `[${tagType}:${publicUrl}]`;
+                        const el = questionTextareaRef.current;
+                        setProbForm((prev) => {
+                          const cur = prev.question || "";
+                          const pos = el && typeof el.selectionStart === "number" ? el.selectionStart : cur.length;
+                          const before = cur.slice(0, pos);
+                          const after = cur.slice(pos);
+                          const leadNl = before.length > 0 && !before.endsWith("\n") ? "\n" : "";
+                          const trailNl = after.length > 0 && !after.startsWith("\n") ? "\n" : "";
+                          return {
+                            ...prev,
+                            question: `${before}${leadNl}${token}${trailNl}${after}`,
+                          };
+                        });
+                      }}
+                      onClose={() => setPdfRetargetSlot("")}
+                    />
+                  )}
+
+                  {movingImgState?.inModal && editingProb && (
+                    <div className="rounded-xl bg-sky-50 border-2 border-sky-300 p-3 space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-black text-sky-900">
+                          📤 {movingImgState.sourceSlot === "img1" ? "메인 이미지" : "보조 이미지"}를 다른 번호로 이동 / 맞교환 (DB 즉시 반영)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setMovingImgState(null)}
+                          className="text-xs font-bold text-slate-400 hover:text-slate-600"
+                        >
+                          취소
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs font-extrabold text-slate-600">대상 번호:</span>
+                        <select
+                          value={movingImgState.targetQid}
+                          onChange={(e) =>
+                            setMovingImgState((prev) => (prev ? { ...prev, targetQid: e.target.value } : null))
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
+                        >
+                          {pageProblems
+                            .filter((pr) => pr.question_id !== editingProb.question_id)
+                            .map((pr) => {
+                              const hasOwn = hasOwnNonSharedImage(pr, pageProblems);
+                              return (
+                                <option key={pr.question_id} value={pr.question_id}>
+                                  {pr.question_number}
+                                  {pr.sub_num ? `(${pr.sub_num})` : ""}번 {!hasOwn ? "— 개별 그림 없음 (추천)" : "— 개별 그림 있음"}
+                                </option>
+                              );
+                            })}
+                        </select>
+                        <select
+                          value={movingImgState.mode}
+                          onChange={(e) =>
+                            setMovingImgState((prev) =>
+                              prev ? { ...prev, mode: e.target.value as "move" | "swap" | "copy" } : null
+                            )
+                          }
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-800"
+                        >
+                          <option value="move">📤 이동 (현재 번호에서 빼고 옮김)</option>
+                          <option value="swap">🔁 맞교환 (두 번호의 그림을 서로 바꿈)</option>
+                          <option value="copy">📋 복제 (양쪽 번호에 모두 유지)</option>
+                        </select>
+                        <button
+                          type="button"
+                          disabled={actionBusy}
+                          onClick={() => void executeImageTransferBetweenProblems()}
+                          className="px-3 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-black shadow-2xs disabled:opacity-50"
+                        >
+                          {actionBusy ? "적용 중..." : "✅ 그림 옮기기 실행"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
+
+                {/* 원본에서 도형 중복 제거로 생략된 식·빈칸 텍스트 원클릭 복원 도우미 */}
+                {(() => {
+                  const recText = extractRecoverableStrippedVisualText(
+                    editingProb.question_with_visual_text,
+                    probForm.question,
+                    probForm.question_2
+                  );
+                  if (!recText) return null;
+                  return (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50 border border-amber-200 px-3.5 py-2">
+                      <span className="text-xs font-bold text-amber-900">
+                        💡 원본 PDF에서 이미지와 겹쳐 생략된 식·빈칸:{" "}
+                        <code className="px-1.5 py-0.5 rounded bg-white border border-amber-300 font-extrabold">
+                          {recText}
+                        </code>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setProbForm((prev) => ({
+                            ...prev,
+                            question_2: prev.question_2.trim()
+                              ? `${prev.question_2.trim()}\n${recText}`
+                              : recText,
+                          }))
+                        }
+                        className="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-black shadow-2xs"
+                        title="이미지 안에 식·빈칸이 포함되지 않았거나 도형만 크롭했을 때, 생략된 식을 둥근 큰 빈칸(▢)과 함께 하단 발문으로 즉시 복원합니다"
+                      >
+                        ➕ 하단 발문(question_2)에 식·빈칸 복원
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 {/* 3. 하단 추가 발문 (question_2 — 여러 줄 입력 가능) */}
                 <div className="space-y-1.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="text-xs font-black text-slate-700">
-                      3. 하단 추가 발문 (question_2, 선택 — 그림 아래에 이어지는 발문이나 보기·빈칸 줄을 Enter로 줄바꿈하여 입력)
+                      3. 하단 추가 발문 (question_2, 선택 — 그림 아래에 이어지는 발문이나 풀이·답 필기선을 입력)
                     </label>
-                    <span className="text-[11px] font-semibold text-slate-400">
-                      수식($...$), 빈칸(□), 색칠([색칠:...]) 태그 동일 지원
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => insertGuideLineInField("question_2", "___")}
+                        className="px-2.5 py-1 rounded-lg bg-teal-100 hover:bg-teal-200 text-teal-900 border border-teal-300 text-xs font-black"
+                        title="배지 없이 점선 언더라인만 표시되는 필기 줄(___)을 한 줄 추가합니다 (원하는 줄 수만큼 클릭)"
+                      >
+                        ➖ 언더라인만 추가(___)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyThreeLineSolutionPreset("question_2")}
+                        className="px-2.5 py-1 rounded-lg bg-sky-100 hover:bg-sky-200 text-sky-900 border border-sky-300 text-xs font-black"
+                        title="[풀이] 첫 줄 + 언더라인 전용 2줄(총 3줄) + [답] 줄을 한 번에 구성합니다"
+                      >
+                        📝 [풀이] 3줄+답 세트
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => insertGuideLineInField("question_2", "[예] ")}
+                        className="px-2.5 py-1 rounded-lg bg-[#e6f4fc] hover:bg-[#d2ecfa] text-[#0369a1] border border-[#7dd3fc] text-xs font-black"
+                        title="하늘색 원형 '예' 배지 + 전체 폭 점선 필기선 위에 예시 답안 문장을 적는 줄([예] ...)을 추가합니다"
+                      >
+                        🔵 [예] 예시줄
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => insertGuideLineInField("question_2", "[풀이]")}
+                        className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-black"
+                        title="[풀이] 배지 + 점선 언더라인 줄 추가"
+                      >
+                        [풀이]
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => insertGuideLineInField("question_2", "[식]")}
+                        className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-black"
+                        title="[식] 배지 + 점선 언더라인 줄 추가"
+                      >
+                        [식]
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => insertGuideLineInField("question_2", "[답]")}
+                        className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-black"
+                        title="[답] 배지 + 점선 언더라인 줄 추가"
+                      >
+                        [답]
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertOrConvertBlankInField("question_2", "▢")}
+                        className="px-2.5 py-1 rounded-lg bg-violet-100 hover:bg-violet-200 text-violet-900 border border-violet-300 text-xs font-black"
+                        title="칠판 필기용 모서리가 둥근 큰 네모 빈칸(▢) 삽입 (연속 클릭 시 자동 간격 부여, □ 선택 후 클릭 시 큰 빈칸으로 변환)"
+                      >
+                        ▢ 둥근 큰빈칸
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertOrConvertBlankInField("question_2", "[큰빈칸:2]")}
+                        className="px-2 py-1 rounded-lg bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-xs font-black"
+                        title="두세 자리 수·단위 등을 쓰기 편한 가로로 넓은 둥근 큰 빈칸([큰빈칸:2]) 삽입 (:3, :4로 폭 조절 가능)"
+                      >
+                        ▭ 넓은 큰빈칸
+                      </button>
+                      {hasConvertibleSmallBlanksInQ2 && (
+                        <button
+                          type="button"
+                          onClick={() => convertAnswerSmallBlanksToBig("question_2")}
+                          className="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-black"
+                          title="현재 하단 발문에 있는 작은 □ / \square 빈칸들을 모두 필기용 둥근 큰 빈칸(▢)으로 한 번에 바꿉니다"
+                        >
+                          🔄 □→▢ 큰빈칸 일괄변환
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertOrConvertBlankInField("question_2", "□")}
+                        className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-black"
+                        title="문장용 작은 네모 빈칸(□) 삽입"
+                      >
+                        ⬜ 작은빈칸(□)
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertInlineSymbolOrMiniImage("question_2", "[각도]")}
+                        className="px-2 py-1 rounded-lg bg-[#eceaf6] hover:bg-[#dedaf0] text-[#4c4675] border border-[#b8b2d8] text-xs font-black"
+                        title="보라색 부채꼴 [각도] 기호 삽입 ([각도:분홍], [각도:파랑], [각도:선] 가능)"
+                      >
+                        📐 [각도]
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertInlineSymbolOrMiniImage("question_2", "[각도2]")}
+                        className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-[#b10242] border border-rose-300 text-xs font-black"
+                        title="빨간색 곡선 양방향 화살표 [각도2] 기호 삽입"
+                      >
+                        🏹 [각도2]
+                      </button>
+                      <label
+                        onMouseDown={(e) => e.stopPropagation()}
+                        className="cursor-pointer px-2 py-1 rounded-lg bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-800 border border-fuchsia-200 text-xs font-black"
+                        title="기호·도형 이미지 파일을 문장 안에 인라인 미니그림으로 삽입합니다"
+                      >
+                        {editUploadingSlot === "inline_q2" ? "업로드 중..." : "🖼️ 미니그림"}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            const el = question2TextareaRef.current;
+                            const savedRange = el
+                              ? {
+                                  start: el.selectionStart ?? probForm.question_2.length,
+                                  end: el.selectionEnd ?? probForm.question_2.length,
+                                  hasSelection: (el.selectionStart ?? 0) < (el.selectionEnd ?? 0),
+                                }
+                              : undefined;
+                            if (f) void uploadInlineMiniImageBlob(f, "question_2", savedRange);
+                            e.currentTarget.value = "";
+                          }}
+                        />
+                      </label>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        disabled={editUploadingSlot === "inline_q2"}
+                        onClick={() => void pasteClipboardAsInlineMiniImage("question_2")}
+                        className="px-2 py-1 rounded-lg bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-800 border border-fuchsia-200 text-xs font-black disabled:opacity-50"
+                        title="캡처(Win+Shift+S)한 클립보드 이미지를 문장 안에 인라인 미니그림으로 바로 넣습니다"
+                      >
+                        📋 캡처→미니그림
+                      </button>
+                    </div>
+                  </div>
+                  <div className="text-[11px] font-semibold text-slate-500">
+                    💡 필기용 큰 빈칸: <code className="px-1 py-0.5 rounded bg-violet-50 text-violet-800 font-bold">▢</code> / 넓은 칸 <code className="px-1 py-0.5 rounded bg-violet-50 text-violet-800 font-bold">[큰빈칸:2]</code> · 각도 기호: <code className="px-1 py-0.5 rounded bg-[#eceaf6] text-[#4c4675] font-bold">[각도]</code> (<code className="px-1 py-0.5 rounded bg-slate-100 text-slate-600">[각도:분홍]</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-600">[각도:선]</code>) · 인라인 그림 크기 조절: <code className="px-1 py-0.5 rounded bg-fuchsia-50 text-fuchsia-800 font-bold">[미니그림:1.5:URL]</code> · 언더라인 줄: <code className="px-1 py-0.5 rounded bg-slate-100 text-teal-800 font-bold">___</code>
                   </div>
                   <textarea
+                    ref={question2TextareaRef}
                     rows={4}
                     value={probForm.question_2}
                     onChange={(e) => setProbForm((prev) => ({ ...prev, question_2: e.target.value }))}
                     className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm font-semibold text-slate-800 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                    placeholder={"그림 아래에 이어지는 질문이나 식·빈칸을 여러 줄로 입력하세요.\n예:\n· 가장 큰 수 : □\n· 가장 작은 수 : □"}
+                    placeholder={"그림 아래에 이어지는 질문이나 풀이·답 필기선을 여러 줄로 입력하세요.\n예:\n[풀이]\n___\n___\n[답]"}
                   />
                 </div>
 
@@ -5320,20 +9427,182 @@ function BoardPreviewInner() {
             onPaste={(e) => handleModalPaste(e, "np")}
             className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-xs flex items-center justify-center p-4"
           >
-            <div className="w-full max-w-2xl rounded-2xl bg-white text-slate-800 shadow-2xl border border-slate-200 flex flex-col overflow-hidden">
+            <div
+              className={`w-full ${
+                npPdfRetargetOpen ? "max-w-4xl" : "max-w-2xl"
+              } rounded-2xl bg-white text-slate-800 shadow-2xl border border-slate-200 flex flex-col overflow-hidden transition-all`}
+            >
               <div className="px-5 py-3.5 bg-sky-900 text-white flex items-center justify-between">
-                <span className="text-sm font-black">📘 비문항({NP_TYPE_LABEL[editingNp.block_type] || editingNp.block_type}) 즉시 수정</span>
+                <span className="text-sm font-black">
+                  📘 비문항({NP_TYPE_LABEL[npForm.block_type || editingNp.block_type] || npForm.block_type || editingNp.block_type}) 즉시 수정
+                </span>
                 <button
                   type="button"
-                  onClick={() => setEditingNp(null)}
+                  onClick={() => {
+                    setNpPdfRetargetOpen(false);
+                    setEditingNp(null);
+                  }}
                   className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold"
                 >
                   ✕ 닫기
                 </button>
               </div>
-              <div className="p-5 space-y-3.5">
+              <div className="p-5 space-y-3.5 max-h-[80vh] overflow-y-auto">
+                <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-3 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-black text-sky-900">📍 배치 쪽 번호</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNpForm((prev) => ({
+                            ...prev,
+                            page_number: String(Math.max(1, (parseInt(prev.page_number, 10) || 1) - 1)),
+                          }))
+                        }
+                        className="px-2 py-0.5 rounded-md bg-white hover:bg-sky-100 border border-sky-200 text-xs font-black text-sky-800"
+                      >
+                        ◀ -1쪽
+                      </button>
+                      <input
+                        type="number"
+                        min={1}
+                        max={9999}
+                        value={npForm.page_number}
+                        onChange={(e) => setNpForm((prev) => ({ ...prev, page_number: e.target.value }))}
+                        className="w-16 rounded-lg border border-sky-300 bg-white px-2 py-1 text-xs font-black text-center text-sky-950"
+                      />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setNpForm((prev) => ({
+                            ...prev,
+                            page_number: String((parseInt(prev.page_number, 10) || 1) + 1),
+                          }))
+                        }
+                        className="px-2 py-0.5 rounded-md bg-white hover:bg-sky-100 border border-sky-200 text-xs font-black text-sky-800"
+                      >
+                        +1쪽 ▶
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-extrabold text-slate-600">순서값</span>
+                      <input
+                        type="number"
+                        value={npForm.sort_order}
+                        onChange={(e) => setNpForm((prev) => ({ ...prev, sort_order: e.target.value }))}
+                        className="w-16 rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs font-bold text-center"
+                      />
+                    </div>
+                  </div>
+                  {(() => {
+                    const targetPg = parseInt(npForm.page_number, 10) || editingNp.page_number;
+                    const pgProbs = problems
+                      .filter((p) => p.page_number === targetPg)
+                      .sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+                    const qGroups: Array<{ qnum: string; maxSort: number }> = [];
+                    for (const pr of pgProbs) {
+                      const last = qGroups[qGroups.length - 1];
+                      if (last && last.qnum === pr.question_number) {
+                        last.maxSort = Math.max(last.maxSort, pr.sort_order || 0);
+                      } else {
+                        qGroups.push({ qnum: pr.question_number, maxSort: pr.sort_order || 10 });
+                      }
+                    }
+                    const presets: Array<{ label: string; sort: number }> = [{ label: "⬆️ 페이지 최상단", sort: 1 }];
+                    for (let i = 0; i < qGroups.length; i++) {
+                      const curMax = qGroups[i].maxSort;
+                      const nextSort =
+                        i + 1 < qGroups.length && qGroups[i + 1].maxSort > curMax + 1
+                          ? Math.floor((curMax + qGroups[i + 1].maxSort) / 2)
+                          : curMax + 1;
+                      presets.push({ label: `${qGroups[i].qnum} 다음`, sort: nextSort });
+                    }
+                    return (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-bold text-slate-500">빠른 위치:</span>
+                        {presets.map((pr) => (
+                          <button
+                            key={`${pr.label}-${pr.sort}`}
+                            type="button"
+                            onClick={() => setNpForm((prev) => ({ ...prev, sort_order: String(pr.sort) }))}
+                            className={`px-2 py-0.5 rounded-md border text-[11px] font-extrabold transition ${
+                              String(npForm.sort_order) === String(pr.sort)
+                                ? "bg-sky-600 text-white border-sky-600"
+                                : "bg-white hover:bg-sky-100 text-slate-700 border-slate-300"
+                            }`}
+                          >
+                            {pr.label}
+                          </button>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
                 <div>
-                  <label className="block text-xs font-extrabold text-slate-600 mb-1">제목</label>
+                  <label className="block text-xs font-extrabold text-slate-600 mb-1.5">비문항 유형 (개념 노트 / 풀이 팁 전환)</label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {(
+                      [
+                        { code: "CONCEPT_NOTE", label: "📘 개념 노트" },
+                        { code: "SOLVING_TIP", label: "💡 풀이 팁 (길잡이)" },
+                        { code: "LEARNING_GOAL", label: "🎯 학습 목표" },
+                        { code: "CONCEPT_BUBBLE", label: "💬 개념 말풍선" },
+                        { code: "FORMULA_BOX", label: "📐 공식 정리" },
+                        { code: "REFERENCE", label: "📎 참고 자료" },
+                      ] as const
+                    ).map((opt) => {
+                      const active = (npForm.block_type || editingNp.block_type) === opt.code;
+                      return (
+                        <button
+                          key={opt.code}
+                          type="button"
+                          onClick={() =>
+                            setNpForm((prev) => ({
+                              ...prev,
+                              block_type: opt.code,
+                            }))
+                          }
+                          className={`px-3 py-1.5 rounded-lg border text-xs font-black transition ${
+                            active
+                              ? "bg-sky-700 text-white border-sky-700 shadow-xs"
+                              : "bg-white hover:bg-sky-50 text-slate-700 border-slate-300"
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-extrabold text-slate-600">제목</label>
+                    <div className="flex flex-wrap items-center gap-1">
+                      <span className="text-[11px] font-bold text-slate-400">빠른 입력:</span>
+                      {[
+                        { label: "도전1 길잡이", bt: "SOLVING_TIP" },
+                        { label: "도전2 길잡이", bt: "SOLVING_TIP" },
+                        { label: "핵심 개념 정리", bt: "CONCEPT_NOTE" },
+                        { label: "개념 노트", bt: "CONCEPT_NOTE" },
+                      ].map((preset) => (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() =>
+                            setNpForm((prev) => ({
+                              ...prev,
+                              block_type: preset.bt,
+                              title: preset.label,
+                            }))
+                          }
+                          className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-sky-100 text-slate-700 text-[11px] font-bold border border-slate-200"
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                   <input
                     type="text"
                     value={npForm.title}
@@ -5351,9 +9620,22 @@ function BoardPreviewInner() {
                   />
                 </div>
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-extrabold text-slate-600">카드 이미지 (캡처 후 Ctrl+V 가능)</span>
-                    <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-slate-600">카드 이미지 (🎯 원본 PDF 300dpi 타겟팅 또는 캡처 후 Ctrl+V)</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {(sourceMeta?.book_id || sourceMeta?.batch_id) && (
+                        <button
+                          type="button"
+                          onClick={() => setNpPdfRetargetOpen((v) => !v)}
+                          className={`px-2.5 py-1 rounded-lg border text-xs font-black transition ${
+                            npPdfRetargetOpen
+                              ? "bg-indigo-600 text-white border-indigo-600"
+                              : "bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200"
+                          }`}
+                        >
+                          🎯 원본 PDF 타겟팅
+                        </button>
+                      )}
                       <label className="cursor-pointer px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 text-xs font-extrabold">
                         {editUploadingSlot === "np" ? "업로드 중..." : "📁 파일 선택"}
                         <input
@@ -5370,7 +9652,7 @@ function BoardPreviewInner() {
                       {npForm.card_image_url && (
                         <button
                           type="button"
-                          onClick={() => setNpForm((prev) => ({ ...prev, card_image_url: "" }))}
+                          onClick={() => setNpForm((prev) => ({ ...prev, card_image_url: "", image_box: null }))}
                           className="px-2 py-1 rounded-lg bg-rose-50 text-rose-700 border border-rose-200 text-xs font-extrabold"
                         >
                           🗑️ 삭제
@@ -5380,7 +9662,68 @@ function BoardPreviewInner() {
                   </div>
                   {npForm.card_image_url && (
                     // eslint-disable-next-line @next/next/no-img-element
-                    <img src={getCleanUrl(npForm.card_image_url)} alt="비문항 이미지" className="max-h-36 object-contain mx-auto" />
+                    <img src={getCleanUrl(npForm.card_image_url)} alt="비문항 이미지" className="max-h-40 object-contain mx-auto" />
+                  )}
+                  {npPdfRetargetOpen && (
+                    <PdfRetargetCropPanel
+                      key={`np-${editingNp.non_problem_id}-${npForm.page_number}`}
+                      slot="img1"
+                      problem={{
+                        question_id: editingNp.non_problem_id,
+                        page_number: parseInt(npForm.page_number, 10) || editingNp.page_number || 1,
+                        final_printed_page: String(parseInt(npForm.page_number, 10) || editingNp.page_number || 1),
+                        question_number: editingNp.title || "개념노트",
+                        sub_num: 0,
+                        sub_sub_num: 0,
+                        sort_order: editingNp.sort_order,
+                        corner_name: editingNp.corner_name || "",
+                        major_unit: editingNp.major_unit || "",
+                        sub_unit: editingNp.sub_unit || "",
+                        learning_goal: null,
+                        question: editingNp.content || "",
+                        question_2: null,
+                        options: null,
+                        answer: null,
+                        explanation: null,
+                        solution: null,
+                        step_1_concept: null,
+                        step_2_approach: null,
+                        step_3_process: null,
+                        step_4_conclusion: null,
+                        difficulty: "중",
+                        problem_type: "CONCEPT_NOTE",
+                        taxonomy_id: null,
+                        taxonomy_name: null,
+                        thk_taxonomy_id: null,
+                        thk_taxonomy_name: null,
+                        image_url: npForm.card_image_url || null,
+                        image_2_url: null,
+                        image_box: npForm.image_box || null,
+                        visual_desc: null,
+                        book_name: null,
+                      }}
+                      pageNumForCrop={parseInt(npForm.page_number, 10) || editingNp.page_number || 1}
+                      sourceMeta={sourceMeta}
+                      initialBox={
+                        npForm.image_box || {
+                          x1: 43.7,
+                          y1: 605,
+                          x2: 594.1,
+                          y2: 799,
+                          page: String(parseInt(npForm.page_number, 10) || editingNp.page_number || 1),
+                        }
+                      }
+                      recoverableText=""
+                      onApplyCrop={(_slot, publicUrl, nextBox) => {
+                        setNpForm((prev) => ({
+                          ...prev,
+                          card_image_url: publicUrl,
+                          image_box: nextBox,
+                        }));
+                        setNpPdfRetargetOpen(false);
+                      }}
+                      onClose={() => setNpPdfRetargetOpen(false)}
+                    />
                   )}
                 </div>
               </div>

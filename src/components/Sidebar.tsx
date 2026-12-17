@@ -320,19 +320,16 @@ export default function Sidebar() {
           <MenuItem path="/ta-tools" linkTo="/clinic/ta/pad" label="조교 전용 페이지로 이동" full />
         </>)}
 
-        {renderSection("factory", "LOGICA Factory", strictSuperAdmin ? 11 : 9, <>
+        {renderSection("factory", "LOGICA Factory", strictSuperAdmin ? 8 : 6, <>
           <MenuItem path="/factory-dashboard" label="DB 통계 대시보드" full />
           <MenuItem path="/question-disputes" label="🚩 문항 오류 제보 관리" full />
           <MenuItem path="/pdf-parser" label="PDF 문항 추출기" full />
           <MenuItem path="/taxonomy-editor" label="문제 교정 및 쌍둥이/유사 생성" full />
-          <MenuItem path="/twin-manager" label="쌍둥이 문제 팩토리 (수동 배정)" full />
-          <MenuItem path="/mapper" label="교재 수동 연결 도구" full />
           <MenuItem path="/competency-mapper" label="교과 역량 매핑" full />
-          <MenuItem path="/book-upload" label="교재 DB 업로드" />
-          <MenuItem path="/qdb-upload" label="문제 DB 업로드" />
+          <MenuItem path="/qdb-upload" label="문제 DB 업로드" full />
           {strictSuperAdmin && (
             <>
-              <MenuItem path="/manuscript-review" label="집필 원고 검수" />
+              <MenuItem path="/manuscript-review" label="집필 원고 검수" full />
               <MenuItem path="/board-preview" label="🖥️ 전자칠판 가로 재배치 (임시)" full />
             </>
           )}

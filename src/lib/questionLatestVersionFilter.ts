@@ -12,10 +12,14 @@ export interface SupersededLineageInfo {
   publishedSupersededIds: Set<string>;
   /** 초안(DRAFT) 교재를 포함한 전체 대체 구버전 question_id -> 최신 question_id 매핑 (소문자 키) */
   allSupersededByMap: Map<string, string>;
-  /** 초안(DRAFT) 교재 제목 집합 (NFC 정규화) */
+  /** 정식 출간(비초안) 교재 제목 집합 (NFC 정규화) — 초안에서 정식 출간 전환 시 즉시 허용 판단용 */
+  publishedBookTitles: Set<string>;
+  /** 초안(DRAFT) 전용 교재 제목 집합 (NFC 정규화, 동명 출간본이 없는 순수 초안) */
   draftBookTitles: Set<string>;
   /** 초안(DRAFT) 교재별 현재 유효 수록(textbook_question) question_id 집합 (소문자) */
   draftPlacedQidsByTitle: Map<string, Set<string>>;
+  /** 출간 교재에는 수록되지 않고 초안(DRAFT) 교재에만 수록된 순수 초안 전용 question_id 집합 (소문자) */
+  draftOnlyQuestionIds: Set<string>;
   fetchedAt: number;
 }
 
@@ -39,6 +43,8 @@ export interface FilterLatestBookResult<T = any> {
 export interface FilterLatestPoolOptions {
   /** 사용자가 검색 필터에 직접 '구판'을 입력한 경우에만 true */
   allowOldEdition?: boolean;
+  /** 원고 검수 등 초안 전용 화면에서 명시적으로 허용할 때만 true (기본 false: 모든 문제 풀에서 개정 초안 차단) */
+  allowDraftEdition?: boolean;
   /** 초안(DRAFT) 교재의 고아 문항 방어 및 전역 계보 정보 */
   lineage?: SupersededLineageInfo | null;
   /** 추가 구버전 ID 집합 */
@@ -46,6 +52,7 @@ export interface FilterLatestPoolOptions {
 }
 
 const OLD_EDITION_RE = /\(\s*구판\s*\)|\[\s*구판\s*\]|(?:^|[\s_.-])구판(?:[\s_.-]|\.pdf|$)/i;
+export const DRAFT_EDITION_BOOK_RE = /개정\s*초안|\(\s*(?:\d{4,8}\s*)?초안\s*\)|\[\s*(?:\d{4,8}\s*)?초안\s*\]/i;
 const COLLECTION_BUCKET_RE = /(?:평가|테스트|파생)/i;
 const MULTI_STEP_PROMPT_RE = /물음에답하|단계별로구하|순서대로구하/;
 const GENERIC_REFLECTION_RE = /인상적인내용은무엇|잊지않아야할것이있다면|고른이유는무엇/;
@@ -61,6 +68,46 @@ export const isOldEditionBookName = (name: unknown): boolean => {
   if (!s) return false;
   return OLD_EDITION_RE.test(s);
 };
+
+export function isDraftEditionBookName(
+  name: unknown,
+  lineage?: Partial<Pick<SupersededLineageInfo, "draftBookTitles" | "publishedBookTitles">> | null
+): boolean {
+  const s = normalizeBookTitle(name);
+  if (!s) return false;
+  if (lineage?.publishedBookTitles?.has(s)) return false;
+  if (lineage?.draftBookTitles?.has(s)) return true;
+  return DRAFT_EDITION_BOOK_RE.test(s);
+}
+
+export function isDraftEditionQuestionRow(
+  q: any,
+  lineage?: Partial<
+    Pick<SupersededLineageInfo, "draftBookTitles" | "publishedBookTitles" | "draftOnlyQuestionIds">
+  > | null
+): boolean {
+  if (!q) return false;
+  const qidLower = String(q.question_id || "").trim().toLowerCase();
+  if (qidLower && lineage?.draftOnlyQuestionIds?.has(qidLower)) {
+    return true;
+  }
+  const bundle = resolveCanonicalBookBundle(q);
+  if (bundle && lineage?.publishedBookTitles?.has(bundle)) {
+    return false;
+  }
+  if (bundle && isDraftEditionBookName(bundle, lineage)) {
+    return true;
+  }
+  const bn = normalizeBookTitle(q.book_name);
+  if (bn && !lineage?.publishedBookTitles?.has(bn) && isDraftEditionBookName(bn, lineage)) {
+    return true;
+  }
+  const sb = normalizeBookTitle(q.source_book_name);
+  if (sb && !lineage?.publishedBookTitles?.has(sb) && isDraftEditionBookName(sb, lineage)) {
+    return true;
+  }
+  return false;
+}
 
 export const isCollectionBucketName = (name: unknown): boolean => {
   const s = normalizeBookTitle(name);
@@ -108,9 +155,18 @@ export function getVariantRoleKeyForVersion(q: any): { roleKey: string; isDerive
   const deriv = String(q?.derivation_type || "").trim().toUpperCase();
   const pid = String(q?.parent_question_id || "").trim();
   const hasParent = Boolean(pid && pid.toLowerCase() !== "null" && pid.toLowerCase() !== "undefined");
-  if (deriv === "TWIN" || deriv === "쌍둥이" || deriv === "유사" || deriv === "SIMILAR" || hasParent) {
+  if (
+    deriv === "DERIVED" ||
+    deriv === "AI_GENERATED" ||
+    deriv === "파생" ||
+    deriv === "TWIN" ||
+    deriv === "쌍둥이" ||
+    deriv === "유사" ||
+    deriv === "SIMILAR" ||
+    hasParent
+  ) {
     return {
-      roleKey: `DERIV_${deriv || "TWIN"}_${hasParent ? pid.toLowerCase() : ""}`,
+      roleKey: `DERIV_${deriv || "DERIVED"}_${hasParent ? pid.toLowerCase() : String(q?.question_id || "")}`,
       isDerived: true,
     };
   }
@@ -717,7 +773,8 @@ export function filterLatestQuestionsAcrossPool<T extends Record<string, any> = 
   if (!Array.isArray(rows) || rows.length === 0) return [];
 
   const allowOldEdition = Boolean(options?.allowOldEdition);
-  const lineage = options?.lineage || null;
+  const allowDraftEdition = Boolean(options?.allowDraftEdition);
+  const lineage = options?.lineage || cachedLineageMemory || null;
 
   // 풀 내부에서도 origin_question_id 가 가리키는 구버전 ID 즉시 수집
   const combinedSuperseded = new Set<string>();
@@ -747,6 +804,10 @@ export function filterLatestQuestionsAcrossPool<T extends Record<string, any> = 
       continue;
     }
 
+    if (!allowDraftEdition && isDraftEditionQuestionRow(q, lineage)) {
+      continue;
+    }
+
     const qidLower = String(q.question_id).trim().toLowerCase();
     if (combinedSuperseded.has(qidLower)) {
       continue;
@@ -754,7 +815,11 @@ export function filterLatestQuestionsAcrossPool<T extends Record<string, any> = 
 
     const bundle = resolveCanonicalBookBundle(q) || "__UNBUNDLED__";
 
-    // 초안(DRAFT) 교재 문항이 풀에 포함된 경우: 현재 유효한 textbook_question 수록 문항만 허용하여 고아 문항 원천 차단
+    if (!allowDraftEdition && bundle !== "__UNBUNDLED__" && isDraftEditionBookName(bundle, lineage)) {
+      continue;
+    }
+
+    // 초안(DRAFT) 교재 문항이 명시적 허용(allowDraftEdition)으로 풀에 포함된 경우에도 유효 수록 문항만 허용
     if (lineage?.draftBookTitles?.has(bundle)) {
       const placedSet = lineage.draftPlacedQidsByTitle.get(bundle);
       if (placedSet && placedSet.size > 0 && !placedSet.has(qidLower)) {
@@ -817,11 +882,13 @@ export async function fetchSupersededLineageInfo(
   inflightLineagePromise = (async () => {
     const publishedSupersededIds = new Set<string>();
     const allSupersededByMap = new Map<string, string>();
+    const publishedBookTitles = new Set<string>();
     const draftBookTitles = new Set<string>();
     const draftPlacedQidsByTitle = new Map<string, Set<string>>();
+    const draftOnlyQuestionIds = new Set<string>();
 
     try {
-      const [originRes, draftTbRes, relRes] = await Promise.all([
+      const [originRes, allTbRes, relRes] = await Promise.all([
         supabaseClient
           .from("question_db")
           .select("question_id, origin_question_id, book_name, source_book_name, is_hidden")
@@ -830,8 +897,7 @@ export async function fetchSupersededLineageInfo(
         supabaseClient
           .from("textbook")
           .select("book_id, title, edition_status")
-          .eq("edition_status", "DRAFT")
-          .limit(500),
+          .limit(3000),
         supabaseClient
           .from("question_relation")
           .select("from_question_id, to_question_id")
@@ -840,19 +906,31 @@ export async function fetchSupersededLineageInfo(
       ]);
 
       const draftBookIdToTitle = new Map<string, string>();
-      if (Array.isArray(draftTbRes.data)) {
-        for (const tb of draftTbRes.data) {
+      const nonDraftBookIdSet = new Set<string>();
+      const rawDraftTitles = new Set<string>();
+      if (Array.isArray(allTbRes.data)) {
+        for (const tb of allTbRes.data) {
           const title = normalizeBookTitle(tb?.title);
           const bid = String(tb?.book_id || "").trim();
-          if (title) {
-            draftBookTitles.add(title);
-            if (bid) draftBookIdToTitle.set(bid, title);
+          const status = String(tb?.edition_status || "").trim().toUpperCase();
+          if (status === "DRAFT") {
+            if (title) rawDraftTitles.add(title);
+            if (bid && title) draftBookIdToTitle.set(bid, title);
+          } else {
+            if (title) publishedBookTitles.add(title);
+            if (bid) nonDraftBookIdSet.add(bid);
           }
         }
       }
+      rawDraftTitles.forEach((title) => {
+        if (!publishedBookTitles.has(title)) {
+          draftBookTitles.add(title);
+        }
+      });
 
       if (draftBookIdToTitle.size > 0) {
         const draftIds = Array.from(draftBookIdToTitle.keys());
+        const allDraftPlacedLowerToOrig = new Map<string, string>();
         const { data: tqData } = await supabaseClient
           .from("textbook_question")
           .select("book_id, question_id")
@@ -861,8 +939,11 @@ export async function fetchSupersededLineageInfo(
         if (Array.isArray(tqData)) {
           for (const row of tqData) {
             const title = draftBookIdToTitle.get(String(row?.book_id || "").trim());
-            const qid = String(row?.question_id || "").trim().toLowerCase();
-            if (!title || !qid) continue;
+            const rawQid = String(row?.question_id || "").trim();
+            const qid = rawQid.toLowerCase();
+            if (!qid) continue;
+            allDraftPlacedLowerToOrig.set(qid, rawQid);
+            if (!title) continue;
             let set = draftPlacedQidsByTitle.get(title);
             if (!set) {
               set = new Set<string>();
@@ -871,6 +952,33 @@ export async function fetchSupersededLineageInfo(
             set.add(qid);
           }
         }
+
+        // 초안(DRAFT) 교재에 수록된 question_id 중, 기존 출간/보관 교재에도 함께 연결(LINK_EXISTING)된 문항은 보존하고
+        // 오직 초안 교재에만 수록된 신규/개편 초안 전용 문항만 draftOnlyQuestionIds 에 분리
+        const draftOrigIds = Array.from(allDraftPlacedLowerToOrig.values());
+        const sharedWithPublishedLower = new Set<string>();
+        for (let i = 0; i < draftOrigIds.length; i += 200) {
+          const chunk = draftOrigIds.slice(i, i + 200);
+          const { data: pubTqRows } = await supabaseClient
+            .from("textbook_question")
+            .select("book_id, question_id")
+            .in("question_id", chunk)
+            .limit(5000);
+          if (Array.isArray(pubTqRows)) {
+            for (const pr of pubTqRows) {
+              const pBid = String(pr?.book_id || "").trim();
+              const pQid = String(pr?.question_id || "").trim().toLowerCase();
+              if (pQid && pBid && !draftBookIdToTitle.has(pBid) && (nonDraftBookIdSet.size === 0 || nonDraftBookIdSet.has(pBid))) {
+                sharedWithPublishedLower.add(pQid);
+              }
+            }
+          }
+        }
+        allDraftPlacedLowerToOrig.forEach((_orig, qidLower) => {
+          if (!sharedWithPublishedLower.has(qidLower)) {
+            draftOnlyQuestionIds.add(qidLower);
+          }
+        });
       }
 
       if (Array.isArray(originRes.data)) {
@@ -906,8 +1014,10 @@ export async function fetchSupersededLineageInfo(
     const info: SupersededLineageInfo = {
       publishedSupersededIds,
       allSupersededByMap,
+      publishedBookTitles,
       draftBookTitles,
       draftPlacedQidsByTitle,
+      draftOnlyQuestionIds,
       fetchedAt: Date.now(),
     };
     cachedLineageMemory = info;

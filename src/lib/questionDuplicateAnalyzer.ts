@@ -2,6 +2,8 @@
 import { isConfidentialExamText, isConfidentialQuestionObj } from "./confidentialExamGuard";
 import {
   filterLatestQuestionsForBook,
+  isDraftEditionBookName,
+  isDraftEditionQuestionRow,
   isOldEditionBookName,
   resolveCanonicalBookBundle,
 } from "./questionLatestVersionFilter";
@@ -67,9 +69,18 @@ const getVariantRoleKey = (q: any): { roleKey: string; isDerived: boolean } => {
   const deriv = String(q?.derivation_type || "").trim().toUpperCase();
   const pid = String(q?.parent_question_id || "").trim();
   const hasParent = Boolean(pid && pid.toLowerCase() !== "null" && pid.toLowerCase() !== "undefined");
-  if (deriv === "TWIN" || deriv === "쌍둥이" || deriv === "유사" || deriv === "SIMILAR" || hasParent) {
+  if (
+    deriv === "DERIVED" ||
+    deriv === "AI_GENERATED" ||
+    deriv === "파생" ||
+    deriv === "TWIN" ||
+    deriv === "쌍둥이" ||
+    deriv === "유사" ||
+    deriv === "SIMILAR" ||
+    hasParent
+  ) {
     return {
-      roleKey: `DERIV_${deriv || "TWIN"}_${hasParent ? pid.toLowerCase() : ""}`,
+      roleKey: `DERIV_${deriv || "DERIVED"}_${hasParent ? pid.toLowerCase() : String(q?.question_id || "")}`,
       isDerived: true,
     };
   }
@@ -235,31 +246,61 @@ export function buildWorkbookIndexAndDuplicates(
   qbRows: any[],
   tbRowsOrTitles: Array<string | { book_id?: any; title?: any; edition_status?: any }>,
   tqRows?: Array<{ book_id?: any; question_id?: any }>,
-  options?: { skipDeepFingerprints?: boolean }
+  options?: { skipDeepFingerprints?: boolean; includeDraftBooks?: boolean }
 ): {
   workbooks: string[];
   questionDbBooks: string[];
   metaByBook: Record<string, WorkbookDuplicateSummary>;
 } {
   const skipDeep = Boolean(options?.skipDeepFingerprints);
+  const includeDraftBooks = Boolean(options?.includeDraftBooks);
   const bookIdToTitle = new Map<string, string>();
+  const draftBookIds = new Set<string>();
   const draftTitleSet = new Set<string>();
+  const publishedTitleSet = new Set<string>();
+  const rawDraftTitles = new Set<string>();
+  const rawStringTitles: string[] = [];
   const cleanTitles: string[] = [];
 
   for (const item of tbRowsOrTitles || []) {
     if (typeof item === "string") {
       const t = item.normalize("NFC").trim();
-      if (t && !isConfidentialExamText(t)) cleanTitles.push(t);
+      if (t && !isConfidentialExamText(t)) rawStringTitles.push(t);
     } else if (item && typeof item === "object") {
       const t = String(item.title || "").normalize("NFC").trim();
       if (t && !isConfidentialExamText(t)) {
-        cleanTitles.push(t);
         const bid = String(item.book_id ?? "").trim();
-        if (bid) bookIdToTitle.set(bid, t);
-        if (String(item.edition_status || "").toUpperCase() === "DRAFT") {
-          draftTitleSet.add(t);
+        const isDraft = String(item.edition_status || "").toUpperCase() === "DRAFT";
+        if (isDraft) {
+          rawDraftTitles.add(t);
+          if (bid) draftBookIds.add(bid);
+          if (includeDraftBooks) {
+            cleanTitles.push(t);
+            if (bid) bookIdToTitle.set(bid, t);
+          }
+        } else {
+          publishedTitleSet.add(t);
+          cleanTitles.push(t);
+          if (bid) bookIdToTitle.set(bid, t);
         }
       }
+    }
+  }
+
+  rawDraftTitles.forEach((t) => {
+    if (!publishedTitleSet.has(t)) {
+      draftTitleSet.add(t);
+    }
+  });
+
+  const draftLineageHint = {
+    draftBookTitles: draftTitleSet,
+    publishedBookTitles: publishedTitleSet,
+  };
+
+  for (const t of rawStringTitles) {
+    if (includeDraftBooks || !isDraftEditionBookName(t, draftLineageHint)) {
+      cleanTitles.push(t);
     }
   }
 
@@ -300,6 +341,7 @@ export function buildWorkbookIndexAndDuplicates(
   for (let i = 0; i < (qbRows || []).length; i++) {
     const q = qbRows[i];
     if (!q || isConfidentialQuestionObj(q)) continue;
+    if (!includeDraftBooks && isDraftEditionQuestionRow(q, draftLineageHint)) continue;
     const qid = String(q.question_id || "").trim();
     if (!qid) continue;
 
@@ -311,10 +353,21 @@ export function buildWorkbookIndexAndDuplicates(
     const sb = String(q.source_book_name || "").normalize("NFC").trim();
     const bn = String(q.book_name || "").normalize("NFC").trim();
 
-    if (sb && sb !== bn && !isConfidentialExamText(sb)) {
+    if (
+      sb &&
+      sb !== bn &&
+      !isConfidentialExamText(sb) &&
+      (includeDraftBooks || !isDraftEditionBookName(sb, draftLineageHint))
+    ) {
       sourceOnlyBookSet.add(sb);
     }
-    if (bn && sb && bn !== sb && !isConfidentialExamText(bn)) {
+    if (
+      bn &&
+      sb &&
+      bn !== sb &&
+      !isConfidentialExamText(bn) &&
+      (includeDraftBooks || !isDraftEditionBookName(bn, draftLineageHint))
+    ) {
       // 구버전 source_book_name 스캔 여부 판단을 위해 양쪽 기록 유지
       sourceOnlyBookSet.add(bn);
     }
@@ -322,6 +375,7 @@ export function buildWorkbookIndexAndDuplicates(
     // '(구판)' 행이나 별도 세부 묶음으로 이동된 행이 신판 묶음에 2중으로 섞이지 않도록 단일 대표 묶음에만 등록
     const canonicalName = resolveCanonicalBookBundle(q);
     if (!canonicalName || isConfidentialExamText(canonicalName)) continue;
+    if (!includeDraftBooks && isDraftEditionBookName(canonicalName, draftLineageHint)) continue;
 
     directQdbBookSet.add(canonicalName);
     registerRowToBundle(canonicalName, qid, q);
@@ -335,6 +389,7 @@ export function buildWorkbookIndexAndDuplicates(
       const bid = String(tq.book_id ?? "").trim();
       const rawQid = String(tq.question_id ?? "").trim();
       if (!bid || !rawQid) continue;
+      if (!includeDraftBooks && draftBookIds.has(bid)) continue;
       const bTitle = bookIdToTitle.get(bid);
       if (!bTitle) continue;
       let pSet = placedQidsByBundle.get(bTitle);
@@ -355,7 +410,12 @@ export function buildWorkbookIndexAndDuplicates(
   const questionDbBooks = Array.from(directQdbBookSet).sort(taxSortLocal);
   const allBundleKeys = Array.from(bundleRowsMap.keys());
   const workbooks = Array.from(new Set([...cleanTitles, ...allBundleKeys]))
-    .filter((b) => b && !isConfidentialExamText(b))
+    .filter(
+      (b) =>
+        b &&
+        !isConfidentialExamText(b) &&
+        (includeDraftBooks || !isDraftEditionBookName(b, draftLineageHint))
+    )
     .sort(taxSortLocal);
 
   const metaByBook: Record<string, WorkbookDuplicateSummary> = {};

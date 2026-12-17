@@ -50,6 +50,17 @@ export const mapDifficulty = (diff: unknown): string | null => {
   return allowed.includes(cleanDiff) ? cleanDiff : null;
 };
 
+export const sanitizeTaxonomyLeafName = (val: unknown, maxLen = 100): string | null => {
+  if (val === null || val === undefined) return null;
+  let s = String(val).normalize("NFC").trim();
+  if (!s || ["NONE", "NULL", "UNDEFINED"].includes(s.toUpperCase())) return null;
+  if (/^(?:초등|중학|고등)학교\s*>\s*/.test(s)) {
+    const parts = s.split(/\s*>\s*/).filter(Boolean);
+    s = parts[parts.length - 1] || s;
+  }
+  return s.slice(0, maxLen);
+};
+
 export const sanitizeCurriculumId = (val: unknown): string | null => {
   if (val === null || val === undefined) return null;
   const s = String(val).trim();
@@ -167,9 +178,9 @@ export function buildQuestionDbInsertRow(q: Record<string, any>, finalBookName: 
     derivation_type: clampVarchar(q.derivation_type, 20, null),
     group_id: clampVarchar(q.group_id, 50, null),
     taxonomy_id: sanitizeCurriculumId(q.taxonomy_id),
-    taxonomy_name: q.taxonomy_name || null,
+    taxonomy_name: sanitizeTaxonomyLeafName(q.taxonomy_name, 100),
     sub_taxonomy_id: sanitizeCurriculumId(q.sub_taxonomy_id),
-    sub_taxonomy_name: q.sub_taxonomy_name || null,
+    sub_taxonomy_name: sanitizeTaxonomyLeafName(q.sub_taxonomy_name, 100),
     cognitive_level: sanitizeCognitiveLevel(q.cognitive_level),
     verification_status: clampVarchar(q.verification_status, 20, "PENDING"),
     is_human_verified: safeBoolean(q.human_verified, false) || safeBoolean(q.is_human_verified, false),
@@ -177,7 +188,7 @@ export function buildQuestionDbInsertRow(q: Record<string, any>, finalBookName: 
     answer_image_url: q.answer_image_url || null,
     answer_image_type: clampVarchar(q.answer_image_type, 20, null),
     thk_taxonomy_id: sanitizeThinkingId(q.thk_taxonomy_id),
-    thk_taxonomy_name: q.thk_taxonomy_name || null,
+    thk_taxonomy_name: clampVarchar(q.thk_taxonomy_name, 100, null),
     is_hidden: safeBoolean(q.is_hidden, false),
     parent_relations: safeJsonb(q.parent_relations),
     raw_source_tags: safeJsonb(q.raw_source_tags) || safeJsonb(q.source_tag),

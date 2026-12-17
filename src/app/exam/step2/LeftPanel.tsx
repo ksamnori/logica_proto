@@ -6,6 +6,7 @@ import { isConfidentialQuestionObj } from "../../../lib/confidentialExamGuard";
 import {
   fetchSupersededLineageInfo,
   filterLatestQuestionsAcrossPool,
+  isDraftEditionQuestionRow,
 } from "@/lib/questionLatestVersionFilter";
 
 const parseId = (id: string) => {
@@ -533,6 +534,7 @@ export default function LeftPanel({ examData }: { examData: any }) {
             q.is_hidden !== 'Y' &&
             q.is_hidden !== 'true' &&
             !isConfidentialQuestionObj(q) &&
+            !isDraftEditionQuestionRow(q, lineageInfo) &&
             matchesSourceCategoryFilter(q, addSourceCategories, mainExclusion)
         ),
         {
@@ -1064,7 +1066,7 @@ export default function LeftPanel({ examData }: { examData: any }) {
                           {altQ._relationRole === 'PARENT' ? (
                             <span className="text-xs bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded font-bold shadow-sm">👑 부모문항</span>
                           ) : isTwin ? (
-                            <span className="text-xs bg-rose-100 text-rose-700 border border-rose-200 px-2 py-0.5 rounded font-bold shadow-sm">🚀 형제/쌍둥이</span>
+                            <span className="text-xs bg-rose-100 text-rose-700 border border-rose-200 px-2 py-0.5 rounded font-bold shadow-sm">👯 쌍둥이</span>
                           ) : (
                             <span className="text-xs bg-indigo-50 text-indigo-600 border border-indigo-200 px-2 py-0.5 rounded font-bold shadow-sm">💡 유사</span>
                           )}

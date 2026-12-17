@@ -444,8 +444,8 @@ export default function RightPreview({ examData }: { examData: any }) {
     setReplaceTwinIdx(0);
 
     const baseBook = getBaseBookName(q);
-    setTwinTargetBook(`${baseBook} 쌍둥이`);
-    setSimilarTargetBook(`${baseBook} 유사`);
+    setTwinTargetBook("문제은행 (파생)");
+    setSimilarTargetBook("문제은행 (파생)");
     setParentBookName("");
     setIsTwinModalOpen(true);
 
@@ -638,53 +638,11 @@ export default function RightPreview({ examData }: { examData: any }) {
 
       const targetQ = aiTargetInfo.q;
       const currentRealId = String(targetQ.question_id).replace(/_added_\d+$/, "");
-
-      // 선택한 문항이 이미 부모를 가진 자식 문항이라면 최상위 루트 부모 ID를 찾아 형제 문항으로 편입 (/taxonomy-editor와 동일)
-      let targetParentId = currentRealId;
-      const rawPid = targetQ.parent_question_id;
-      if (rawPid && String(rawPid).trim() !== "" && String(rawPid).trim().toLowerCase() !== "null") {
-        let currPid = String(rawPid).trim().replace(/_added_\d+$/, "");
-        const visited = new Set<string>();
-        while (currPid && !visited.has(currPid.toLowerCase())) {
-          visited.add(currPid.toLowerCase());
-          const { data: pRow } = await supabase
-            .from("question_db")
-            .select("question_id, parent_question_id")
-            .eq("question_id", currPid)
-            .maybeSingle();
-          if (
-            pRow &&
-            pRow.parent_question_id &&
-            String(pRow.parent_question_id).trim() !== "" &&
-            String(pRow.parent_question_id).trim().toLowerCase() !== "null"
-          ) {
-            currPid = String(pRow.parent_question_id).trim();
-          } else {
-            break;
-          }
-        }
-        targetParentId = currPid;
-      }
-
-      // 기존 형제 문항 번호(-T1, -S1 등)를 조회하여 중복 없는 다음 순번 자동 부여
-      const baseQNum = String(targetQ.question_number || "NEW").replace(/-[TS]\d+$/i, "");
-      const { data: existingSiblings } = await supabase
-        .from("question_db")
-        .select("question_number")
-        .eq("parent_question_id", targetParentId);
-
-      let maxT = 0;
-      let maxS = 0;
-      (existingSiblings || []).forEach((sib: any) => {
-        const qn = String(sib.question_number || "");
-        const mT = qn.match(/-T(\d+)$/i);
-        if (mT) maxT = Math.max(maxT, parseInt(mT[1], 10) || 0);
-        const mS = qn.match(/-S(\d+)$/i);
-        if (mS) maxS = Math.max(maxS, parseInt(mS[1], 10) || 0);
-      });
-
-      let tCount = maxT + 1;
-      let sCount = maxS + 1;
+      const baseQNum = String(targetQ.question_number || "NEW").replace(/-(?:TWIN|SIMILAR|T|S)\d+$/i, "");
+      const origBookName = String(targetQ.source_book_name || targetQ.book_name || "").trim();
+      const origPage = targetQ.final_printed_page ?? targetQ.detected_page_num ?? null;
+      const taxCode = targetQ.taxonomy_id ? String(targetQ.taxonomy_id).trim().toUpperCase() : null;
+      const syncedItemId = targetQ.item_id || (taxCode && /-\d{3}$/.test(taxCode) ? taxCode : null);
 
       const twinInserts: any[] = [];
       let replacementUiData: any = null;
@@ -692,8 +650,11 @@ export default function RightPreview({ examData }: { examData: any }) {
       // 사용자가 시험지 교체 체크박스를 켠 문항이 있을 때만 교체 대상으로 지정 (체크 해제 시 null -> 시험지 교체 안 함)
 
       for (const twin of selectedTwinsToSave) {
-        const targetBook = twin.question_type === "유사" ? similarTargetBook : twinTargetBook;
-        const suffix = twin.question_type === "유사" ? `S${sCount++}` : `T${tCount++}`;
+        const rawTargetBook = twin.question_type === "유사" ? similarTargetBook : twinTargetBook;
+        const targetBook =
+          String(rawTargetBook || "문제은행 (파생)")
+            .replace(/\s*(?:쌍둥이|유사|TWIN|SIMILAR)\s*$/i, "")
+            .trim() || "문제은행 (파생)";
         const newQId = generateUUID();
 
         // 새로 생성된 SVG 도형/그래프 코드가 있으면 300DPI PNG로 렌더링 후 Supabase Storage에 자동 업로드
@@ -721,13 +682,13 @@ export default function RightPreview({ examData }: { examData: any }) {
 
         const dbRow = {
           question_id: newQId,
-          parent_question_id: targetParentId,
+          parent_question_id: null,
           source_book_name: targetBook,
           book_name: targetBook,
           pdf_source: targetQ.pdf_source || null,
           detected_page_num: targetQ.detected_page_num || 0,
           final_printed_page: targetQ.final_printed_page,
-          question_number: `${baseQNum}-${suffix}`,
+          question_number: baseQNum,
           sub_num: targetQ.sub_num || 0,
           question: twin.question,
           question_2:
@@ -739,7 +700,8 @@ export default function RightPreview({ examData }: { examData: any }) {
           step_2_approach: twin.step_2_approach,
           step_3_process: twin.step_3_process,
           step_4_conclusion: twin.step_4_conclusion,
-          taxonomy_id: targetQ.taxonomy_id,
+          item_id: syncedItemId,
+          taxonomy_id: taxCode,
           taxonomy_name: targetQ.taxonomy_name || null,
           sub_taxonomy_id: targetQ.sub_taxonomy_id || null,
           sub_taxonomy_name: targetQ.sub_taxonomy_name || null,
@@ -751,7 +713,16 @@ export default function RightPreview({ examData }: { examData: any }) {
           ai_gradable: targetQ.ai_gradable,
           is_human_verified: true,
           problem_type: targetQ.problem_type || null,
-          derivation_type: twin.question_type === "유사" ? "유사" : "TWIN",
+          derivation_type: "DERIVED",
+          raw_source_tags: {
+            generated_from: {
+              question_id: currentRealId || null,
+              book_name: origBookName || null,
+              page: origPage,
+              question_number: baseQNum,
+            },
+            generated_by: "AI",
+          },
           image_url: finalImg1Url,
           image_2_url: finalImg2Url,
           answer_image_url: finalAnsImgUrl,
@@ -1855,12 +1826,10 @@ export default function RightPreview({ examData }: { examData: any }) {
                         onChange={(e) => setTwinTargetBook(e.target.value)}
                         className="px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-indigo-700 bg-indigo-50 outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm cursor-pointer text-sm"
                       >
-                        <option value={`${baseBook} 쌍둥이`}>{baseBook} 쌍둥이</option>
-                        {parentBookName && parentBookName !== baseBook && (
-                          <option value={`${parentBookName} 쌍둥이`}>
-                            {parentBookName} 쌍둥이 (부모 교재 기준)
-                          </option>
-                        )}
+                        <option value="문제은행 (파생)">문제은행 (파생)</option>
+                        <option value={`${baseBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제`}>
+                          {baseBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제
+                        </option>
                         <option value="주간테스트">주간테스트</option>
                         <option value="중간테스트">중간테스트</option>
                         <option value="분기테스트">분기테스트</option>
@@ -1874,12 +1843,10 @@ export default function RightPreview({ examData }: { examData: any }) {
                         onChange={(e) => setSimilarTargetBook(e.target.value)}
                         className="px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-amber-700 bg-amber-50 outline-none focus:ring-2 focus:ring-amber-500 shadow-sm cursor-pointer text-sm"
                       >
-                        <option value={`${baseBook} 유사`}>{baseBook} 유사</option>
-                        {parentBookName && parentBookName !== baseBook && (
-                          <option value={`${parentBookName} 유사`}>
-                            {parentBookName} 유사 (부모 교재 기준)
-                          </option>
-                        )}
+                        <option value="문제은행 (파생)">문제은행 (파생)</option>
+                        <option value={`${baseBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제`}>
+                          {baseBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제
+                        </option>
                         <option value="주간테스트">주간테스트</option>
                         <option value="중간테스트">중간테스트</option>
                         <option value="분기테스트">분기테스트</option>

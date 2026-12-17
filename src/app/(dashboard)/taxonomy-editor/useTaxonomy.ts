@@ -13,6 +13,8 @@ import {
 import {
   fetchSupersededLineageInfo,
   filterLatestQuestionsForBook,
+  isDraftEditionBookName,
+  isDraftEditionQuestionRow,
 } from "@/lib/questionLatestVersionFilter";
 import { executeInteractiveQuestionDelete } from "@/lib/questionSafeDeleteClient";
 import { taxSort, generateUUID, sortQuestionsList, fetchAllRows, getCleanUrl } from "./taxonomyUtils";
@@ -170,17 +172,22 @@ export const isExcludedDiagnosticBookName = (name?: any): boolean => {
   return isConfidentialExamText(name);
 };
 
-export const isExcludedDiagnosticQuestionRow = (q: any): boolean => {
-  return isConfidentialQuestionObj(q);
+export const isExcludedEditorBookName = (name?: any, lineage?: any): boolean => {
+  return isConfidentialExamText(name) || isDraftEditionBookName(name, lineage);
+};
+
+export const isExcludedDiagnosticQuestionRow = (q: any, lineage?: any): boolean => {
+  return isConfidentialQuestionObj(q) || isDraftEditionQuestionRow(q, lineage);
 };
 
 // 🌟 탭 내 페이지 이동 및 재방문 시 재다운로드(수만 건 풀스캔) 방지를 위한 다계층 캐시
 const MASTER_TAXONOMY_TTL_MS = 60 * 60 * 1000;
-const WORKBOOKS_CACHE_KEY = "logica_taxonomy_workbooks_v7";
+const WORKBOOKS_CACHE_KEY = "logica_taxonomy_workbooks_v8";
 const LEGACY_WORKBOOKS_CACHE_KEYS = [
   "logica_taxonomy_workbooks_v4",
   "logica_taxonomy_workbooks_v5",
   "logica_taxonomy_workbooks_v6",
+  "logica_taxonomy_workbooks_v7",
 ];
 const PERMS_CACHE_KEY = "logica_taxonomy_perms_v1";
 const WORKBOOKS_TTL_MS = 2 * 60 * 60 * 1000; // 2시간 로컬 캐시 (Stale-While-Revalidate)
@@ -222,14 +229,14 @@ function readPersistedWorkbooksCache(): CachedWorkbooksBundle | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (parsed && Array.isArray(parsed.list) && parsed.list.length > 0) {
-      const cleanList = parsed.list.filter((b: string) => b && !isExcludedDiagnosticBookName(b));
+      const cleanList = parsed.list.filter((b: string) => b && !isExcludedEditorBookName(b));
       const cleanQdb = Array.isArray(parsed.questionDbBooks)
-        ? parsed.questionDbBooks.filter((b: string) => b && !isExcludedDiagnosticBookName(b))
+        ? parsed.questionDbBooks.filter((b: string) => b && !isExcludedEditorBookName(b))
         : cleanList;
       const cleanMeta: Record<string, WorkbookDuplicateSummary> = {};
       if (parsed.metaByBook && typeof parsed.metaByBook === "object") {
         for (const k of Object.keys(parsed.metaByBook)) {
-          if (!isExcludedDiagnosticBookName(k)) {
+          if (!isExcludedEditorBookName(k)) {
             cleanMeta[k] = parsed.metaByBook[k];
           }
         }
@@ -521,16 +528,16 @@ export function useTaxonomy() {
   const appendWorkbooksToCache = (newNames: string[], inQdb: boolean = true) => {
     const cleanNew = (newNames || [])
       .map((b) => String(b || "").normalize("NFC").trim())
-      .filter((b) => b && !isExcludedDiagnosticBookName(b));
+      .filter((b) => b && !isExcludedEditorBookName(b));
     if (cleanNew.length === 0) return;
 
     setWorkbooks((prev) => {
       const merged = Array.from(new Set([...prev, ...cleanNew]))
-        .filter((b) => b && !isExcludedDiagnosticBookName(b))
+        .filter((b) => b && !isExcludedEditorBookName(b))
         .sort(taxSort);
       const nextQdb = inQdb
         ? Array.from(new Set([...(cachedWorkbooksMemory?.questionDbBooks || []), ...cleanNew]))
-            .filter((b) => b && !isExcludedDiagnosticBookName(b))
+            .filter((b) => b && !isExcludedEditorBookName(b))
             .sort(taxSort)
         : cachedWorkbooksMemory?.questionDbBooks || [];
       const nextMeta: Record<string, WorkbookDuplicateSummary> = {
@@ -573,7 +580,7 @@ export function useTaxonomy() {
           if (Array.isArray(parsedPending)) {
             pendingUploadedBooks = parsedPending
               .map((b: any) => String(b || "").normalize("NFC").trim())
-              .filter((b: string) => b && !isExcludedDiagnosticBookName(b));
+              .filter((b: string) => b && !isExcludedEditorBookName(b));
           }
           sessionStorage.removeItem("logica_pending_new_workbooks");
         }
@@ -585,13 +592,13 @@ export function useTaxonomy() {
         const mergedList =
           pendingUploadedBooks.length > 0
             ? Array.from(new Set([...persisted.list, ...pendingUploadedBooks]))
-                .filter((b) => b && !isExcludedDiagnosticBookName(b))
+                .filter((b) => b && !isExcludedEditorBookName(b))
                 .sort(taxSort)
             : persisted.list;
         const mergedQdb =
           pendingUploadedBooks.length > 0
             ? Array.from(new Set([...persisted.questionDbBooks, ...pendingUploadedBooks]))
-                .filter((b) => b && !isExcludedDiagnosticBookName(b))
+                .filter((b) => b && !isExcludedEditorBookName(b))
                 .sort(taxSort)
             : persisted.questionDbBooks;
 
@@ -620,13 +627,14 @@ export function useTaxonomy() {
         // 캐시가 전혀 없는 첫 방문 시에도 textbook 제목(수백 건, ~40ms)을 먼저 띄워 즉시 선택 가능하게 함
         supabase
           .from("textbook")
-          .select("title")
+          .select("title, edition_status")
           .limit(1000)
           .then(({ data }) => {
             if (!data || data.length === 0) return;
             const fastTitles = data
+              .filter((t: any) => String(t?.edition_status || "").toUpperCase() !== "DRAFT")
               .map((t: any) => String(t?.title || "").normalize("NFC").trim())
-              .filter((t: string) => t && !isExcludedDiagnosticBookName(t));
+              .filter((t: string) => t && !isExcludedEditorBookName(t));
             if (fastTitles.length > 0) {
               setWorkbooks((prev) =>
                 prev.length > 0
@@ -654,7 +662,7 @@ export function useTaxonomy() {
               ])
             )
               .map((b: any) => String(b || "").normalize("NFC").trim())
-              .filter((b: string) => b && !isExcludedDiagnosticBookName(b))
+              .filter((b: string) => b && !isExcludedEditorBookName(b))
               .sort(taxSort);
 
             const srvQdb = Array.from(
@@ -664,13 +672,13 @@ export function useTaxonomy() {
               ])
             )
               .map((b: any) => String(b || "").normalize("NFC").trim())
-              .filter((b: string) => b && !isExcludedDiagnosticBookName(b))
+              .filter((b: string) => b && !isExcludedEditorBookName(b))
               .sort(taxSort);
 
             const srvMeta: Record<string, WorkbookDuplicateSummary> = {};
             if (srvJson.metaByBook && typeof srvJson.metaByBook === "object") {
               for (const k of Object.keys(srvJson.metaByBook)) {
-                if (!isExcludedDiagnosticBookName(k)) {
+                if (!isExcludedEditorBookName(k)) {
                   srvMeta[k] = srvJson.metaByBook[k];
                 }
               }
@@ -881,7 +889,7 @@ export function useTaxonomy() {
   const fetchQuestions = async (bookOverride?: any) => {
     const targetBook = typeof bookOverride === "string" ? bookOverride : selectedBook;
     if (!targetBook) return;
-    if (isExcludedDiagnosticBookName(targetBook)) {
+    if (isExcludedEditorBookName(targetBook)) {
       setQuestions([]);
       setSelectedQuestion(null);
       return;
@@ -953,10 +961,11 @@ export function useTaxonomy() {
           .from("textbook")
           .select("book_id, edition_status")
           .eq("title", targetBook);
-        const bookIds = (tbRows || []).map((t: any) => t?.book_id).filter(Boolean);
-        const hasDraftBook = (tbRows || []).some(
-          (t: any) => String(t?.edition_status || "").toUpperCase() === "DRAFT"
+        const nonDraftBooks = (tbRows || []).filter(
+          (t: any) => String(t?.edition_status || "").toUpperCase() !== "DRAFT"
         );
+        const isOnlyDraftBook = Boolean((tbRows || []).length > 0 && nonDraftBooks.length === 0);
+        const bookIds = nonDraftBooks.map((t: any) => t?.book_id).filter(Boolean);
         if (bookIds.length > 0) {
           let from2 = 0;
           while (true) {
@@ -978,17 +987,29 @@ export function useTaxonomy() {
         }
         return {
           placementsByQid,
-          isManagedDraft: Boolean(hasDraftBook && placementsByQid.size > 0),
+          isManagedDraft: false,
+          isOnlyDraftBook,
         };
       };
 
-      const [directRows, placementBundle, lineageInfo] = await Promise.all([
+      const [rawDirectRows, placementBundle, lineageInfo] = await Promise.all([
         fetchDirectQuestions(),
         fetchTextbookPlacements(),
         fetchSupersededLineageInfo(supabase),
       ]);
-      const { placementsByQid, isManagedDraft } = placementBundle;
+      const { placementsByQid, isManagedDraft, isOnlyDraftBook } = placementBundle;
       if (fetchSeqRef.current !== mySeq) return;
+
+      // 개정 초안(DRAFT) 교재는 정식 출간 전까지 /taxonomy-editor 에서 불러오지 않도록 차단
+      if (isOnlyDraftBook || isDraftEditionBookName(normTarget, lineageInfo)) {
+        setQuestions([]);
+        setSelectedQuestion(null);
+        return;
+      }
+
+      const directRows = rawDirectRows.filter(
+        (r: any) => !isExcludedDiagnosticQuestionRow(r, lineageInfo)
+      );
 
       const applyPlacementMeta = (q: any) => {
         if (!q?.question_id) return;
@@ -1050,7 +1071,7 @@ export function useTaxonomy() {
         const extraResults = await Promise.all(extraPromises);
         extraResults.forEach(({ data }: any) => {
           (data || []).forEach((q: any) => {
-            if (q?.is_hidden || isExcludedDiagnosticQuestionRow(q)) return;
+            if (q?.is_hidden || isExcludedDiagnosticQuestionRow(q, lineageInfo)) return;
             q._linkedToSelectedBook = true;
             applyPlacementMeta(q);
             const k = String(q.question_id).trim().toLowerCase();
@@ -1161,7 +1182,7 @@ export function useTaxonomy() {
             if (fetchSeqRef.current !== mySeq) return;
             parentResults.forEach(({ data }: any) => {
               (data || []).forEach((p: any) => {
-                if (!isExcludedDiagnosticQuestionRow(p)) {
+                if (!isExcludedDiagnosticQuestionRow(p, lineageInfo)) {
                   allTreeItems.push(p);
                   externalItems.push(p);
                   addedExternal = true;
@@ -1188,7 +1209,7 @@ export function useTaxonomy() {
             let addedInWave = false;
             childResults.forEach(({ data }: any) => {
               (data || []).forEach((c: any) => {
-                if (isExcludedDiagnosticQuestionRow(c)) return;
+                if (isExcludedDiagnosticQuestionRow(c, lineageInfo)) return;
                 const k = String(c.question_id).trim().toLowerCase();
                 if (!activeCurrentQids.has(k) && !currentQids.has(k)) {
                   activeCurrentQids.add(k);
@@ -1207,7 +1228,7 @@ export function useTaxonomy() {
             await hydrateMissingQuestionImages(supabase, externalItems);
             const finalMap = new Map<string, any>();
             [...fetchedQuestions, ...externalItems].forEach((q: any) => {
-              if (!isExcludedDiagnosticQuestionRow(q) && q?.question_id) {
+              if (!isExcludedDiagnosticQuestionRow(q, lineageInfo) && q?.question_id) {
                 finalMap.set(q.question_id, q);
               }
             });
@@ -1914,8 +1935,8 @@ export function useTaxonomy() {
     setGeneratedTwins([]);
     
     if (!isTwinModalOpen) {
-      setTwinTargetBook(`${selectedBook} 쌍둥이`);
-      setSimilarTargetBook(`${selectedBook} 유사`);
+      setTwinTargetBook("문제은행 (파생)");
+      setSimilarTargetBook("문제은행 (파생)");
       setIsTwinModalOpen(true);
     }
 
@@ -2075,49 +2096,18 @@ export function useTaxonomy() {
 
     setIsLoading(true);
     try {
-      // 🌟 선택한 문항이 이미 부모를 가진 자식(쌍둥이/유사) 문항이라면, 그 부모(최상위 루트)의 ID를 물려받아 '형제 문항(부모의 쌍둥이)'으로 들어가도록 설정!
-      let targetParentId = selectedQuestion.question_id;
-      const rawPid = selectedQuestion.parent_question_id;
-      if (rawPid && String(rawPid).trim() !== '' && String(rawPid).trim().toLowerCase() !== 'null') {
-        let currPid = String(rawPid).trim();
-        const visited = new Set<string>();
-        while (currPid && !visited.has(currPid.toLowerCase())) {
-          visited.add(currPid.toLowerCase());
-          const pObj = allQMap.get(currPid.toLowerCase());
-          if (
-            pObj &&
-            pObj.parent_question_id &&
-            String(pObj.parent_question_id).trim() !== '' &&
-            String(pObj.parent_question_id).trim().toLowerCase() !== 'null'
-          ) {
-            currPid = String(pObj.parent_question_id).trim();
-          } else {
-            break;
-          }
-        }
-        targetParentId = currPid;
-      }
-
-      // 🌟 기존 형제 문항들의 번호(-T1, -S1 등)를 확인하여 중복 없는 다음 순번(T1, T2... / S1, S2...) 자동 부여
-      const baseQNum = String(selectedQuestion.question_number || 'NEW').replace(/-[TS]\d+$/i, '');
-      const existingSiblings = getDescendants(String(targetParentId).trim().toLowerCase());
-      let maxT = 0;
-      let maxS = 0;
-      existingSiblings.forEach((sib: any) => {
-        const qn = String(sib.question_number || '');
-        const mT = qn.match(/-T(\d+)$/i);
-        if (mT) maxT = Math.max(maxT, parseInt(mT[1], 10) || 0);
-        const mS = qn.match(/-S(\d+)$/i);
-        if (mS) maxS = Math.max(maxS, parseInt(mS[1], 10) || 0);
-      });
-
-      let tCount = maxT + 1;
-      let sCount = maxS + 1;
+      const baseQNum = String(selectedQuestion.question_number || 'NEW').replace(/-(?:TWIN|SIMILAR|T|S)\d+$/i, '');
+      const origBookName = String(selectedQuestion.source_book_name || selectedQuestion.book_name || selectedBook || '').trim();
+      const origPage = selectedQuestion.final_printed_page ?? selectedQuestion.detected_page_num ?? null;
+      const taxCode = selectedQuestion.taxonomy_id ? String(selectedQuestion.taxonomy_id).trim().toUpperCase() : null;
+      const syncedItemId = selectedQuestion.item_id || (taxCode && /-\d{3}$/.test(taxCode) ? taxCode : null);
 
       const twinInserts: any[] = [];
       for (const twin of selectedTwinsToSave) {
-        const targetBook = twin.question_type === '유사' ? similarTargetBook : twinTargetBook;
-        const suffix = twin.question_type === '유사' ? `S${sCount++}` : `T${tCount++}`;
+        const rawTargetBook = twin.question_type === '유사' ? similarTargetBook : twinTargetBook;
+        const targetBook = String(rawTargetBook || '문제은행 (파생)')
+          .replace(/\s*(?:쌍둥이|유사|TWIN|SIMILAR)\s*$/i, '')
+          .trim() || '문제은행 (파생)';
         const newQId = generateUUID();
 
         // 🌟 새로 생성된 SVG 도형/그래프 코드가 있으면 300DPI PNG로 렌더링 후 Supabase Storage에 자동 업로드!
@@ -2144,31 +2134,41 @@ export function useTaxonomy() {
         }
 
         twinInserts.push({
-          question_id: newQId, 
-          parent_question_id: targetParentId,
-          source_book_name: targetBook, 
-          book_name: targetBook,        
+          question_id: newQId,
+          parent_question_id: null,
+          source_book_name: targetBook,
+          book_name: targetBook,
           detected_page_num: selectedQuestion.detected_page_num || 0,
-          final_printed_page: selectedQuestion.final_printed_page, 
-          question_number: `${baseQNum}-${suffix}`, 
-          question: twin.question, 
+          final_printed_page: selectedQuestion.final_printed_page,
+          question_number: baseQNum,
+          question: twin.question,
           question_2: twin.question_2 !== undefined && twin.question_2 !== '' ? twin.question_2 : (selectedQuestion.question_2 || null),
-          answer: twin.answer, 
-          step_1_concept: twin.step_1_concept, 
-          step_2_approach: twin.step_2_approach, 
-          step_3_process: twin.step_3_process, 
+          answer: twin.answer,
+          step_1_concept: twin.step_1_concept,
+          step_2_approach: twin.step_2_approach,
+          step_3_process: twin.step_3_process,
           step_4_conclusion: twin.step_4_conclusion,
-          taxonomy_id: selectedQuestion.taxonomy_id,
+          item_id: syncedItemId,
+          taxonomy_id: taxCode,
           taxonomy_name: selectedQuestion.taxonomy_name || null,
           sub_taxonomy_id: selectedQuestion.sub_taxonomy_id || null,
           sub_taxonomy_name: selectedQuestion.sub_taxonomy_name || null,
           thk_taxonomy_id: selectedQuestion.thk_taxonomy_id || null,
           thk_taxonomy_name: selectedQuestion.thk_taxonomy_name || null,
-          difficulty: selectedQuestion.difficulty || '중', 
+          difficulty: selectedQuestion.difficulty || '중',
           is_human_verified: true,
           problem_type: selectedQuestion.problem_type || null,
-          derivation_type: twin.question_type === '유사' ? '유사' : 'TWIN',
-          
+          derivation_type: 'DERIVED',
+          raw_source_tags: {
+            generated_from: {
+              question_id: selectedQuestion.question_id,
+              book_name: origBookName || null,
+              page: origPage,
+              question_number: baseQNum,
+            },
+            generated_by: 'AI',
+          },
+
           // 🌟 새로 렌더링된 이미지 URL(또는 기존 이미지 URL) 및 배율 박스 속성 저장
           image_url: finalImg1Url,
           image_2_url: finalImg2Url,

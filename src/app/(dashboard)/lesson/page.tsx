@@ -9,6 +9,7 @@ import EditBookModal from "@/components/lesson/EditBookModal";
 import AssignBookModal from "@/components/lesson/AssignBookModal";
 import ProgressDetailModal from "@/components/progress/ProgressDetailModal";
 import { isConfidentialExamText } from "@/lib/confidentialExamGuard";
+import { isDraftEditionBookName } from "@/lib/questionLatestVersionFilter";
 
 const unwrap = <T,>(obj: T | T[] | undefined | null): T | undefined => {
   if (Array.isArray(obj)) return obj[0];
@@ -892,20 +893,37 @@ export default function LessonPage() {
 
     const allBooks: any[] = [];
     let from = 0;
+    let includeEditionCols = true;
     while (true) {
+      const cols = includeEditionCols
+        ? "book_id, title, book_type, target_sessions, tenant_id, edition_status, is_archived, created_at"
+        : "book_id, title, book_type, target_sessions, tenant_id, created_at";
       const { data, error } = await supabase
         .from("textbook")
-        .select("book_id, title, book_type, target_sessions, tenant_id, created_at")
+        .select(cols)
         .or(`tenant_id.eq.${validTenantId},tenant_id.is.null`)
         .order("created_at", { ascending: false })
         .range(from, from + 999);
 
       if (error) {
+        if (includeEditionCols) {
+          includeEditionCols = false;
+          continue;
+        }
         console.error("교재 로드 에러:", error);
         break;
       }
       if (!data || data.length === 0) break;
-      allBooks.push(...data.filter((b: any) => !isConfidentialExamText(b?.title)));
+      allBooks.push(
+        ...data.filter((b: any) => {
+          if (!b?.title || isConfidentialExamText(b.title)) return false;
+          // 새 원고 파이프라인 개정 초안(DRAFT) 및 보관(ARCHIVED) 교재는 정식 출간 전까지 교재 배정 목록에서 제외
+          const st = String(b?.edition_status || "").trim().toUpperCase();
+          if (st === "DRAFT" || st === "ARCHIVED" || b?.is_archived === true) return false;
+          if (st !== "PUBLISHED" && isDraftEditionBookName(b.title)) return false;
+          return true;
+        })
+      );
       if (data.length < 1000) break;
       from += 1000;
     }
