@@ -418,7 +418,7 @@ function SmartCropImg({
       style={
         isFitFullWidth
           ? {
-              width: "100%",
+              width: "9999px",
               maxWidth: "100%",
               height: "auto",
               display: "block",
@@ -454,9 +454,7 @@ function SmartCropImg({
 
   return (
     <div
-      className={`relative group/crop align-top max-w-full ${
-        isFitFullWidth ? "block w-full" : "inline-block w-fit"
-      }`}
+      className="relative group/crop inline-block w-fit align-top max-w-full"
     >
       {imgEl}
 
@@ -2716,12 +2714,17 @@ const PreviewMathHtml = React.memo(function PreviewMathHtml({
           }
           if (seg.kind === "fig") {
             return (
-              <div key={idx} className="pt-1 pb-0.5 max-w-full flex flex-col items-start">
-                <SmartCropImg
-                  src={seg.url}
-                  scale={baseScale * seg.mult}
-                  className="rounded-xl bg-white p-2.5 border border-slate-200/90"
-                />
+              <div key={idx} className="pt-1 pb-0.5 w-full flex justify-start">
+                <div
+                  className="w-fit max-w-full flex justify-center"
+                  style={{ minWidth: "min(100%, calc(93.33% - 72px))" }}
+                >
+                  <SmartCropImg
+                    src={seg.url}
+                    scale={baseScale * seg.mult}
+                    className="rounded-xl bg-white p-2.5 border border-slate-200/90"
+                  />
+                </div>
               </div>
             );
           }
@@ -7917,22 +7920,30 @@ function BoardPreviewInner() {
                         )}
 
                         {useImageCard ? (
-                          <div className="w-full max-w-[75%] flex-1 flex items-center justify-start bg-white rounded-xl p-4 border border-sky-100 overflow-hidden">
-                            <SmartCropImg src={String(cardImg)} scale={imgScale} alt={typeLbl} />
+                          <div className="w-full flex-1 flex items-center justify-start">
+                            <div className="min-w-[70%] w-fit max-w-full flex justify-center">
+                              <div className="inline-block max-w-full bg-white rounded-xl p-4 border border-sky-100 overflow-hidden">
+                                <SmartCropImg src={String(cardImg)} scale={imgScale} alt={typeLbl} />
+                              </div>
+                            </div>
                           </div>
                         ) : (
-                          <div className="w-full max-w-[75%] flex-1 flex flex-col justify-between gap-4">
-                            <PreviewMathHtml
-                              className={`text-[24px] leading-[1.72] font-bold tracking-tight break-keep ${theme.bodyText}`}
-                              html={renderBoardMathHtml(np.content, isDark)}
-                            />
+                          <div className="w-full flex-1 flex flex-col justify-between gap-4">
+                            <div className="w-full max-w-[75%]">
+                              <PreviewMathHtml
+                                className={`text-[24px] leading-[1.72] font-bold tracking-tight break-keep ${theme.bodyText}`}
+                                html={renderBoardMathHtml(np.content, isDark)}
+                              />
+                            </div>
                             {cardImg && np.block_type !== "CONCEPT_NOTE" && (
-                              <div className="mt-2 max-w-full">
-                                <SmartCropImg
-                                  src={String(cardImg)}
-                                  scale={imgScale}
-                                  className="rounded-xl border bg-white p-2"
-                                />
+                              <div className="mt-2 w-full flex justify-start">
+                                <div className="min-w-[70%] w-fit max-w-full flex justify-center">
+                                  <SmartCropImg
+                                    src={String(cardImg)}
+                                    scale={imgScale}
+                                    className="rounded-xl border bg-white p-2"
+                                  />
+                                </div>
                               </div>
                             )}
                           </div>
@@ -8045,107 +8056,6 @@ function BoardPreviewInner() {
                                 html={renderBoardMathHtml(unit.commonStem, isDark)}
                               />
                             )}
-
-                            {/* 공통 발문 그림(예: 22번의 공통 수식 카드, 단일/다중 공통 도식 및 표) */}
-                            {unit.sharedImages.length > 0 && (
-                              <div className="pt-1 max-w-full flex flex-col items-start gap-3">
-                                {unit.sharedImages.map((imgSrc) => (
-                                  <div key={imgSrc} className="relative group/img inline-block max-w-full">
-                                    <SmartCropImg
-                                      src={imgSrc}
-                                      scale={imgScale}
-                                      className="rounded-xl bg-white p-2.5 border border-slate-200/90"
-                                    />
-                                    {firstProb && problems.length > 1 && (
-                                      <button
-                                        type="button"
-                                        disabled={actionBusy}
-                                        onClick={() =>
-                                          openImageMoveBar(
-                                            firstProb,
-                                            imgSrc,
-                                            firstProb.image_2_url === imgSrc && firstProb.image_url !== imgSrc
-                                              ? "img2"
-                                              : "img1",
-                                            false,
-                                            "copy",
-                                            true
-                                          )
-                                        }
-                                        className="opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition absolute top-2 left-2 z-10 px-2.5 py-1 rounded-lg bg-sky-600/95 hover:bg-sky-700 text-white text-[11px] font-black shadow-sm"
-                                        title="이 공통 이미지를 다른 쪽이나 다른 문항 번호에도 메인/공통 이미지로 붙입니다."
-                                      >
-                                        📋 다른 번호에 붙이기
-                                      </button>
-                                    )}
-                                  </div>
-                                ))}
-                                {firstProb && movingImgState?.fromSharedArea && renderImageTransferBar(firstProb, false)}
-                              </div>
-                            )}
-
-                            {!isMultiSub && !unit.members[0]?.subPrompt && firstProb && (
-                              <>
-                                {unit.members[0].ownImages.length > 0 && (
-                                  <div className="pt-2 max-w-full flex flex-col items-start gap-3">
-                                    {unit.members[0].ownImages.map((u) => (
-                                      <div key={u} className="relative group/img inline-block max-w-full">
-                                        <SmartCropImg
-                                          src={u}
-                                          scale={imgScale}
-                                          className="rounded-xl bg-white p-3 border border-slate-200/90"
-                                        />
-                                        {problems.length > 1 && (
-                                          <button
-                                            type="button"
-                                            disabled={actionBusy}
-                                            onClick={() =>
-                                              openImageMoveBar(
-                                                firstProb,
-                                                u,
-                                                firstProb.image_2_url === u && firstProb.image_url !== u
-                                                  ? "img2"
-                                                  : "img1",
-                                                false,
-                                                "copy"
-                                              )
-                                            }
-                                            className="opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition absolute top-2 left-2 z-10 px-2.5 py-1 rounded-lg bg-sky-600/95 hover:bg-sky-700 text-white text-[11px] font-black shadow-sm"
-                                            title="이 이미지를 다른 쪽이나 다른 문항 번호에 메인/보조 이미지로 붙이거나 이동합니다."
-                                          >
-                                            📋 다른 번호에 붙이기
-                                          </button>
-                                        )}
-                                      </div>
-                                    ))}
-                                  </div>
-                                )}
-
-                                {firstProb.question_2 && (
-                                  <PreviewMathHtml
-                                    className={`text-[23px] leading-[1.68] font-bold break-keep ${theme.bodyText}`}
-                                    html={renderBoardMathHtml(firstProb.question_2, isDark)}
-                                  />
-                                )}
-
-                                {Array.isArray(firstProb.options) && firstProb.options.length > 0 && (
-                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-2 max-w-full">
-                                    {firstProb.options.map((opt: any, oIdx: number) => (
-                                      <PreviewMathHtml
-                                        key={oIdx}
-                                        className={`px-4 py-2 rounded-xl border text-[21px] font-bold ${
-                                          isDark ? "border-slate-700 bg-slate-800" : "border-slate-200 bg-slate-50"
-                                        } ${theme.bodyText}`}
-                                        html={`${"①②③④⑤"[oIdx] || `${oIdx + 1}.`} ${renderBoardMathHtml(
-                                          typeof opt === "string" ? opt : opt?.text || JSON.stringify(opt),
-                                          isDark
-                                        )}`}
-                                      />
-                                    ))}
-                                  </div>
-                                )}
-                              </>
-                            )}
                           </div>
                           </div>
 
@@ -8230,6 +8140,119 @@ function BoardPreviewInner() {
                           </div>
                         </div>
 
+                        {/* 공통 발문 그림: 좌측 70% 영역 기준 중앙(35% 중심), 폭 70% 초과 시 좌측 끝(0%)부터 최대 100%까지 자동 배치 */}
+                        {unit.sharedImages.length > 0 && (
+                          <div className="pt-1 w-full flex flex-col items-start gap-3">
+                            {unit.sharedImages.map((imgSrc) => (
+                              <div key={imgSrc} className="w-full flex justify-start">
+                                <div className="min-w-[70%] w-fit max-w-full flex justify-center">
+                                  <div className="relative group/img inline-block max-w-full">
+                                    <SmartCropImg
+                                      src={imgSrc}
+                                      scale={imgScale}
+                                      className="rounded-xl bg-white p-2.5 border border-slate-200/90"
+                                    />
+                                    {firstProb && problems.length > 1 && (
+                                      <button
+                                        type="button"
+                                        disabled={actionBusy}
+                                        onClick={() =>
+                                          openImageMoveBar(
+                                            firstProb,
+                                            imgSrc,
+                                            firstProb.image_2_url === imgSrc && firstProb.image_url !== imgSrc
+                                              ? "img2"
+                                              : "img1",
+                                            false,
+                                            "copy",
+                                            true
+                                          )
+                                        }
+                                        className="opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition absolute top-2 left-2 z-10 px-2.5 py-1 rounded-lg bg-sky-600/95 hover:bg-sky-700 text-white text-[11px] font-black shadow-sm"
+                                        title="이 공통 이미지를 다른 쪽이나 다른 문항 번호에도 메인/공통 이미지로 붙입니다."
+                                      >
+                                        📋 다른 번호에 붙이기
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            ))}
+                            {firstProb && movingImgState?.fromSharedArea && (
+                              <div className="w-full max-w-[75%]">{renderImageTransferBar(firstProb, false)}</div>
+                            )}
+                          </div>
+                        )}
+
+                        {!isMultiSub && !unit.members[0]?.subPrompt && firstProb && (
+                          <div className="w-full space-y-3">
+                            {unit.members[0].ownImages.length > 0 && (
+                              <div className="pt-1 w-full flex flex-col items-start gap-3">
+                                {unit.members[0].ownImages.map((u) => (
+                                  <div key={u} className="w-full flex justify-start">
+                                    <div className="min-w-[70%] w-fit max-w-full flex justify-center">
+                                      <div className="relative group/img inline-block max-w-full">
+                                        <SmartCropImg
+                                          src={u}
+                                          scale={imgScale}
+                                          className="rounded-xl bg-white p-3 border border-slate-200/90"
+                                        />
+                                        {problems.length > 1 && (
+                                          <button
+                                            type="button"
+                                            disabled={actionBusy}
+                                            onClick={() =>
+                                              openImageMoveBar(
+                                                firstProb,
+                                                u,
+                                                firstProb.image_2_url === u && firstProb.image_url !== u
+                                                  ? "img2"
+                                                  : "img1",
+                                                false,
+                                                "copy"
+                                              )
+                                            }
+                                            className="opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition absolute top-2 left-2 z-10 px-2.5 py-1 rounded-lg bg-sky-600/95 hover:bg-sky-700 text-white text-[11px] font-black shadow-sm"
+                                            title="이 이미지를 다른 쪽이나 다른 문항 번호에 메인/보조 이미지로 붙이거나 이동합니다."
+                                          >
+                                            📋 다른 번호에 붙이기
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {firstProb.question_2 && (
+                              <div className="w-full max-w-[75%] pl-[3.35rem]">
+                                <PreviewMathHtml
+                                  className={`text-[23px] leading-[1.68] font-bold break-keep ${theme.bodyText}`}
+                                  html={renderBoardMathHtml(firstProb.question_2, isDark)}
+                                />
+                              </div>
+                            )}
+
+                            {Array.isArray(firstProb.options) && firstProb.options.length > 0 && (
+                              <div className="w-full max-w-[75%] pl-[3.35rem] grid grid-cols-1 md:grid-cols-2 gap-2.5 pt-2">
+                                {firstProb.options.map((opt: any, oIdx: number) => (
+                                  <PreviewMathHtml
+                                    key={oIdx}
+                                    className={`px-4 py-2 rounded-xl border text-[21px] font-bold ${
+                                      isDark ? "border-slate-700 bg-slate-800" : "border-slate-200 bg-slate-50"
+                                    } ${theme.bodyText}`}
+                                    html={`${"①②③④⑤"[oIdx] || `${oIdx + 1}.`} ${renderBoardMathHtml(
+                                      typeof opt === "string" ? opt : opt?.text || JSON.stringify(opt),
+                                      isDark
+                                    )}`}
+                                  />
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         {firstProb &&
                           !isMultiSub &&
                           !unit.members[0]?.subPrompt &&
@@ -8273,7 +8296,7 @@ function BoardPreviewInner() {
                                     }`}
                                   >
                                   <div className="flex items-start justify-between gap-3">
-                                    <div className="w-full max-w-[75%] min-w-0 space-y-3">
+                                    <div className="w-full max-w-[75%] min-w-0">
                                       {(!onlySubMarker ||
                                         (ownImages.length === 0 && !q2HasOwnSubMarker) ||
                                         forceShowSubMarker) &&
@@ -8283,44 +8306,6 @@ function BoardPreviewInner() {
                                             html={renderBoardMathHtml(subPrompt, isDark)}
                                           />
                                         )}
-                                      {ownImages.length > 0 && (
-                                        <div className="max-w-full flex flex-col items-start gap-3 pt-1">
-                                          {ownImages.map((u) => (
-                                            <div key={u} className="relative group/img inline-block max-w-full">
-                                              <SmartCropImg
-                                                src={u}
-                                                scale={imgScale}
-                                                className="rounded-xl bg-white p-2.5 border border-slate-200"
-                                              />
-                                              {problems.length > 1 && (
-                                                <button
-                                                  type="button"
-                                                  disabled={actionBusy}
-                                                  onClick={() =>
-                                                    openImageMoveBar(
-                                                      prob,
-                                                      u,
-                                                      prob.image_2_url === u && prob.image_url !== u ? "img2" : "img1",
-                                                      false,
-                                                      "copy"
-                                                    )
-                                                  }
-                                                  className="opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition absolute top-2 left-2 z-10 px-2.5 py-1 rounded-lg bg-sky-600/95 hover:bg-sky-700 text-white text-[11px] font-black shadow-sm"
-                                                  title="이 이미지를 다른 쪽(예: 다음 쪽 (2)번)이나 다른 번호에 메인/보조 이미지로 붙입니다."
-                                                >
-                                                  📋 다른 번호에 붙이기
-                                                </button>
-                                              )}
-                                            </div>
-                                          ))}
-                                        </div>
-                                      )}
-                                      {prob.question_2 && (
-                                        <PreviewMathHtml
-                                          className={`text-[22px] leading-[1.68] font-bold whitespace-pre-line break-keep ${theme.bodyText}`}
-                                          html={renderBoardMathHtml(prob.question_2, isDark)}
-                                        />
-                                      )}
                                     </div>
                                     <div className="shrink-0 flex items-center gap-1.5">
                                       {ownImages.length > 0 && problems.length > 1 && (
@@ -8365,6 +8350,53 @@ function BoardPreviewInner() {
                                       </button>
                                     </div>
                                   </div>
+                                  {ownImages.length > 0 && (
+                                    <div className="w-full flex flex-col items-start gap-3 pt-1">
+                                      {ownImages.map((u) => (
+                                        <div key={u} className="w-full flex justify-start">
+                                          <div
+                                            className="w-fit max-w-full flex justify-center"
+                                            style={{ minWidth: "min(100%, calc(70% - 23px))" }}
+                                          >
+                                            <div className="relative group/img inline-block max-w-full">
+                                              <SmartCropImg
+                                                src={u}
+                                                scale={imgScale}
+                                                className="rounded-xl bg-white p-2.5 border border-slate-200"
+                                              />
+                                              {problems.length > 1 && (
+                                                <button
+                                                  type="button"
+                                                  disabled={actionBusy}
+                                                  onClick={() =>
+                                                    openImageMoveBar(
+                                                      prob,
+                                                      u,
+                                                      prob.image_2_url === u && prob.image_url !== u ? "img2" : "img1",
+                                                      false,
+                                                      "copy"
+                                                    )
+                                                  }
+                                                  className="opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition absolute top-2 left-2 z-10 px-2.5 py-1 rounded-lg bg-sky-600/95 hover:bg-sky-700 text-white text-[11px] font-black shadow-sm"
+                                                  title="이 이미지를 다른 쪽(예: 다음 쪽 (2)번)이나 다른 번호에 메인/보조 이미지로 붙입니다."
+                                                >
+                                                  📋 다른 번호에 붙이기
+                                                </button>
+                                              )}
+                                            </div>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {prob.question_2 && (
+                                    <div className="w-full max-w-[75%]">
+                                      <PreviewMathHtml
+                                        className={`text-[22px] leading-[1.68] font-bold whitespace-pre-line break-keep ${theme.bodyText}`}
+                                        html={renderBoardMathHtml(prob.question_2, isDark)}
+                                      />
+                                    </div>
+                                  )}
                                   {!movingImgState?.fromSharedArea && renderImageTransferBar(prob, false)}
                                   {showAnswers && (prob.answer || prob.explanation) && (
                                     <div className="pt-2.5 border-t border-amber-300/60 text-base font-bold text-amber-700 dark:text-amber-300">
@@ -8445,13 +8477,17 @@ function BoardPreviewInner() {
                     html={renderBoardMathHtml(projectedTwin.question, false)}
                   />
                   {projectedTwin.svg && (
-                    <div
-                      className="max-w-lg rounded-xl border p-3 bg-slate-50"
-                      dangerouslySetInnerHTML={{ __html: String(projectedTwin.svg) }}
-                    />
+                    <div className="w-full flex justify-center">
+                      <div
+                        className="max-w-lg rounded-xl border p-3 bg-slate-50"
+                        dangerouslySetInnerHTML={{ __html: String(projectedTwin.svg) }}
+                      />
+                    </div>
                   )}
                   {[projectedTwin.image_url, projectedTwin.image_2_url].filter(Boolean).map((u: string) => (
-                    <SmartCropImg key={u} src={u} scale={imgScale} className="rounded-xl border bg-white p-2.5" />
+                    <div key={u} className="w-full flex justify-center">
+                      <SmartCropImg src={u} scale={imgScale} className="rounded-xl border bg-white p-2.5" />
+                    </div>
                   ))}
                   {projectedTwin.question_2 && (
                     <PreviewMathHtml
