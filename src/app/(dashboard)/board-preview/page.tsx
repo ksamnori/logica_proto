@@ -1877,13 +1877,16 @@ function PdfRetargetCropPanel({
 }
 
 function normalizeMathBlanksBeforeEscape(raw: string): string {
-  // 0) 명시적 필기용 둥근 큰 빈칸 태그([큰빈칸], [큰빈칸:2], [둥근빈칸], [넓은빈칸], [큰네모], [필기칸]) 선변환
+  // 0) 명시적 필기용 둥근 큰 빈칸 태그([큰빈칸], [큰빈칸:2], [둥근빈칸], [둥근큰빈칸], [넓은빈칸], [넓은큰빈칸], [큰네모], [필기칸]) 선변환
   let s = raw
     .replace(
-      /\[(?:큰\s*빈칸|둥근\s*빈칸|큰\s*네모|필기\s*빈칸|필기칸)(?:\s*:\s*([1-8]))?\]/g,
+      /\[(?:큰\s*빈칸|둥근\s*큰?\s*빈칸|큰\s*네모|필기\s*빈칸|필기칸)(?:\s*:\s*([1-8](?:\.[0-9])?))?\]/g,
       (_m, wStr?: string) => `@@BIG_BLANK_${wStr || "1"}@@`
     )
-    .replace(/\[넓은\s*빈칸(?:\s*:\s*([2-8]))?\]/g, (_m, wStr?: string) => `@@BIG_BLANK_${wStr || "2"}@@`);
+    .replace(
+      /\[넓은\s*큰?\s*빈칸(?:\s*:\s*([1-8](?:\.[0-9])?))?\]/g,
+      (_m, wStr?: string) => `@@BIG_BLANK_${wStr || "2"}@@`
+    );
 
   // 1) 단독 수식 빈칸, 둥근 큰 빈칸($▢$) 및 원형 부등호 빈칸($\bigcirc$, $○$)
   s = s.replace(/\$\s*\\boxed\{\\phantom\{([0\s]*)\}\}\s*\$/g, (_m, ph: string) => {
@@ -2345,10 +2348,10 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
 
   // 7) [[BLANK_N]] 및 필기용 둥근 큰 빈칸(@@BIG_BLANK_N@@ / ▢) 치환
   // - 줄 맨 앞(또는 <br/> 직후)에 빈칸 정렬용으로 입력한 연속 공백(2칸 이상)을 보존하고, 연속된 큰 빈칸 사이에는 여유 간격을 자동 부여
-  s = s.replace(/(^|<br\/>)( {2,})(?=@@(?:BIG_)?BLANK_\d+@@)/g, (_m, pre: string, sp: string) => {
+  s = s.replace(/(^|<br\/>)( {2,})(?=@@(?:BIG_)?BLANK_[0-9.]+@@)/g, (_m, pre: string, sp: string) => {
     return `${pre}${sp.replace(/ /g, "&nbsp;")}`;
   });
-  s = s.replace(/(@@BIG_BLANK_\d+@@)( +)(?=@@BIG_BLANK_\d+@@)/g, (_m, tok: string, sp: string) => {
+  s = s.replace(/(@@BIG_BLANK_[0-9.]+@@)( +)(?=@@BIG_BLANK_[0-9.]+@@)/g, (_m, tok: string, sp: string) => {
     const gapEm = Math.min(8.0, 1.15 + Math.max(0, sp.length - 1) * 0.36);
     return `${tok}<span style="display:inline-block;width:${gapEm.toFixed(2)}em;"></span>`;
   });
@@ -2367,16 +2370,19 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
     return `<span style="${boxStyle}min-width:${wEm.toFixed(2)}em;"></span>`;
   });
 
-  // 원본 교재의 답안 기입용 둥근 모서리 큰 네모 빈칸(▢ / [큰빈칸] / [큰빈칸:2] 등) — 전자칠판 판서 필기가 편하도록 넉넉한 크기와 부드러운 라운드 적용
+  // 원본 교재의 답안 기입용 둥근 모서리 큰 네모 빈칸(▢ / [큰빈칸] / [큰빈칸:2] 등) — 전자칠판 판서 필기가 편하도록 큼직한 크기와 부드러운 라운드 적용
   const bigBoxStyle = dark
-    ? "display:inline-block;vertical-align:-0.78em;height:2.18em;margin:0.22em 0.24em;border:2.2px solid #94a3b8;border-radius:0.52em;background:rgba(255,255,255,0.09);"
-    : "display:inline-block;vertical-align:-0.78em;height:2.18em;margin:0.22em 0.24em;border:2.2px solid #94a3b8;border-radius:0.52em;background:#ffffff;box-shadow:0 1px 2px rgba(15,23,42,0.05),inset 0 1px 2px rgba(15,23,42,0.04);";
+    ? "display:inline-block;vertical-align:-1.00em;height:2.72em;margin:0.26em 0.28em;border:2.4px solid #94a3b8;border-radius:0.56em;background:rgba(255,255,255,0.10);"
+    : "display:inline-block;vertical-align:-1.00em;height:2.72em;margin:0.26em 0.28em;border:2.4px solid #64748b;border-radius:0.56em;background:#ffffff;box-shadow:0 1px 2px rgba(15,23,42,0.06),inset 0 1px 2px rgba(15,23,42,0.05);";
 
-  s = s.replace(/(?:@@BIG_BLANK_(\d+)@@|\[\[BIG_BLANK_(\d+)\]\])/g, (_m, a?: string, b?: string) => {
-    const n = parseInt(a || b || "1", 10) || 1;
-    const wEm = n <= 1 ? 2.38 : Math.min(14.0, 2.38 + (n - 1) * 1.72);
-    return `<span style="${bigBoxStyle}min-width:${wEm.toFixed(2)}em;"></span>`;
-  });
+  s = s.replace(
+    /(?:@@BIG_BLANK_([0-9]+(?:\.[0-9]+)?)@@|\[\[BIG_BLANK_([0-9]+(?:\.[0-9]+)?)\]\])/g,
+    (_m, a?: string, b?: string) => {
+      const n = Math.max(0.8, Math.min(8, parseFloat(a || b || "1") || 1));
+      const wEm = n <= 1 ? 3.12 * n : Math.min(20.0, 3.12 + (n - 1) * 2.58);
+      return `<span style="${bigBoxStyle}min-width:${wEm.toFixed(2)}em;"></span>`;
+    }
+  );
 
   const circleStyle = dark
     ? "display:inline-block;vertical-align:-0.34em;width:1.28em;height:1.28em;margin:0 0.14em;border:2.2px solid #94a3b8;border-radius:9999px;background:rgba(255,255,255,0.08);"
