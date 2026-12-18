@@ -1145,7 +1145,7 @@ export default function TaxonomyEditorPage() {
             {isWorkbooksLoading ? `🔄 스캔중(${workbookScanProgress}%)` : "🔄 목록 갱신"}
           </button>
 
-          <button onClick={handleRenameBook} disabled={!selectedBook || isLoading} className="whitespace-nowrap shrink-0 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg shadow-sm border border-slate-300 transition-colors disabled:opacity-50" title="선택한 문제지 덩어리의 이름을 통째로 변경합니다.">
+          <button onClick={handleRenameBook} disabled={!selectedBook || isLoading || !perms.edit} className="whitespace-nowrap shrink-0 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg shadow-sm border border-slate-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed" title={!perms.edit ? "문항 수정 권한이 없습니다." : "선택한 문제지 덩어리의 이름을 통째로 변경합니다."}>
             ✏️ 이름 일괄 변경
           </button>
 
@@ -1993,7 +1993,8 @@ export default function TaxonomyEditorPage() {
                   <div className="mt-auto flex justify-end">
                     <button 
                       onClick={saveTaxonomy} 
-                      disabled={!finalCalculatedTaxId || isLoading} 
+                      disabled={!finalCalculatedTaxId || isLoading || !perms.edit} 
+                      title={!perms.edit ? "문항 & 해설 & 이미지 수정 권한이 없습니다." : ""}
                       className="px-8 py-3 bg-brand hover:bg-blue-900 disabled:bg-slate-300 disabled:cursor-not-allowed text-white font-bold rounded-xl shadow-md transition-colors flex items-center gap-2"
                     >
                       {isLoading ? "저장 중..." : "💾 DB 강제 업데이트 (Save & Next)"}

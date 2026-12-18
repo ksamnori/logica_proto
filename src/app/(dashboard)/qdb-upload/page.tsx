@@ -632,6 +632,48 @@ export default function QuestionDBUploadPage() {
       const totalProcessed = existingItemsToPatch.length + processedCount;
       setLockedConflicts(conflicts);
       setConflictBookName(finalBookName);
+
+      // 최고관리자 외 계정이 일괄 업로드한 경우 감사 로그 기록 (서버에서 최고관리자는 자동 제외)
+      try {
+        const { data: sData } = await supabase.auth.getSession();
+        const tok = sData.session?.access_token;
+        await fetch("/api/question-audit-logs", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+          },
+          body: JSON.stringify({
+            entries: [
+              {
+                questionId: "*",
+                changeKind: "BULK_UPLOAD",
+                actionLabel: `마스터 문제은행 JSON 업로드 (신규 ${insertCount}건 · 업데이트 ${updateCount}건)`,
+                sourceScreen: "/qdb-upload",
+                sourceLabel: "문제 DB 수동 업로드",
+                changedFields: ["book_name", "question", "answer"],
+                oldValues: {},
+                newValues: {
+                  book_name: finalBookName,
+                  question: `신규 ${insertCount}건 / 업데이트 ${updateCount}건 (잠긴 충돌 ${conflicts.length}건)`,
+                  answer: fileName || null,
+                },
+                questionSnapshot: {
+                  book_name: finalBookName,
+                  source_book_name: finalBookName,
+                  page_number: null,
+                  question_number: null,
+                  sub_num: 0,
+                  taxonomy_id: null,
+                  taxonomy_name: null,
+                  difficulty: null,
+                  content_locked: false,
+                },
+              },
+            ],
+          }),
+        });
+      } catch {}
       if (conflicts.length > 0) {
         addLog(`⚠️ 잠긴 문항 ${conflicts.length}건은 본문·정답을 바꾸지 않았습니다. 아래 [개편 문항으로 새로 등록]에서 처리하세요.`);
       }

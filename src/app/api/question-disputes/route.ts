@@ -5,6 +5,10 @@ import { getClinicServiceClient } from "@/lib/clinicServerClients";
 import { fetchQuestionsWithFallback } from "@/lib/examItemIntegrity";
 import { isLockedQuestionError } from "@/lib/questionDbRow";
 import {
+  authenticateQuestionActor,
+  executeAuditedQuestionUpdate,
+} from "@/lib/questionMutationAuditServer";
+import {
   isMissingStage0SchemaError,
   type FieldIssueType,
 } from "@/lib/studentProfileDiagnosis";
@@ -361,14 +365,14 @@ export async function PATCH(req: NextRequest) {
       const resolutionMemo = String(body?.resolutionMemo || "").trim().slice(0, 500);
       const resolveAllForQuestion = body?.resolveAllForQuestion !== false;
 
-      // 1) question_db 업데이트 (V2.1 검증 컬럼 포함 시도 -> 기본 컬럼 폴백)
+      // 1) 통합 감사·인플레이스 업데이트 엔진 적용 (최고관리자 무로그 보장 & 일반 관리자 상세 전·후 비교 기록)
+      const authActorRes = await authenticateQuestionActor(req);
       const basePatch: Record<string, any> = { answer: newAnswer };
       if (newQuestionText !== undefined) {
         basePatch.question = newQuestionText;
       }
 
-      const v21Patch: Record<string, any> = {
-        ...basePatch,
+      const v21MetaOnly: Record<string, any> = {
         official_answer: newAnswer,
         answer_source: "TEACHER",
         answer_verification_status: "HUMAN_RESOLVED",
@@ -378,32 +382,49 @@ export async function PATCH(req: NextRequest) {
         answer_verified_by: staff.name,
       };
 
-      const updV21 = await staff.db
-        .from("question_db")
-        .update(v21Patch)
-        .eq("question_id", questionId);
-
-      if (updV21.error && isLockedQuestionError(updV21.error)) {
-        // 학생 기록·출간본에 연결된 잠긴 문항: 정식 정정 함수로만 고침 (변경 이력 기록)
-        const { error: corrErr } = await staff.db.rpc("correct_locked_question", {
-          p_question_id: questionId,
-          p_patch: basePatch,
-          p_reason: resolutionMemo || `현장 제보 반영 (제보 ${reportId})`,
-          p_changed_by: staff.name,
+      if (authActorRes.ok) {
+        const updRes = await executeAuditedQuestionUpdate({
+          actor: authActorRes.actor,
+          questionId,
+          updateData: basePatch,
+          textbookUpdateData: { answer: newAnswer },
+          sourceScreen: "/question-disputes",
+          sourceLabel: "문항 오류 제보 관리",
+          changeKind: "DISPUTE_RESOLVE",
+          actionLabel: "현장 오류 제보 정정 확정",
+          extraNote: resolutionMemo || `제보 #${reportId} 반영`,
         });
-        if (corrErr) {
-          throw new Error(`잠긴 문항 정정 실패: ${corrErr.message}`);
+        if (!updRes.ok) {
+          throw new Error(`잠긴 문항 정정 실패: ${updRes.error}`);
         }
-        // 본문·정답이 아닌 검증 메타는 일반 업데이트로 반영 (실패해도 정정 자체는 완료)
-        const { answer: _a, question: _q, ...metaOnly } = v21Patch;
-        await staff.db.from("question_db").update(metaOnly).eq("question_id", questionId);
-      } else if (updV21.error) {
-        const updBase = await staff.db
+        // V2.1 검증 메타 컬럼 보조 반영 (미존재 환경에서도 무시)
+        await staff.db.from("question_db").update(v21MetaOnly).eq("question_id", questionId);
+      } else {
+        const v21Patch: Record<string, any> = { ...basePatch, ...v21MetaOnly };
+        const updV21 = await staff.db
           .from("question_db")
-          .update(basePatch)
+          .update(v21Patch)
           .eq("question_id", questionId);
-        if (updBase.error) {
-          throw new Error(`question_db 수정 실패: ${updBase.error.message}`);
+
+        if (updV21.error && isLockedQuestionError(updV21.error)) {
+          const { error: corrErr } = await staff.db.rpc("correct_locked_question", {
+            p_question_id: questionId,
+            p_patch: basePatch,
+            p_reason: resolutionMemo || `현장 제보 반영 (제보 ${reportId})`,
+            p_changed_by: staff.name,
+          });
+          if (corrErr) {
+            throw new Error(`잠긴 문항 정정 실패: ${corrErr.message}`);
+          }
+          await staff.db.from("question_db").update(v21MetaOnly).eq("question_id", questionId);
+        } else if (updV21.error) {
+          const updBase = await staff.db
+            .from("question_db")
+            .update(basePatch)
+            .eq("question_id", questionId);
+          if (updBase.error) {
+            throw new Error(`question_db 수정 실패: ${updBase.error.message}`);
+          }
         }
       }
 

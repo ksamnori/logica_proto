@@ -73,8 +73,12 @@ function formatImpactSummaryLines(impact: QuestionDeleteImpact): string[] {
 export async function executeInteractiveQuestionDelete(params: {
   questionId: string;
   supabaseClient: SupabaseClient;
+  sourceScreen?: string;
+  sourceLabel?: string;
 }): Promise<InteractiveDeleteOutcome> {
   const cleanId = String(params.questionId || "").trim();
+  const sourceScreen = params.sourceScreen || "/taxonomy-editor";
+  const sourceLabel = params.sourceLabel || "문제 교정 에디터";
   if (!cleanId) {
     return { outcome: "ERROR", error: "삭제할 문항 ID가 없습니다." };
   }
@@ -116,6 +120,8 @@ export async function executeInteractiveQuestionDelete(params: {
       action: "delete_question",
       questionId: cleanId,
       forceCascade: false,
+      sourceScreen,
+      sourceLabel,
     });
 
     if (!delRes?.success) {
@@ -155,6 +161,8 @@ export async function executeInteractiveQuestionDelete(params: {
       const hideRes = await callQuestionTwinPut(params.supabaseClient, {
         action: "hide_question",
         questionId: cleanId,
+        sourceScreen,
+        sourceLabel,
       });
       if (!hideRes?.success) {
         return {
@@ -185,6 +193,8 @@ export async function executeInteractiveQuestionDelete(params: {
     action: "delete_question",
     questionId: cleanId,
     forceCascade: true,
+    sourceScreen,
+    sourceLabel,
   });
 
   if (!forceRes?.success) {

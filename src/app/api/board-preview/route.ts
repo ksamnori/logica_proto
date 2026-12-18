@@ -34,6 +34,14 @@ import {
   resolveCanonicalBookBundle,
 } from "@/lib/questionLatestVersionFilter";
 import {
+  authenticateQuestionActor,
+  buildQuestionSnapshotMeta,
+  computeQuestionFieldDiffs,
+  deleteTriggerLogsAfter,
+  getLatestLogIdForQuestion,
+  insertDetailedAuditLog,
+} from "@/lib/questionMutationAuditServer";
+import {
   classifyCandidateByTaxonomy,
   getTaxonomyTwinIndex,
   isMainTextbookRow,
@@ -1860,6 +1868,8 @@ export async function PATCH(req: NextRequest) {
 
     let effectiveQid = resolvedQid;
     let createdRevision = false;
+    const prevLogId = await getLatestLogIdForQuestion(db, resolvedQid);
+    const authActorRes = await authenticateQuestionActor(req);
 
     let { error: directUpdErr } = await db
       .from("question_db")
@@ -1945,6 +1955,25 @@ export async function PATCH(req: NextRequest) {
         effectiveQid = newId;
         createdRevision = true;
         invalidateSupersededLineageCache();
+      }
+    }
+
+    await deleteTriggerLogsAfter(db, resolvedQid, prevLogId);
+    if (authActorRes.ok && !authActorRes.actor.isStrictSuperAdmin) {
+      const diff = computeQuestionFieldDiffs(exRow, qPatch);
+      if (diff.changedFields.length > 0) {
+        await insertDetailedAuditLog({
+          actor: authActorRes.actor,
+          questionId: effectiveQid,
+          changeKind: "QUESTION_EDIT",
+          actionLabel: "전자칠판 미리보기 즉시 수정",
+          sourceScreen: "/board-preview",
+          sourceLabel: "전자칠판 가로 재배치",
+          changedFields: diff.changedFields,
+          oldValues: diff.oldValues,
+          newValues: diff.newValues,
+          questionSnapshot: buildQuestionSnapshotMeta({ ...exRow, ...qPatch }),
+        });
       }
     }
 

@@ -11,6 +11,12 @@ import {
   stripV3QuestionColumns,
 } from "@/lib/questionDbRow";
 import { invalidateSupersededLineageCache } from "@/lib/questionLatestVersionFilter";
+import {
+  authenticateQuestionActor,
+  buildQuestionSnapshotMeta,
+  computeQuestionFieldDiffs,
+  insertDetailedAuditLog,
+} from "@/lib/questionMutationAuditServer";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -47,9 +53,10 @@ export async function POST(req: NextRequest) {
   const legacyIds = Array.from(
     new Set(items.map((it) => String(it.legacy_question_id || "").trim()).filter(Boolean))
   );
+  const authActorRes = await authenticateQuestionActor(req);
   const { data: legacyRows, error: legacyErr } = await staff.db
     .from("question_db")
-    .select("question_id, book_name")
+    .select("*")
     .in("question_id", legacyIds);
   if (legacyErr) {
     return NextResponse.json({ success: false, error: `기존 문항 조회 실패: ${legacyErr.message}` }, { status: 500 });
@@ -106,6 +113,23 @@ export async function POST(req: NextRequest) {
       console.warn("[question-bank/revision] relation insert skipped:", relErr.message);
     }
     created.push({ legacy_question_id: legacyId, new_question_id: newId });
+
+    if (authActorRes.ok && !authActorRes.actor.isStrictSuperAdmin) {
+      const diff = computeQuestionFieldDiffs(legacy, row);
+      await insertDetailedAuditLog({
+        actor: authActorRes.actor,
+        questionId: newId,
+        changeKind: "REVISION_CREATE",
+        actionLabel: "잠긴 문항 개편본(REVISION_OF) 생성",
+        sourceScreen: "/qdb-upload",
+        sourceLabel: "문제 DB 업로드",
+        changedFields: diff.changedFields.length > 0 ? diff.changedFields : ["question", "answer"],
+        oldValues: diff.changedFields.length > 0 ? diff.oldValues : { question: legacy.question, answer: legacy.answer },
+        newValues: diff.changedFields.length > 0 ? diff.newValues : { question: row.question, answer: row.answer },
+        questionSnapshot: buildQuestionSnapshotMeta(row),
+        extraNote: reason,
+      });
+    }
   }
 
   if (created.length > 0) {

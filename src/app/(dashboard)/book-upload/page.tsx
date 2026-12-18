@@ -388,6 +388,47 @@ export function LegacyBookUploadPage() {
       }
       addLog(`✅ [Step 1 완료] 마스터 DB 업데이트 완료 (신규/전체병합 ${newMasterToUpsert.length}건, 부분업데이트 ${existingMasterToPatch.length}건).`);
 
+      // 최고관리자 외 계정이 교재 일괄 업로드를 수행한 경우 감사 로그 기록 (서버에서 최고관리자는 자동 제외)
+      try {
+        const { data: sData } = await supabase.auth.getSession();
+        const tok = sData.session?.access_token;
+        await fetch("/api/question-audit-logs", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            ...(tok ? { Authorization: `Bearer ${tok}` } : {}),
+          },
+          body: JSON.stringify({
+            entries: [
+              {
+                questionId: "*",
+                changeKind: "BULK_UPLOAD",
+                actionLabel: `교재 DB 업로드 (신규/병합 ${newMasterToUpsert.length}건 · 부분수정 ${existingMasterToPatch.length}건)`,
+                sourceScreen: "/book-upload",
+                sourceLabel: "교재 DB 업로드",
+                changedFields: ["book_name", "question"],
+                oldValues: {},
+                newValues: {
+                  book_name: normalizedBookTitle,
+                  question: `신규/병합 ${newMasterToUpsert.length}건 / 부분수정 ${existingMasterToPatch.length}건`,
+                },
+                questionSnapshot: {
+                  book_name: normalizedBookTitle,
+                  source_book_name: normalizedBookTitle,
+                  page_number: null,
+                  question_number: null,
+                  sub_num: 0,
+                  taxonomy_id: null,
+                  taxonomy_name: null,
+                  difficulty: null,
+                  content_locked: false,
+                },
+              },
+            ],
+          }),
+        });
+      } catch {}
+
       addLog(`🚀 [Step 2] 교재 골격(textbook) 및 판본(${editionCode.trim() || '2026_v1'}) 확인 중...`);
       const cleanEdition = editionCode.trim() || "2026_v1";
       let currentBookId: string; 

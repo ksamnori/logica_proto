@@ -6,8 +6,14 @@ import {
   deleteQuestionSafely,
   hideQuestionInMasterDb,
   inspectQuestionDeleteImpact,
-  verifyQuestionMutationCaller,
 } from "@/lib/questionSafeDeleteServer";
+import {
+  authenticateQuestionActor,
+  buildQuestionSnapshotMeta,
+  executeAuditedQuestionUpdate,
+  insertDetailedAuditLog,
+  type QuestionAuditChangeKind,
+} from "@/lib/questionMutationAuditServer";
 import {
   buildWorkbookIndexAndDuplicates,
   type WorkbookDuplicateSummary,
@@ -502,40 +508,36 @@ async function fetchImageAsInlinePart(url?: string | null) {
 
 export async function POST(req: NextRequest) {
   try {
-    // 🔒 1. 보안 자물쇠: 토큰 검증
-    let token = req.headers.get("authorization")?.replace("Bearer ", "");
-    if (!token) token = req.cookies.get("sb-access-token")?.value;
-    if (!token) {
-      const allCookies = req.cookies.getAll();
-      const authCookie = allCookies.find((c) => c.name.startsWith("sb-") && c.name.endsWith("-auth-token"));
-      if (authCookie) {
-        try {
-          token = JSON.parse(authCookie.value)[0];
-        } catch (e) {}
-      }
-    }
-
-    if (!token) {
-      return NextResponse.json({ success: false, error: "Unauthorized: 접근 권한이 없습니다." }, { status: 401 });
-    }
-
-    const supabase = createClient(
-      process.env.NEXT_PUBLIC_SUPABASE_URL!,
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
-    );
-    const {
-      data: { user },
-      error: authError,
-    } = await supabase.auth.getUser(token);
-
-    if (authError || !user) {
-      return NextResponse.json({ success: false, error: "Unauthorized: 유효하지 않은 세션입니다." }, { status: 401 });
+    // 🔒 1. 보안 자물쇠: 토큰 및 쌍둥이/유사 생성 권한 검증
+    const authRes = await authenticateQuestionActor(req);
+    if (!authRes.ok) {
+      return NextResponse.json(
+        { success: false, error: authRes.error },
+        { status: authRes.status }
+      );
     }
 
     // ----------------------------------------------------
     // 2. 본문 로직 (멀티모달 원본 이미지 분석 + 코드 기반 SVG 도형/그래프 생성)
     // ----------------------------------------------------
     const body = await req.json();
+    const reqSourceScreen = String(body?.sourceScreen || "/taxonomy-editor");
+    const canGenerate =
+      reqSourceScreen === "/exam/step2"
+        ? authRes.perms.twinExam
+        : authRes.perms.twinFactory || authRes.perms.twinExam;
+    if (!canGenerate) {
+      return NextResponse.json(
+        {
+          success: false,
+          error:
+            reqSourceScreen === "/exam/step2"
+              ? "⛔ 시험지 쌍둥이/유사 생성 권한(action_generate_twins_exam)이 없습니다."
+              : "⛔ 팩토리 쌍둥이/유사 문제 생성 권한(action_generate_twins)이 없습니다.",
+        },
+        { status: 403 }
+      );
+    }
     const {
       questionId,
       originalQuestion,
@@ -821,15 +823,17 @@ export async function PUT(req: NextRequest) {
     }
 
     if (action === "inspect_delete_question") {
-      const authCheck = await verifyQuestionMutationCaller(
-        supabaseAdmin,
-        userToken,
-        hasServiceRoleKey
-      );
-      if (!authCheck.ok) {
+      const authRes = await authenticateQuestionActor(req, userToken);
+      if (!authRes.ok) {
         return NextResponse.json(
-          { success: false, error: authCheck.error },
-          { status: authCheck.status }
+          { success: false, error: authRes.error },
+          { status: authRes.status }
+        );
+      }
+      if (!authRes.perms.delete) {
+        return NextResponse.json(
+          { success: false, error: "⛔ 문항 삭제 권한(action_delete_question)이 없습니다." },
+          { status: 403 }
         );
       }
 
@@ -842,58 +846,135 @@ export async function PUT(req: NextRequest) {
       }
 
       const impact = await inspectQuestionDeleteImpact(
-        supabaseAdmin,
+        authRes.actor.db,
         String(questionId)
       );
       return NextResponse.json({ success: true, impact });
     }
 
     if (action === "hide_question") {
-      const authCheck = await verifyQuestionMutationCaller(
-        supabaseAdmin,
-        userToken,
-        hasServiceRoleKey
-      );
-      if (!authCheck.ok) {
+      const authRes = await authenticateQuestionActor(req, userToken);
+      if (!authRes.ok) {
         return NextResponse.json(
-          { success: false, error: authCheck.error },
-          { status: authCheck.status }
+          { success: false, error: authRes.error },
+          { status: authRes.status }
+        );
+      }
+      if (!authRes.perms.delete) {
+        return NextResponse.json(
+          { success: false, error: "⛔ 문항 삭제/숨김 권한(action_delete_question)이 없습니다." },
+          { status: 403 }
         );
       }
 
-      const { questionId } = body;
-      const result = await hideQuestionInMasterDb(
-        supabaseAdmin,
-        String(questionId || "")
-      );
+      const qid = String(body?.questionId || "").trim();
+      const sourceScreen = String(body?.sourceScreen || "/taxonomy-editor");
+      const sourceLabel = String(body?.sourceLabel || "문제 교정 에디터");
+
+      const { data: beforeRow } = await authRes.actor.db
+        .from("question_db")
+        .select("*")
+        .eq("question_id", qid)
+        .maybeSingle();
+
+      const result = await hideQuestionInMasterDb(authRes.actor.db, qid);
+      if ((result as any)?.success && beforeRow) {
+        await insertDetailedAuditLog({
+          actor: authRes.actor,
+          questionId: qid,
+          changeKind: "QUESTION_HIDE",
+          actionLabel: "문항 출제 숨김(보관) 처리",
+          sourceScreen,
+          sourceLabel,
+          changedFields: ["is_hidden"],
+          oldValues: { is_hidden: Boolean(beforeRow.is_hidden) },
+          newValues: { is_hidden: true },
+          questionSnapshot: buildQuestionSnapshotMeta(beforeRow),
+        });
+      }
       invalidateWorkbookServerCache();
       return NextResponse.json(result);
     }
 
     if (action === "delete_question") {
-      const authCheck = await verifyQuestionMutationCaller(
-        supabaseAdmin,
-        userToken,
-        hasServiceRoleKey
-      );
-      if (!authCheck.ok) {
+      const authRes = await authenticateQuestionActor(req, userToken);
+      if (!authRes.ok) {
         return NextResponse.json(
-          { success: false, error: authCheck.error },
-          { status: authCheck.status }
+          { success: false, error: authRes.error },
+          { status: authRes.status }
+        );
+      }
+      if (!authRes.perms.delete) {
+        return NextResponse.json(
+          { success: false, error: "⛔ 문항 완전 삭제 권한(action_delete_question)이 없습니다." },
+          { status: 403 }
         );
       }
 
-      const { questionId, forceCascade } = body;
-      const result = await deleteQuestionSafely(
-        supabaseAdmin,
-        String(questionId || ""),
-        { forceCascade: Boolean(forceCascade) }
-      );
+      const qid = String(body?.questionId || "").trim();
+      const forceCascade = Boolean(body?.forceCascade);
+      const sourceScreen = String(body?.sourceScreen || "/taxonomy-editor");
+      const sourceLabel = String(body?.sourceLabel || "문제 교정 에디터");
+
+      const [{ data: beforeRow }, { data: beforeTqRows }] = await Promise.all([
+        authRes.actor.db.from("question_db").select("*").eq("question_id", qid).maybeSingle(),
+        authRes.actor.db.from("textbook_question").select("*").eq("question_id", qid),
+      ]);
+
+      const result = await deleteQuestionSafely(authRes.actor.db, qid, {
+        forceCascade,
+      });
+
+      if ((result as any)?.success && beforeRow) {
+        await insertDetailedAuditLog({
+          actor: authRes.actor,
+          questionId: qid,
+          changeKind: "QUESTION_DELETE",
+          actionLabel: forceCascade ? "문항 및 연관 이력 완전 삭제" : "문항 완전 삭제",
+          sourceScreen,
+          sourceLabel,
+          changedFields: ["question", "answer", "image_url"].filter(
+            (k) => beforeRow[k] !== null && beforeRow[k] !== undefined && beforeRow[k] !== ""
+          ),
+          oldValues: {
+            question: beforeRow.question ?? null,
+            question_2: beforeRow.question_2 ?? null,
+            answer: beforeRow.answer ?? null,
+            image_url: beforeRow.image_url ?? null,
+            image_2_url: beforeRow.image_2_url ?? null,
+            taxonomy_id: beforeRow.taxonomy_id ?? null,
+            _deleted_row: beforeRow,
+            _deleted_tq_rows: beforeTqRows || [],
+          },
+          newValues: {},
+          questionSnapshot: buildQuestionSnapshotMeta(beforeRow),
+        });
+      }
+
       invalidateWorkbookServerCache();
       return NextResponse.json(result);
     }
 
     if (action === "upload_image") {
+      const authRes = await authenticateQuestionActor(req, userToken);
+      if (!authRes.ok) {
+        return NextResponse.json(
+          { success: false, error: authRes.error },
+          { status: authRes.status }
+        );
+      }
+      if (
+        !authRes.perms.edit &&
+        !authRes.perms.add &&
+        !authRes.perms.twinFactory &&
+        !authRes.perms.twinExam
+      ) {
+        return NextResponse.json(
+          { success: false, error: "⛔ 문항 이미지 업로드 권한이 없습니다." },
+          { status: 403 }
+        );
+      }
+
       const { imageBase64, fileName, contentType = "image/png" } = body;
       if (!imageBase64 || !fileName) {
         return NextResponse.json({
@@ -905,7 +986,7 @@ export async function PUT(req: NextRequest) {
       const base64Clean = String(imageBase64).replace(/^data:[^;]+;base64,/, "");
       const buffer = Buffer.from(base64Clean, "base64");
 
-      let { error: uploadErr } = await supabaseAdmin.storage
+      let { error: uploadErr } = await authRes.actor.db.storage
         .from("question_images")
         .upload(fileName, buffer, {
           contentType,
@@ -913,7 +994,7 @@ export async function PUT(req: NextRequest) {
         });
 
       if (uploadErr && /already exists|Duplicate/i.test(uploadErr.message || "")) {
-        const retry = await supabaseAdmin.storage
+        const retry = await authRes.actor.db.storage
           .from("question_images")
           .upload(fileName, buffer, {
             contentType,
@@ -930,7 +1011,298 @@ export async function PUT(req: NextRequest) {
       return NextResponse.json({ success: true, publicUrl });
     }
 
+    if (action === "create_question") {
+      const authRes = await authenticateQuestionActor(req, userToken);
+      if (!authRes.ok) {
+        return NextResponse.json(
+          { success: false, error: authRes.error },
+          { status: authRes.status }
+        );
+      }
+      if (!authRes.perms.add) {
+        return NextResponse.json(
+          { success: false, error: "⛔ 새 문항 추가 권한(action_add_question)이 없습니다." },
+          { status: 403 }
+        );
+      }
+
+      const newDbData = body?.newDbData;
+      const selectedBook = String(body?.selectedBook || newDbData?.source_book_name || "").trim();
+      const sourceScreen = String(body?.sourceScreen || "/taxonomy-editor");
+      const sourceLabel = String(body?.sourceLabel || "문제 교정 에디터");
+
+      if (!newDbData || !newDbData.question_id) {
+        return NextResponse.json(
+          { success: false, error: "추가할 문항 데이터가 올바르지 않습니다." },
+          { status: 400 }
+        );
+      }
+
+      const insertPayload = {
+        ...newDbData,
+        book_name: newDbData.book_name || selectedBook || null,
+        source_book_name: newDbData.source_book_name || selectedBook || null,
+      };
+
+      const { data: newQ, error: dbErr } = await authRes.actor.db
+        .from("question_db")
+        .insert(insertPayload)
+        .select()
+        .single();
+      if (dbErr) {
+        return NextResponse.json({ success: false, error: dbErr.message }, { status: 500 });
+      }
+
+      if (selectedBook) {
+        const { data: tb } = await authRes.actor.db
+          .from("textbook")
+          .select("book_id")
+          .eq("title", selectedBook)
+          .maybeSingle();
+        if (tb?.book_id) {
+          await authRes.actor.db.from("textbook_question").insert({
+            book_id: tb.book_id,
+            question_id: newQ.question_id,
+            page_number: Number(newQ.final_printed_page) || 999,
+            question_number: newQ.question_number || "NEW",
+            question: newQ.question,
+            question_category: "일반",
+            taxonomy_id: newQ.taxonomy_id || "미분류",
+          });
+        }
+      }
+
+      await insertDetailedAuditLog({
+        actor: authRes.actor,
+        questionId: String(newQ.question_id),
+        changeKind: "QUESTION_CREATE",
+        actionLabel: "새 문항 추가",
+        sourceScreen,
+        sourceLabel,
+        changedFields: ["book_name", "question_number", "question"],
+        oldValues: {},
+        newValues: {
+          book_name: newQ.book_name || selectedBook,
+          question_number: newQ.question_number,
+          question: newQ.question,
+        },
+        questionSnapshot: buildQuestionSnapshotMeta(newQ),
+      });
+
+      invalidateWorkbookServerCache();
+      return NextResponse.json({ success: true, question: newQ });
+    }
+
+    if (action === "clone_question") {
+      const authRes = await authenticateQuestionActor(req, userToken);
+      if (!authRes.ok) {
+        return NextResponse.json(
+          { success: false, error: authRes.error },
+          { status: authRes.status }
+        );
+      }
+      if (!authRes.perms.add) {
+        return NextResponse.json(
+          { success: false, error: "⛔ 새 문항 추가·복제 권한(action_add_question)이 없습니다." },
+          { status: 403 }
+        );
+      }
+
+      const cloneData = body?.cloneData;
+      const originQuestionId = String(body?.originQuestionId || "").trim();
+      const targetBookName = String(
+        body?.targetBookName || cloneData?.book_name || cloneData?.source_book_name || ""
+      ).trim();
+      const sourceScreen = String(body?.sourceScreen || "/taxonomy-editor");
+      const sourceLabel = String(body?.sourceLabel || "문제 교정 에디터");
+
+      if (!cloneData || !cloneData.question_id || !targetBookName) {
+        return NextResponse.json(
+          { success: false, error: "복제할 문항 또는 대상 교재명이 누락되었습니다." },
+          { status: 400 }
+        );
+      }
+      if (isConfidentialExamText(targetBookName)) {
+        return NextResponse.json(
+          { success: false, error: "⛔ 진단평가·입학테스트 명칭은 사용할 수 없습니다." },
+          { status: 400 }
+        );
+      }
+
+      const sanitizedClone = { ...cloneData };
+      delete sanitizedClone.raw_metadata;
+      delete sanitizedClone.content_locked;
+      delete sanitizedClone.locked_at;
+      delete sanitizedClone.lock_reason;
+
+      const { error: dbErr } = await authRes.actor.db.from("question_db").insert(sanitizedClone);
+      if (dbErr) {
+        return NextResponse.json({ success: false, error: dbErr.message }, { status: 500 });
+      }
+
+      const { data: tb } = await authRes.actor.db
+        .from("textbook")
+        .select("book_id")
+        .eq("title", targetBookName)
+        .maybeSingle();
+      if (tb?.book_id) {
+        await authRes.actor.db.from("textbook_question").insert({
+          book_id: tb.book_id,
+          question_id: sanitizedClone.question_id,
+          page_number: Number(sanitizedClone.final_printed_page) || 999,
+          question_number: sanitizedClone.question_number || "NEW",
+          question: sanitizedClone.question,
+          answer: sanitizedClone.answer,
+          taxonomy_id: sanitizedClone.taxonomy_id || "미분류",
+          question_category: "일반",
+        });
+      }
+
+      await insertDetailedAuditLog({
+        actor: authRes.actor,
+        questionId: String(sanitizedClone.question_id),
+        changeKind: "QUESTION_CLONE",
+        actionLabel: `타 교재로 문항 복제 (${targetBookName})`,
+        sourceScreen,
+        sourceLabel,
+        changedFields: ["book_name", "final_printed_page", "question_number", "question"],
+        oldValues: originQuestionId ? { source_book_name: `원본 ID: ${originQuestionId}` } : {},
+        newValues: {
+          book_name: targetBookName,
+          final_printed_page: sanitizedClone.final_printed_page,
+          question_number: sanitizedClone.question_number,
+          question: sanitizedClone.question,
+        },
+        questionSnapshot: buildQuestionSnapshotMeta(sanitizedClone),
+      });
+
+      invalidateWorkbookServerCache();
+      return NextResponse.json({ success: true });
+    }
+
+    if (action === "rename_book") {
+      const authRes = await authenticateQuestionActor(req, userToken);
+      if (!authRes.ok) {
+        return NextResponse.json(
+          { success: false, error: authRes.error },
+          { status: authRes.status }
+        );
+      }
+      if (!authRes.perms.edit) {
+        return NextResponse.json(
+          { success: false, error: "⛔ 문항 수정 권한(action_edit_question)이 없습니다." },
+          { status: 403 }
+        );
+      }
+
+      const oldName = String(body?.oldName || "").trim();
+      const newName = String(body?.newName || "").trim();
+      const sourceScreen = String(body?.sourceScreen || "/taxonomy-editor");
+      const sourceLabel = String(body?.sourceLabel || "문제 교정 에디터");
+
+      if (!oldName || !newName || oldName === newName) {
+        return NextResponse.json(
+          { success: false, error: "변경 전·후 교재명이 올바르지 않습니다." },
+          { status: 400 }
+        );
+      }
+      if (isConfidentialExamText(newName)) {
+        return NextResponse.json(
+          { success: false, error: "⛔ 진단평가·입학테스트 명칭은 사용할 수 없습니다." },
+          { status: 400 }
+        );
+      }
+
+      const [{ error: qErr1 }, { error: qErr2 }] = await Promise.all([
+        authRes.actor.db
+          .from("question_db")
+          .update({ source_book_name: newName, book_name: newName })
+          .eq("source_book_name", oldName),
+        authRes.actor.db
+          .from("question_db")
+          .update({ source_book_name: newName, book_name: newName })
+          .eq("book_name", oldName),
+      ]);
+      if (qErr1 || qErr2) {
+        return NextResponse.json(
+          { success: false, error: (qErr1 || qErr2)!.message },
+          { status: 500 }
+        );
+      }
+
+      const [{ data: oldTb }, { data: targetTb }] = await Promise.all([
+        authRes.actor.db.from("textbook").select("book_id").eq("title", oldName).maybeSingle(),
+        authRes.actor.db.from("textbook").select("book_id").eq("title", newName).maybeSingle(),
+      ]);
+      if (oldTb?.book_id) {
+        if (targetTb?.book_id && targetTb.book_id !== oldTb.book_id) {
+          await authRes.actor.db
+            .from("textbook_question")
+            .update({ book_id: targetTb.book_id })
+            .eq("book_id", oldTb.book_id);
+          await authRes.actor.db.from("textbook").delete().eq("book_id", oldTb.book_id);
+        } else {
+          await authRes.actor.db
+            .from("textbook")
+            .update({ title: newName })
+            .eq("book_id", oldTb.book_id);
+        }
+      }
+
+      await insertDetailedAuditLog({
+        actor: authRes.actor,
+        questionId: "*",
+        changeKind: "BOOK_RENAME",
+        actionLabel: "교재 묶음 이름 일괄 변경",
+        sourceScreen,
+        sourceLabel,
+        changedFields: ["book_name", "source_book_name"],
+        oldValues: { book_name: oldName, source_book_name: oldName },
+        newValues: { book_name: newName, source_book_name: newName },
+        questionSnapshot: {
+          book_name: newName,
+          source_book_name: newName,
+          page_number: null,
+          question_number: null,
+          sub_num: 0,
+          taxonomy_id: null,
+          taxonomy_name: null,
+          difficulty: null,
+          content_locked: false,
+        },
+      });
+
+      invalidateWorkbookServerCache();
+      return NextResponse.json({ success: true });
+    }
+
     if (action === "save_twins") {
+      const authRes = await authenticateQuestionActor(req, userToken);
+      if (!authRes.ok) {
+        return NextResponse.json(
+          { success: false, error: authRes.error },
+          { status: authRes.status }
+        );
+      }
+      const sourceScreen = String(body?.sourceScreen || "/taxonomy-editor");
+      const sourceLabel = String(
+        body?.sourceLabel ||
+          (sourceScreen === "/exam/step2" ? "시험지 출제·편집 (Step 2)" : "문제 교정 에디터")
+      );
+      const canSaveTwins =
+        sourceScreen === "/exam/step2"
+          ? authRes.perms.twinExam
+          : authRes.perms.twinFactory || authRes.perms.twinExam;
+      if (!canSaveTwins) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "⛔ 쌍둥이/유사 문제 저장 권한이 없습니다.",
+          },
+          { status: 403 }
+        );
+      }
+
       const { twinInserts } = body;
       if (!Array.isArray(twinInserts) || twinInserts.length === 0) {
         return NextResponse.json({ success: false, error: "저장할 문항 데이터가 없습니다." });
@@ -959,8 +1331,6 @@ export async function PUT(req: NextRequest) {
         return s.slice(0, 100);
       };
 
-      // 고정 부모 링크(parent_question_id / parent_relations) 및 T·S 접미사를 쌓지 않고,
-      // 원본 출처 메타데이터(raw_source_tags.generated_from)와 정규 분류(taxonomy_id · item_id)만 저장
       const sanitizedInserts = twinInserts.map((raw: any) => {
         const copy: Record<string, any> = { ...raw };
         const legacyParentId = copy.parent_question_id ? String(copy.parent_question_id).trim() : "";
@@ -1003,10 +1373,10 @@ export async function PUT(req: NextRequest) {
         return copy;
       });
 
-      let { error: insertErr } = await supabaseAdmin.from("question_db").insert(sanitizedInserts);
+      let { error: insertErr } = await authRes.actor.db.from("question_db").insert(sanitizedInserts);
       if (insertErr && String(insertErr.message || "").includes("item_id")) {
         const withoutItem = sanitizedInserts.map((r: any) => ({ ...r, item_id: null }));
-        insertErr = (await supabaseAdmin.from("question_db").insert(withoutItem)).error;
+        insertErr = (await authRes.actor.db.from("question_db").insert(withoutItem)).error;
       }
 
       if (insertErr) {
@@ -1018,7 +1388,7 @@ export async function PUT(req: NextRequest) {
       );
 
       for (const book of uniqueBooks) {
-        const { data: tb } = await supabaseAdmin
+        const { data: tb } = await authRes.actor.db
           .from("textbook")
           .select("book_id")
           .eq("title", book)
@@ -1044,9 +1414,32 @@ export async function PUT(req: NextRequest) {
             }));
 
           if (tqInserts.length > 0) {
-            await supabaseAdmin.from("textbook_question").insert(tqInserts);
+            await authRes.actor.db.from("textbook_question").insert(tqInserts);
           }
         }
+      }
+
+      for (const row of sanitizedInserts) {
+        await insertDetailedAuditLog({
+          actor: authRes.actor,
+          questionId: String(row.question_id),
+          changeKind: "TWIN_CREATE",
+          actionLabel: "AI 쌍둥이/유사 문항 생성 저장",
+          sourceScreen,
+          sourceLabel,
+          changedFields: ["book_name", "question", "answer", "image_url"].filter(
+            (k) => row[k] !== null && row[k] !== undefined && row[k] !== ""
+          ),
+          oldValues: {},
+          newValues: {
+            book_name: row.book_name,
+            question: row.question,
+            answer: row.answer,
+            image_url: row.image_url || null,
+            taxonomy_id: row.taxonomy_id || null,
+          },
+          questionSnapshot: buildQuestionSnapshotMeta(row),
+        });
       }
 
       invalidateWorkbookServerCache();
@@ -1054,107 +1447,57 @@ export async function PUT(req: NextRequest) {
     }
 
     if (action === "update_question") {
-      const { questionId, updateData, textbookUpdateData } = body;
+      const authRes = await authenticateQuestionActor(req, userToken);
+      if (!authRes.ok) {
+        return NextResponse.json(
+          { success: false, error: authRes.error },
+          { status: authRes.status }
+        );
+      }
+      if (!authRes.perms.edit) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "⛔ 문항 & 해설 & 이미지 수정 권한(action_edit_question)이 없습니다.",
+          },
+          { status: 403 }
+        );
+      }
+
+      const {
+        questionId,
+        updateData,
+        textbookUpdateData,
+        sourceScreen = "/taxonomy-editor",
+        sourceLabel = "문제 교정 에디터",
+        changeKind,
+        actionLabel,
+      } = body;
+
       if (!questionId) {
-        return NextResponse.json({ success: false, error: "문항 ID가 없습니다." });
+        return NextResponse.json({ success: false, error: "문항 ID가 없습니다." }, { status: 400 });
       }
 
-      const { data: updatedRows, error: dbErr } = await supabaseAdmin
-        .from("question_db")
-        .update(updateData)
-        .eq("question_id", questionId)
-        .select("question_id");
+      const updRes = await executeAuditedQuestionUpdate({
+        actor: authRes.actor,
+        questionId: String(questionId),
+        updateData: updateData || {},
+        textbookUpdateData,
+        sourceScreen: String(sourceScreen),
+        sourceLabel: String(sourceLabel),
+        changeKind: changeKind as QuestionAuditChangeKind | undefined,
+        actionLabel: actionLabel ? String(actionLabel) : undefined,
+      });
 
-      if (dbErr) {
-        return NextResponse.json({ success: false, error: dbErr.message });
-      }
-      if (!updatedRows || updatedRows.length === 0) {
-        return NextResponse.json({
-          success: false,
-          error: "question_db 업데이트 대상 행이 없거나 권한(RLS)에 의해 차단되었습니다.",
-        });
-      }
-
-      const imgFields = [
-        "image_url",
-        "image_2_url",
-        "answer_image_url",
-        "answer_image_2_url",
-        "image_box",
-        "image_2_box",
-        "answer_image_box",
-      ];
-      const hasImageUpdate =
-        updateData && imgFields.some((k) => Object.prototype.hasOwnProperty.call(updateData, k));
-
-      if (hasImageUpdate) {
-        const { data: tqRows } = await supabaseAdmin
-          .from("textbook_question")
-          .select("tq_id, raw_metadata")
-          .eq("question_id", questionId);
-
-        if (Array.isArray(tqRows) && tqRows.length > 0) {
-          for (const row of tqRows) {
-            let meta: Record<string, any> = {};
-            if (row.raw_metadata) {
-              if (typeof row.raw_metadata === "string") {
-                try {
-                  meta = JSON.parse(row.raw_metadata) || {};
-                } catch (e) {
-                  meta = {};
-                }
-              } else if (typeof row.raw_metadata === "object") {
-                meta = { ...row.raw_metadata };
-              }
-            }
-            for (const f of imgFields) {
-              if (Object.prototype.hasOwnProperty.call(updateData, f)) {
-                const val = updateData[f];
-                meta[f] = val === "" ? null : val;
-                if (f === "image_url") {
-                  meta.imageUrl = val === "" ? null : val;
-                  const isDeleted = !val || String(val).trim() === "";
-                  meta.image_deleted = isDeleted;
-                  if (!isDeleted) meta._dropped_images = false;
-                }
-                if (f === "image_2_url") {
-                  meta.image2Url = val === "" ? null : val;
-                  const isDeleted2 = !val || String(val).trim() === "";
-                  meta.image_2_deleted = isDeleted2;
-                  if (!isDeleted2) meta._dropped_images = false;
-                }
-                if (f === "answer_image_url") {
-                  meta.answerImageUrl = val === "" ? null : val;
-                  meta.answer_image_deleted = !val || String(val).trim() === "";
-                }
-                if (f === "answer_image_2_url") {
-                  meta.answerImage2Url = val === "" ? null : val;
-                  meta.answer_image_2_deleted = !val || String(val).trim() === "";
-                }
-              }
-            }
-            await supabaseAdmin
-              .from("textbook_question")
-              .update({
-                ...(textbookUpdateData || {}),
-                raw_metadata: meta,
-              })
-              .eq("tq_id", row.tq_id);
-          }
-        } else if (textbookUpdateData && Object.keys(textbookUpdateData).length > 0) {
-          await supabaseAdmin
-            .from("textbook_question")
-            .update(textbookUpdateData)
-            .eq("question_id", questionId);
-        }
-      } else if (textbookUpdateData && Object.keys(textbookUpdateData).length > 0) {
-        await supabaseAdmin
-          .from("textbook_question")
-          .update(textbookUpdateData)
-          .eq("question_id", questionId);
+      if (!updRes.ok) {
+        return NextResponse.json(
+          { success: false, error: updRes.error },
+          { status: updRes.status }
+        );
       }
 
-      return NextResponse.json({ success: true });
+      invalidateWorkbookServerCache();
+      return NextResponse.json({ success: true, changedFields: updRes.changedFields });
     }
 
     return NextResponse.json({ success: false, error: "알 수 없는 요청입니다." }, { status: 400 });

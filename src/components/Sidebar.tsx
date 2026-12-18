@@ -62,7 +62,7 @@ export default function Sidebar() {
         setTenantName("지점 미배정");
       }
 
-      if (!(isSA || isPrin) && tId) {
+      if (!isSA && tId) {
         const { data: permData } = await supabase
           .from('tenant_role_permissions')
           .select('allowed_menus')
@@ -72,7 +72,7 @@ export default function Sidebar() {
 
         if (permData && permData.allowed_menus) {
           setAllowedMenus(permData.allowed_menus);
-        } else {
+        } else if (!isPrin) {
           // DB에 데이터가 없을 때의 기본 폴백 (팩토리 메뉴 제외됨)
           if (role === 'TA') {
             setAllowedMenus(['/home']);
@@ -121,8 +121,17 @@ export default function Sidebar() {
       return strictSuperAdmin;
     }
     
-    // 원장, 최고관리자, 게스트(뷰어)는 프리패스
-    if (strictSuperAdmin || isPrincipal || displayRole === 'GUEST') return true;
+    // 최고관리자, 게스트(뷰어)는 프리패스
+    if (strictSuperAdmin || displayRole === 'GUEST') return true;
+
+    // 문제 교정(/taxonomy-editor)은 원장이라도 권한 관리(/permission)의 체크 여부를 따름
+    if (path === '/taxonomy-editor') {
+      if (isLoadingPerms) return false;
+      return allowedMenus.includes('ALL') || allowedMenus.includes('/taxonomy-editor');
+    }
+
+    // 원장은 그 외 일반 학원·수업 메뉴 프리패스
+    if (isPrincipal) return true;
     
     // 조교 전용 페이지
     if (path === '/ta-tools' && displayRole === 'TA') return true;
@@ -138,7 +147,7 @@ export default function Sidebar() {
   const MenuItem = ({ path, linkTo, label, desc, full = false }: { path: string, linkTo?: string, label: string, desc?: string, full?: boolean }) => {
     const active = pathname === (linkTo || path) || pathname.startsWith((linkTo || path) + "/");
     const disabled = !canAccess(path);
-    const isFactory = ['/factory-dashboard', '/pdf-parser', '/mapper', '/taxonomy-editor', '/twin-manager', '/qdb-upload', '/manuscript-review', '/board-preview', '/book-upload', '/competency-mapper', '/contest-db', '/question-disputes'].includes(path);
+    const isFactory = ['/factory-dashboard', '/pdf-parser', '/mapper', '/taxonomy-editor', '/question-edit-history', '/twin-manager', '/qdb-upload', '/manuscript-review', '/board-preview', '/book-upload', '/competency-mapper', '/contest-db', '/question-disputes'].includes(path);
 
     const baseClass = `flex flex-col items-center justify-center px-1.5 py-2 rounded-xl transition-all border relative overflow-hidden whitespace-nowrap ${full ? 'col-span-2' : 'col-span-1'}`;
 
@@ -219,7 +228,7 @@ export default function Sidebar() {
     exam: ['/exam-list', '/admission'],
     desk: ['/admin-dashboard', '/consultation', '/supervisor', '/billing', '/unpaid', '/shop-admin', '/print-center'],
     ta: ['/clinic/ta'],
-    factory: ['/factory-dashboard', '/pdf-parser', '/taxonomy-editor', '/twin-manager', '/mapper', '/competency-mapper', '/book-upload', '/qdb-upload', '/manuscript-review', '/board-preview', '/contest-db', '/question-disputes'],
+    factory: ['/factory-dashboard', '/pdf-parser', '/taxonomy-editor', '/question-edit-history', '/twin-manager', '/mapper', '/competency-mapper', '/book-upload', '/qdb-upload', '/manuscript-review', '/board-preview', '/contest-db', '/question-disputes'],
     owner: ['/seat-layout-editor', '/clinic-pad-registry', '/permission', '/instructor', '/academy-info'],
   };
   const sectionHasCurrent = (id: string) => (SECTION_PATHS[id] || []).some(p => pathname === p || pathname.startsWith(p + "/"));
@@ -320,11 +329,12 @@ export default function Sidebar() {
           <MenuItem path="/ta-tools" linkTo="/clinic/ta/pad" label="조교 전용 페이지로 이동" full />
         </>)}
 
-        {renderSection("factory", "LOGICA Factory", strictSuperAdmin ? 8 : 6, <>
+        {renderSection("factory", "LOGICA Factory", strictSuperAdmin ? 9 : 7, <>
           <MenuItem path="/factory-dashboard" label="DB 통계 대시보드" full />
           <MenuItem path="/question-disputes" label="🚩 문항 오류 제보 관리" full />
           <MenuItem path="/pdf-parser" label="PDF 문항 추출기" full />
           <MenuItem path="/taxonomy-editor" label="문제 교정 및 쌍둥이/유사 생성" full />
+          <MenuItem path="/question-edit-history" label="📜 문항 수정 이력" full />
           <MenuItem path="/competency-mapper" label="교과 역량 매핑" full />
           <MenuItem path="/qdb-upload" label="문제 DB 업로드" full />
           {strictSuperAdmin && (

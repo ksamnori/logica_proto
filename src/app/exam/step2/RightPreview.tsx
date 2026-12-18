@@ -3,6 +3,16 @@ import React, { useState, useEffect } from "react";
 import { supabase } from "../../../lib/supabase";
 import { getDiffLabelByRate, getTypeName, getDepth6Name, getSubDepth6Name, formatText, getCleanUrl, isThinking, processGroupText, getDiagnosticMainScore, isSubNumberOnlyText, splitTrailingSubNumberText, stripLeadingSubNumber, ensureLeadingSubNumber } from "./examUtils";
 
+async function buildExamAuthHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData?.session?.access_token;
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+  } catch {}
+  return headers;
+}
+
 // 🌟 /taxonomy-editor와 동일하게 /api/gemini-twin (PUT) 엔드포인트를 호출하여 SERVICE_ROLE_KEY로 스토리지 업로드 및 DB 저장을 처리하는 내장 헬퍼
 async function uploadQuestionImageServerAction(
   imageBase64: string,
@@ -10,13 +20,15 @@ async function uploadQuestionImageServerAction(
   contentType: string = "image/png"
 ): Promise<{ success: boolean; publicUrl?: string; error?: string }> {
   try {
+    const headers = await buildExamAuthHeaders();
     const res = await fetch("/api/gemini-twin", {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ action: "upload_image", imageBase64, fileName, contentType }),
     });
-    if (!res.ok) return { success: false, error: `HTTP ${res.status}` };
-    return await res.json();
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { success: false, error: json?.error || `HTTP ${res.status}` };
+    return json;
   } catch (e: any) {
     return { success: false, error: e?.message || "서버 업로드 요청 실패" };
   }
@@ -26,13 +38,20 @@ async function saveTwinsServerAction(
   twinInserts: any[]
 ): Promise<{ success: boolean; error?: string }> {
   try {
+    const headers = await buildExamAuthHeaders();
     const res = await fetch("/api/gemini-twin", {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "save_twins", twinInserts }),
+      headers,
+      body: JSON.stringify({
+        action: "save_twins",
+        twinInserts,
+        sourceScreen: "/exam/step2",
+        sourceLabel: "시험지 출제·편집 (Step 2)",
+      }),
     });
-    if (!res.ok) return { success: false, error: `HTTP ${res.status}` };
-    return await res.json();
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { success: false, error: json?.error || `HTTP ${res.status}` };
+    return json;
   } catch (e: any) {
     return { success: false, error: e?.message || "서버 저장 요청 실패" };
   }
@@ -133,28 +152,48 @@ export default function RightPreview({ examData }: { examData: any }) {
   const [replaceTwinIdx, setReplaceTwinIdx] = useState<number | null>(0);
 
   const [hasTwinPerm, setHasTwinPerm] = useState(false);
+  const [hasEditPerm, setHasEditPerm] = useState(false);
 
   useEffect(() => {
-    const checkTwinPermission = async () => {
+    const checkExamQuestionPermissions = async () => {
       const role = localStorage.getItem("logica_instructor_role") || "";
       const pos = localStorage.getItem("logica_instructor_position") || "";
       const tId = localStorage.getItem("logica_tenant_id") || "";
-      
-      if (role === 'SUPER_ADMIN' || role === 'ADMIN' || role === 'VICE_ADMIN' || ["최고관리자", "대장", "원장", "부원장"].some(p => pos.includes(p))) {
+
+      const isStrictSA =
+        role !== "TEACHER" &&
+        (role === "SUPER_ADMIN" || pos.includes("최고관리자") || pos.includes("대장"));
+
+      if (isStrictSA) {
         setHasTwinPerm(true);
+        setHasEditPerm(true);
+        return;
+      }
+
+      if (role === "GUEST") {
+        setHasTwinPerm(false);
+        setHasEditPerm(false);
         return;
       }
 
       if (tId && role) {
-        const { data } = await supabase.from('tenant_role_permissions').select('allowed_menus').eq('tenant_id', tId).eq('role_name', role).single();
-        if (data?.allowed_menus?.includes("action_generate_twins_exam")) {
-          setHasTwinPerm(true);
-        } else {
-          setHasTwinPerm(false);
-        }
+        const { data } = await supabase
+          .from("tenant_role_permissions")
+          .select("allowed_menus")
+          .eq("tenant_id", tId)
+          .eq("role_name", role)
+          .maybeSingle();
+        const menus: string[] = Array.isArray(data?.allowed_menus) ? data!.allowed_menus : [];
+        const hasAll = menus.includes("ALL");
+        setHasTwinPerm(
+          hasAll ||
+            menus.includes("action_generate_twins_exam") ||
+            menus.includes("action_generate_twins")
+        );
+        setHasEditPerm(hasAll || menus.includes("action_edit_question"));
       }
     };
-    checkTwinPermission();
+    checkExamQuestionPermissions();
   }, []);
 
   useEffect(() => {
@@ -200,6 +239,10 @@ export default function RightPreview({ examData }: { examData: any }) {
   const [showGeneralExp, setShowGeneralExp] = useState(false);
 
   const startEditing = (q: any) => {
+    if (!hasEditPerm) {
+      alert("⛔ 문항 & 해설 & 이미지 수정 권한이 없습니다. 권한 관리 페이지에서 허용해 주세요.");
+      return;
+    }
     const img1Obj = parseBoxObject(q.image_box);
     const img2Obj = parseBoxObject(q.image_2_box);
     setShowGeneralExp(Boolean(q.explanation || q.solution));
@@ -240,78 +283,32 @@ export default function RightPreview({ examData }: { examData: any }) {
         image_2_box: parsedImg2Box ? JSON.stringify(parsedImg2Box) : null,
       };
 
-      // 서버(SERVICE_ROLE_KEY) 우선 반영 + textbook_question 동기화, 실패 시 클라이언트 직접 업데이트 폴백
-      let savedViaServer = false;
-      try {
-        const { data: sessionData } = await supabase.auth.getSession();
-        const token = sessionData?.session?.access_token;
-        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (token) headers['Authorization'] = `Bearer ${token}`;
-
-        const srvRes = await fetch('/api/gemini-twin', {
-          method: 'PUT',
-          headers,
-          body: JSON.stringify({
-            action: 'update_question',
-            questionId: realId,
-            updateData,
-            textbookUpdateData: {
-              question: updateData.question,
-              answer: updateData.answer,
-            },
-          }),
-        });
-        const srvJson = await srvRes.json().catch(() => null);
-        if (srvRes.ok && srvJson?.success) {
-          savedViaServer = true;
-        }
-      } catch {
-        // 네트워크 예외 시 직접 업데이트로 폴백
+      if (!hasEditPerm) {
+        throw new Error("⛔ 문항 & 해설 & 이미지 수정 권한이 없습니다.");
       }
 
-      if (!savedViaServer) {
-        const { error } = await supabase.from('question_db').update(updateData).eq('question_id', realId);
-        if (error) throw error;
-      }
-
-      // textbook_question.raw_metadata 내 4단계 해설 캐시도 비차단으로 함께 동기화
-      try {
-        const { data: tqRows } = await supabase
-          .from('textbook_question')
-          .select('tq_id, raw_metadata')
-          .eq('question_id', realId);
-        if (Array.isArray(tqRows) && tqRows.length > 0) {
-          for (const row of tqRows) {
-            let meta: Record<string, any> = {};
-            if (row.raw_metadata) {
-              if (typeof row.raw_metadata === 'string') {
-                try {
-                  meta = JSON.parse(row.raw_metadata) || {};
-                } catch {
-                  meta = {};
-                }
-              } else if (typeof row.raw_metadata === 'object') {
-                meta = { ...row.raw_metadata };
-              }
-            }
-            meta.step_1_concept = updateData.step_1_concept;
-            meta.step_2_approach = updateData.step_2_approach;
-            meta.step_3_process = updateData.step_3_process;
-            meta.step_4_conclusion = updateData.step_4_conclusion;
-            meta.explanation = updateData.explanation;
-            meta.solution = updateData.solution;
-            await supabase
-              .from('textbook_question')
-              .update({
-                question: updateData.question,
-                answer: updateData.answer,
-                raw_metadata: meta,
-              })
-              .eq('tq_id', row.tq_id);
-          }
-        }
-      } catch {
-        // 보조 동기화 경고 무시
+      // 서버(SERVICE_ROLE_KEY + 권한 검증 + 잠긴 문항 제자리 수정 + 감사 로깅) 반영
+      const headers = await buildExamAuthHeaders();
+      const srvRes = await fetch('/api/gemini-twin', {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({
+          action: 'update_question',
+          questionId: realId,
+          updateData,
+          textbookUpdateData: {
+            question: updateData.question,
+            answer: updateData.answer,
+          },
+          sourceScreen: '/exam/step2',
+          sourceLabel: '시험지 출제·편집 (Step 2)',
+          changeKind: 'QUESTION_EDIT',
+          actionLabel: '시험지 미리보기 문항 수정',
+        }),
+      });
+      const srvJson = await srvRes.json().catch(() => null);
+      if (!srvRes.ok || !srvJson?.success) {
+        throw new Error(srvJson?.error || `문항 수정 실패 (HTTP ${srvRes.status})`);
       }
 
       setQuestions((prev: any) => prev.map((g: any) => ({
@@ -548,6 +545,7 @@ export default function RightPreview({ examData }: { examData: any }) {
           image2Url: targetQ.image_2_url ? getCleanUrl(targetQ.image_2_url) : "",
           answerImageUrl: targetQ.answer_image_url ? getCleanUrl(targetQ.answer_image_url) : "",
           modelName: targetModel,
+          sourceScreen: "/exam/step2",
         }),
       });
 
@@ -741,42 +739,10 @@ export default function RightPreview({ examData }: { examData: any }) {
         }
       }
 
-      // 1차: 서버 액션(SERVICE_ROLE_KEY)으로 question_db 및 textbook_question 일괄 저장
+      // 서버 액션(SERVICE_ROLE_KEY + 권한 검증 + 감사 이력 기록)으로 question_db 및 textbook_question 일괄 저장
       const srvSave = await saveTwinsServerAction(twinInserts);
-      const uniqueBooks = Array.from(new Set(twinInserts.map((q) => q.source_book_name)));
-
       if (!srvSave.success) {
-        // 2차 폴백: 클라이언트 직접 저장
-        const { error } = await supabase.from("question_db").insert(twinInserts);
-        if (error) throw new Error(srvSave.error || error.message);
-
-        for (const book of uniqueBooks) {
-          const { data: tb } = await supabase
-            .from("textbook")
-            .select("book_id")
-            .eq("title", book)
-            .maybeSingle();
-          if (tb) {
-            const tqInserts = twinInserts
-              .filter((q) => q.source_book_name === book)
-              .map((q) => ({
-                book_id: tb.book_id,
-                question_id: q.question_id,
-                page_number: q.final_printed_page || 999,
-                question_number: q.question_number,
-                question: q.question,
-                answer: q.answer,
-                taxonomy_id: q.taxonomy_id,
-                taxonomy_name: q.taxonomy_name || null,
-                sub_taxonomy_id: q.sub_taxonomy_id || null,
-                sub_taxonomy_name: q.sub_taxonomy_name || null,
-                thk_taxonomy_id: q.thk_taxonomy_id || null,
-                thk_taxonomy_name: q.thk_taxonomy_name || null,
-                question_category: "일반",
-              }));
-            await supabase.from("textbook_question").insert(tqInserts);
-          }
-        }
+        throw new Error(srvSave.error || "쌍둥이/유사 문항 저장에 실패했습니다.");
       }
 
       if (targetQ.exam_item_id && replacementUiData) {
@@ -1072,7 +1038,9 @@ export default function RightPreview({ examData }: { examData: any }) {
                                 <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m13.35-.622l1.757-1.757a4.5 4.5 0 00-6.364-6.364l-4.5 4.5a4.5 4.5 0 001.242 7.244"></path></svg>
                              </button>
                            )}
-                           <button onClick={() => startEditing(q)} className="p-1.5 text-slate-400 hover:text-amber-600 bg-white border border-slate-200 rounded shadow-sm" title="수정"><svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg></button>
+                           {hasEditPerm && (
+                             <button onClick={() => startEditing(q)} className="p-1.5 text-slate-400 hover:text-amber-600 bg-white border border-slate-200 rounded shadow-sm" title="문항 DB 수정"><svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"></path></svg></button>
+                           )}
                            <button onClick={() => { if(confirm("문항을 시험지에서 삭제하시겠습니까?")) setQuestions(questions.map((gItem:any) => gItem.id === g.id ? { ...gItem, items: gItem.items.filter((i:any) => i.question_id !== q.question_id) } : gItem).filter((gItem:any) => gItem.items.length > 0)); }} className="p-1.5 text-slate-400 hover:text-rose-600 bg-white border border-slate-200 rounded shadow-sm" title="삭제"><svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16"></path></svg></button>
                          </div>
                        </div>

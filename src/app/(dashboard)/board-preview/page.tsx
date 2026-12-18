@@ -7404,22 +7404,26 @@ function BoardPreviewInner() {
           id="board-preview-stage"
           className={`logica-nanum-board relative w-full aspect-[16/9] max-h-[82vh] mx-auto rounded-2xl overflow-hidden shadow-2xl border border-slate-700 flex flex-col select-none ${theme.stageBg}`}
         >
-          {/* 칠판 상단 헤더 바 */}
-          <header className={`relative z-30 px-5 py-2.5 flex items-center justify-between gap-3 shrink-0 shadow-md ${theme.headerBg} ${theme.headerText}`}>
-            <div className="flex items-center gap-2.5">
-              {/* 좌상단 단축 버튼 -> 해당 페이지의 문제 번호 리스트 -> 쌍둥이/유사 선택 */}
-              <div className="relative">
+          {/* 칠판 상단 헤더 바 (20% 확대 + Q+ / - % + / 교재명 / 우측 ◀ p.XX 1 2 3 ▶) */}
+          <header className={`relative z-30 min-h-[62px] px-5 py-2.5 flex items-center justify-between gap-3.5 shrink-0 shadow-md ${theme.headerBg} ${theme.headerText}`}>
+            <div className="flex min-w-0 flex-1 items-center gap-3">
+              {/* 좌상단 Q+ 버튼 -> 해당 페이지의 문제 번호 리스트 -> 쌍둥이/유사 선택 */}
+              <div className="relative shrink-0">
                 <button
                   type="button"
                   onClick={() => setQMenuOpen((o) => !o)}
-                  className="px-3 py-1.5 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-xs border border-white/25 text-xs font-black flex items-center gap-1.5 shadow-xs"
+                  className={`h-9 px-4 rounded-full text-[15.5px] leading-none font-black tracking-tight flex items-center justify-center shadow-md ring-1 transition active:scale-95 ${
+                    qMenuOpen
+                      ? "bg-indigo-950 text-white ring-indigo-300"
+                      : "bg-white/95 hover:bg-white text-slate-900 ring-white/50"
+                  }`}
+                  title="현재 쪽 문항의 쌍둥이·유사 문제 불러오기 및 AI 문제 생성"
                 >
-                  <span>➕ 추가 문제</span>
-                  <span className="px-1.5 py-0.5 rounded-full bg-white/20 text-[11px]">{pageProblems.length}</span>
+                  <span>Q+</span>
                 </button>
 
                 {qMenuOpen && (
-                  <div className="absolute left-0 top-11 w-[420px] rounded-2xl bg-white text-slate-800 shadow-2xl border border-slate-200 p-3 z-50">
+                  <div className="absolute left-0 top-[48px] w-[420px] rounded-2xl bg-white text-slate-800 shadow-2xl border border-slate-200 p-3 z-50">
                     <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100">
                       <span className="text-xs font-black text-slate-700">
                         📌 {selectedPage}쪽 수록 문제 ({pageProblems.length}문항) — 번호 선택 시 쌍둥이·유사 호출
@@ -7539,144 +7543,224 @@ function BoardPreviewInner() {
                 )}
               </div>
 
-              <div className="h-5 w-px bg-white/20" />
-              <div className="relative">
-                <div className="text-xs font-extrabold opacity-90">
-                  {sourceMeta?.title || "교재 선택"} {pageMajorUnit ? `· ${pageMajorUnit}` : ""}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setPagePickerOpen((cur) => (cur === "header" ? null : "header"))}
-                  className="mt-0.5 inline-flex items-center gap-1.5 px-2 py-0.5 -ml-2 rounded-lg hover:bg-white/15 text-sm font-black tracking-tight transition"
-                  title="클릭하여 원하는 쪽으로 바로 이동합니다"
-                >
-                  <span>p.{selectedPage} · {pageCornerTitle}</span>
-                  <span className="text-[11px] opacity-80">▾ 쪽 이동</span>
-                </button>
-
-                {pagePickerOpen === "header" && (
-                  <div className="absolute left-0 top-12 w-[380px] rounded-2xl bg-white text-slate-800 shadow-2xl border border-slate-200 p-3.5 z-50">
-                    <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-slate-100">
-                      <span className="text-xs font-black text-slate-800">📖 페이지 바로 이동 ({pages.length}개 쪽)</span>
-                      <button
-                        type="button"
-                        onClick={() => setPagePickerOpen(null)}
-                        className="text-slate-400 hover:text-slate-700 text-xs font-bold"
-                      >
-                        ✕
-                      </button>
-                    </div>
-                    <form
-                      className="flex items-center gap-1.5 mb-2.5"
-                      onSubmit={(e) => {
-                        e.preventDefault();
-                        jumpToPageNumber(pageJumpInput);
-                      }}
+              {/* 그림 배율 조절 (- % +) — '그림' 텍스트 제거 */}
+              {(() => {
+                const zoomPct = Math.round((imgScale / 1.15) * 100);
+                const applyZoomPct = (nextPct: number) => {
+                  const clamped = Math.max(40, Math.min(160, Math.round(nextPct / 10) * 10));
+                  setImgScale(Math.round(1.15 * (clamped / 100) * 100) / 100);
+                };
+                return (
+                  <div className="flex shrink-0 items-center gap-1.5 rounded-full bg-white/95 px-2 py-1 text-slate-800 shadow-md ring-1 ring-white/40">
+                    <button
+                      type="button"
+                      disabled={zoomPct <= 40}
+                      onClick={() => applyZoomPct(zoomPct - 10)}
+                      className="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-slate-100 text-[18px] leading-none font-black text-slate-700 transition hover:bg-slate-200 active:scale-95 disabled:opacity-35"
+                      title="문제 이미지 크기 10% 축소"
                     >
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        autoFocus
-                        value={pageJumpInput}
-                        onChange={(e) => setPageJumpInput(e.target.value.replace(/[^\d]/g, ""))}
-                        placeholder={`이동할 쪽 번호 입력 (예: ${pages[0] || 1}~${pages[pages.length - 1] || 1})`}
-                        className="flex-1 border border-slate-300 focus:border-indigo-500 focus:outline-none rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800"
-                      />
-                      <button
-                        type="submit"
-                        disabled={!pageJumpInput}
-                        className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black disabled:opacity-40"
-                      >
-                        바로 이동
-                      </button>
-                    </form>
-                    <div className="grid grid-cols-5 gap-1.5 max-h-[230px] overflow-y-auto pr-1">
-                      {pages.map((pg) => {
-                        const active = pg === selectedPage;
-                        return (
-                          <button
-                            key={pg}
-                            type="button"
-                            onClick={() => jumpToPageNumber(pg)}
-                            className={`px-2 py-1.5 rounded-lg text-xs font-black border transition flex flex-col items-center ${
-                              active
-                                ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
-                                : "bg-slate-50 hover:bg-indigo-50 text-slate-700 border-slate-200 hover:border-indigo-300"
-                            }`}
-                          >
-                            <span>{pg}쪽</span>
-                            <span className={`text-[10px] font-bold ${active ? "text-indigo-200" : "text-slate-400"}`}>
-                              {pageItemCounts[pg] || 0}항목
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                    {cutOnlyPages.length > 0 && (
-                      <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
-                        <span>전부 제외·숨김된 쪽: {cutOnlyPages.map((p) => `${p}쪽`).join(", ")}</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setPagePickerOpen(null);
-                            setHiddenDrawerOpen(true);
-                          }}
-                          className="shrink-0 text-indigo-600 hover:underline font-extrabold"
-                        >
-                          복구 관리 →
-                        </button>
-                      </div>
-                    )}
+                      −
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setImgScale(0.92)}
+                      className={`min-w-[56px] rounded-full px-2.5 py-1 text-center text-[15px] leading-none font-black tabular-nums transition ${
+                        zoomPct === 80
+                          ? "bg-slate-900 text-white"
+                          : "bg-amber-400 text-slate-950 hover:bg-amber-300"
+                      }`}
+                      title="클릭하면 기본 크기(80%)로 초기화합니다"
+                    >
+                      {zoomPct}%
+                    </button>
+                    <button
+                      type="button"
+                      disabled={zoomPct >= 160}
+                      onClick={() => applyZoomPct(zoomPct + 10)}
+                      className="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-slate-100 text-[18px] leading-none font-black text-slate-700 transition hover:bg-slate-200 active:scale-95 disabled:opacity-35"
+                      title="문제 이미지 크기 10% 확대"
+                    >
+                      +
+                    </button>
                   </div>
-                )}
+                );
+              })()}
+
+              <div className="flex min-w-0 items-center gap-3 pl-1">
+                <span className="truncate text-[20px] font-extrabold tracking-tight opacity-95">
+                  {sourceMeta?.title || "교재 선택"} {pageMajorUnit ? `· ${pageMajorUnit}` : ""}
+                </span>
               </div>
             </div>
 
-            {/* 중앙: A4 상·중·하 구간 탭 + 인접 구간 병합(🔗) & 자동 초기화(↺) */}
-            <div className="flex items-center gap-1 bg-black/20 px-2 py-1 rounded-full border border-white/15 flex-wrap justify-center">
-              {slides.map((sl, idx) => (
-                <React.Fragment key={sl.slideIndex}>
-                  {idx > 0 && (
-                    <button
-                      type="button"
-                      disabled={slidePlanSaving}
-                      onClick={() => mergeAdjacentSlides(idx - 1)}
-                      className="px-1.5 py-0.5 rounded-full bg-white/10 hover:bg-amber-400 text-white/80 hover:text-slate-950 text-[11px] font-black transition disabled:opacity-40"
-                      title={`${slides[idx - 1]?.bandLabel || `구간 ${idx}`}과 ${sl.bandLabel}을 한 화면으로 병합합니다`}
-                    >
-                      🔗
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => setSlideCursor(idx)}
-                    className={`px-3 py-1 rounded-full text-xs font-black transition ${
-                      idx === safeSlideIdx ? "bg-white text-slate-900 shadow-xs" : "text-white/80 hover:text-white"
-                    }`}
-                  >
-                    {sl.bandLabel} ({sl.slideIndex}/{sl.totalInPage})
-                  </button>
-                </React.Fragment>
-              ))}
-              {hasCustomSlidePlan && (
+            {/* 우상단: 페이지 이동 (◀ | p.XX | 1 2 3 숫자 버블 | ▶) + 정답·채점 메뉴 */}
+            <div className="flex shrink-0 items-center gap-2.5">
+              <div className="flex items-center gap-1.5 rounded-full bg-white/95 px-2.5 py-1.5 text-slate-800 shadow-md ring-1 ring-white/40">
                 <button
                   type="button"
-                  disabled={slidePlanSaving}
-                  onClick={resetCurrentPageSlidePlan}
-                  className="ml-1 px-2.5 py-0.5 rounded-full bg-amber-400/90 hover:bg-amber-300 text-slate-950 text-[11px] font-black transition disabled:opacity-50"
-                  title="이 쪽의 수동 구간 분할·병합을 초기화하고 자동 배치로 되돌립니다."
+                  disabled={prevAvailablePage === null}
+                  onClick={() => {
+                    if (prevAvailablePage !== null) {
+                      setSelectedPage(prevAvailablePage);
+                      setSlideCursor(0);
+                    }
+                  }}
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-[15px] leading-none font-extrabold text-slate-700 transition hover:bg-slate-100 disabled:opacity-30"
+                  title={prevAvailablePage !== null ? `${prevAvailablePage}쪽으로 바로 이동` : "첫 번째 쪽입니다"}
                 >
-                  ↺ 자동 구간
+                  ◀
                 </button>
-              )}
-            </div>
 
-            {/* 우상단: 정답 토글 + 학생 실시간 채점 메뉴 */}
-            <div className="flex items-center gap-2">
+                <div className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setPagePickerOpen((cur) => (cur === "header" ? null : "header"))}
+                    className="flex h-8 items-center justify-center rounded-full bg-slate-900 px-4 text-[16px] leading-none font-black text-white tabular-nums transition hover:bg-slate-800"
+                    title="클릭하여 원하는 쪽으로 바로 이동합니다"
+                  >
+                    <span>p.{selectedPage}</span>
+                  </button>
+
+                  {pagePickerOpen === "header" && (
+                    <div className="absolute right-0 top-[48px] w-[380px] rounded-2xl bg-white text-slate-800 shadow-2xl border border-slate-200 p-3.5 z-50">
+                      <div className="flex items-center justify-between pb-2 mb-2.5 border-b border-slate-100">
+                        <span className="text-xs font-black text-slate-800">📖 페이지 바로 이동 ({pages.length}개 쪽)</span>
+                        <button
+                          type="button"
+                          onClick={() => setPagePickerOpen(null)}
+                          className="text-slate-400 hover:text-slate-700 text-xs font-bold"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      <form
+                        className="flex items-center gap-1.5 mb-2.5"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          jumpToPageNumber(pageJumpInput);
+                        }}
+                      >
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          autoFocus
+                          value={pageJumpInput}
+                          onChange={(e) => setPageJumpInput(e.target.value.replace(/[^\d]/g, ""))}
+                          placeholder={`이동할 쪽 번호 입력 (예: ${pages[0] || 1}~${pages[pages.length - 1] || 1})`}
+                          className="flex-1 border border-slate-300 focus:border-indigo-500 focus:outline-none rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-800"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!pageJumpInput}
+                          className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black disabled:opacity-40"
+                        >
+                          바로 이동
+                        </button>
+                      </form>
+                      <div className="grid grid-cols-5 gap-1.5 max-h-[230px] overflow-y-auto pr-1">
+                        {pages.map((pg) => {
+                          const active = pg === selectedPage;
+                          return (
+                            <button
+                              key={pg}
+                              type="button"
+                              onClick={() => jumpToPageNumber(pg)}
+                              className={`px-2 py-1.5 rounded-lg text-xs font-black border transition flex flex-col items-center ${
+                                active
+                                  ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                                  : "bg-slate-50 hover:bg-indigo-50 text-slate-700 border-slate-200 hover:border-indigo-300"
+                              }`}
+                            >
+                              <span>{pg}쪽</span>
+                              <span className={`text-[10px] font-bold ${active ? "text-indigo-200" : "text-slate-400"}`}>
+                                {pageItemCounts[pg] || 0}항목
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      {cutOnlyPages.length > 0 && (
+                        <div className="mt-2.5 pt-2 border-t border-slate-100 flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                          <span>전부 제외·숨김된 쪽: {cutOnlyPages.map((p) => `${p}쪽`).join(", ")}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPagePickerOpen(null);
+                              setHiddenDrawerOpen(true);
+                            }}
+                            className="shrink-0 text-indigo-600 hover:underline font-extrabold"
+                          >
+                            복구 관리 →
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {slides.length > 0 && (
+                  <div className="flex items-center gap-1 rounded-full bg-slate-100 p-0.5">
+                    {slides.map((sl, idx) => (
+                      <React.Fragment key={sl.slideIndex}>
+                        {idx > 0 && (
+                          <button
+                            type="button"
+                            disabled={slidePlanSaving}
+                            onClick={() => mergeAdjacentSlides(idx - 1)}
+                            className="px-1 py-0.5 rounded-full hover:bg-amber-300 text-slate-400 hover:text-slate-950 text-[10px] font-black transition disabled:opacity-40"
+                            title={`${idx}번 구간과 ${idx + 1}번 구간을 한 화면으로 병합합니다`}
+                          >
+                            🔗
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setSlideCursor(idx)}
+                          className={`flex h-8 w-8 items-center justify-center rounded-full text-[15px] leading-none font-black tabular-nums transition ${
+                            idx === safeSlideIdx
+                              ? "bg-indigo-600 text-white shadow-2xs"
+                              : "text-slate-600 hover:bg-white hover:text-slate-900"
+                          }`}
+                          title={`${sl.slideIndex}번 구간 (${sl.slideIndex}/${sl.totalInPage})`}
+                        >
+                          {sl.slideIndex}
+                        </button>
+                      </React.Fragment>
+                    ))}
+                    {hasCustomSlidePlan && (
+                      <button
+                        type="button"
+                        disabled={slidePlanSaving}
+                        onClick={resetCurrentPageSlidePlan}
+                        className="ml-0.5 flex h-7 w-7 items-center justify-center rounded-full bg-amber-400 hover:bg-amber-300 text-slate-950 text-[13px] font-black transition disabled:opacity-50"
+                        title="이 쪽의 수동 구간 분할·병합을 초기화하고 자동 배치로 되돌립니다."
+                      >
+                        ↺
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  disabled={nextAvailablePage === null}
+                  onClick={() => {
+                    if (nextAvailablePage !== null) {
+                      setSelectedPage(nextAvailablePage);
+                      setSlideCursor(0);
+                    }
+                  }}
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-[15px] leading-none font-extrabold text-slate-700 transition hover:bg-slate-100 disabled:opacity-30"
+                  title={nextAvailablePage !== null ? `${nextAvailablePage}쪽으로 바로 이동` : "마지막 쪽입니다"}
+                >
+                  ▶
+                </button>
+              </div>
+
               <button
                 type="button"
                 onClick={() => setShowAnswers((v) => !v)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-black border transition ${
+                className={`px-3.5 py-2 rounded-xl text-[14px] leading-none font-black border transition ${
                   showAnswers ? "bg-amber-400 text-slate-950 border-amber-300" : "bg-white/15 border-white/25 hover:bg-white/25"
                 }`}
               >
@@ -7685,7 +7769,7 @@ function BoardPreviewInner() {
               <button
                 type="button"
                 onClick={() => setStudentDrawerOpen((v) => !v)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-black border transition ${
+                className={`px-3.5 py-2 rounded-xl text-[14px] leading-none font-black border transition ${
                   studentDrawerOpen ? "bg-emerald-400 text-slate-950 border-emerald-300" : "bg-white/15 border-white/25 hover:bg-white/25"
                 }`}
               >
@@ -7694,8 +7778,11 @@ function BoardPreviewInner() {
             </div>
           </header>
 
-          {/* 칠판 본문 영역: A4를 상하로 자른 풀폭 가로 슬라이드 (세로 3열 분할 금지!) */}
-          <div className="relative flex-1 min-h-0 px-7 py-5 overflow-y-auto custom-scroll">
+          {/* 칠판 본문 영역: A4를 상하로 자른 풀폭 가로 슬라이드 + 좌우 화면폭 3% 추가 여백 */}
+          <div
+            className="relative flex-1 min-h-0 py-5 overflow-y-auto custom-scroll"
+            style={{ paddingLeft: "calc(1.75rem + 3%)", paddingRight: "calc(1.75rem + 3%)" }}
+          >
             {loading && (
               <div className="h-full flex items-center justify-center text-base font-bold text-slate-400">
                 교재 페이지를 상·중·하 가로 화면으로 분할하고 있습니다...
@@ -8766,7 +8853,7 @@ function BoardPreviewInner() {
                 className="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-[11px] font-bold disabled:opacity-30"
                 title={prevAvailablePage !== null ? `${prevAvailablePage}쪽으로 바로 이동` : "첫 번째 쪽입니다"}
               >
-                ◀ 쪽
+                ◀
               </button>
               <button
                 type="button"
@@ -8781,13 +8868,12 @@ function BoardPreviewInner() {
                 <button
                   type="button"
                   onClick={() => setPagePickerOpen((cur) => (cur === "footer" ? null : "footer"))}
-                  className="px-3 py-1 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-extrabold text-sky-300 min-w-[156px] text-center flex items-center justify-center gap-1.5 transition"
+                  className="px-3 py-1 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-extrabold text-sky-300 text-center flex items-center justify-center gap-1.5 transition"
                   title="클릭하여 원하는 쪽 번호로 바로 이동합니다"
                 >
                   <span>
-                    {selectedPage}쪽 · {currentSlide ? `${currentSlide.bandLabel} (${currentSlide.slideIndex}/${currentSlide.totalInPage})` : "-"}
+                    p.{selectedPage} · {currentSlide ? currentSlide.slideIndex : "-"}
                   </span>
-                  <span className="text-[10px] text-sky-200/80">▴</span>
                 </button>
 
                 {pagePickerOpen === "footer" && (
@@ -8887,7 +8973,7 @@ function BoardPreviewInner() {
                 className="px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/20 text-[11px] font-bold disabled:opacity-30"
                 title={nextAvailablePage !== null ? `${nextAvailablePage}쪽으로 바로 이동` : "마지막 쪽입니다"}
               >
-                쪽 ▶
+                ▶
               </button>
             </div>
           </footer>

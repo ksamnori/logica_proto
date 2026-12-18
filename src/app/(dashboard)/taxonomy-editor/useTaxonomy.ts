@@ -23,6 +23,16 @@ import { hydrateMissingQuestionImages } from "../../exam/step2/examUtils";
 const URL_MASTER_CAT = "https://kfwlmbwornivkrvoeqdh.supabase.co/storage/v1/object/public/system_data/Master_Category.json";
 const URL_MASTER_ITEM = "https://kfwlmbwornivkrvoeqdh.supabase.co/storage/v1/object/public/system_data/Master_Item.json";
 
+async function buildAuthJsonHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  try {
+    const { data: sessionData } = await supabase.auth.getSession();
+    const token = sessionData?.session?.access_token;
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+  } catch {}
+  return headers;
+}
+
 // 🌟 별도 파일 import 없이 기존 /api/gemini-twin (PUT) 엔드포인트를 호출하여 SERVICE_ROLE_KEY로 RLS를 우회하는 내장 헬퍼
 async function uploadQuestionImageServerAction(
   imageBase64: string,
@@ -30,13 +40,15 @@ async function uploadQuestionImageServerAction(
   contentType: string = "image/png"
 ): Promise<{ success: boolean; publicUrl?: string; error?: string }> {
   try {
+    const headers = await buildAuthJsonHeaders();
     const res = await fetch("/api/gemini-twin", {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
+      headers,
       body: JSON.stringify({ action: "upload_image", imageBase64, fileName, contentType }),
     });
-    if (!res.ok) return { success: false, error: `HTTP ${res.status}` };
-    return await res.json();
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { success: false, error: json?.error || `HTTP ${res.status}` };
+    return json;
   } catch (e: any) {
     return { success: false, error: e?.message || "서버 업로드 요청 실패" };
   }
@@ -46,13 +58,20 @@ async function saveTwinsServerAction(
   twinInserts: any[]
 ): Promise<{ success: boolean; error?: string }> {
   try {
+    const headers = await buildAuthJsonHeaders();
     const res = await fetch("/api/gemini-twin", {
       method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "save_twins", twinInserts }),
+      headers,
+      body: JSON.stringify({
+        action: "save_twins",
+        twinInserts,
+        sourceScreen: "/taxonomy-editor",
+        sourceLabel: "문제 교정 에디터",
+      }),
     });
-    if (!res.ok) return { success: false, error: `HTTP ${res.status}` };
-    return await res.json();
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { success: false, error: json?.error || `HTTP ${res.status}` };
+    return json;
   } catch (e: any) {
     return { success: false, error: e?.message || "서버 저장 요청 실패" };
   }
@@ -147,21 +166,28 @@ async function syncTextbookRawMetadataImagesClient(
 async function updateQuestionServerAction(
   questionId: string,
   updateData: Record<string, any>,
-  textbookUpdateData?: Record<string, any>
+  textbookUpdateData?: Record<string, any>,
+  auditOptions?: { changeKind?: string; actionLabel?: string }
 ): Promise<{ success: boolean; error?: string }> {
   try {
-    const { data: sessionData } = await supabase.auth.getSession();
-    const token = sessionData?.session?.access_token;
-    const headers: Record<string, string> = { "Content-Type": "application/json" };
-    if (token) headers["Authorization"] = `Bearer ${token}`;
-
+    const headers = await buildAuthJsonHeaders();
     const res = await fetch("/api/gemini-twin", {
       method: "PUT",
       headers,
-      body: JSON.stringify({ action: "update_question", questionId, updateData, textbookUpdateData }),
+      body: JSON.stringify({
+        action: "update_question",
+        questionId,
+        updateData,
+        textbookUpdateData,
+        sourceScreen: "/taxonomy-editor",
+        sourceLabel: "문제 교정 에디터",
+        changeKind: auditOptions?.changeKind,
+        actionLabel: auditOptions?.actionLabel,
+      }),
     });
-    if (!res.ok) return { success: false, error: `HTTP ${res.status}` };
-    return await res.json();
+    const json = await res.json().catch(() => null);
+    if (!res.ok) return { success: false, error: json?.error || `HTTP ${res.status}` };
+    return json;
   } catch (e: any) {
     return { success: false, error: e?.message || "서버 업데이트 요청 실패" };
   }
@@ -346,6 +372,7 @@ export function useTaxonomy() {
     let cancelled = false;
     const checkAccessAndPreload = async () => {
       const role = localStorage.getItem("logica_instructor_role") || "";
+      const pos = localStorage.getItem("logica_instructor_position") || "";
       const tId = localStorage.getItem("logica_tenant_id") || "";
       
       if (!role || !tId) { 
@@ -356,7 +383,11 @@ export function useTaxonomy() {
 
       loadMathJax();
 
-      if (role === 'SUPER_ADMIN') { 
+      const isStrictSA =
+        role !== "TEACHER" &&
+        (role === "SUPER_ADMIN" || pos.includes("최고관리자") || pos.includes("대장"));
+
+      if (isStrictSA) { 
         setPerms({ add: true, delete: true, edit: true, twin: true });
         setIsAuthorized(true); 
         loadMasterTaxonomy();
@@ -364,31 +395,15 @@ export function useTaxonomy() {
         return; 
       }
 
-      const permKey = `${tId}::${role}`;
-      if (cachedPermsMemory && cachedPermsMemory.key === permKey) {
-        setPerms(cachedPermsMemory.perms);
+      if (role === "GUEST") {
+        setPerms({ add: false, delete: false, edit: false, twin: false });
         setIsAuthorized(true);
         loadMasterTaxonomy();
         loadWorkbooks();
         return;
       }
 
-      try {
-        const savedPermRaw = sessionStorage.getItem(PERMS_CACHE_KEY);
-        if (savedPermRaw) {
-          const parsedPerm = JSON.parse(savedPermRaw);
-          if (parsedPerm?.key === permKey && parsedPerm?.perms) {
-            cachedPermsMemory = parsedPerm;
-            setPerms(parsedPerm.perms);
-            setIsAuthorized(true);
-            loadMasterTaxonomy();
-            loadWorkbooks();
-            return;
-          }
-        }
-      } catch {}
-
-      // 권한 DB 확인과 동시에 분류 체계·교재 인덱스 프리페치를 병렬 시작하여 직렬 대기 제거
+      // 권한 관리(/permission) 변경 사항이 즉시 반영되도록 매 진입 시 최신 DB 권한을 병렬 조회
       const preloadTaxPromise = loadMasterTaxonomy();
       const preloadWbPromise = loadWorkbooks();
 
@@ -397,18 +412,20 @@ export function useTaxonomy() {
         .select('allowed_menus')
         .eq('tenant_id', tId)
         .eq('role_name', role)
-        .single();
+        .maybeSingle();
       
       if (cancelled) return;
 
-      if (!error && data && (data.allowed_menus.includes("ALL") || data.allowed_menus.includes("/taxonomy-editor"))) {
-        const hasAll = data.allowed_menus.includes("ALL");
+      const menus: string[] = Array.isArray(data?.allowed_menus) ? data!.allowed_menus : [];
+      if (!error && (menus.includes("ALL") || menus.includes("/taxonomy-editor"))) {
+        const hasAll = menus.includes("ALL");
         const resolvedPerms = {
-          add: hasAll || data.allowed_menus.includes("action_add_question"),
-          delete: hasAll || data.allowed_menus.includes("action_delete_question"),
-          edit: hasAll || data.allowed_menus.includes("action_edit_question"),
-          twin: hasAll || data.allowed_menus.includes("action_generate_twins"),
+          add: hasAll || menus.includes("action_add_question"),
+          delete: hasAll || menus.includes("action_delete_question"),
+          edit: hasAll || menus.includes("action_edit_question"),
+          twin: hasAll || menus.includes("action_generate_twins"),
         };
+        const permKey = `${tId}::${role}`;
         const permEntry = { key: permKey, perms: resolvedPerms };
         cachedPermsMemory = permEntry;
         try {
@@ -418,7 +435,7 @@ export function useTaxonomy() {
         setIsAuthorized(true);
         await Promise.allSettled([preloadTaxPromise, preloadWbPromise]);
       } else { 
-        alert("⛔ 권한이 없습니다."); 
+        alert("⛔ 문제 교정 페이지(/taxonomy-editor) 접근 권한이 없습니다. 권한 관리 페이지에서 허용해 주세요."); 
         router.replace("/home"); 
       }
     };
@@ -779,6 +796,7 @@ export function useTaxonomy() {
   };
 
   const handleRenameBook = async () => {
+    if (!perms.edit) return alert("⛔ 문항 & 해설 & 이미지 수정 권한이 없습니다.");
     if (!selectedBook) return alert("이름을 변경할 교재(문제지 덩어리)를 먼저 선택해주세요.");
     
     const newName = prompt(`현재 이름: ${selectedBook}\n새로운 덩어리 이름을 입력하세요:`, selectedBook);
@@ -791,37 +809,21 @@ export function useTaxonomy() {
     setIsLoading(true);
     try {
       const oldName = selectedBook;
-
-      // 1) question_db에서 source_book_name 과 book_name 양쪽 모두 새 이름으로 일괄 업데이트
-      const [{ error: qErr1 }, { error: qErr2 }] = await Promise.all([
-        supabase
-          .from('question_db')
-          .update({ source_book_name: trimmedNew, book_name: trimmedNew })
-          .eq('source_book_name', oldName),
-        supabase
-          .from('question_db')
-          .update({ source_book_name: trimmedNew, book_name: trimmedNew })
-          .eq('book_name', oldName),
-      ]);
-      if (qErr1) throw qErr1;
-      if (qErr2) throw qErr2;
-
-      // 2) textbook 테이블 처리: 새 이름의 교재가 이미 존재하면 문항(textbook_question)을 합치고 기존 교재를 정리, 없으면 title 변경
-      const [{ data: oldTb }, { data: targetTb }] = await Promise.all([
-        supabase.from('textbook').select('book_id').eq('title', oldName).maybeSingle(),
-        supabase.from('textbook').select('book_id').eq('title', trimmedNew).maybeSingle(),
-      ]);
-
-      if (oldTb) {
-        if (targetTb && targetTb.book_id !== oldTb.book_id) {
-          await supabase
-            .from('textbook_question')
-            .update({ book_id: targetTb.book_id })
-            .eq('book_id', oldTb.book_id);
-          await supabase.from('textbook').delete().eq('book_id', oldTb.book_id);
-        } else {
-          await supabase.from('textbook').update({ title: trimmedNew }).eq('book_id', oldTb.book_id);
-        }
+      const headers = await buildAuthJsonHeaders();
+      const res = await fetch("/api/gemini-twin", {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          action: "rename_book",
+          oldName,
+          newName: trimmedNew,
+          sourceScreen: "/taxonomy-editor",
+          sourceLabel: "문제 교정 에디터",
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || `HTTP ${res.status}`);
       }
 
       fetch("/api/gemini-twin", {
@@ -1352,6 +1354,7 @@ export function useTaxonomy() {
   };
 
   const saveTaxonomy = async () => {
+    if (!perms.edit) return alert("⛔ 문항 & 해설 & 이미지 수정 권한이 없습니다.");
     if (!selectedQuestion) return alert("수정할 문제를 먼저 선택해주세요.");
     if (!finalCalculatedTaxId) return alert("분류를 올바르게 선택해주세요.");
     setIsLoading(true);
@@ -1359,12 +1362,11 @@ export function useTaxonomy() {
       const srvTax = await updateQuestionServerAction(
         selectedQuestion.question_id,
         { taxonomy_id: finalCalculatedTaxId },
-        { taxonomy_id: finalCalculatedTaxId }
+        { taxonomy_id: finalCalculatedTaxId },
+        { changeKind: "TAXONOMY_EDIT", actionLabel: "분류체계(Taxonomy) 지정" }
       );
       if (!srvTax.success) {
-        const { error: dbError } = await supabase.from('question_db').update({ taxonomy_id: finalCalculatedTaxId }).eq('question_id', selectedQuestion.question_id);
-        if (dbError) throw dbError;
-        await supabase.from('textbook_question').update({ taxonomy_id: finalCalculatedTaxId }).eq('question_id', selectedQuestion.question_id);
+        throw new Error(srvTax.error || "분류체계 저장에 실패했습니다.");
       }
       setQuestions(prev => prev.map(q => q.question_id === selectedQuestion.question_id ? { ...q, taxonomy_id: finalCalculatedTaxId } : q));
       setSelectedQuestion({ ...selectedQuestion, taxonomy_id: finalCalculatedTaxId });
@@ -1375,24 +1377,35 @@ export function useTaxonomy() {
   };
 
   const createNewQuestion = async () => {
+    if (!perms.add) return alert("⛔ 새 문항 추가 권한이 없습니다.");
     if (!selectedBook) return alert("문항을 추가할 교재를 왼쪽 위에서 먼저 선택(조회)해주세요.");
     if (!confirm(`'${selectedBook}' 교재에 새로운 빈 문항을 강제로 추가하시겠습니까?`)) return;
     setIsLoading(true);
     try {
       const newQuestionId = generateUUID();
       const newDbData = { 
-        question_id: newQuestionId, source_book_name: selectedBook, question_number: 'NEW', 
+        question_id: newQuestionId, source_book_name: selectedBook, book_name: selectedBook, question_number: 'NEW', 
         question: '새로운 문항입니다. 우측 상단의 수정 버튼을 눌러 내용을 입력해주세요.', 
         taxonomy_id: '미분류', difficulty: null 
       };
-      
-      const { data: newQ, error: dbErr } = await supabase.from('question_db').insert(newDbData).select().single();
-      if (dbErr) throw dbErr;
-      
-      const { data: tb } = await supabase.from('textbook').select('book_id').eq('title', selectedBook).maybeSingle();
-      if (tb) {
-        await supabase.from('textbook_question').insert({ book_id: tb.book_id, question_id: newQ.question_id, page_number: 999, question_number: 'NEW', question: newQ.question, question_category: '일반', taxonomy_id: '미분류' });
+
+      const headers = await buildAuthJsonHeaders();
+      const res = await fetch("/api/gemini-twin", {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          action: "create_question",
+          newDbData,
+          selectedBook,
+          sourceScreen: "/taxonomy-editor",
+          sourceLabel: "문제 교정 에디터",
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.question) {
+        throw new Error(json?.error || `HTTP ${res.status}`);
       }
+      const newQ = json.question;
       
       setQuestions(prev => sortQuestionsList([...prev, newQ])); setSelectedQuestion(newQ);
       setEditForm({ 
@@ -1407,6 +1420,7 @@ export function useTaxonomy() {
   };
 
   const deleteQuestion = async () => {
+    if (!perms.delete) return alert("⛔ 문항 완전 삭제 권한이 없습니다.");
     if (!selectedQuestion) return;
     const targetId = String(selectedQuestion.question_id || "").trim();
     if (!targetId) return;
@@ -1416,6 +1430,8 @@ export function useTaxonomy() {
       const res = await executeInteractiveQuestionDelete({
         questionId: targetId,
         supabaseClient: supabase,
+        sourceScreen: "/taxonomy-editor",
+        sourceLabel: "문제 교정 에디터",
       });
 
       if (res.outcome === "CANCELLED") return;
@@ -1468,6 +1484,7 @@ export function useTaxonomy() {
   };
 
   const executeClone = async () => {
+    if (!perms.add) return alert("⛔ 새 문항 추가 권한이 없습니다.");
     if (!selectedQuestion) return;
     const trimmedTargetBook = cloneForm.targetBookName.trim();
     if (!trimmedTargetBook) return alert("대상 교재 이름을 입력하세요.");
@@ -1487,16 +1504,22 @@ export function useTaxonomy() {
         created_at: new Date().toISOString(), updated_at: new Date().toISOString()
       };
 
-      const { error: dbErr } = await supabase.from('question_db').insert(qDbInsert);
-      if (dbErr) throw dbErr;
-
-      const { data: tb } = await supabase.from('textbook').select('book_id').eq('title', trimmedTargetBook).maybeSingle();
-      if (tb) {
-        await supabase.from('textbook_question').insert({
-          book_id: tb.book_id, question_id: newUuid, page_number: cloneForm.pageNumber ? parseInt(cloneForm.pageNumber) : 999,
-          question_number: cloneForm.questionNumber || 'NEW', question: qDbInsert.question, answer: qDbInsert.answer,
-          taxonomy_id: qDbInsert.taxonomy_id || '미분류', question_category: '일반'
-        });
+      const headers = await buildAuthJsonHeaders();
+      const res = await fetch("/api/gemini-twin", {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({
+          action: "clone_question",
+          cloneData: qDbInsert,
+          originQuestionId: selectedQuestion.question_id,
+          targetBookName: trimmedTargetBook,
+          sourceScreen: "/taxonomy-editor",
+          sourceLabel: "문제 교정 에디터",
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || `HTTP ${res.status}`);
       }
 
       fetch("/api/gemini-twin", {
@@ -1661,10 +1684,14 @@ export function useTaxonomy() {
       setEditForm(prev => ({ ...prev, [cropTargetField as string]: finalUploadUrl })); 
 
       if (selectedQuestion) {
-        const updRes = await updateQuestionServerAction(selectedQuestion.question_id, { [cropTargetField]: finalUploadUrl });
+        const updRes = await updateQuestionServerAction(
+          selectedQuestion.question_id,
+          { [cropTargetField]: finalUploadUrl },
+          undefined,
+          { changeKind: "IMAGE_EDIT", actionLabel: "문항 이미지 크롭 업로드" }
+        );
         if (!updRes.success) {
-          await supabase.from('question_db').update({ [cropTargetField]: finalUploadUrl }).eq('question_id', selectedQuestion.question_id);
-          await syncTextbookRawMetadataImagesClient(selectedQuestion.question_id, { [cropTargetField]: finalUploadUrl });
+          throw new Error(updRes.error || "이미지 정보 저장에 실패했습니다.");
         }
         
         const updatedQuestion = { ...selectedQuestion, [cropTargetField]: finalUploadUrl };
@@ -1703,14 +1730,15 @@ export function useTaxonomy() {
     };
 
     try {
-      const srvRes = await updateQuestionServerAction(selectedQuestion.question_id, dbPatch);
+      if (!perms.edit) throw new Error("⛔ 문항 & 해설 & 이미지 수정 권한이 없습니다.");
+      const srvRes = await updateQuestionServerAction(
+        selectedQuestion.question_id,
+        dbPatch,
+        undefined,
+        { changeKind: "IMAGE_EDIT", actionLabel: "문항 이미지 삭제" }
+      );
       if (!srvRes.success) {
-        const { error: dbErr } = await supabase
-          .from("question_db")
-          .update(dbPatch)
-          .eq("question_id", selectedQuestion.question_id);
-        if (dbErr) throw dbErr;
-        await syncTextbookRawMetadataImagesClient(selectedQuestion.question_id, dbPatch);
+        throw new Error(srvRes.error || "이미지 정보 삭제에 실패했습니다.");
       }
 
       const nextRawMeta =
@@ -1742,6 +1770,7 @@ export function useTaxonomy() {
 
   // 🌟 [핵심 변경] 저장 버튼 클릭 시, 폼에 들고 있는 문자열 박스(비율)들을 객체로 파싱해서 DB에 정확하게 저장!
   const saveQuestionContent = async () => {
+    if (!perms.edit) return alert("⛔ 문항 & 해설 & 이미지 수정 권한이 없습니다.");
     if (!selectedQuestion) return;
     setIsLoading(true);
     try {
@@ -1792,11 +1821,14 @@ export function useTaxonomy() {
       };
 
       const tqUpdate = { page_number: parsedPage || 0, question_number: updateData.question_number, question: updateData.question, answer: updateData.answer };
-      const srvUpdate = await updateQuestionServerAction(selectedQuestion.question_id, updateData, tqUpdate);
+      const srvUpdate = await updateQuestionServerAction(
+        selectedQuestion.question_id,
+        updateData,
+        tqUpdate,
+        { changeKind: "QUESTION_EDIT", actionLabel: "문항 & 해설 & 이미지 수정" }
+      );
       if (!srvUpdate.success) {
-        const { error: dbError } = await supabase.from('question_db').update(updateData).eq('question_id', selectedQuestion.question_id);
-        if (dbError) throw dbError;
-        await syncTextbookRawMetadataImagesClient(selectedQuestion.question_id, updateData, tqUpdate);
+        throw new Error(srvUpdate.error || "문항 수정 저장에 실패했습니다.");
       }
 
       const nextRawMeta =
@@ -1915,6 +1947,7 @@ export function useTaxonomy() {
   };
 
   const handleGenerateTwins = async (modelOverride?: any) => {
+    if (!perms.twin) return alert("⛔ 팩토리 전용 쌍둥이/유사 문제 생성 권한이 없습니다.");
     if (!selectedQuestion) return alert("원본 문항을 먼저 왼쪽 리스트에서 선택해주세요.");
     
     // 🌟 기본적으로 gemini-3.8-flash로 시작하며, 모달 안에서 상위 모델(Neon/Argon/Carbon)을 선택하면 해당 모델로 생성
@@ -1994,6 +2027,7 @@ export function useTaxonomy() {
   };
 
   const handleFixLatex = async () => {
+    if (!perms.edit) return alert("⛔ 문항 & 해설 & 이미지 수정 권한이 없습니다.");
     if (!selectedQuestion) return alert("원본 문항을 먼저 선택해주세요.");
     if (!confirm("AI를 사용하여 깨진 수식을 완벽한 LaTeX 형태로 자동 교정하시겠습니까?\n\n수정된 내용은 즉시 저장됩니다.")) return;
 
@@ -2049,15 +2083,11 @@ export function useTaxonomy() {
       const srvLatex = await updateQuestionServerAction(
         selectedQuestion.question_id,
         latexUpdatePayload,
-        { question: data.data.question, answer: data.data.answer }
+        { question: data.data.question, answer: data.data.answer },
+        { changeKind: "LATEX_AI_FIX", actionLabel: "AI LaTeX 수식 자동 교정" }
       );
       if (!srvLatex.success) {
-        const { error: dbError } = await supabase.from('question_db').update(latexUpdatePayload).eq('question_id', selectedQuestion.question_id);
-        if (dbError) throw dbError;
-        await supabase.from('textbook_question').update({
-          question: data.data.question,
-          answer: data.data.answer,
-        }).eq('question_id', selectedQuestion.question_id);
+        throw new Error(srvLatex.error || "AI 수식 교정 결과 저장에 실패했습니다.");
       }
 
       alert("✅ AI 수식 교정이 완벽하게 적용되어 저장되었습니다!");
@@ -2183,36 +2213,11 @@ export function useTaxonomy() {
         });
       }
 
-      // 1차: 서버 액션(SERVICE_ROLE_KEY)으로 RLS에 막히지 않고 question_db 및 textbook_question 일괄 저장
+      // 서버 액션(SERVICE_ROLE_KEY + 권한 검증 + 감사 이력 기록)으로 question_db 및 textbook_question 일괄 저장
       const srvSave = await saveTwinsServerAction(twinInserts);
-      const uniqueBooks = Array.from(new Set(twinInserts.map(q => q.source_book_name)));
-
+      const uniqueBooks = Array.from(new Set(twinInserts.map((q) => q.source_book_name)));
       if (!srvSave.success) {
-        // 2차 폴백: 클라이언트 직접 저장
-        const { error } = await supabase.from('question_db').insert(twinInserts);
-        if (error) throw new Error(srvSave.error || error.message);
-
-        for (const book of uniqueBooks) {
-          const { data: tb } = await supabase.from('textbook').select('book_id').eq('title', book).maybeSingle();
-          if (tb) {
-            const tqInserts = twinInserts.filter(q => q.source_book_name === book).map(q => ({
-              book_id: tb.book_id,
-              question_id: q.question_id,
-              page_number: q.final_printed_page || 999,
-              question_number: q.question_number,
-              question: q.question,
-              answer: q.answer,
-              taxonomy_id: q.taxonomy_id,
-              taxonomy_name: q.taxonomy_name || null,
-              sub_taxonomy_id: q.sub_taxonomy_id || null,
-              sub_taxonomy_name: q.sub_taxonomy_name || null,
-              thk_taxonomy_id: q.thk_taxonomy_id || null,
-              thk_taxonomy_name: q.thk_taxonomy_name || null,
-              question_category: '일반'
-            }));
-            await supabase.from('textbook_question').insert(tqInserts);
-          }
-        }
+        throw new Error(srvSave.error || "쌍둥이/유사 문항 저장에 실패했습니다.");
       }
 
       // 🌟 저장 즉시 좌측 트리(부모의 자식/형제 목록)에 새로 생성된 문항들이 바로 반영되도록 상태 업데이트

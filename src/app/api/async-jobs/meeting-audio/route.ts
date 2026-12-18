@@ -8,30 +8,20 @@ import {
   getAsyncQueueSupabaseAdmin,
 } from "@/lib/asyncJobQueueServer";
 import {
+  buildMissingClovaEnvMessage,
+  collectClovaCredentialPairs,
+  transcribeAudioWithClovaOrFallback,
+} from "@/lib/clovaSpeechServer";
+import {
   hasAnyMinutesAiKey,
   type MeetingSummaryJson,
   summarizeMeetingTranscriptServer,
 } from "@/lib/meetingMinutesAiServer";
-import {
-  isClovaUnsupportedFormatError,
-  transcribeWithOpenAiWhisperFallback,
-} from "@/lib/whisperFallbackServer";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
 const MEETING_AUDIO_TEMP_BUCKET = "meeting_audio_temp";
-
-interface ClovaSpeakerInfo {
-  name?: string;
-}
-
-interface ClovaSegmentRaw {
-  speaker?: ClovaSpeakerInfo;
-  text?: string;
-  start?: number;
-  end?: number;
-}
 
 const ACADEMY_MINUTES_SYSTEM_PROMPT = `너는 학원(Academy) 운영 및 학습 관리 시스템(LMS) 'Logica'의 최고 수준 AI 회의록 분석 비서야.
 제공되는 텍스트는 [주간 강사 회의]의 음성 인식(STT) 기록이야.
@@ -125,31 +115,6 @@ async function ensureMeetingAudioBucket(
   return ASYNC_ARTIFACTS_BUCKET;
 }
 
-function resolveClovaCredentials(isHqScope: boolean): {
-  invokeUrl: string;
-  secretKey: string;
-} {
-  const rawInvokeUrl = (
-    isHqScope
-      ? process.env.HQ_CLOVA_SPEECH_INVOKE_URL ||
-        process.env.CLOVA_SPEECH_INVOKE_URL ||
-        ""
-      : process.env.CLOVA_SPEECH_INVOKE_URL || ""
-  )
-    .trim()
-    .replace(/\/+$/, "");
-
-  const secretKey = (
-    isHqScope
-      ? process.env.HQ_CLOVA_SPEECH_SECRET_KEY ||
-        process.env.CLOVA_SPEECH_SECRET_KEY ||
-        ""
-      : process.env.CLOVA_SPEECH_SECRET_KEY || ""
-  ).trim();
-
-  return { invokeUrl: rawInvokeUrl, secretKey };
-}
-
 export async function POST(req: NextRequest) {
   try {
     const caller = await authenticateStaffRequest(req);
@@ -217,11 +182,21 @@ export async function POST(req: NextRequest) {
           : ASYNC_ARTIFACTS_BUCKET;
       const attendees = String(body?.attendees || "").trim();
       const scope = String(body?.scope || "").toLowerCase();
+      const hostHeader = (
+        req.headers.get("x-forwarded-host") ||
+        req.headers.get("host") ||
+        ""
+      )
+        .toLowerCase()
+        .split(":")[0]
+        .trim();
+      const refererHeader = req.headers.get("referer") || "";
       const isHqScope =
         scope === "hq" ||
-        (req.headers.get("x-forwarded-host") || req.headers.get("host") || "")
-          .toLowerCase()
-          .startsWith("hq.");
+        hostHeader === "hq.logicaclass.com" ||
+        hostHeader.startsWith("hq.") ||
+        refererHeader.includes("/hq/") ||
+        refererHeader.endsWith("/hq");
 
       const expectedPrefix = `async_jobs/temp_stt_audio/${caller.userId}_`;
       if (!storagePath.startsWith(expectedPrefix) || storagePath.includes("..")) {
@@ -237,8 +212,9 @@ export async function POST(req: NextRequest) {
         .replace(/[^a-z0-9]/g, "") || "webm";
       const clovaFileName = `meeting_record.${fileExt}`;
 
-      const { invokeUrl, secretKey } = resolveClovaCredentials(isHqScope);
-      if (!invokeUrl || !secretKey) {
+      const canUseAiFallback = hasAnyMinutesAiKey(isHqScope);
+      const clovaCreds = collectClovaCredentialPairs(isHqScope);
+      if (clovaCreds.pairs.length === 0 && !canUseAiFallback) {
         await supabaseAdmin.storage
           .from(targetBucket)
           .remove([storagePath])
@@ -246,13 +222,16 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(
           {
             success: false,
-            error: "클로바 스피치 API 환경변수가 설정되지 않았습니다.",
+            error: buildMissingClovaEnvMessage(
+              isHqScope,
+              clovaCreds.partialWarnings
+            ),
           },
           { status: 500 }
         );
       }
 
-      if (!hasAnyMinutesAiKey(isHqScope)) {
+      if (!canUseAiFallback) {
         await supabaseAdmin.storage
           .from(targetBucket)
           .remove([storagePath])
@@ -309,77 +288,12 @@ export async function POST(req: NextRequest) {
               );
             }
 
-            let segments: Array<{
-              speaker: string;
-              text: string;
-              start: number;
-              end: number;
-            }> = [];
-
-            // 클로바 스피치는 .webm 컨테이너를 지원하지 않으므로 .webm이 직접 도달했거나 포맷 오류 시 OpenAI Whisper로 자동 폴백
-            if (fileExt === "webm") {
-              segments = await transcribeWithOpenAiWhisperFallback({
-                audioBlob,
-                fileName: clovaFileName,
-                isHqScope,
-              });
-            } else {
-              const clovaParams = JSON.stringify({
-                language: "ko-KR",
-                completion: "sync",
-                diarization: { enable: true },
-              });
-              const clovaForm = new FormData();
-              clovaForm.append("media", audioBlob, clovaFileName);
-              clovaForm.append("params", clovaParams);
-
-              const clovaRes = await fetch(`${invokeUrl}/recognizer/upload`, {
-                method: "POST",
-                headers: {
-                  "X-CLOVASPEECH-API-KEY": secretKey,
-                },
-                body: clovaForm,
-              });
-              const clovaRaw = await clovaRes.text();
-              let clovaJson: any = null;
-              try {
-                clovaJson = JSON.parse(clovaRaw);
-              } catch {
-                throw new Error(
-                  `클로바 음성 인식 서버 응답 오류 (HTTP ${clovaRes.status})`
-                );
-              }
-
-              if (clovaJson?.result !== "COMPLETED") {
-                const clovaErrMsg =
-                  clovaJson?.message ||
-                  "음성 인식(STT) 처리 중 오류가 발생했습니다.";
-                if (isClovaUnsupportedFormatError(clovaErrMsg)) {
-                  console.warn(
-                    `[Meeting Audio] Clova rejected format (${clovaFileName}: ${clovaErrMsg}) -> falling back to OpenAI Whisper`
-                  );
-                  segments = await transcribeWithOpenAiWhisperFallback({
-                    audioBlob,
-                    fileName: clovaFileName,
-                    isHqScope,
-                  });
-                } else {
-                  throw new Error(clovaErrMsg);
-                }
-              } else {
-                const rawSegments: ClovaSegmentRaw[] = Array.isArray(
-                  clovaJson.segments
-                )
-                  ? clovaJson.segments
-                  : [];
-                segments = rawSegments.map((seg) => ({
-                  speaker: seg.speaker?.name || "화자",
-                  text: seg.text || "",
-                  start: seg.start ?? 0,
-                  end: seg.end ?? 0,
-                }));
-              }
-            }
+            const { segments } = await transcribeAudioWithClovaOrFallback({
+              audioBlob,
+              fileName: clovaFileName,
+              isHqScope,
+              canUseAiFallback,
+            });
 
             const textForAi = segments
               .map((t) => `${t.speaker}: ${t.text}`)

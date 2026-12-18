@@ -109,6 +109,7 @@ const PERMISSION_GROUPS = [
       { id: "action_delete_question", label: "↳ [권한] 문항 완전 삭제", isAction: true },
       { id: "action_edit_question", label: "↳ [권한] 문항 & 해설 & 이미지 수정", isAction: true },
       { id: "action_generate_twins", label: "↳ [권한] 팩토리 전용 쌍둥이/유사 문제 생성", isAction: true },
+      { id: "/question-edit-history", label: "문항 수정 이력 열람 (읽기 전용 · 원복/이력 삭제는 최고관리자 전용)" },
 
       { id: "/competency-mapper", label: "교과 역량 매핑 (유형별 역량 AI 매핑·검수)" },
       { id: "/qdb-upload", label: "문제 DB (question_db) 수동 업로드" },

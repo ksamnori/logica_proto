@@ -5,11 +5,12 @@ import {
   authenticateStaffRequest,
   getAsyncQueueSupabaseAdmin,
 } from "@/lib/asyncJobQueueServer";
-import { hasAnyMinutesAiKey } from "@/lib/meetingMinutesAiServer";
 import {
-  isClovaUnsupportedFormatError,
-  transcribeWithOpenAiWhisperFallback,
-} from "@/lib/whisperFallbackServer";
+  buildMissingClovaEnvMessage,
+  collectClovaCredentialPairs,
+  transcribeAudioWithClovaOrFallback,
+} from "@/lib/clovaSpeechServer";
+import { hasAnyMinutesAiKey } from "@/lib/meetingMinutesAiServer";
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
@@ -18,17 +19,6 @@ const ALLOWED_AUDIO_BUCKETS = new Set([
   "meeting_audio_temp",
   ASYNC_ARTIFACTS_BUCKET,
 ]);
-
-interface ClovaSpeakerInfo {
-  name?: string;
-}
-
-interface ClovaSegmentRaw {
-  speaker?: ClovaSpeakerInfo;
-  text?: string;
-  start?: number;
-  end?: number;
-}
 
 function isHqClovaRequest(req: NextRequest, formScope: string): boolean {
   if (formScope.toLowerCase() === "hq") return true;
@@ -173,141 +163,33 @@ export async function POST(req: NextRequest) {
     }
 
     const useHqKey = isHqClovaRequest(req, formScope);
-    const rawInvokeUrl = (
-      useHqKey
-        ? process.env.HQ_CLOVA_SPEECH_INVOKE_URL ||
-          process.env.CLOVA_SPEECH_INVOKE_URL ||
-          ""
-        : process.env.CLOVA_SPEECH_INVOKE_URL || ""
-    )
-      .trim()
-      .replace(/\/+$/, "");
-
-    const secretKey = (
-      useHqKey
-        ? process.env.HQ_CLOVA_SPEECH_SECRET_KEY ||
-          process.env.CLOVA_SPEECH_SECRET_KEY ||
-          ""
-        : process.env.CLOVA_SPEECH_SECRET_KEY || ""
-    ).trim();
-
-    if (!rawInvokeUrl || !secretKey) {
-      const missingEnvHint = useHqKey
-        ? "HQ_CLOVA_SPEECH_INVOKE_URL / HQ_CLOVA_SPEECH_SECRET_KEY"
-        : "CLOVA_SPEECH_INVOKE_URL / CLOVA_SPEECH_SECRET_KEY";
-      return NextResponse.json(
-        {
-          success: false,
-          error: `클로바 스피치 API 환경변수(${missingEnvHint})가 설정되지 않았습니다.`,
-        },
-        { status: 500 }
-      );
-    }
-
     const canUseAiFallback = hasAnyMinutesAiKey(useHqKey);
+    const clovaCreds = collectClovaCredentialPairs(useHqKey);
 
-    // .webm 파일이 변환 없이 직접 도달한 경우 클로바 미지원 포맷이므로 즉시 보조 전사 폴백 시도
-    if (/\.webm$/i.test(fileName) && canUseAiFallback) {
-      const whisperSegs = await transcribeWithOpenAiWhisperFallback({
-        audioBlob: fileBlob,
-        fileName,
-        isHqScope: useHqKey,
-      });
-      return NextResponse.json({
-        success: true,
-        keyScope: "whisper-fallback",
-        segments: whisperSegs,
-      });
-    }
-
-    const params = JSON.stringify({
-      language: "ko-KR",
-      completion: "sync",
-      diarization: {
-        enable: true,
-      },
-    });
-
-    const clovaFormData = new FormData();
-    clovaFormData.append("media", fileBlob, fileName);
-    clovaFormData.append("params", params);
-
-    const invokeUrl = `${rawInvokeUrl}/recognizer/upload`;
-
-    const response = await fetch(invokeUrl, {
-      method: "POST",
-      headers: {
-        "X-CLOVASPEECH-API-KEY": secretKey,
-      },
-      body: clovaFormData,
-    });
-
-    const rawText = await response.text();
-    let data: any = null;
-    try {
-      data = JSON.parse(rawText);
-    } catch {
-      console.error(
-        `[Clova Speech Non-JSON Response (${response.status})]:`,
-        rawText.slice(0, 300)
-      );
+    if (clovaCreds.pairs.length === 0 && !canUseAiFallback) {
       return NextResponse.json(
         {
           success: false,
-          error: `클로바 음성 인식 서버 응답 오류 (HTTP ${response.status})`,
-        },
-        { status: 502 }
-      );
-    }
-
-    if (data?.result !== "COMPLETED") {
-      const clovaErrMsg = data?.message || "음성 인식 중 오류가 발생했습니다.";
-      console.error(
-        `[Clova Speech Error (${useHqKey ? "HQ" : "ACADEMY"})]:`,
-        data
-      );
-      if (isClovaUnsupportedFormatError(clovaErrMsg) && canUseAiFallback) {
-        try {
-          const whisperSegs = await transcribeWithOpenAiWhisperFallback({
-            audioBlob: fileBlob,
-            fileName,
-            isHqScope: useHqKey,
-          });
-          return NextResponse.json({
-            success: true,
-            keyScope: "whisper-fallback",
-            segments: whisperSegs,
-          });
-        } catch (fallbackErr) {
-          console.error("[Clova -> AI Fallback Error]:", fallbackErr);
-        }
-      }
-      return NextResponse.json(
-        {
-          success: false,
-          error: clovaErrMsg,
+          error: buildMissingClovaEnvMessage(
+            useHqKey,
+            clovaCreds.partialWarnings
+          ),
         },
         { status: 500 }
       );
     }
 
-    const rawSegments: ClovaSegmentRaw[] = Array.isArray(data.segments)
-      ? data.segments
-      : [];
-    const segments = rawSegments.map((seg: ClovaSegmentRaw) => ({
-      speaker: seg.speaker?.name || "화자",
-      text: seg.text || "",
-      start: seg.start ?? 0,
-      end: seg.end ?? 0,
-    }));
+    const sttResult = await transcribeAudioWithClovaOrFallback({
+      audioBlob: fileBlob,
+      fileName,
+      isHqScope: useHqKey,
+      canUseAiFallback,
+    });
 
     return NextResponse.json({
       success: true,
-      keyScope:
-        useHqKey && Boolean(process.env.HQ_CLOVA_SPEECH_SECRET_KEY)
-          ? "hq"
-          : "default",
-      segments,
+      keyScope: sttResult.keyScope,
+      segments: sttResult.segments,
     });
   } catch (error: unknown) {
     console.error("Clova API Request failed:", error);
