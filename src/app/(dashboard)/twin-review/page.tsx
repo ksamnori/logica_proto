@@ -2004,6 +2004,12 @@ export default function TwinReviewPage() {
             </span>
           )}
           <Link
+            href="/recent-questions"
+            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition-colors"
+          >
+            🆕 신규 생성·추가 문항 ↗
+          </Link>
+          <Link
             href="/taxonomy-editor"
             className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition-colors"
           >

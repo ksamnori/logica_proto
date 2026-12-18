@@ -137,6 +137,15 @@ export default function Sidebar() {
         allowedMenus.includes('/taxonomy-editor')
       );
     }
+    if (path === '/recent-questions') {
+      if (isLoadingPerms) return false;
+      return (
+        allowedMenus.includes('ALL') ||
+        allowedMenus.includes('/recent-questions') ||
+        allowedMenus.includes('/twin-review') ||
+        allowedMenus.includes('/taxonomy-editor')
+      );
+    }
 
     // 원장은 그 외 일반 학원·수업 메뉴 프리패스
     if (isPrincipal) return true;
@@ -155,7 +164,7 @@ export default function Sidebar() {
   const MenuItem = ({ path, linkTo, label, desc, full = false }: { path: string, linkTo?: string, label: string, desc?: string, full?: boolean }) => {
     const active = pathname === (linkTo || path) || pathname.startsWith((linkTo || path) + "/");
     const disabled = !canAccess(path);
-    const isFactory = ['/factory-dashboard', '/pdf-parser', '/mapper', '/taxonomy-editor', '/twin-review', '/question-edit-history', '/twin-manager', '/qdb-upload', '/manuscript-review', '/board-preview', '/book-upload', '/competency-mapper', '/contest-db', '/question-disputes'].includes(path);
+    const isFactory = ['/factory-dashboard', '/pdf-parser', '/mapper', '/taxonomy-editor', '/twin-review', '/recent-questions', '/question-edit-history', '/twin-manager', '/qdb-upload', '/manuscript-review', '/board-preview', '/book-upload', '/competency-mapper', '/contest-db', '/question-disputes'].includes(path);
 
     const baseClass = `flex flex-col items-center justify-center px-1.5 py-2 rounded-xl transition-all border relative overflow-hidden whitespace-nowrap ${full ? 'col-span-2' : 'col-span-1'}`;
 
@@ -236,7 +245,7 @@ export default function Sidebar() {
     exam: ['/exam-list', '/admission'],
     desk: ['/admin-dashboard', '/consultation', '/supervisor', '/billing', '/unpaid', '/shop-admin', '/print-center'],
     ta: ['/clinic/ta'],
-    factory: ['/factory-dashboard', '/pdf-parser', '/taxonomy-editor', '/twin-review', '/question-edit-history', '/twin-manager', '/mapper', '/competency-mapper', '/book-upload', '/qdb-upload', '/manuscript-review', '/board-preview', '/contest-db', '/question-disputes'],
+    factory: ['/factory-dashboard', '/pdf-parser', '/taxonomy-editor', '/twin-review', '/recent-questions', '/question-edit-history', '/twin-manager', '/mapper', '/competency-mapper', '/book-upload', '/qdb-upload', '/manuscript-review', '/board-preview', '/contest-db', '/question-disputes'],
     owner: ['/seat-layout-editor', '/clinic-pad-registry', '/permission', '/instructor', '/academy-info'],
   };
   const sectionHasCurrent = (id: string) => (SECTION_PATHS[id] || []).some(p => pathname === p || pathname.startsWith(p + "/"));
@@ -337,12 +346,13 @@ export default function Sidebar() {
           <MenuItem path="/ta-tools" linkTo="/clinic/ta/pad" label="조교 전용 페이지로 이동" full />
         </>)}
 
-        {renderSection("factory", "LOGICA Factory", strictSuperAdmin ? 10 : 8, <>
+        {renderSection("factory", "LOGICA Factory", strictSuperAdmin ? 11 : 9, <>
           <MenuItem path="/factory-dashboard" label="DB 통계 대시보드" full />
           <MenuItem path="/question-disputes" label="🚩 문항 오류 제보 관리" full />
           <MenuItem path="/pdf-parser" label="PDF 문항 추출기" full />
           <MenuItem path="/taxonomy-editor" label="문제 교정 및 쌍둥이/유사 생성" full />
           <MenuItem path="/twin-review" label="👯 쌍둥이/유사 문제 검수" full />
+          <MenuItem path="/recent-questions" label="🆕 신규 생성·추가 문항" full />
           <MenuItem path="/question-edit-history" label="📜 문항 수정 이력" full />
           <MenuItem path="/competency-mapper" label="교과 역량 매핑" full />
           <MenuItem path="/qdb-upload" label="문제 DB 업로드" full />

@@ -110,6 +110,7 @@ const PERMISSION_GROUPS = [
       { id: "action_edit_question", label: "↳ [권한] 문항 & 해설 & 이미지 수정", isAction: true },
       { id: "action_generate_twins", label: "↳ [권한] 팩토리 전용 쌍둥이/유사 문제 생성", isAction: true },
       { id: "/twin-review", label: "쌍둥이/유사 문제 확인 및 3단계 검수 (출처 교재 대조 · 간편 편집)" },
+      { id: "/recent-questions", label: "신규 생성·추가 문항 모아보기 (원본 출처 텍스트·이미지 대조)" },
       { id: "/question-edit-history", label: "문항 수정 이력 열람 (읽기 전용 · 원복/이력 삭제는 최고관리자 전용)" },
 
       { id: "/competency-mapper", label: "교과 역량 매핑 (유형별 역량 AI 매핑·검수)" },

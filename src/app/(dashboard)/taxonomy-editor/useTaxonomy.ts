@@ -17,6 +17,11 @@ import {
   isDraftEditionQuestionRow,
 } from "@/lib/questionLatestVersionFilter";
 import { executeInteractiveQuestionDelete } from "@/lib/questionSafeDeleteClient";
+import {
+  normalizeLogicaSvgTypographyAndStyle,
+  renderLogicaSvgToPngData,
+  type LogicaImageStyleMode,
+} from "@/lib/logicaPublisherImageStyle";
 import { taxSort, generateUUID, sortQuestionsList, fetchAllRows, getCleanUrl } from "./taxonomyUtils";
 import { hydrateMissingQuestionImages } from "../../exam/step2/examUtils";
 
@@ -358,7 +363,9 @@ export function useTaxonomy() {
   const [isGeneratingTwins, setIsGeneratingTwins] = useState(false);
   const [generatedTwins, setGeneratedTwins] = useState<any[]>([]);
   const [isTwinModalOpen, setIsTwinModalOpen] = useState(false);
-  const [twinAiModel, setTwinAiModel] = useState<"gemini-3.8-flash" | "gemini-4-neon" | "gemini-4-argon" | "gemini-4-carbon">("gemini-3.8-flash");
+  const [twinAiModel, setTwinAiModel] = useState<"gemini-3.8-flash" | "gemini-4-neon" | "gemini-4-carbon">("gemini-3.8-flash");
+  const [twinImageStyleMode, setTwinImageStyleMode] = useState<LogicaImageStyleMode>("auto");
+  const [regeneratingIllustIdx, setRegeneratingIllustIdx] = useState<number | null>(null);
 
   const [isCloneModalOpen, setIsCloneModalOpen] = useState(false);
   const [cloneForm, setCloneForm] = useState({ targetBookName: '', pageNumber: '', questionNumber: '', subNumber: '' });
@@ -1865,58 +1872,12 @@ export function useTaxonomy() {
     } catch (err: any) { alert("수정 실패: " + err.message); } finally { setIsLoading(false); }
   };
 
-  // 🌟 SVG 벡터 코드를 고해상도(300 DPI급) PNG Blob으로 변환하여 Supabase Storage(question_images)에 자동 업로드하는 헬퍼
+  // 🌟 나눔스퀘어(NanumSquare) 웹폰트 Base64 인라인 임베딩 + 로지카 본교재 스타일 정규화 후 300DPI급 PNG로 변환·업로드하는 헬퍼
   const uploadSvgAsPngToStorage = async (svgRaw: string, prefix: string): Promise<string | null> => {
     if (!svgRaw || typeof svgRaw !== "string" || !svgRaw.includes("<svg")) return null;
     try {
-      let cleanSvg = svgRaw.trim();
-      const svgMatch = cleanSvg.match(/<svg[\s\S]*<\/svg>/i);
-      if (svgMatch) cleanSvg = svgMatch[0];
-      if (!cleanSvg.includes("xmlns=")) {
-        cleanSvg = cleanSvg.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
-      }
-
-      let baseW = 800;
-      let baseH = 380;
-      const vbMatch = cleanSvg.match(/viewBox=["']\s*([-\d.]+)\s+([-\d.]+)\s+([\d.]+)\s+([\d.]+)\s*["']/i);
-      if (vbMatch) {
-        const w = parseFloat(vbMatch[3]);
-        const h = parseFloat(vbMatch[4]);
-        if (w > 0 && h > 0) {
-          baseW = w;
-          baseH = h;
-        }
-      }
-
-      const scale = 3; // 3배수 고해상도 렌더링 (인쇄 품질)
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(baseW * scale);
-      canvas.height = Math.round(baseH * scale);
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return null;
-
-      const svgBlob = new Blob([cleanSvg], { type: "image/svg+xml;charset=utf-8" });
-      const url = URL.createObjectURL(svgBlob);
-
-      const rendered = await new Promise<{ blob: Blob | null; dataUrl: string }>((resolve) => {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.onload = () => {
-          ctx.fillStyle = "#ffffff";
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          URL.revokeObjectURL(url);
-          const dUrl = canvas.toDataURL("image/png", 1.0);
-          canvas.toBlob((b) => resolve({ blob: b, dataUrl: dUrl }), "image/png", 1.0);
-        };
-        img.onerror = () => {
-          URL.revokeObjectURL(url);
-          resolve({ blob: null, dataUrl: "" });
-        };
-        img.src = url;
-      });
-
-      if (!rendered.dataUrl && !rendered.blob) return null;
+      const rendered = await renderLogicaSvgToPngData(svgRaw, 3);
+      if (!rendered || (!rendered.dataUrl && !rendered.blob)) return null;
 
       const fileName = `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.png`;
       const baseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://kfwlmbwornivkrvoeqdh.supabase.co";
@@ -1946,27 +1907,53 @@ export function useTaxonomy() {
     }
   };
 
-  const handleGenerateTwins = async (modelOverride?: any) => {
+  const openTwinGeneratorModal = () => {
     if (!perms.twin) return alert("⛔ 팩토리 전용 쌍둥이/유사 문제 생성 권한이 없습니다.");
     if (!selectedQuestion) return alert("원본 문항을 먼저 왼쪽 리스트에서 선택해주세요.");
-    
-    // 🌟 기본적으로 gemini-3.8-flash로 시작하며, 모달 안에서 상위 모델(Neon/Argon/Carbon)을 선택하면 해당 모델로 생성
-    const allowedTwinModels = ["gemini-3.8-flash", "gemini-4-neon", "gemini-4-argon", "gemini-4-carbon"] as const;
+
+    const taxStr = getKoreanPath(selectedQuestion.taxonomy_id);
+    if (!taxStr || taxStr === "분류 정보 없음" || taxStr === "미분류") {
+      if (
+        !confirm(
+          "현재 문항의 분류(Taxonomy)가 지정되지 않았습니다.\nAI가 문항의 핵심 개념을 파악하기 어려울 수 있습니다. 그래도 계속하시겠습니까?"
+        )
+      ) {
+        return;
+      }
+    }
+
+    setIsGeneratingTwins(false);
+    setGeneratedTwins([]);
+    setTwinTargetBook("문제은행 (파생)");
+    setSimilarTargetBook("문제은행 (파생)");
+    setIsTwinModalOpen(true);
+  };
+
+  const handleGenerateTwins = async (
+    modelOverride?: any,
+    styleModeOverride?: LogicaImageStyleMode
+  ) => {
+    if (!perms.twin) return alert("⛔ 팩토리 전용 쌍둥이/유사 문제 생성 권한이 없습니다.");
+    if (!selectedQuestion) return alert("원본 문항을 먼저 왼쪽 리스트에서 선택해주세요.");
+
+    const allowedTwinModels = ["gemini-3.8-flash", "gemini-4-neon", "gemini-4-carbon"] as const;
     const targetModel: (typeof allowedTwinModels)[number] =
-      isTwinModalOpen && allowedTwinModels.includes(modelOverride)
+      allowedTwinModels.includes(modelOverride)
         ? modelOverride
-        : "gemini-3.8-flash";
+        : twinAiModel || "gemini-3.8-flash";
+
+    const activeStyleMode: LogicaImageStyleMode =
+      styleModeOverride || twinImageStyleMode || "auto";
+    if (styleModeOverride) {
+      setTwinImageStyleMode(styleModeOverride);
+    }
 
     setTwinAiModel(targetModel);
 
     const taxStr = getKoreanPath(selectedQuestion.taxonomy_id);
-    if (!isTwinModalOpen && (!taxStr || taxStr === '분류 정보 없음' || taxStr === '미분류')) {
-      if (!confirm("현재 문항의 분류(Taxonomy)가 지정되지 않았습니다.\nAI가 문항의 핵심 개념을 파악하기 어려울 수 있습니다. 그래도 계속하시겠습니까?")) return;
-    }
-
     setIsGeneratingTwins(true);
     setGeneratedTwins([]);
-    
+
     if (!isTwinModalOpen) {
       setTwinTargetBook("문제은행 (파생)");
       setSimilarTargetBook("문제은행 (파생)");
@@ -1996,7 +1983,8 @@ export function useTaxonomy() {
           imageUrl: selectedQuestion.image_url ? getCleanUrl(selectedQuestion.image_url) : '',
           image2Url: selectedQuestion.image_2_url ? getCleanUrl(selectedQuestion.image_2_url) : '',
           answerImageUrl: selectedQuestion.answer_image_url ? getCleanUrl(selectedQuestion.answer_image_url) : '',
-          modelName: targetModel
+          modelName: targetModel,
+          imageStyleMode: activeStyleMode,
         })
       });
 
@@ -2015,15 +2003,70 @@ export function useTaxonomy() {
         step_2_approach: twin.step_2_approach?.replace(/\\\\(?=[a-zA-Z])/g, '\\'),
         step_3_process: twin.step_3_process?.replace(/\\\\(?=[a-zA-Z])/g, '\\'),
         step_4_conclusion: twin.step_4_conclusion?.replace(/\\\\(?=[a-zA-Z])/g, '\\'),
-        svg_code: twin.svg_code || '',
-        answer_svg_code: twin.answer_svg_code || '',
+        svg_code: twin.svg_code ? normalizeLogicaSvgTypographyAndStyle(twin.svg_code) : '',
+        base_overlay_svg: twin.base_overlay_svg || twin.svg_code || '',
+        answer_svg_code: twin.answer_svg_code ? normalizeLogicaSvgTypographyAndStyle(twin.answer_svg_code) : '',
+        illustration_prompt: twin.illustration_prompt || '',
+        illustration_layout: twin.illustration_layout || 'center',
+        has_hybrid_illustration: Boolean(twin.has_hybrid_illustration),
         isSelected: true,
         isPreviewMode: true,
         question_type: twin.question_type || (idx === 0 ? '쌍둥이' : '유사')
       }));
 
       setGeneratedTwins(cleanedTwins);
-    } catch (e: any) { alert("쌍둥이 생성 중 오류 발생: " + e.message); setIsTwinModalOpen(false); } finally { setIsGeneratingTwins(false); }
+    } catch (e: any) { alert("쌍둥이 생성 중 오류 발생: " + e.message); } finally { setIsGeneratingTwins(false); }
+  };
+
+  const handleRegenerateTwinIllustration = async (idx: number) => {
+    const targetTwin = generatedTwins[idx];
+    if (!targetTwin || !selectedQuestion) return;
+    setRegeneratingIllustIdx(idx);
+    try {
+      const { data: { session } } = await supabase.auth.getSession();
+      const res = await fetch('/api/gemini-twin', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${session?.access_token}`,
+        },
+        body: JSON.stringify({
+          action: 'regenerate_illustration',
+          sourceScreen: '/taxonomy-editor',
+          twinQuestion: `${targetTwin.question || ''} ${targetTwin.question_2 || ''}`.trim(),
+          visualDesc: selectedQuestion.visual_desc || '',
+          illustrationPrompt: targetTwin.illustration_prompt || '',
+          illustrationLayout: targetTwin.illustration_layout || 'center',
+          baseOverlaySvg: targetTwin.base_overlay_svg || targetTwin.svg_code || '',
+          referenceImageUrl: selectedQuestion.image_url
+            ? getCleanUrl(selectedQuestion.image_url)
+            : selectedQuestion.image_2_url
+            ? getCleanUrl(selectedQuestion.image_2_url)
+            : '',
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || `삽화 생성 실패 (HTTP ${res.status})`);
+      }
+      setGeneratedTwins((prev) =>
+        prev.map((item, i) =>
+          i === idx
+            ? {
+                ...item,
+                svg_code: json.svg_code,
+                illustration_prompt: json.illustration_prompt || item.illustration_prompt,
+                has_hybrid_illustration: true,
+                visual_mode: 'hybrid_illustration',
+              }
+            : item
+        )
+      );
+    } catch (e: any) {
+      alert("출판사 화풍 삽화 생성 실패: " + (e?.message || String(e)));
+    } finally {
+      setRegeneratingIllustIdx(null);
+    }
   };
 
   const handleFixLatex = async () => {
@@ -2345,6 +2388,7 @@ export function useTaxonomy() {
     selD1, selD2, selD3, selD4, selD5, selD6, selD7, selD8,
     isGeneratingTwins, generatedTwins, isTwinModalOpen, isCloneModalOpen, cloneForm,
     twinTargetBook, similarTargetBook, isFixingLatex, twinAiModel, setTwinAiModel,
+    twinImageStyleMode, setTwinImageStyleMode, regeneratingIllustIdx, handleRegenerateTwinIllustration,
     d1Options, d2Options, d3Options, d4Options, d5Options, d6Options, d7Options, d8Options, finalCalculatedTaxId,
     normalRoots, trueOrphans, getDescendants, activeParentQuestion,
     setSelectedBook, setEditForm, setIsEditingContent, setCropImageSrc, setCropTargetField, setHasCropArea,
@@ -2352,6 +2396,6 @@ export function useTaxonomy() {
     handleRenameBook, fetchQuestions, getKoreanPath, handleAutoFillTaxonomy, handleD1Change, handleD2Change, handleD3Change, handleD4Change, handleD5Change, handleD6Change, handleD7Change,
     handleQuestionClick, saveTaxonomy, createNewQuestion, deleteQuestion, executeClone, handleImageInput, handlePaste, handleDrop, handleCropMouseDown, handleCropMouseMove, handleCropMouseUp, handleCropUpload,
     handleCropExisting, handleDeleteImage,
-    saveQuestionContent, handleGenerateTwins, saveTwinsToDB, handleTwinChange, handleFixLatex
+    saveQuestionContent, openTwinGeneratorModal, handleGenerateTwins, saveTwinsToDB, handleTwinChange, handleFixLatex
   };
 }

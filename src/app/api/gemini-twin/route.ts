@@ -20,6 +20,13 @@ import {
 } from "@/lib/questionDuplicateAnalyzer";
 import { isConfidentialExamText, isConfidentialQuestionObj } from "@/lib/confidentialExamGuard";
 import { isDraftEditionBookName } from "@/lib/questionLatestVersionFilter";
+import {
+  buildLogicaFlatIllustrationPrompt,
+  buildLogicaSvgStyleInstructions,
+  composeHybridIllustrationSvg,
+  normalizeLogicaSvgTypographyAndStyle,
+  type LogicaImageStyleMode,
+} from "@/lib/logicaPublisherImageStyle";
 
 interface ServerWorkbookCachePayload {
   builtAt: number;
@@ -506,6 +513,75 @@ async function fetchImageAsInlinePart(url?: string | null) {
   }
 }
 
+const GEMINI_REST_BASE = "https://generativelanguage.googleapis.com/v1beta";
+const LOGICA_ILLUSTRATION_IMAGE_MODELS = [
+  "gemini-3.1-flash-image",
+  "gemini-2.5-flash-image",
+  "gemini-nano-banana-3",
+] as const;
+
+async function generateLogicaFlatIllustrationDataUrl(params: {
+  apiKey: string;
+  illustrationPrompt: string;
+  questionContext?: string;
+  referenceImagePart?: { inlineData: { data: string; mimeType: string } } | null;
+}): Promise<{ dataUrl: string; imageModelUsed: string } | null> {
+  const { apiKey, illustrationPrompt, questionContext, referenceImagePart } = params;
+  if (!illustrationPrompt || !illustrationPrompt.trim()) return null;
+
+  const stylePrompt = buildLogicaFlatIllustrationPrompt({
+    illustrationPrompt,
+    questionContext,
+  });
+
+  const parts: any[] = [];
+  if (referenceImagePart) {
+    parts.push(referenceImagePart);
+  }
+  parts.push({ text: stylePrompt });
+
+  for (const imgModel of LOGICA_ILLUSTRATION_IMAGE_MODELS) {
+    try {
+      const res = await fetch(
+        `${GEMINI_REST_BASE}/models/${imgModel}:generateContent`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-goog-api-key": apiKey,
+          },
+          body: JSON.stringify({
+            contents: [{ role: "user", parts }],
+            generationConfig: {
+              responseModalities: ["TEXT", "IMAGE"],
+            },
+          }),
+        }
+      );
+      if (!res.ok) {
+        continue;
+      }
+      const rawJson = await res.json().catch(() => null);
+      const candParts: any[] = rawJson?.candidates?.[0]?.content?.parts || [];
+      const imgPart = candParts.find(
+        (p) =>
+          p?.inlineData?.data &&
+          typeof p?.inlineData?.mimeType === "string" &&
+          p.inlineData.mimeType.startsWith("image/")
+      );
+      if (imgPart?.inlineData?.data) {
+        return {
+          dataUrl: `data:${imgPart.inlineData.mimeType};base64,${imgPart.inlineData.data}`,
+          imageModelUsed: imgModel,
+        };
+      }
+    } catch (err) {
+      console.warn(`[LogicaHybridIllust] ${imgModel} 호출 경고:`, err);
+    }
+  }
+  return null;
+}
+
 export async function POST(req: NextRequest) {
   try {
     // 🔒 1. 보안 자물쇠: 토큰 및 쌍둥이/유사 생성 권한 검증
@@ -518,7 +594,7 @@ export async function POST(req: NextRequest) {
     }
 
     // ----------------------------------------------------
-    // 2. 본문 로직 (멀티모달 원본 이미지 분석 + 코드 기반 SVG 도형/그래프 생성)
+    // 2. 본문 로직 (멀티모달 원본 이미지 분석 + 로지카 본교재 표준 SVG + 하이브리드 플랫 삽화 생성)
     // ----------------------------------------------------
     const body = await req.json();
     const reqSourceScreen = String(body?.sourceScreen || "/taxonomy-editor");
@@ -538,6 +614,78 @@ export async function POST(req: NextRequest) {
         { status: 403 }
       );
     }
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return NextResponse.json({
+        success: false,
+        error: "서버에 API 키가 설정되지 않았습니다.",
+      });
+    }
+
+    // 🌟 개별 문항 카드에서 [출판사 화풍 AI 삽화 생성/재생성] 버튼 클릭 시 단독 삽화 재합성 처리
+    if (body?.action === "regenerate_illustration") {
+      const refPart = await fetchImageAsInlinePart(
+        body?.referenceImageUrl || body?.imageUrl || ""
+      );
+      let effectiveIllustPrompt = String(body?.illustrationPrompt || "").trim();
+      const baseOverlaySvg = String(
+        body?.baseOverlaySvg || body?.svgCode || ""
+      ).trim();
+      const illustLayout = String(body?.illustrationLayout || "center").trim();
+      const twinQuestionText = String(body?.twinQuestion || "").trim();
+
+      // 프롬프트가 비어 있으면 문제 텍스트로부터 글자 없는 플랫 삽화 장면 설명을 짧게 추출
+      if (!effectiveIllustPrompt) {
+        const genAIForPrompt = new GoogleGenerativeAI(apiKey);
+        const fastModel = genAIForPrompt.getGenerativeModel({
+          model: "gemini-3.8-flash",
+        });
+        const sceneRes = await fastModel.generateContent([
+          ...(refPart ? [refPart] : []),
+          {
+            text: `다음 초·중등 수학 문제에 어울리는 글자·숫자·말풍선 없는 순수 캐릭터 또는 사물 일러스트 장면을 영문 2문장 이내로 묘사하십시오.
+문제: ${twinQuestionText}
+참고 시각 설명: ${String(body?.visualDesc || "")}`,
+          },
+        ]);
+        effectiveIllustPrompt = sceneRes.response.text().trim();
+      }
+
+      const generatedImg = await generateLogicaFlatIllustrationDataUrl({
+        apiKey,
+        illustrationPrompt: effectiveIllustPrompt,
+        questionContext: twinQuestionText,
+        referenceImagePart: refPart,
+      });
+
+      if (!generatedImg) {
+        return NextResponse.json(
+          {
+            success: false,
+            error:
+              "출판사 화풍 AI 삽화 생성에 실패했습니다. 잠시 후 다시 시도해 주세요.",
+          },
+          { status: 502 }
+        );
+      }
+
+      const compositedSvg = composeHybridIllustrationSvg({
+        baseSvgCode: baseOverlaySvg,
+        illustrationDataUrl: generatedImg.dataUrl,
+        illustrationLayout: illustLayout,
+      });
+
+      return NextResponse.json({
+        success: true,
+        svg_code: compositedSvg,
+        illustration_prompt: effectiveIllustPrompt,
+        illustration_layout: illustLayout,
+        imageModelUsed: generatedImg.imageModelUsed,
+        has_hybrid_illustration: true,
+      });
+    }
+
     const {
       questionId,
       originalQuestion,
@@ -545,44 +693,65 @@ export async function POST(req: NextRequest) {
       originalAnswer,
       visualDesc,
       taxonomyStr,
+      taxonomyName,
       step1Concept,
       step2Approach,
       step3Process,
       step4Conclusion,
+      originalExplanation,
       imageUrl,
       image2Url,
       answerImageUrl,
       modelName,
+      imageStyleMode: rawImageStyleMode,
     } = body;
 
+    const imageStyleMode: LogicaImageStyleMode =
+      rawImageStyleMode === "vector" ||
+      rawImageStyleMode === "hybrid_illustration"
+        ? rawImageStyleMode
+        : "auto";
+
     let effectiveVisualDesc = typeof visualDesc === "string" ? visualDesc.trim() : "";
-    if (!effectiveVisualDesc && questionId) {
+    let dbFallbackImageUrl = "";
+    if ((!effectiveVisualDesc || (!imageUrl && !image2Url)) && questionId) {
       try {
-        const readerKey = process.env.SUPABASE_SERVICE_ROLE_KEY || process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
+        const readerKey =
+          process.env.SUPABASE_SERVICE_ROLE_KEY ||
+          process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+          "";
         if (readerKey) {
-          const sbReader = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL!, readerKey, {
-            auth: { persistSession: false, autoRefreshToken: false },
-          });
+          const sbReader = createClient(
+            process.env.NEXT_PUBLIC_SUPABASE_URL!,
+            readerKey,
+            {
+              auth: { persistSession: false, autoRefreshToken: false },
+            }
+          );
           const { data: qRow } = await sbReader
             .from("question_db")
-            .select("visual_desc")
+            .select("visual_desc, image_url, image_2_url")
             .eq("question_id", String(questionId))
             .maybeSingle();
-          if (typeof qRow?.visual_desc === "string" && qRow.visual_desc.trim()) {
+          if (
+            !effectiveVisualDesc &&
+            typeof qRow?.visual_desc === "string" &&
+            qRow.visual_desc.trim()
+          ) {
             effectiveVisualDesc = qRow.visual_desc.trim();
+          }
+          if (!imageUrl && !image2Url) {
+            dbFallbackImageUrl = String(
+              qRow?.image_url || qRow?.image_2_url || ""
+            ).trim();
           }
         }
       } catch {
-        // visual_desc 조회 실패 시 기존 입력만으로 계속 진행
+        // 보조 조회 실패 시 기존 입력만으로 계속 진행
       }
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      return NextResponse.json({ success: false, error: "서버에 API 키가 설정되지 않았습니다." });
-    }
-
-    const primaryImgUrl = imageUrl || image2Url || "";
+    const primaryImgUrl = imageUrl || image2Url || dbFallbackImageUrl || "";
     const [problemImgPart, answerImgPart] = await Promise.all([
       fetchImageAsInlinePart(primaryImgUrl),
       fetchImageAsInlinePart(answerImageUrl),
@@ -593,7 +762,6 @@ export async function POST(req: NextRequest) {
     const ALLOWED_TWIN_MODELS = new Set([
       "gemini-3.8-flash",
       "gemini-4-neon",
-      "gemini-4-argon",
       "gemini-4-carbon",
     ]);
     const requestedModel = ALLOWED_TWIN_MODELS.has(modelName)
@@ -613,26 +781,64 @@ export async function POST(req: NextRequest) {
             items: {
               type: SchemaType.OBJECT,
               properties: {
-                question_type: { type: SchemaType.STRING, description: "'쌍둥이' 또는 '유사'" },
-                question: { type: SchemaType.STRING, description: "생성된 문제 상단 텍스트 (LaTeX 수식 포함)" },
+                question_type: {
+                  type: SchemaType.STRING,
+                  description: "'쌍둥이' 또는 '유사'",
+                },
+                question: {
+                  type: SchemaType.STRING,
+                  description: "생성된 문제 상단 텍스트 (LaTeX 수식 포함)",
+                },
                 question_2: {
                   type: SchemaType.STRING,
-                  description: "이미지 하단에 이어지는 추가 발문 텍스트 (원본에 question_2가 있을 때만 작성, 없으면 빈 문자열)",
+                  description:
+                    "이미지 하단에 이어지는 추가 발문 텍스트 (원본에 question_2가 있을 때만 작성, 없으면 빈 문자열)",
                 },
-                answer: { type: SchemaType.STRING, description: "생성된 문제의 정확한 정답" },
-                step_1_concept: { type: SchemaType.STRING, description: "핵심 개념 1~2줄 요약 (해당 학년 교육과정 수준 준수)" },
-                step_2_approach: { type: SchemaType.STRING, description: "풀이 전략 2~3줄 요약" },
-                step_3_process: { type: SchemaType.STRING, description: "구체적인 단계별 풀이 과정" },
-                step_4_conclusion: { type: SchemaType.STRING, description: "최종 정답 도출 1줄 결론" },
+                answer: {
+                  type: SchemaType.STRING,
+                  description: "생성된 문제의 정확한 정답",
+                },
+                step_1_concept: {
+                  type: SchemaType.STRING,
+                  description:
+                    "핵심 개념 1~2줄 요약 (해당 학년 교육과정 수준 준수)",
+                },
+                step_2_approach: {
+                  type: SchemaType.STRING,
+                  description: "풀이 전략 2~3줄 요약",
+                },
+                step_3_process: {
+                  type: SchemaType.STRING,
+                  description: "구체적인 단계별 풀이 과정",
+                },
+                step_4_conclusion: {
+                  type: SchemaType.STRING,
+                  description: "최종 정답 도출 1줄 결론",
+                },
+                visual_mode: {
+                  type: SchemaType.STRING,
+                  description:
+                    "'vector_diagram' (순수 SVG 도형·표·그래프·수직선·소품) 또는 'hybrid_illustration' (캐릭터·동물·실생활 삽화 + 나눔스퀘어 SVG 레이어 합성)",
+                },
+                illustration_layout: {
+                  type: SchemaType.STRING,
+                  description:
+                    "visual_mode가 'hybrid_illustration'일 때 삽화 배치 위치 ('right' | 'left' | 'top' | 'center'), 그 외 빈 문자열",
+                },
+                illustration_prompt: {
+                  type: SchemaType.STRING,
+                  description:
+                    "visual_mode가 'hybrid_illustration'일 때 로지카 플랫 2D 화풍으로 그릴 글자·숫자·말풍선 없는 순수 캐릭터/사물 장면 묘사 (영문 권장, 그 외 빈 문자열)",
+                },
                 svg_code: {
                   type: SchemaType.STRING,
                   description:
-                    "원본에 문제 이미지가 있을 때, 변형된 문제의 수치·도형·그래프 조건과 100% 일치하도록 원본 교재 디자인 스타일로 새로 렌더링한 완전한 <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"...\">...</svg> 벡터 코드 (원본 이미지가 없으면 빈 문자열)",
+                    "로지카 본교재 표준 팔레트·선 두께 및 나눔스퀘어(NanumSquare) 폰트 규격으로 작성한 완전한 <svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"...\">...</svg> 벡터 코드 (원본 이미지가 없으면 빈 문자열)",
                 },
                 answer_svg_code: {
                   type: SchemaType.STRING,
                   description:
-                    "원본에 정답/해설 이미지(answer_image_url)가 있을 때, 변형된 문제의 정답(예: 도형 분할선 등)을 표시한 완전한 <svg> 벡터 코드 (없으면 빈 문자열)",
+                    "원본에 정답/해설 이미지(answer_image_url)가 있을 때, 변형된 문제의 정답 보조선 등을 표시한 완전한 <svg> 벡터 코드 (없으면 빈 문자열)",
                 },
               },
               required: [
@@ -644,6 +850,9 @@ export async function POST(req: NextRequest) {
                 "step_2_approach",
                 "step_3_process",
                 "step_4_conclusion",
+                "visual_mode",
+                "illustration_layout",
+                "illustration_prompt",
                 "svg_code",
                 "answer_svg_code",
               ],
@@ -652,60 +861,41 @@ export async function POST(req: NextRequest) {
         },
       });
 
-    const imageInstructions = hasProblemImage
-      ? `
-      [🎨 원본 이미지 분석 및 코드 기반 고품질 SVG 복제 지침 (필수!)]
-      첨부된 원본 문제 이미지를 정밀 분석하여, '쌍둥이'와 '유사' 두 문항 모두 각각의 새로운 조건/수치에 완벽히 부합하는 새로운 <svg> 이미지를 \`svg_code\` 필드에 작성하십시오. (절대 svg_code를 비워두지 마십시오!)
-      1. 공통 SVG 규칙:
-         - 반드시 \`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 360" width="100%" height="100%">\` 형태로 시작하고 맨 뒤에 \`</svg>\`로 닫으십시오.
-         - 첫 줄에 흰색 배경 \`<rect width="100%" height="100%" fill="#ffffff" />\`를 깔아주십시오.
-         - 모든 한글/숫자 텍스트는 \`font-family="Pretendard, 'NanumSquare', 'Malgun Gothic', sans-serif"\` 속성을 지정하여 깨짐 없이 선명하게 렌더링되게 하십시오.
-      2. 모눈종이(Grid) 도형 넓이/분할 문제인 경우:
-         - 원본처럼 정갈한 사각 점선 모눈(예: 한 칸 크기 50px, 외곽선 \`stroke="#888888" stroke-width="1.5"\`, 내부 점선 \`stroke="#999999" stroke-dasharray="4,4" stroke-width="1"\`)을 그리십시오.
-         - 각 도형의 꼭짓점은 반드시 격자점(Grid intersection) 위에 정확히 위치시켜 \`<polygon points="..." fill="..." fill-opacity="0.78" stroke="#333333" stroke-width="1.8" stroke-linejoin="round" />\`로 그리십시오.
-         - 파스텔톤 색상(\`#dcf0f7\` 하늘색, \`#e2f0d5\` 연두색, \`#e5dff0\` 연보라색, \`#faecc0\` 연노란색)을 원본처럼 도형별로 적용하십시오.
-         - 원본 이미지 하단에 빈칸 네모 박스(□)가 있다면 각 도형 중앙 하단에 둥근 사각형(\`<rect width="36" height="36" rx="6" ry="6" fill="#ffffff" stroke="#999999" stroke-width="1.5" />\`)을 배치하십시오.
-         - ⚠️ [수학적 무결성 절대 검증]: 도형의 격자 꼭짓점 좌표로 계산한 실제 넓이(신발끈 공식 또는 온전한 칸 + 반 칸의 합)와 \`answer\`, \`step_3_process\`, \`step_4_conclusion\`의 수치가 단 1의 오차도 없이 100% 일치해야 합니다!
-      3. 꺾은선그래프 / 막대그래프 / 표 문제인 경우:
-         - 한국 초등 수학 교과서 특유의 표 결합형 축 헤더(배경 \`#d2eef0\`, 테두리 및 눈금선 \`#009eb0\`, 대각선 분할 라벨, 물결선 생략 기호, 자주색 꺾은선 \`#a6004b\` 및 데이터 점 \`<circle>\`)를 원본과 동일한 디자인으로 그리십시오.
-         - 변형된 문제의 질문(\`question\`, \`question_2\`)과 정답(\`answer\`)이 그래프에 찍힌 점의 눈금 위치와 정확히 일치하는지 검증하십시오.
-      ${
-        hasAnswerImage
-          ? `4. 정답/해설 이미지(\`answer_svg_code\`) 생성:
-         - 원본에 정답 이미지가 포함되어 있으므로, \`svg_code\`의 문제 도형 위에 정답 보조선/분할선(예: 굵은 빨간색 실선 \`stroke="#e11d48" stroke-width="3.5"\`)을 추가한 완전한 \`<svg>\` 코드를 \`answer_svg_code\`에 함께 작성하십시오.`
-          : `- 원본에 별도 정답 이미지가 없으므로 \`answer_svg_code\`는 빈 문자열("")로 두십시오.`
-      }
-      `
-      : `- 이 문항은 원본 이미지가 없으므로 \`svg_code\`와 \`answer_svg_code\`는 빈 문자열("")로 두십시오.`;
+    const imageInstructions = buildLogicaSvgStyleInstructions({
+      hasProblemImage,
+      hasAnswerImage,
+      imageStyleMode,
+    });
 
+    const effectiveTaxonomy = taxonomyStr || taxonomyName || "미분류";
     const promptText = `
-      당신은 대한민국 최고 수준의 초·중등 사고력 수학 교재 출제 및 그래픽 조판 AI입니다.
+      당신은 대한민국 최고 수준의 초·중등 사고력 수학 출판사 '로지카(LOGICA PRO·MAX)'의 수석 출제 위원 및 그래픽 조판 AI입니다.
       아래 원본 문항(및 첨부된 이미지)을 분석하여, 학생이 완벽하게 복습할 수 있도록 변형 문제 딱 2개(1번: "쌍둥이", 2번: "유사")를 생성하십시오.
 
       [원본 문항 정보]
-      - 문항 분류(Taxonomy): ${taxonomyStr || "미분류"}
+      - 문항 분류(Taxonomy): ${effectiveTaxonomy}
       - 원본 문제 상단 텍스트(question): ${originalQuestion || ""}
       - 원본 문제 하단 추가 발문(question_2): ${originalQuestion2 || "(없음)"}
       - 원본 그림/표 내부 텍스트(visual_desc — 학생 화면 비노출, 출제 참고 전용): ${effectiveVisualDesc || "(없음)"}
       - 원본 정답(answer): ${originalAnswer || "제공되지 않음"}
       - 원본 해설 참고:
-        * 개념: ${step1Concept || ""}
+        * 개념: ${step1Concept || originalExplanation || ""}
         * 접근: ${step2Approach || ""}
         * 과정: ${step3Process || ""}
         * 결론: ${step4Conclusion || ""}
 
       [🚨 변형 문항 출제 규칙 (정확히 2개 생성)]
       1. 첫 번째 문항 (question_type: "쌍둥이"):
-         - 원본 문항의 구조, 발문 형태, 도형/그래프 구성을 그대로 유지하되, 도형의 모양(좌표)·수치·주제를 새롭게 변형하십시오.
-         - 이미지가 있는 문항이라면 원본처럼 "아래 도형/그래프를 보고..." 식의 발문을 유지하고, 변형된 새 도형/그래프를 \`svg_code\`로 그리십시오. (절대 이미지 문제를 텍스트만의 문장제로 바꾸지 마십시오!)
+         - 원본 문항의 구조, 발문 형태, 도형/그래프/삽화 구성을 그대로 유지하되, 도형의 모양(좌표)·수치·주제를 새롭게 변형하십시오.
+         - 이미지가 있는 문항이라면 원본처럼 시각 자료를 활용하는 발문을 유지하고, 변형된 새 도식/삽화 레이아웃을 \`svg_code\`로 그리십시오. (절대 이미지 문제를 텍스트만의 문장제로 바꾸지 마십시오!)
       2. 두 번째 문항 (question_type: "유사"):
-         - 핵심 수학 개념은 동일하되, 조건을 한 단계 응용(예: 모눈 한 칸의 넓이를 다르게 주거나, 모양과 넓이 조건을 변형)하되, 원본에 이미지가 있다면 유사 문항 역시 그에 맞는 새 도형/그래프 이미지를 \`svg_code\`로 함께 생성하십시오.
+         - 핵심 수학 개념은 동일하되, 조건을 한 단계 응용하되 원본에 이미지가 있다면 유사 문항 역시 그에 맞는 새 도식/삽화를 \`svg_code\`로 함께 생성하십시오.
 
       [🚨 학년 수준에 맞는 해설 교정 및 수식 규칙]
-      1. 분류 코드(Taxonomy)나 문제 수준이 초등 저·중학년(예: 초3 E3...)인 경우, 고학년 공식(밑변×높이÷2 등)을 쓰지 말고 '온전한 모눈 칸의 개수와 나누어진 조각(반 칸 등)을 합쳐서 세는 방법'으로 해당 학년 눈높이에 맞게 해설을 정확히 작성하십시오.
+      1. 분류 코드(Taxonomy)나 문제 수준이 초등 저·중학년(예: 초3 E3...)인 경우, 고학년 공식을 쓰지 말고 해당 학년 눈높이에 맞게 해설을 정확히 작성하십시오.
       2. 수식 포맷: 달러 기호($)를 사용한 LaTeX 형식을 유지하십시오. (예: $\\square$, $\\frac{1}{2}$, $18\\text{cm}$)
       3. 원본에 \`question_2\`(이미지 아래에 나오는 질문)가 있었다면 생성되는 문항도 상단 도입부는 \`question\`에, 이미지 아래 질문은 \`question_2\`에 나누어 담으십시오. 원본에 \`question_2\`가 없었다면 \`question_2\`는 ""(빈 문자열)로 두십시오.
-      4. 이미지(\`svg_code\`)를 함께 생성하는 문항의 경우, 그림/표 내부에 그려 넣은 라벨·수치·선잇기 보기를 상단 발문(\`question\`)에 중복으로 나열하지 마십시오. (\`question\`에는 깔끔한 지시 발문만 적고, 도식 내부 텍스트는 \`svg_code\` 안에만 그리십시오.)
+      4. 이미지(\`svg_code\`)를 함께 생성하는 문항의 경우, 그림/표/말풍선 내부에 그려 넣은 텍스트·라벨·수치를 상단 발문(\`question\`)에 중복으로 나열하지 마십시오.
       ${imageInstructions}
     `;
 
@@ -725,7 +915,10 @@ export async function POST(req: NextRequest) {
       result = await model.generateContent(contents);
     } catch (modelErr: any) {
       if (requestedModel !== "gemini-3.8-flash") {
-        console.warn(`${requestedModel} 호출 실패, gemini-3.8-flash로 자동 폴백합니다:`, modelErr?.message);
+        console.warn(
+          `${requestedModel} 호출 실패, gemini-3.8-flash로 자동 폴백합니다:`,
+          modelErr?.message
+        );
         usedModel = "gemini-3.8-flash";
         const fallbackModel = buildModel("gemini-3.8-flash");
         result = await fallbackModel.generateContent(contents);
@@ -735,25 +928,96 @@ export async function POST(req: NextRequest) {
     }
 
     let responseText = result.response.text();
-    responseText = responseText.replace(/```json/gi, "").replace(/```/g, "").trim();
+    responseText = responseText
+      .replace(/```json/gi, "")
+      .replace(/```/g, "")
+      .trim();
 
-    let parsedData;
+    let parsedData: any[];
     try {
       parsedData = JSON.parse(responseText);
-    } catch (parseError) {
+    } catch {
       const escapedText = responseText.replace(/\\/g, "\\\\");
       parsedData = JSON.parse(escapedText);
     }
+
+    // 🌟 후처리:
+    // 1) 모든 SVG 코드에 나눔스퀘어(NanumSquare) 최우선 지정 및 본교재 먹색(#231F20) 정규화
+    // 2) 하이브리드 삽화 대상 문항은 병렬로 로지카 플랫 2D 일러스트를 생성하여 나눔스퀘어 SVG 레이어와 단일 SVG로 합성
+    const processedData = await Promise.all(
+      (Array.isArray(parsedData) ? parsedData : []).map(async (item: any) => {
+        const normalizedSvg = item?.svg_code
+          ? normalizeLogicaSvgTypographyAndStyle(String(item.svg_code))
+          : "";
+        const normalizedAnsSvg = item?.answer_svg_code
+          ? normalizeLogicaSvgTypographyAndStyle(String(item.answer_svg_code))
+          : "";
+
+        const wantsHybrid =
+          hasProblemImage &&
+          imageStyleMode !== "vector" &&
+          (item?.visual_mode === "hybrid_illustration" ||
+            imageStyleMode === "hybrid_illustration") &&
+          Boolean(String(item?.illustration_prompt || "").trim());
+
+        if (!wantsHybrid) {
+          return {
+            ...item,
+            svg_code: normalizedSvg,
+            base_overlay_svg: normalizedSvg,
+            answer_svg_code: normalizedAnsSvg,
+            has_hybrid_illustration: false,
+          };
+        }
+
+        const generatedIllust = await generateLogicaFlatIllustrationDataUrl({
+          apiKey,
+          illustrationPrompt: String(item.illustration_prompt),
+          questionContext: String(item?.question || ""),
+          referenceImagePart: problemImgPart,
+        });
+
+        if (!generatedIllust) {
+          return {
+            ...item,
+            svg_code: normalizedSvg,
+            base_overlay_svg: normalizedSvg,
+            answer_svg_code: normalizedAnsSvg,
+            has_hybrid_illustration: false,
+          };
+        }
+
+        const hybridSvg = composeHybridIllustrationSvg({
+          baseSvgCode: normalizedSvg,
+          illustrationDataUrl: generatedIllust.dataUrl,
+          illustrationLayout: String(item?.illustration_layout || "center"),
+        });
+
+        return {
+          ...item,
+          svg_code: hybridSvg,
+          base_overlay_svg: normalizedSvg,
+          answer_svg_code: normalizedAnsSvg,
+          has_hybrid_illustration: true,
+          image_model_used: generatedIllust.imageModelUsed,
+        };
+      })
+    );
 
     return NextResponse.json({
       success: true,
       modelUsed: usedModel,
       hasImageGenerated: hasProblemImage,
-      data: parsedData,
+      imageStyleMode,
+      data: processedData,
+      twins: processedData,
     });
   } catch (error: any) {
     console.error("Twin Generator Error:", error);
-    return NextResponse.json({ success: false, error: `AI 생성 실패: ${error.message}` });
+    return NextResponse.json({
+      success: false,
+      error: `AI 생성 실패: ${error.message}`,
+    });
   }
 }
 
@@ -1038,10 +1302,22 @@ export async function PUT(req: NextRequest) {
         );
       }
 
+      const existingCreateTags =
+        newDbData.raw_source_tags &&
+        typeof newDbData.raw_source_tags === "object" &&
+        !Array.isArray(newDbData.raw_source_tags)
+          ? newDbData.raw_source_tags
+          : {};
+
       const insertPayload = {
         ...newDbData,
         book_name: newDbData.book_name || selectedBook || null,
         source_book_name: newDbData.source_book_name || selectedBook || null,
+        raw_source_tags: {
+          ...existingCreateTags,
+          generated_by: existingCreateTags.generated_by || "MANUAL_ADD",
+          added_from_screen: sourceScreen,
+        },
       };
 
       const { data: newQ, error: dbErr } = await authRes.actor.db
@@ -1129,7 +1405,38 @@ export async function PUT(req: NextRequest) {
         );
       }
 
-      const sanitizedClone = { ...cloneData };
+      let originSnapForClone: Record<string, any> | null = null;
+      if (originQuestionId) {
+        const { data: origRow } = await authRes.actor.db
+          .from("question_db")
+          .select("question_id, book_name, source_book_name, final_printed_page, detected_page_num, question_number")
+          .eq("question_id", originQuestionId)
+          .maybeSingle();
+        if (origRow) originSnapForClone = origRow;
+      }
+
+      const sanitizedClone = {
+        ...cloneData,
+        raw_source_tags: {
+          generated_by: "CLONE",
+          ...(originQuestionId
+            ? {
+                generated_from: {
+                  question_id: originQuestionId,
+                  book_name:
+                    originSnapForClone?.source_book_name ||
+                    originSnapForClone?.book_name ||
+                    null,
+                  page:
+                    originSnapForClone?.final_printed_page ??
+                    originSnapForClone?.detected_page_num ??
+                    null,
+                  question_number: originSnapForClone?.question_number || null,
+                },
+              }
+            : {}),
+        },
+      };
       delete sanitizedClone.raw_metadata;
       delete sanitizedClone.content_locked;
       delete sanitizedClone.locked_at;

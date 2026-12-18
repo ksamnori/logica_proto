@@ -12,6 +12,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { applyInlineColorHighlightHtml, getCleanUrl } from "@/utils/examRenderUtils";
 import { ensureAdminMathJaxLoaded, typesetAdminMathInElement } from "@/lib/mathJaxFontConfig";
+import { normalizeLogicaSvgTypographyAndStyle } from "@/lib/logicaPublisherImageStyle";
 
 type SplitMode = "auto_band" | "band_2" | "band_3" | "focus_1";
 type SeriesThemeKey = "PRO" | "MAX" | "CHALK_DARK";
@@ -4601,12 +4602,21 @@ function BoardPreviewInner() {
         method: "POST",
         headers: await authHeaders(),
         body: JSON.stringify({
+          sourceScreen: "/board-preview",
           questionId: baseProb.question_id,
           originalQuestion: baseProb.question,
+          originalQuestion2: baseProb.question_2 || "",
           visualDesc: baseProb.visual_desc || "",
           originalAnswer: baseProb.answer || "",
           originalExplanation: baseProb.explanation || baseProb.solution || "",
+          step1Concept: baseProb.step_1_concept || "",
+          step2Approach: baseProb.step_2_approach || "",
+          step3Process: baseProb.step_3_process || "",
+          step4Conclusion: baseProb.step_4_conclusion || "",
           taxonomyName: baseProb.taxonomy_name || baseProb.sub_unit || baseProb.major_unit || "초등 수학",
+          imageUrl: baseProb.image_url ? getCleanUrl(baseProb.image_url) : "",
+          image2Url: baseProb.image_2_url ? getCleanUrl(baseProb.image_2_url) : "",
+          imageStyleMode: "auto",
           problemType: baseProb.problem_type || "SUBJECTIVE",
           twinCount: aiTwinType === "TWIN" ? 1 : 0,
           similarCount: aiTwinType === "SIMILAR" ? 1 : 0,
@@ -4614,13 +4624,36 @@ function BoardPreviewInner() {
         }),
       });
       const json = await res.json();
-      const generated = Array.isArray(json?.twins) ? json.twins[0] : Array.isArray(json?.questions) ? json.questions[0] : null;
+      const list: any[] = Array.isArray(json?.data)
+        ? json.data
+        : Array.isArray(json?.twins)
+        ? json.twins
+        : Array.isArray(json?.questions)
+        ? json.questions
+        : [];
+      const generated =
+        aiTwinType === "SIMILAR"
+          ? list.find((it) => it?.question_type === "유사") || list[1] || list[0]
+          : list.find((it) => it?.question_type !== "유사") || list[0];
       if (!res.ok || !generated) {
         alert(json?.error || "AI 문항 생성에 실패했습니다.");
         return;
       }
+      const combinedExp =
+        generated.explanation ||
+        [
+          generated.step_1_concept,
+          generated.step_2_approach,
+          generated.step_3_process,
+          generated.step_4_conclusion,
+        ]
+          .filter(Boolean)
+          .join("\n");
+      const rawSvg = generated.svg_code || generated.svg || "";
       setProjectedTwin({
         ...generated,
+        svg: rawSvg ? normalizeLogicaSvgTypographyAndStyle(String(rawSvg)) : "",
+        explanation: combinedExp,
         derivation_type: aiTwinType === "TWIN" ? "쌍둥이(AI 즉시생성)" : "유사(AI 즉시생성)",
         difficulty: generated.difficulty || aiTwinDiff,
         source_label: `${sourceMeta?.title || ""} p.${baseProb.final_printed_page} #${baseProb.question_number}${baseProb.sub_num ? `(${baseProb.sub_num})` : ""} 기반`,

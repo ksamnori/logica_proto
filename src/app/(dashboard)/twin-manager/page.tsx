@@ -11,6 +11,10 @@ import {
   isHiddenQuestionRow,
   resolveCanonicalBookBundle,
 } from "@/lib/questionLatestVersionFilter";
+import {
+  normalizeLogicaSvgTypographyAndStyle,
+  renderLogicaSvgToPngData,
+} from "@/lib/logicaPublisherImageStyle";
 
 // ==========================================
 // 1. 코어 유틸리티
@@ -388,7 +392,11 @@ export function LegacyTwinManagerPage() {
             step1Concept: q.step_1_concept || '',
             step2Approach: q.step_2_approach || '',
             step3Process: q.step_3_process || '',
-            step4Conclusion: q.step_4_conclusion || ''
+            step4Conclusion: q.step_4_conclusion || '',
+            imageUrl: q.image_url || '',
+            image2Url: q.image_2_url || '',
+            answerImageUrl: q.answer_image_url || '',
+            imageStyleMode: 'auto',
           })
         });
 
@@ -405,6 +413,8 @@ export function LegacyTwinManagerPage() {
           step_2_approach: twin.step_2_approach?.replace(/\\\\(?=[a-zA-Z])/g, '\\'),
           step_3_process: twin.step_3_process?.replace(/\\\\(?=[a-zA-Z])/g, '\\'),
           step_4_conclusion: twin.step_4_conclusion?.replace(/\\\\(?=[a-zA-Z])/g, '\\'),
+          svg_code: twin.svg_code ? normalizeLogicaSvgTypographyAndStyle(twin.svg_code) : '',
+          answer_svg_code: twin.answer_svg_code ? normalizeLogicaSvgTypographyAndStyle(twin.answer_svg_code) : '',
           isSelected: true, 
           isPreviewMode: false,
           question_type: twin.question_type || (idx === 0 ? '쌍둥이' : '유사')
@@ -488,8 +498,64 @@ export function LegacyTwinManagerPage() {
           const taxCode = parentQ.taxonomy_id ? String(parentQ.taxonomy_id).trim().toUpperCase() : null;
           const syncedItemId = parentQ.item_id || (taxCode && /-\d{3}$/.test(taxCode) ? taxCode : null);
 
+          const newQId = crypto.randomUUID ? crypto.randomUUID() : `id-${Math.random()}`;
+          let finalImg1Url = parentQ.image_url || null;
+          let finalImg2Url = parentQ.image_2_url || null;
+          let finalAnsImgUrl = parentQ.answer_image_url || null;
+
+          if (twin.svg_code && String(twin.svg_code).includes("<svg")) {
+            const rendered = await renderLogicaSvgToPngData(twin.svg_code, 3);
+            if (rendered?.dataUrl) {
+              const { data: { session } } = await supabase.auth.getSession();
+              const fileName = `twin_${newQId}_core_${Date.now()}.png`;
+              const upRes = await fetch("/api/gemini-twin", {
+                method: "PUT",
+                headers: {
+                  "Content-Type": "application/json",
+                  ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+                },
+                body: JSON.stringify({
+                  action: "upload_image",
+                  imageBase64: rendered.dataUrl,
+                  fileName,
+                  contentType: "image/png",
+                }),
+              });
+              const upJson = await upRes.json().catch(() => null);
+              if (upRes.ok && upJson?.success && upJson?.publicUrl) {
+                finalImg1Url = upJson.publicUrl;
+                finalImg2Url = null;
+              }
+            }
+          }
+
+          if (twin.answer_svg_code && String(twin.answer_svg_code).includes("<svg")) {
+            const renderedAns = await renderLogicaSvgToPngData(twin.answer_svg_code, 3);
+            if (renderedAns?.dataUrl) {
+              const { data: { session } } = await supabase.auth.getSession();
+              const ansFileName = `twin_${newQId}_ans_${Date.now()}.png`;
+              const upRes = await fetch("/api/gemini-twin", {
+                method: "PUT",
+                headers: {
+                  "Content-Type": "application/json",
+                  ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+                },
+                body: JSON.stringify({
+                  action: "upload_image",
+                  imageBase64: renderedAns.dataUrl,
+                  fileName: ansFileName,
+                  contentType: "image/png",
+                }),
+              });
+              const upJson = await upRes.json().catch(() => null);
+              if (upRes.ok && upJson?.success && upJson?.publicUrl) {
+                finalAnsImgUrl = upJson.publicUrl;
+              }
+            }
+          }
+
           twinsToInsert.push({
-            question_id: crypto.randomUUID ? crypto.randomUUID() : `id-${Math.random()}`,
+            question_id: newQId,
             parent_question_id: null,
             source_book_name: targetBook,
             book_name: targetBook,
@@ -506,7 +572,7 @@ export function LegacyTwinManagerPage() {
             item_id: syncedItemId,
             taxonomy_id: taxCode, taxonomy_name: parentQ.taxonomy_name || null, sub_taxonomy_id: parentQ.sub_taxonomy_id || null, sub_taxonomy_name: parentQ.sub_taxonomy_name || null, thk_taxonomy_id: parentQ.thk_taxonomy_id || null, thk_taxonomy_name: parentQ.thk_taxonomy_name || null,
             difficulty: parentQ.difficulty || '중',
-            image_url: parentQ.image_url || null, image_2_url: parentQ.image_2_url || null, image_box: parentQ.image_box || null, image_2_box: parentQ.image_2_box || null, answer_image_url: parentQ.answer_image_url || null, answer_image_2_url: parentQ.answer_image_2_url || null, answer_image_box: parentQ.answer_image_box || null, problem_type: parentQ.problem_type || null,
+            image_url: finalImg1Url, image_2_url: finalImg2Url, image_box: twin.svg_code?.includes("<svg") ? null : (parentQ.image_box || null), image_2_box: twin.svg_code?.includes("<svg") ? null : (parentQ.image_2_box || null), answer_image_url: finalAnsImgUrl, answer_image_2_url: parentQ.answer_image_2_url || null, answer_image_box: twin.answer_svg_code?.includes("<svg") ? null : (parentQ.answer_image_box || null), problem_type: parentQ.problem_type || null,
             derivation_type: 'DERIVED',
             raw_source_tags: {
               generated_from: {

@@ -1,6 +1,11 @@
 // src/app/exam/step2/RightPreview.tsx
 import React, { useState, useEffect } from "react";
 import { supabase } from "../../../lib/supabase";
+import {
+  normalizeLogicaSvgTypographyAndStyle,
+  renderLogicaSvgToPngData,
+  type LogicaImageStyleMode,
+} from "@/lib/logicaPublisherImageStyle";
 import { getDiffLabelByRate, getTypeName, getDepth6Name, getSubDepth6Name, formatText, getCleanUrl, isThinking, processGroupText, getDiagnosticMainScore, isSubNumberOnlyText, splitTrailingSubNumberText, stripLeadingSubNumber, ensureLeadingSubNumber } from "./examUtils";
 
 async function buildExamAuthHeaders(): Promise<Record<string, string>> {
@@ -145,7 +150,9 @@ export default function RightPreview({ examData }: { examData: any }) {
   const [generatedTwins, setGeneratedTwins] = useState<any[]>([]);
   const [aiTargetInfo, setAiTargetInfo] = useState<{ idx: number, subIdx: number, q: any } | null>(null);
   const [isSavingTwin, setIsSavingTwin] = useState(false);
-  const [twinAiModel, setTwinAiModel] = useState<"gemini-3.8-flash" | "gemini-4-neon" | "gemini-4-argon" | "gemini-4-carbon">("gemini-3.8-flash");
+  const [twinAiModel, setTwinAiModel] = useState<"gemini-3.8-flash" | "gemini-4-neon" | "gemini-4-carbon">("gemini-3.8-flash");
+  const [twinImageStyleMode, setTwinImageStyleMode] = useState<LogicaImageStyleMode>("auto");
+  const [regeneratingIllustIdx, setRegeneratingIllustIdx] = useState<number | null>(null);
   const [twinTargetBook, setTwinTargetBook] = useState<string>("");
   const [similarTargetBook, setSimilarTargetBook] = useState<string>("");
   const [parentBookName, setParentBookName] = useState<string>("");
@@ -347,58 +354,12 @@ export default function RightPreview({ examData }: { examData: any }) {
     });
   };
 
-  // 🌟 SVG 벡터 코드를 고해상도(300 DPI급) PNG Blob으로 변환하여 Supabase Storage(question_images)에 자동 업로드하는 헬퍼 (/taxonomy-editor와 동일)
+  // 🌟 나눔스퀘어(NanumSquare) 웹폰트 Base64 인라인 임베딩 + 로지카 본교재 스타일 정규화 후 300DPI급 PNG로 변환·업로드하는 헬퍼
   const uploadSvgAsPngToStorage = async (svgRaw: string, prefix: string): Promise<string | null> => {
     if (!svgRaw || typeof svgRaw !== "string" || !svgRaw.includes("<svg")) return null;
     try {
-      let cleanSvg = svgRaw.trim();
-      const svgMatch = cleanSvg.match(/<svg[\s\S]*<\/svg>/i);
-      if (svgMatch) cleanSvg = svgMatch[0];
-      if (!cleanSvg.includes("xmlns=")) {
-        cleanSvg = cleanSvg.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
-      }
-
-      let baseW = 800;
-      let baseH = 380;
-      const vbMatch = cleanSvg.match(/viewBox=["']\s*([-\d.]+)\s+([-\d.]+)\s+([\d.]+)\s+([\d.]+)\s*["']/i);
-      if (vbMatch) {
-        const w = parseFloat(vbMatch[3]);
-        const h = parseFloat(vbMatch[4]);
-        if (w > 0 && h > 0) {
-          baseW = w;
-          baseH = h;
-        }
-      }
-
-      const scale = 3; // 3배수 고해상도 렌더링 (인쇄 품질)
-      const canvas = document.createElement("canvas");
-      canvas.width = Math.round(baseW * scale);
-      canvas.height = Math.round(baseH * scale);
-      const ctx = canvas.getContext("2d");
-      if (!ctx) return null;
-
-      const svgBlob = new Blob([cleanSvg], { type: "image/svg+xml;charset=utf-8" });
-      const url = URL.createObjectURL(svgBlob);
-
-      const rendered = await new Promise<{ blob: Blob | null; dataUrl: string }>((resolve) => {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.onload = () => {
-          ctx.fillStyle = "#ffffff";
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          URL.revokeObjectURL(url);
-          const dUrl = canvas.toDataURL("image/png", 1.0);
-          canvas.toBlob((b) => resolve({ blob: b, dataUrl: dUrl }), "image/png", 1.0);
-        };
-        img.onerror = () => {
-          URL.revokeObjectURL(url);
-          resolve({ blob: null, dataUrl: "" });
-        };
-        img.src = url;
-      });
-
-      if (!rendered.dataUrl && !rendered.blob) return null;
+      const rendered = await renderLogicaSvgToPngData(svgRaw, 3);
+      if (!rendered || (!rendered.dataUrl && !rendered.blob)) return null;
 
       const fileName = `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.png`;
       const baseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://kfwlmbwornivkrvoeqdh.supabase.co";
@@ -463,8 +424,7 @@ export default function RightPreview({ examData }: { examData: any }) {
         });
     }
 
-    // 모달 오픈과 동시에 기본 모델(gemini-3.8-flash)로 쌍둥이/유사 자동 생성 시작
-    await handleTriggerAIGeneration("gemini-3.8-flash", targetObj);
+    // 모달만 먼저 열어 모델·스타일을 설정한 뒤 생성 버튼을 누르도록 변경
   };
 
   const handleManualCreate = () => {
@@ -502,15 +462,24 @@ export default function RightPreview({ examData }: { examData: any }) {
   };
 
   const handleTriggerAIGeneration = async (
-    modelOverride?: "gemini-3.8-flash" | "gemini-4-neon" | "gemini-4-argon" | "gemini-4-carbon",
-    targetOverride?: { idx: number; subIdx: number; q: any }
+    modelOverride?: "gemini-3.8-flash" | "gemini-4-neon" | "gemini-4-carbon",
+    targetOverride?: { idx: number; subIdx: number; q: any },
+    styleModeOverride?: LogicaImageStyleMode
   ) => {
     const activeTarget = targetOverride || aiTargetInfo;
     if (!activeTarget) return;
 
-    const allowedTwinModels = ["gemini-3.8-flash", "gemini-4-neon", "gemini-4-argon", "gemini-4-carbon"] as const;
+    const allowedTwinModels = ["gemini-3.8-flash", "gemini-4-neon", "gemini-4-carbon"] as const;
     const targetModel: (typeof allowedTwinModels)[number] =
-      modelOverride && allowedTwinModels.includes(modelOverride) ? modelOverride : "gemini-3.8-flash";
+      modelOverride && allowedTwinModels.includes(modelOverride)
+        ? modelOverride
+        : twinAiModel || "gemini-3.8-flash";
+
+    const activeStyleMode: LogicaImageStyleMode =
+      styleModeOverride || twinImageStyleMode || "auto";
+    if (styleModeOverride) {
+      setTwinImageStyleMode(styleModeOverride);
+    }
 
     setTwinAiModel(targetModel);
     setIsGeneratingTwins(true);
@@ -545,6 +514,7 @@ export default function RightPreview({ examData }: { examData: any }) {
           image2Url: targetQ.image_2_url ? getCleanUrl(targetQ.image_2_url) : "",
           answerImageUrl: targetQ.answer_image_url ? getCleanUrl(targetQ.answer_image_url) : "",
           modelName: targetModel,
+          imageStyleMode: activeStyleMode,
           sourceScreen: "/exam/step2",
         }),
       });
@@ -566,8 +536,12 @@ export default function RightPreview({ examData }: { examData: any }) {
         step_2_approach: twin.step_2_approach?.replace(/\\\\(?=[a-zA-Z])/g, "\\"),
         step_3_process: twin.step_3_process?.replace(/\\\\(?=[a-zA-Z])/g, "\\"),
         step_4_conclusion: twin.step_4_conclusion?.replace(/\\\\(?=[a-zA-Z])/g, "\\"),
-        svg_code: twin.svg_code || "",
-        answer_svg_code: twin.answer_svg_code || "",
+        svg_code: twin.svg_code ? normalizeLogicaSvgTypographyAndStyle(twin.svg_code) : "",
+        base_overlay_svg: twin.base_overlay_svg || twin.svg_code || "",
+        answer_svg_code: twin.answer_svg_code ? normalizeLogicaSvgTypographyAndStyle(twin.answer_svg_code) : "",
+        illustration_prompt: twin.illustration_prompt || "",
+        illustration_layout: twin.illustration_layout || "center",
+        has_hybrid_illustration: Boolean(twin.has_hybrid_illustration),
         isSelected: true,
         isPreviewMode: true,
         question_type: twin.question_type || (idx === 0 ? "쌍둥이" : "유사"),
@@ -580,6 +554,60 @@ export default function RightPreview({ examData }: { examData: any }) {
       alert("AI 쌍둥이/유사 생성 중 오류 발생: " + e.message);
     } finally {
       setIsGeneratingTwins(false);
+    }
+  };
+
+  const handleRegenerateTwinIllustration = async (idx: number) => {
+    const targetTwin = generatedTwins[idx];
+    const targetQ = aiTargetInfo?.q;
+    if (!targetTwin || !targetQ) return;
+    setRegeneratingIllustIdx(idx);
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+      const res = await fetch("/api/gemini-twin", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session?.access_token}`,
+        },
+        body: JSON.stringify({
+          action: "regenerate_illustration",
+          sourceScreen: "/exam/step2",
+          twinQuestion: `${targetTwin.question || ""} ${targetTwin.question_2 || ""}`.trim(),
+          visualDesc: targetQ.visual_desc || "",
+          illustrationPrompt: targetTwin.illustration_prompt || "",
+          illustrationLayout: targetTwin.illustration_layout || "center",
+          baseOverlaySvg: targetTwin.base_overlay_svg || targetTwin.svg_code || "",
+          referenceImageUrl: targetQ.image_url
+            ? getCleanUrl(targetQ.image_url)
+            : targetQ.image_2_url
+            ? getCleanUrl(targetQ.image_2_url)
+            : "",
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || `삽화 생성 실패 (HTTP ${res.status})`);
+      }
+      setGeneratedTwins((prev) =>
+        prev.map((item, i) =>
+          i === idx
+            ? {
+                ...item,
+                svg_code: json.svg_code,
+                illustration_prompt: json.illustration_prompt || item.illustration_prompt,
+                has_hybrid_illustration: true,
+                visual_mode: "hybrid_illustration",
+              }
+            : item
+        )
+      );
+    } catch (e: any) {
+      alert("출판사 화풍 삽화 생성 실패: " + (e?.message || String(e)));
+    } finally {
+      setRegeneratingIllustIdx(null);
     }
   };
 
@@ -1398,7 +1426,7 @@ export default function RightPreview({ examData }: { examData: any }) {
                   <button
                     type="button"
                     disabled={isGeneratingTwins}
-                    onClick={() => handleTriggerAIGeneration("gemini-3.8-flash")}
+                    onClick={() => setTwinAiModel("gemini-3.8-flash")}
                     className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
                       twinAiModel === "gemini-3.8-flash"
                         ? "bg-white text-indigo-700 shadow-sm"
@@ -1411,7 +1439,7 @@ export default function RightPreview({ examData }: { examData: any }) {
                   <button
                     type="button"
                     disabled={isGeneratingTwins}
-                    onClick={() => handleTriggerAIGeneration("gemini-4-neon")}
+                    onClick={() => setTwinAiModel("gemini-4-neon")}
                     className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
                       twinAiModel === "gemini-4-neon"
                         ? "bg-cyan-300 text-slate-900 shadow-sm"
@@ -1424,20 +1452,7 @@ export default function RightPreview({ examData }: { examData: any }) {
                   <button
                     type="button"
                     disabled={isGeneratingTwins}
-                    onClick={() => handleTriggerAIGeneration("gemini-4-argon")}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-                      twinAiModel === "gemini-4-argon"
-                        ? "bg-amber-300 text-slate-900 shadow-sm"
-                        : "text-white/80 hover:text-white"
-                    }`}
-                    title="고난도 복합 도형·퍼즐·좌표 검증 특화 상위 모델"
-                  >
-                    🧠 Gemini 4 Argon
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isGeneratingTwins}
-                    onClick={() => handleTriggerAIGeneration("gemini-4-carbon")}
+                    onClick={() => setTwinAiModel("gemini-4-carbon")}
                     className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
                       twinAiModel === "gemini-4-carbon"
                         ? "bg-emerald-300 text-slate-900 shadow-sm"
@@ -1448,13 +1463,56 @@ export default function RightPreview({ examData }: { examData: any }) {
                     💎 Gemini 4 Carbon
                   </button>
                 </div>
+                <div
+                  className="flex items-center bg-black/20 p-1 rounded-xl border border-white/20 flex-wrap gap-0.5"
+                  title="이미지 생성 스타일 모드 선택"
+                >
+                  {(
+                    [
+                      {
+                        id: "auto",
+                        label: "🤖 자동 스타일",
+                        tip: "도형·표는 본교재 벡터 SVG로, 캐릭터·사물 장면은 플랫 삽화+나눔스퀘어로 자동 판별",
+                      },
+                      {
+                        id: "vector",
+                        label: "📐 도식·벡터",
+                        tip: "추가 이미지 토큰 없이 본교재 색상·선두께·나눔스퀘어 SVG 벡터만으로 생성",
+                      },
+                      {
+                        id: "hybrid_illustration",
+                        label: "🎨 출판사 삽화",
+                        tip: "로지카 본교재 플랫 2D 캐릭터·사물 AI 삽화 + 나눔스퀘어 말풍선/라벨 합성",
+                      },
+                    ] as const
+                  ).map((sm) => (
+                    <button
+                      key={sm.id}
+                      type="button"
+                      disabled={isGeneratingTwins}
+                      onClick={() => setTwinImageStyleMode(sm.id)}
+                      title={sm.tip}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
+                        twinImageStyleMode === sm.id
+                          ? "bg-pink-200 text-slate-900 shadow-sm"
+                          : "text-white/80 hover:text-white"
+                      }`}
+                    >
+                      {sm.label}
+                    </button>
+                  ))}
+                </div>
                 <button
                   type="button"
                   disabled={isGeneratingTwins}
-                  onClick={() => handleTriggerAIGeneration(twinAiModel)}
-                  className="text-white bg-white/15 hover:bg-white/25 border border-white/25 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                  onClick={() => handleTriggerAIGeneration(twinAiModel, undefined, twinImageStyleMode)}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-all disabled:opacity-50 cursor-pointer shadow-sm ${
+                    generatedTwins.length === 0
+                      ? "bg-amber-300 hover:bg-amber-200 text-slate-900"
+                      : "text-white bg-white/15 hover:bg-white/25 border border-white/25"
+                  }`}
                 >
-                  🔄 다시 생성
+                  {generatedTwins.length === 0 ? "🚀 AI 생성 시작" : "🔄 다시 생성"}
                 </button>
                 <button
                   type="button"
@@ -1568,7 +1626,9 @@ export default function RightPreview({ examData }: { examData: any }) {
 
                             {twin.svg_code && twin.svg_code.includes("<svg") && (
                               <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                🎨 새 도형/그래프 이미지 생성됨
+                                {twin.has_hybrid_illustration
+                                  ? "🎨 출판사 플랫 삽화 + 나눔스퀘어"
+                                  : "📐 본교재 스타일 · 나눔스퀘어"}
                               </span>
                             )}
                           </div>
@@ -1614,19 +1674,36 @@ export default function RightPreview({ examData }: { examData: any }) {
                           )}
                         </div>
 
-                        {/* 새로 생성된 SVG 도형/그래프 이미지 실시간 미리보기 및 코드 편집 */}
+                        {/* 새로 생성된 SVG 도형/그래프/삽화 이미지 실시간 미리보기 및 코드 편집 */}
                         {(twin.svg_code || aiTargetInfo?.q?.image_url || aiTargetInfo?.q?.image_2_url) && (
                           <div className="flex flex-col gap-1.5 mt-1 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                            <div className="flex items-center justify-between">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
                               <span className="text-xs font-bold text-slate-600">
                                 🖼️ 생성된 문제 이미지{" "}
-                                {twin.svg_code?.includes("<svg") ? "(신규 렌더링)" : "(원본 이미지 유지)"}
+                                {twin.svg_code?.includes("<svg")
+                                  ? "(로지카 본교재 스타일 · 나눔스퀘어)"
+                                  : "(원본 이미지 유지)"}
                               </span>
+                              <button
+                                type="button"
+                                disabled={regeneratingIllustIdx !== null}
+                                onClick={() => void handleRegenerateTwinIllustration(idx)}
+                                className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-700 border border-fuchsia-200 transition-colors disabled:opacity-50 cursor-pointer"
+                                title="문항 텍스트는 유지한 채 로지카 플랫 2D 화풍 AI 삽화를 새로 그려 나눔스퀘어 레이어와 합성합니다"
+                              >
+                                {regeneratingIllustIdx === idx
+                                  ? "⏳ 출판사 삽화 그리는 중..."
+                                  : twin.has_hybrid_illustration
+                                  ? "🎨 삽화만 다시 그리기"
+                                  : "🎨 출판사 화풍 AI 삽화로 그리기"}
+                              </button>
                             </div>
                             {twin.svg_code && twin.svg_code.includes("<svg") ? (
                               <div
-                                className="w-full bg-white rounded-lg border border-slate-200 p-2 flex items-center justify-center overflow-hidden shadow-inner"
-                                dangerouslySetInnerHTML={{ __html: twin.svg_code }}
+                                className="w-full bg-white rounded-lg border border-slate-200 p-2 flex items-center justify-center overflow-hidden shadow-inner logica-nanum-board"
+                                dangerouslySetInnerHTML={{
+                                  __html: normalizeLogicaSvgTypographyAndStyle(twin.svg_code),
+                                }}
                               />
                             ) : (
                               <div className="w-full bg-white rounded-lg border border-slate-200 p-2 flex items-center justify-center">
@@ -1639,14 +1716,23 @@ export default function RightPreview({ examData }: { examData: any }) {
                             )}
                             <details className="mt-1">
                               <summary className="text-[11px] font-bold text-slate-500 cursor-pointer hover:text-indigo-600 select-none">
-                                🛠️ 이미지 벡터 코드(SVG) 직접 다듬기
+                                🛠️ 삽화 프롬프트 및 벡터 코드(SVG) 직접 다듬기
                               </summary>
-                              <textarea
-                                value={twin.svg_code || ""}
-                                onChange={(e) => handleTwinChange(idx, "svg_code", e.target.value)}
-                                placeholder="<svg ...>...</svg> 코드를 수정하면 위 미리보기에 즉시 반영됩니다."
-                                className="mt-1.5 w-full h-28 p-2 font-mono text-[11px] border border-slate-300 rounded-lg bg-white outline-none focus:ring-2 focus:ring-indigo-400"
-                              />
+                              <div className="mt-1.5 flex flex-col gap-1.5">
+                                <input
+                                  type="text"
+                                  value={twin.illustration_prompt || ""}
+                                  onChange={(e) => handleTwinChange(idx, "illustration_prompt", e.target.value)}
+                                  placeholder="출판사 화풍 삽화 장면 지시어 입력 후 위 [출판사 화풍 AI 삽화] 버튼 클릭"
+                                  className="w-full px-2.5 py-1.5 text-[11px] font-medium border border-fuchsia-200 rounded-lg bg-white outline-none focus:ring-2 focus:ring-fuchsia-400"
+                                />
+                                <textarea
+                                  value={twin.svg_code || ""}
+                                  onChange={(e) => handleTwinChange(idx, "svg_code", e.target.value)}
+                                  placeholder="<svg ...>...</svg> 코드를 수정하면 위 미리보기에 즉시 반영되며 저장 시 나눔스퀘어가 자동 임베딩됩니다."
+                                  className="w-full h-28 p-2 font-mono text-[11px] border border-slate-300 rounded-lg bg-white outline-none focus:ring-2 focus:ring-indigo-400"
+                                />
+                              </div>
                             </details>
                           </div>
                         )}
@@ -1696,10 +1782,12 @@ export default function RightPreview({ examData }: { examData: any }) {
 
                         {twin.answer_svg_code && twin.answer_svg_code.includes("<svg") && (
                           <div className="flex flex-col gap-1.5 mt-1 bg-emerald-50/50 p-3 rounded-xl border border-emerald-200">
-                            <span className="text-xs font-bold text-emerald-700">✅ 생성된 해설/정답 이미지</span>
+                            <span className="text-xs font-bold text-emerald-700">✅ 생성된 해설/정답 이미지 (나눔스퀘어)</span>
                             <div
-                              className="w-full bg-white rounded-lg border border-emerald-200 p-2 flex items-center justify-center overflow-hidden shadow-inner"
-                              dangerouslySetInnerHTML={{ __html: twin.answer_svg_code }}
+                              className="w-full bg-white rounded-lg border border-emerald-200 p-2 flex items-center justify-center overflow-hidden shadow-inner logica-nanum-board"
+                              dangerouslySetInnerHTML={{
+                                __html: normalizeLogicaSvgTypographyAndStyle(twin.answer_svg_code),
+                              }}
                             />
                           </div>
                         )}
@@ -1771,7 +1859,56 @@ export default function RightPreview({ examData }: { examData: any }) {
                   })}
                 </div>
               ) : (
-                <div className="text-center py-20 text-slate-400 font-bold">생성된 문항이 없습니다.</div>
+                <div className="h-full min-h-[340px] flex flex-col items-center justify-center text-center py-12 px-6">
+                  <div className="bg-white border border-indigo-100 rounded-3xl p-8 max-w-xl w-full shadow-sm flex flex-col items-center gap-4">
+                    <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-fuchsia-100 to-indigo-100 flex items-center justify-center text-3xl">
+                      👯
+                    </div>
+                    <div>
+                      <h3 className="text-base font-extrabold text-slate-800">
+                        모델과 이미지 스타일을 확인한 뒤 생성을 시작하세요
+                      </h3>
+                      <p className="text-xs font-medium text-slate-500 mt-1">
+                        상단 바에서 원하는 AI 모델과 이미지 스타일 모드를 미리 고를 수 있습니다.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-bold">
+                      <span className="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        선택 모델:{" "}
+                        {twinAiModel === "gemini-4-carbon"
+                          ? "💎 Gemini 4 Carbon"
+                          : twinAiModel === "gemini-4-neon"
+                          ? "✨ Gemini 4 Neon"
+                          : "⚡ Gemini 3.8 Flash"}
+                      </span>
+                      <span className="px-3 py-1 rounded-full bg-fuchsia-50 text-fuchsia-700 border border-fuchsia-200">
+                        이미지 모드:{" "}
+                        {twinImageStyleMode === "vector"
+                          ? "📐 도식·벡터"
+                          : twinImageStyleMode === "hybrid_illustration"
+                          ? "🎨 출판사 삽화"
+                          : "🤖 자동 스타일"}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2.5 mt-1">
+                      <button
+                        type="button"
+                        onClick={() => handleTriggerAIGeneration(twinAiModel, undefined, twinImageStyleMode)}
+                        className="px-7 py-3 rounded-xl bg-gradient-to-r from-fuchsia-600 to-indigo-600 hover:from-fuchsia-500 hover:to-indigo-500 text-white text-sm font-extrabold shadow-md transition-all cursor-pointer flex items-center gap-2"
+                      >
+                        <span>🚀</span>
+                        <span>AI 쌍둥이 · 유사 문항 생성 시작</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleManualCreate}
+                        className="px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold border border-slate-200 transition-colors cursor-pointer"
+                      >
+                        ⌨️ 직접 양식 작성
+                      </button>
+                    </div>
+                  </div>
+                </div>
               )}
             </div>
 

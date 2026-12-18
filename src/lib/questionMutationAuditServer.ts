@@ -46,6 +46,7 @@ export interface QuestionMutationActor {
 export interface ResolvedQuestionPerms {
   accessEditor: boolean;
   accessTwinReview: boolean;
+  accessRecentQuestions: boolean;
   add: boolean;
   delete: boolean;
   edit: boolean;
@@ -161,6 +162,7 @@ export function resolveQuestionPerms(actor: QuestionMutationActor): ResolvedQues
     return {
       accessEditor: true,
       accessTwinReview: true,
+      accessRecentQuestions: true,
       add: true,
       delete: true,
       edit: true,
@@ -175,6 +177,7 @@ export function resolveQuestionPerms(actor: QuestionMutationActor): ResolvedQues
     return {
       accessEditor: false,
       accessTwinReview: false,
+      accessRecentQuestions: true,
       add: false,
       delete: false,
       edit: false,
@@ -195,6 +198,11 @@ export function resolveQuestionPerms(actor: QuestionMutationActor): ResolvedQues
     accessEditor: hasAll || menus.includes("/taxonomy-editor"),
     accessTwinReview:
       hasAll || menus.includes("/twin-review") || menus.includes("/taxonomy-editor"),
+    accessRecentQuestions:
+      hasAll ||
+      menus.includes("/recent-questions") ||
+      menus.includes("/twin-review") ||
+      menus.includes("/taxonomy-editor"),
     add: hasAll || menus.includes("action_add_question"),
     delete: hasAll || menus.includes("action_delete_question"),
     edit: hasAll || menus.includes("action_edit_question"),

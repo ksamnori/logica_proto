@@ -12,6 +12,7 @@ import {
   type QuestionDuplicateFlag,
   type WorkbookDuplicateSummary,
 } from "@/lib/questionDuplicateAnalyzer";
+import { normalizeLogicaSvgTypographyAndStyle } from "@/lib/logicaPublisherImageStyle";
 
 // 🌟 [핵심] 이 함수가 누락되어 에러가 났습니다. 여기에 안전하게 선언해둡니다!
 const getBoxWidth = (box: any) => {
@@ -42,6 +43,7 @@ export default function TaxonomyEditorPage() {
     selD1, selD2, selD3, selD4, selD5, selD6, selD7, selD8,
     isGeneratingTwins, generatedTwins, isTwinModalOpen, isCloneModalOpen, cloneForm, twinTargetBook, similarTargetBook,
     isFixingLatex, twinAiModel, setTwinAiModel,
+    twinImageStyleMode, setTwinImageStyleMode, regeneratingIllustIdx, handleRegenerateTwinIllustration,
     d1Options, d2Options, d3Options, d4Options, d5Options, d6Options, d7Options, d8Options, finalCalculatedTaxId,
     normalRoots, trueOrphans, getDescendants, activeParentQuestion,
     setSelectedBook, setEditForm, setIsEditingContent, setCropImageSrc, setCropTargetField, setHasCropArea,
@@ -49,7 +51,7 @@ export default function TaxonomyEditorPage() {
     handleRenameBook, fetchQuestions, getKoreanPath, handleAutoFillTaxonomy, handleD1Change, handleD2Change, handleD3Change, handleD4Change, handleD5Change, handleD6Change, handleD7Change,
     handleQuestionClick, saveTaxonomy, createNewQuestion, deleteQuestion, executeClone, handleImageInput, handlePaste, handleDrop, handleCropMouseDown, handleCropMouseMove, handleCropMouseUp, handleCropUpload,
     handleCropExisting, handleDeleteImage,
-    handleGenerateTwins, saveTwinsToDB, handleTwinChange, handleFixLatex, saveQuestionContent
+    openTwinGeneratorModal, handleGenerateTwins, saveTwinsToDB, handleTwinChange, handleFixLatex, saveQuestionContent
   } = useTaxonomy() as any;
 
   const [bookFilter, setBookFilter] = React.useState("");
@@ -507,10 +509,10 @@ export default function TaxonomyEditorPage() {
             <div className="p-5 bg-gradient-to-r from-fuchsia-600 to-indigo-600 flex flex-wrap justify-between items-center gap-3 shrink-0">
               <div>
                 <h2 className="text-xl font-bold text-white flex items-center gap-2">
-                  <span>👯</span> AI 쌍둥이/유사 문항 생성기 (코드 기반 도형·그래프 이미지 자동 복제)
+                  <span>👯</span> AI 쌍둥이/유사 문항 생성기 (로지카 본교재 스타일 · 나눔스퀘어 이미지 조판)
                 </h2>
                 <p className="text-fuchsia-100 font-bold text-xs mt-1">
-                  원본 이미지를 분석하여 변형된 도형·그래프(SVG 벡터)와 수식·해설을 동시에 생성합니다. 저장 시 300DPI 고해상도 PNG로 자동 변환됩니다.
+                  본교재 색상 팔레트·선 두께 및 나눔스퀘어(NanumSquare) 폰트를 자동 임베딩하며, 캐릭터·사물 문항은 플랫 2D 삽화 하이브리드로 합성합니다.
                 </p>
                 {selectedQuestion?.parent_question_id && (
                   <div className="mt-2 inline-flex items-center gap-1.5 bg-white/20 text-white px-2.5 py-1 rounded-lg text-xs font-bold border border-white/30">
@@ -530,7 +532,7 @@ export default function TaxonomyEditorPage() {
                   <button
                     type="button"
                     disabled={isGeneratingTwins}
-                    onClick={() => handleGenerateTwins("gemini-3.8-flash")}
+                    onClick={() => setTwinAiModel("gemini-3.8-flash")}
                     className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
                       twinAiModel === "gemini-3.8-flash"
                         ? "bg-white text-indigo-700 shadow-sm"
@@ -543,7 +545,7 @@ export default function TaxonomyEditorPage() {
                   <button
                     type="button"
                     disabled={isGeneratingTwins}
-                    onClick={() => handleGenerateTwins("gemini-4-neon")}
+                    onClick={() => setTwinAiModel("gemini-4-neon")}
                     className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
                       twinAiModel === "gemini-4-neon"
                         ? "bg-cyan-300 text-slate-900 shadow-sm"
@@ -556,20 +558,7 @@ export default function TaxonomyEditorPage() {
                   <button
                     type="button"
                     disabled={isGeneratingTwins}
-                    onClick={() => handleGenerateTwins("gemini-4-argon")}
-                    className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
-                      twinAiModel === "gemini-4-argon"
-                        ? "bg-amber-300 text-slate-900 shadow-sm"
-                        : "text-white/80 hover:text-white"
-                    }`}
-                    title="고난도 복합 도형·퍼즐·좌표 검증 특화 상위 모델"
-                  >
-                    🧠 Gemini 4 Argon
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isGeneratingTwins}
-                    onClick={() => handleGenerateTwins("gemini-4-carbon")}
+                    onClick={() => setTwinAiModel("gemini-4-carbon")}
                     className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
                       twinAiModel === "gemini-4-carbon"
                         ? "bg-emerald-300 text-slate-900 shadow-sm"
@@ -580,13 +569,56 @@ export default function TaxonomyEditorPage() {
                     💎 Gemini 4 Carbon
                   </button>
                 </div>
+                <div
+                  className="flex items-center bg-black/20 p-1 rounded-xl border border-white/20 flex-wrap gap-0.5"
+                  title="이미지 생성 스타일 모드 선택"
+                >
+                  {(
+                    [
+                      {
+                        id: "auto",
+                        label: "🤖 자동 스타일",
+                        tip: "도형·표는 본교재 벡터 SVG로, 캐릭터·사물 장면은 플랫 삽화+나눔스퀘어로 자동 판별",
+                      },
+                      {
+                        id: "vector",
+                        label: "📐 도식·벡터",
+                        tip: "추가 이미지 토큰 없이 본교재 색상·선두께·나눔스퀘어 SVG 벡터만으로 생성",
+                      },
+                      {
+                        id: "hybrid_illustration",
+                        label: "🎨 출판사 삽화",
+                        tip: "로지카 본교재 플랫 2D 캐릭터·사물 AI 삽화 + 나눔스퀘어 말풍선/라벨 합성",
+                      },
+                    ] as const
+                  ).map((sm) => (
+                    <button
+                      key={sm.id}
+                      type="button"
+                      disabled={isGeneratingTwins}
+                      onClick={() => setTwinImageStyleMode(sm.id)}
+                      title={sm.tip}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap cursor-pointer ${
+                        twinImageStyleMode === sm.id
+                          ? "bg-pink-200 text-slate-900 shadow-sm"
+                          : "text-white/80 hover:text-white"
+                      }`}
+                    >
+                      {sm.label}
+                    </button>
+                  ))}
+                </div>
                 <button
                   type="button"
                   disabled={isGeneratingTwins}
-                  onClick={() => handleGenerateTwins(twinAiModel)}
-                  className="text-white bg-white/15 hover:bg-white/25 border border-white/25 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                  onClick={() => handleGenerateTwins(twinAiModel, twinImageStyleMode)}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-extrabold transition-all disabled:opacity-50 whitespace-nowrap cursor-pointer shadow-sm ${
+                    generatedTwins.length === 0
+                      ? "bg-amber-300 hover:bg-amber-200 text-slate-900"
+                      : "text-white bg-white/15 hover:bg-white/25 border border-white/25"
+                  }`}
                 >
-                  🔄 다시 생성
+                  {generatedTwins.length === 0 ? "🚀 AI 생성 시작" : "🔄 다시 생성"}
                 </button>
                 <button onClick={() => { setIsTwinModalOpen(false); setTwinAiModel("gemini-3.8-flash"); }} className="text-white hover:text-fuchsia-200 bg-white/10 hover:bg-white/20 px-3 py-1.5 rounded-lg text-sm font-bold transition-colors whitespace-nowrap cursor-pointer">
                   닫기 ✕
@@ -623,7 +655,9 @@ export default function TaxonomyEditorPage() {
                           </span>
                           {twin.svg_code && twin.svg_code.includes('<svg') && (
                             <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                              🎨 새 도형/그래프 이미지 생성됨
+                              {twin.has_hybrid_illustration
+                                ? '🎨 출판사 플랫 삽화 + 나눔스퀘어'
+                                : '📐 본교재 스타일 · 나눔스퀘어'}
                             </span>
                           )}
                         </label>
@@ -647,18 +681,33 @@ export default function TaxonomyEditorPage() {
                         )}
                       </div>
 
-                      {/* 🌟 새로 생성된 SVG 도형/그래프 이미지 실시간 미리보기 및 코드 편집 */}
+                      {/* 🌟 새로 생성된 SVG 도형/그래프/삽화 이미지 실시간 미리보기 및 코드 편집 */}
                       {(twin.svg_code || selectedQuestion?.image_url || selectedQuestion?.image_2_url) && (
                         <div className="flex flex-col gap-1.5 mt-1 bg-slate-50 p-3 rounded-xl border border-slate-200">
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between gap-2 flex-wrap">
                             <span className="text-xs font-bold text-slate-600">
-                              🖼️ 생성된 문제 이미지 {twin.svg_code?.includes('<svg') ? '(신규 렌더링)' : '(원본 이미지 유지)'}
+                              🖼️ 생성된 문제 이미지 {twin.svg_code?.includes('<svg') ? '(로지카 본교재 스타일 · 나눔스퀘어)' : '(원본 이미지 유지)'}
                             </span>
+                            <button
+                              type="button"
+                              disabled={regeneratingIllustIdx !== null}
+                              onClick={() => void handleRegenerateTwinIllustration(idx)}
+                              className="px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-700 border border-fuchsia-200 transition-colors disabled:opacity-50 cursor-pointer"
+                              title="문항 텍스트는 유지한 채 로지카 플랫 2D 화풍 AI 삽화를 새로 그려 나눔스퀘어 레이어와 합성합니다"
+                            >
+                              {regeneratingIllustIdx === idx
+                                ? '⏳ 출판사 삽화 그리는 중...'
+                                : twin.has_hybrid_illustration
+                                ? '🎨 삽화만 다시 그리기'
+                                : '🎨 출판사 화풍 AI 삽화로 그리기'}
+                            </button>
                           </div>
                           {twin.svg_code && twin.svg_code.includes('<svg') ? (
                             <div
-                              className="w-full bg-white rounded-lg border border-slate-200 p-2 flex items-center justify-center overflow-hidden shadow-inner"
-                              dangerouslySetInnerHTML={{ __html: twin.svg_code }}
+                              className="w-full bg-white rounded-lg border border-slate-200 p-2 flex items-center justify-center overflow-hidden shadow-inner logica-nanum-board"
+                              dangerouslySetInnerHTML={{
+                                __html: normalizeLogicaSvgTypographyAndStyle(twin.svg_code),
+                              }}
                             />
                           ) : (
                             <div className="w-full bg-white rounded-lg border border-slate-200 p-2 flex items-center justify-center">
@@ -671,14 +720,23 @@ export default function TaxonomyEditorPage() {
                           )}
                           <details className="mt-1">
                             <summary className="text-[11px] font-bold text-slate-500 cursor-pointer hover:text-indigo-600 select-none">
-                              🛠️ 이미지 벡터 코드(SVG) 직접 다듬기
+                              🛠️ 삽화 프롬프트 및 벡터 코드(SVG) 직접 다듬기
                             </summary>
-                            <textarea
-                              value={twin.svg_code || ''}
-                              onChange={(e) => handleTwinChange(idx, 'svg_code', e.target.value)}
-                              placeholder="<svg ...>...</svg> 코드를 수정하면 위 미리보기에 즉시 반영됩니다."
-                              className="mt-1.5 w-full h-28 p-2 font-mono text-[11px] border border-slate-300 rounded-lg bg-white outline-none focus:ring-2 focus:ring-indigo-400"
-                            />
+                            <div className="mt-1.5 flex flex-col gap-1.5">
+                              <input
+                                type="text"
+                                value={twin.illustration_prompt || ''}
+                                onChange={(e) => handleTwinChange(idx, 'illustration_prompt', e.target.value)}
+                                placeholder="출판사 화풍 삽화 장면 지시어 (예: Two cute flat-style baskets with red and green apples, no text) — 입력 후 위 [출판사 화풍 AI 삽화] 클릭"
+                                className="w-full px-2.5 py-1.5 text-[11px] font-medium border border-fuchsia-200 rounded-lg bg-white outline-none focus:ring-2 focus:ring-fuchsia-400"
+                              />
+                              <textarea
+                                value={twin.svg_code || ''}
+                                onChange={(e) => handleTwinChange(idx, 'svg_code', e.target.value)}
+                                placeholder="<svg ...>...</svg> 코드를 수정하면 위 미리보기에 즉시 반영되며 저장 시 나눔스퀘어가 자동 임베딩됩니다."
+                                className="w-full h-28 p-2 font-mono text-[11px] border border-slate-300 rounded-lg bg-white outline-none focus:ring-2 focus:ring-indigo-400"
+                              />
+                            </div>
                           </details>
                         </div>
                       )}
@@ -713,10 +771,12 @@ export default function TaxonomyEditorPage() {
 
                       {twin.answer_svg_code && twin.answer_svg_code.includes('<svg') && (
                         <div className="flex flex-col gap-1.5 mt-1 bg-emerald-50/50 p-3 rounded-xl border border-emerald-200">
-                          <span className="text-xs font-bold text-emerald-700">✅ 생성된 해설/정답 이미지</span>
+                          <span className="text-xs font-bold text-emerald-700">✅ 생성된 해설/정답 이미지 (나눔스퀘어)</span>
                           <div
-                            className="w-full bg-white rounded-lg border border-emerald-200 p-2 flex items-center justify-center overflow-hidden shadow-inner"
-                            dangerouslySetInnerHTML={{ __html: twin.answer_svg_code }}
+                            className="w-full bg-white rounded-lg border border-emerald-200 p-2 flex items-center justify-center overflow-hidden shadow-inner logica-nanum-board"
+                            dangerouslySetInnerHTML={{
+                              __html: normalizeLogicaSvgTypographyAndStyle(twin.answer_svg_code),
+                            }}
                           />
                         </div>
                       )}
@@ -747,7 +807,47 @@ export default function TaxonomyEditorPage() {
                   ))}
                 </div>
               ) : (
-                <div className="text-center py-20 text-slate-400 font-bold">생성된 문항이 없습니다.</div>
+                <div className="h-full min-h-[340px] flex flex-col items-center justify-center text-center py-12 px-6">
+                  <div className="bg-white border border-indigo-100 rounded-3xl p-8 max-w-xl w-full shadow-sm flex flex-col items-center gap-4">
+                    <div className="w-14 h-14 rounded-2xl bg-gradient-to-br from-fuchsia-100 to-indigo-100 flex items-center justify-center text-3xl">
+                      👯
+                    </div>
+                    <div>
+                      <h3 className="text-base font-extrabold text-slate-800">
+                        모델과 이미지 스타일을 확인한 뒤 생성을 시작하세요
+                      </h3>
+                      <p className="text-xs font-medium text-slate-500 mt-1">
+                        상단 바에서 원하는 AI 모델과 이미지 스타일 모드를 미리 고를 수 있습니다.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 text-xs font-bold">
+                      <span className="px-3 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        선택 모델:{" "}
+                        {twinAiModel === "gemini-4-carbon"
+                          ? "💎 Gemini 4 Carbon"
+                          : twinAiModel === "gemini-4-neon"
+                          ? "✨ Gemini 4 Neon"
+                          : "⚡ Gemini 3.8 Flash"}
+                      </span>
+                      <span className="px-3 py-1 rounded-full bg-fuchsia-50 text-fuchsia-700 border border-fuchsia-200">
+                        이미지 모드:{" "}
+                        {twinImageStyleMode === "vector"
+                          ? "📐 도식·벡터"
+                          : twinImageStyleMode === "hybrid_illustration"
+                          ? "🎨 출판사 삽화"
+                          : "🤖 자동 스타일"}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleGenerateTwins(twinAiModel, twinImageStyleMode)}
+                      className="mt-1 px-7 py-3 rounded-xl bg-gradient-to-r from-fuchsia-600 to-indigo-600 hover:from-fuchsia-500 hover:to-indigo-500 text-white text-sm font-extrabold shadow-md transition-all cursor-pointer flex items-center gap-2"
+                    >
+                      <span>🚀</span>
+                      <span>AI 쌍둥이 · 유사 문항 생성 시작</span>
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
 
@@ -816,6 +916,13 @@ export default function TaxonomyEditorPage() {
           <p className="text-sm font-bold text-slate-500 mt-1">AI 자동 분류가 미흡한 문제를 확인하고, 정확한 8단계 뎁스로 업데이트 하거나 문항을 직접 수정합니다.</p>
         </div>
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <Link
+            href="/recent-questions"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition-colors shadow-2xs"
+          >
+            <span>🆕</span>
+            <span>신규 생성·추가 문항 ↗</span>
+          </Link>
           <Link
             href="/twin-review"
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-700 border border-fuchsia-200 transition-colors shadow-2xs"
@@ -1706,7 +1813,7 @@ export default function TaxonomyEditorPage() {
                   {!isEditingContent ? (
                     <div className="flex gap-2 shrink-0">
                       <button
-                        onClick={handleGenerateTwins}
+                        onClick={openTwinGeneratorModal}
                         disabled={!perms.twin}
                         className={`px-3 py-2 font-bold text-xs rounded-lg transition-colors shadow-md flex items-center gap-1.5 ${
                           perms.twin
