@@ -126,6 +126,8 @@ BEGIN
       book_name           = CASE WHEN p_patch ? 'book_name'           THEN p_patch->>'book_name'           ELSE book_name END,
       source_book_name    = CASE WHEN p_patch ? 'source_book_name'    THEN p_patch->>'source_book_name'    ELSE source_book_name END,
       is_hidden           = CASE WHEN p_patch ? 'is_hidden'           THEN COALESCE((p_patch->>'is_hidden')::boolean, false) ELSE is_hidden END,
+      is_human_verified   = CASE WHEN p_patch ? 'is_human_verified'   THEN COALESCE((p_patch->>'is_human_verified')::boolean, false) ELSE is_human_verified END,
+      raw_source_tags     = CASE WHEN p_patch ? 'raw_source_tags'     THEN CASE WHEN jsonb_typeof(p_patch->'raw_source_tags') = 'null' THEN NULL ELSE p_patch->'raw_source_tags' END ELSE raw_source_tags END,
       updated_at          = now()
   WHERE question_id::text = p_question_id;
 

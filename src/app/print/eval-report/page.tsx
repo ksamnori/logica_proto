@@ -5,7 +5,12 @@ import React, { useEffect, useState, useRef, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import Chart from "chart.js/auto";
 import { supabase } from "@/lib/supabase";
-import { calcScoreRatio, extractMergedQuestionGroups, roundScore } from "@/lib/examScore";
+import {
+  calcInitialExamItemEarned,
+  extractMergedQuestionGroups,
+  roundScore,
+} from "@/lib/examScore";
+import { shouldPreferAnswerCandidate } from "@/lib/gradingCodes";
 import { normalizeMasterCategoryRow } from "@/lib/normalize";
 import { fetchThinkingCategories, type ThinkingCategoryItem } from "@/lib/thinkingCategory";
 
@@ -649,7 +654,7 @@ function EvalReportContent() {
           if (!ans.grading_code && ans.is_correct == null) return;
           const k = String(ans.question_id);
           const prev = m.get(k);
-          if (!prev || Number(ans.earned_score || 0) >= Number(prev.earned_score || 0)) {
+          if (shouldPreferAnswerCandidate(prev, ans, gcMap)) {
             m.set(k, ans);
           }
         });
@@ -665,17 +670,8 @@ function EvalReportContent() {
           g.items.forEach((it: any) => {
             const ans = ansMap.get(String(it.question_id));
             if (!ans) return;
-            const code = ans.grading_code ? String(ans.grading_code).trim() : "";
-            if (code) {
-              // 정기평가(중간·분기)는 오답 정정(RO/TO) 점수를 합산하지 않고 최초 채점 기준만 인정
-              if (code === "O") {
-                gInit += g.subScore;
-              } else if (["a", "b", "c", "q"].includes(code)) {
-                gInit += calcScoreRatio(code, g.subScore, gcMap, evalKind === "quarterly").newEarned;
-              }
-            } else if (ans.is_correct === true) {
-              gInit += g.subScore;
-            }
+            // 정기평가(중간·분기)는 오답 정정(RO/TO) 점수를 합산하지 않고 최초 채점(O/a/b/c 완답 및 q 등 부분점수) 기준만 인정
+            gInit += calcInitialExamItemEarned(ans, g.subScore, gcMap).initEarned;
           });
           gInit = Math.min(g.maxScore, gInit);
           initTotal += gInit;

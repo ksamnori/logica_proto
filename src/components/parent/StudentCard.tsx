@@ -787,25 +787,263 @@ const MobilePeriodicEvalReport = ({
     return `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
   };
 
+  const formatAxisDate = (raw: string) => {
+    if (!raw) return "";
+    const d = new Date(raw);
+    if (isNaN(d.getTime())) return "";
+    const yy = String(d.getFullYear()).slice(2);
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    return `${yy}.${mm}.${dd}`;
+  };
+
+  // 회차별 점수 막대그래프 데이터 (과거 → 최신 순)
+  const chronological = [...reports]
+    .map((rep, origIdx) => ({ rep, origIdx }))
+    .reverse();
+
+  const renderPeriodicTrendBarChart = () => {
+    const height = 212;
+    const padLeft = 34;
+    const padRight = 14;
+    const padTop = 30;
+    const padBottom = 40;
+    const plotH = height - padTop - padBottom;
+    const xStep = chronological.length <= 2 ? 110 : 78;
+    const width = Math.max(320, padLeft + padRight + chronological.length * xStep);
+    const getY = (val: number) =>
+      padTop + plotH - (Math.max(0, Math.min(100, Number(val) || 0)) / 100) * plotH;
+
+    const avgPts = chronological
+      .map(({ rep }, i) => {
+        const cx = padLeft + i * xStep + xStep / 2;
+        return `${cx},${getY(rep.cohortAvgInit || 0)}`;
+      })
+      .join(" ");
+
+    return (
+      <section className="bg-white rounded-xl border border-[#E2E8F0] shadow-[0_1px_3px_rgba(15,23,42,0.03)] p-3.5 flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h4 className="text-[15px] font-bold text-[#1E293B]">
+              {evalName} 점수 막대그래프
+            </h4>
+            <p className="text-[11.5px] text-[#64748B] mt-0.5">
+              {reports.length > 1
+                ? "막대를 누르면 해당 회차의 상세 점수표를 볼 수 있어요."
+                : "이번 평가의 내 원점수와 응시자 평균 비교예요."}
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-[11px] font-semibold text-[#475569] shrink-0">
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-[2px] bg-[#1e493b]" />내 점수
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2.5 h-2.5 rounded-full border-2 border-[#94A3B8] bg-white" />
+              응시 평균
+            </span>
+          </div>
+        </div>
+
+        <div className="w-full overflow-x-auto overflow-y-hidden pb-0.5">
+          <svg
+            viewBox={`0 0 ${width} ${height}`}
+            className="w-full"
+            style={{ minWidth: width, height }}
+            role="img"
+            aria-label={`${evalName} 점수 막대그래프`}
+          >
+            {[0, 25, 50, 75, 100].map((v) => (
+              <g key={v}>
+                <line
+                  x1={padLeft}
+                  y1={getY(v)}
+                  x2={width - padRight}
+                  y2={getY(v)}
+                  stroke={v === 0 ? "#CBD5E1" : "#F1F5F9"}
+                  strokeWidth={v === 0 ? "1.2" : "1"}
+                />
+                <text
+                  x={padLeft - 6}
+                  y={getY(v) + 3.5}
+                  fontSize="9.5"
+                  fill="#64748B"
+                  textAnchor="end"
+                  fontWeight="600"
+                >
+                  {v}
+                </text>
+              </g>
+            ))}
+
+            {chronological.map(({ rep, origIdx }, i) => {
+              const cx = padLeft + i * xStep + xStep / 2;
+              const isSelected = origIdx === safeIdx;
+              const myScore = Number(rep.initTotalScore) || 0;
+              const avgScore = Number(rep.cohortAvgInit) || 0;
+              const yMy = getY(myScore);
+              const barW = chronological.length === 1 ? 38 : 28;
+              const rawCourse = String(rep.courseBadge || rep.title || evalName)
+                .replace(/^초등\s*/, "초")
+                .replace(/^중등\s*/, "중")
+                .trim();
+              const shortLabel =
+                rawCourse.length > 9 ? `${rawCourse.slice(0, 9)}..` : rawCourse;
+              const dateLabel = formatAxisDate(rep.effective_date || rep.created_at);
+
+              return (
+                <g
+                  key={rep.assignment_id || i}
+                  onClick={() => onSelectIdx(origIdx)}
+                  className="cursor-pointer"
+                >
+                  {isSelected && reports.length > 1 && (
+                    <rect
+                      x={cx - barW / 2 - 5}
+                      y={padTop - 4}
+                      width={barW + 10}
+                      height={plotH + 8}
+                      rx="7"
+                      fill="#ECFDF5"
+                      stroke="#10B981"
+                      strokeWidth="1.2"
+                      strokeDasharray="3 2"
+                    />
+                  )}
+                  <rect
+                    x={cx - barW / 2}
+                    y={padTop}
+                    width={barW}
+                    height={plotH}
+                    rx="5"
+                    fill="#F8FAFC"
+                  />
+                  {myScore > 0 && (
+                    <rect
+                      x={cx - barW / 2}
+                      y={yMy}
+                      width={barW}
+                      height={Math.max(2, padTop + plotH - yMy)}
+                      rx="5"
+                      fill={isSelected ? "#1e493b" : "#64748B"}
+                    />
+                  )}
+                  {chronological.length === 1 && avgScore > 0 && (
+                    <line
+                      x1={cx - barW / 2 - 14}
+                      y1={getY(avgScore)}
+                      x2={cx + barW / 2 + 14}
+                      y2={getY(avgScore)}
+                      stroke="#94A3B8"
+                      strokeWidth="2"
+                      strokeDasharray="4 3"
+                    />
+                  )}
+                  <text
+                    x={cx}
+                    y={Math.max(14, yMy - 6)}
+                    fontSize="11.5"
+                    fill={isSelected ? "#1e493b" : "#334155"}
+                    textAnchor="middle"
+                    fontWeight="800"
+                  >
+                    {fmtMobileScore(myScore)}점
+                  </text>
+                  <text
+                    x={cx}
+                    y={padTop + plotH + 15}
+                    fontSize="10"
+                    fill={isSelected ? "#0F766E" : "#334155"}
+                    textAnchor="middle"
+                    fontWeight="700"
+                  >
+                    {shortLabel}
+                  </text>
+                  {dateLabel && (
+                    <text
+                      x={cx}
+                      y={padTop + plotH + 28}
+                      fontSize="9"
+                      fill="#94A3B8"
+                      textAnchor="middle"
+                      fontWeight="600"
+                    >
+                      {dateLabel}
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+
+            {chronological.length >= 2 && (
+              <polyline
+                points={avgPts}
+                fill="none"
+                stroke="#94A3B8"
+                strokeWidth="2"
+                strokeDasharray="4 3"
+              />
+            )}
+
+            {chronological.map(({ rep }, i) => {
+              const cx = padLeft + i * xStep + xStep / 2;
+              const avgScore = Number(rep.cohortAvgInit) || 0;
+              return (
+                <g key={`avg-dot-${i}`}>
+                  <circle
+                    cx={cx}
+                    cy={getY(avgScore)}
+                    r="3.8"
+                    fill="#FFFFFF"
+                    stroke="#94A3B8"
+                    strokeWidth="2"
+                  />
+                  {chronological.length === 1 && (
+                    <text
+                      x={cx + 28}
+                      y={getY(avgScore) + 3.5}
+                      fontSize="9.5"
+                      fill="#64748B"
+                      fontWeight="700"
+                    >
+                      평균 {fmtMobileScore(avgScore)}점
+                    </text>
+                  )}
+                </g>
+              );
+            })}
+          </svg>
+        </div>
+      </section>
+    );
+  };
+
   return (
     <div className="flex flex-col gap-3.5">
+      {/* 0. 상단 분기평가/중간평가 성적 막대그래프 */}
+      {renderPeriodicTrendBarChart()}
+
       {/* 여러 회차 응시 시 상단 회차 선택 칩 */}
       {reports.length > 1 && (
         <div className="flex gap-1.5 overflow-x-auto pb-0.5">
           {reports.map((rep: any, idx: number) => {
             const active = idx === safeIdx;
+            const chipLabel =
+              rep.courseBadge && rep.courseBadge !== rep.title
+                ? `${rep.courseBadge} (${fmtMobileScore(rep.initTotalScore)}점)`
+                : `${rep.title} (${fmtMobileScore(rep.initTotalScore)}점)`;
             return (
               <button
                 key={rep.assignment_id || idx}
                 type="button"
                 onClick={() => onSelectIdx(idx)}
-                className={`shrink-0 rounded-lg px-3 py-1.5 text-[12.5px] font-bold border transition-colors ${
+                className={`shrink-0 rounded-lg px-3 py-1.5 text-[12px] font-bold border transition-colors ${
                   active
                     ? "bg-[#1e493b] text-white border-[#1e493b] shadow-sm"
                     : "bg-white text-[#475569] border-[#CBD5E1]"
                 }`}
               >
-                {rep.title}
+                {chipLabel}
               </button>
             );
           })}
@@ -860,11 +1098,9 @@ const MobilePeriodicEvalReport = ({
               <span className="rounded-full bg-emerald-400/20 text-emerald-200 px-2 py-0.5">
                 ○ 정답 {report.fullCorrectCount}
               </span>
-              {report.partialCount > 0 && (
-                <span className="rounded-full bg-amber-400/20 text-amber-200 px-2 py-0.5">
-                  △ 부분 {report.partialCount}
-                </span>
-              )}
+              <span className="rounded-full bg-amber-400/25 text-amber-200 px-2 py-0.5">
+                △ 부분 {report.partialCount}
+              </span>
               <span className="rounded-full bg-rose-400/20 text-rose-200 px-2 py-0.5">
                 × 오답 {report.wrongCount}
               </span>
@@ -875,16 +1111,21 @@ const MobilePeriodicEvalReport = ({
 
       {/* 2. 문항별 세부 채점표 (5문항 단위 컴팩트 테이블) */}
       <section className="bg-white rounded-xl border border-[#E2E8F0] shadow-[0_1px_3px_rgba(15,23,42,0.03)] p-3.5 flex flex-col gap-2.5">
-        <div className="flex items-baseline justify-between gap-2">
-          <h4 className="text-[15px] font-bold text-[#1E293B]">
-            문항별 상세 채점 결과
-          </h4>
-          <span className="text-[11.5px] font-semibold text-[#64748B]">
-            메인 {report.totalMainQuestions}문항
-            {report.totalSubItems > report.totalMainQuestions
-              ? ` · 세부 ${report.totalSubItems}문항`
-              : ""}
-          </span>
+        <div className="flex flex-col gap-1">
+          <div className="flex items-baseline justify-between gap-2">
+            <h4 className="text-[15px] font-bold text-[#1E293B]">
+              문항별 상세 채점 결과
+            </h4>
+            <span className="text-[11.5px] font-semibold text-[#64748B]">
+              메인 {report.totalMainQuestions}문항
+              {report.totalSubItems > report.totalMainQuestions
+                ? ` · 세부 ${report.totalSubItems}문항`
+                : ""}
+            </span>
+          </div>
+          <p className="text-[11px] text-[#64748B]">
+            ○ 완답 · △ 부분점수(서브문항 일부 정답 포함) · × 오답
+          </p>
         </div>
 
         <div className="flex flex-col gap-2">
@@ -1004,7 +1245,7 @@ const MobilePeriodicEvalReport = ({
                         return (
                           <td
                             key={q.qNum}
-                            className={`py-1 text-[13px] font-black border-r border-[#E2E8F0] last:border-r-0 ${
+                            className={`py-1 px-0.5 font-black border-r border-[#E2E8F0] last:border-r-0 align-middle ${
                               isO
                                 ? "bg-emerald-50/60 text-emerald-600"
                                 : isTri
@@ -1012,7 +1253,16 @@ const MobilePeriodicEvalReport = ({
                                 : "bg-rose-50/60 text-rose-500"
                             }`}
                           >
-                            {isO ? "○" : isTri ? "△" : "×"}
+                            <div className="flex flex-col items-center justify-center leading-none">
+                              <span className="text-[13px]">
+                                {isO ? "○" : isTri ? "△" : "×"}
+                              </span>
+                              {isTri && !report.hideQuestionPoints && (
+                                <span className="text-[8.5px] font-extrabold text-amber-700 mt-0.5 tabular-nums">
+                                  {fmtMobileScore(q.initEarned)}/{fmtMobileScore(q.maxScore)}
+                                </span>
+                              )}
+                            </div>
                           </td>
                         );
                       })}
@@ -1198,7 +1448,7 @@ const MobilePeriodicEvalReport = ({
                     key={q.qNum}
                     className="text-[10.5px] font-bold bg-white text-amber-900 border border-amber-300 px-1.5 py-0.5 rounded tabular-nums"
                   >
-                    {q.qNum}번({q.questionAccPct}%)
+                    {q.qNum}번{q.status === "TRI" ? " △" : ""}({q.questionAccPct}%)
                   </span>
                 ))}
               </div>
@@ -1232,6 +1482,24 @@ const MobilePeriodicEvalReport = ({
               </span>
             )}
           </div>
+
+          {(report.weakTopics || []).length > 0 && (
+            <div className="rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] px-2.5 py-1.5 flex items-start justify-between gap-2">
+              <span className="text-[11px] font-extrabold text-[#475569] shrink-0 pt-0.5">
+                📌 보완 핵심 유형
+              </span>
+              <div className="flex flex-wrap justify-end gap-1">
+                {report.weakTopics.map((topic: string, tIdx: number) => (
+                  <span
+                    key={`${topic}-${tIdx}`}
+                    className="text-[10.5px] font-bold bg-white text-[#334155] border border-[#CBD5E1] px-1.5 py-0.5 rounded"
+                  >
+                    {topic}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         <MobileGroupedBarChart
@@ -3406,15 +3674,11 @@ export default function StudentCard({
                 />
               )}
 
-              <section className="bg-white rounded-xl border border-[#E2E8F0] shadow-[0_1px_3px_rgba(15,23,42,0.03)] p-4 flex flex-col gap-3">
-                <h3 className="text-[16.5px] font-bold text-[#1E293B]">
-                  학교 내신 성적
-                </h3>
-                {schoolExams.length === 0 ? (
-                  <p className="text-[14px] text-[#64748B]">
-                    등록된 학교 성적이 없어요.
-                  </p>
-                ) : (
+              {schoolExams.length > 0 && (
+                <section className="bg-white rounded-xl border border-[#E2E8F0] shadow-[0_1px_3px_rgba(15,23,42,0.03)] p-4 flex flex-col gap-3">
+                  <h3 className="text-[16.5px] font-bold text-[#1E293B]">
+                    학교 내신 성적
+                  </h3>
                   <div className="grid grid-cols-2 gap-2.5">
                     {schoolExams.map((se: any, idx: number) => (
                       <div
@@ -3435,8 +3699,8 @@ export default function StudentCard({
                       </div>
                     ))}
                   </div>
-                )}
-              </section>
+                </section>
+              )}
             </>
           ))}
 

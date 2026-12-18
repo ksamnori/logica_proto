@@ -2,6 +2,7 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
 import { useTaxonomy } from "./useTaxonomy";
 import { formatQNum, getCleanUrl } from "./taxonomyUtils";
 import { isConfidentialExamText } from "@/lib/confidentialExamGuard";
@@ -815,6 +816,13 @@ export default function TaxonomyEditorPage() {
           <p className="text-sm font-bold text-slate-500 mt-1">AI 자동 분류가 미흡한 문제를 확인하고, 정확한 8단계 뎁스로 업데이트 하거나 문항을 직접 수정합니다.</p>
         </div>
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <Link
+            href="/twin-review"
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-700 border border-fuchsia-200 transition-colors shadow-2xs"
+          >
+            <span>👯</span>
+            <span>쌍둥이·유사 검수 페이지 ↗</span>
+          </Link>
           {isTaxonomyLoading && (
             <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
               <span className="w-3 h-3 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />

@@ -8,9 +8,12 @@ import { phoneVariants, normalizeMasterCategoryRow } from "@/lib/normalize";
 import { sendGeneralMessage } from "@/app/actions/alimtalk";
 import {
   buildExamQuestionScoreMap,
+  buildPeriodicMainQuestionConfigs,
+  calcInitialExamItemEarned,
   calcScoreRatio,
   extractMergedQuestionGroups,
   roundScore,
+  scorePeriodicMainQuestions,
 } from "@/lib/examScore";
 import {
   isIncompleteGradeCode,
@@ -1199,6 +1202,7 @@ export async function getStudentPortalExamDataAction({
       string,
       {
         o: number;
+        tri: number;
         ro: number;
         to: number;
         tc: number;
@@ -1215,9 +1219,19 @@ export async function getStudentPortalExamDataAction({
       if (!answersByAssign.has(aId)) answersByAssign.set(aId, []);
       answersByAssign.get(aId)!.push(ans);
 
-      if (!ans.grading_code) return;
+      if (!ans.grading_code && ans.is_correct == null) return;
       if (!assignCounts[aId]) {
-        assignCounts[aId] = { o: 0, ro: 0, to: 0, tc: 0, totalAns: 0, x: 0, initScore: 0, finScore: 0 };
+        assignCounts[aId] = {
+          o: 0,
+          tri: 0,
+          ro: 0,
+          to: 0,
+          tc: 0,
+          totalAns: 0,
+          x: 0,
+          initScore: 0,
+          finScore: 0,
+        };
       }
       const c = assignCounts[aId];
       c.totalAns++;
@@ -1225,36 +1239,56 @@ export async function getStudentPortalExamDataAction({
       const cfg = examScoreConfigMap.get(exId);
       const qScore = cfg?.scoreByQuestionId.get(String(ans.question_id)) ?? cfg?.defaultScore ?? 5;
 
-      if (ans.grading_code === "O" || ["a", "b", "c"].includes(ans.grading_code)) {
+      const scored = calcInitialExamItemEarned(ans, qScore, gcMeta);
+      c.initScore += scored.initEarned;
+      c.finScore += scored.finEarned;
+
+      if (scored.isFullInitial) {
         c.o++;
-        c.initScore += qScore;
-      } else if (ans.grading_code === "RO") {
+      } else if (scored.isPartialInitial) {
+        c.tri++;
+      } else if (scored.code === "RO") {
         c.ro++;
-      } else if (ans.grading_code === "TO") {
+      } else if (scored.code === "TO") {
         c.to++;
-      } else if (ans.grading_code === "TC") {
+      } else if (scored.code === "TC") {
         c.tc++;
-      } else if (isIncompleteGradeCode(ans.grading_code, gcMeta)) {
+      } else if (!scored.code || isIncompleteGradeCode(scored.code, gcMeta)) {
         c.x++;
       }
-      c.finScore += calcScoreRatio(ans.grading_code, qScore, gcMeta, false).newEarned;
+    });
+
+    const assignsByExam = new Map<string, any[]>();
+    (allAssignmentsForExams || []).forEach((a: any) => {
+      const exKey = String(a.exam_id);
+      if (!assignsByExam.has(exKey)) assignsByExam.set(exKey, []);
+      assignsByExam.get(exKey)!.push(a);
     });
 
     const examScoreMap = new Map<string, { initSum: number; finSum: number; count: number }>();
-    (allAssignmentsForExams || []).forEach((a: any) => {
-      const counts = assignCounts[String(a.assignment_id)];
-      if (!counts || counts.totalAns === 0) return;
+    assignsByExam.forEach((list, exKey) => {
+      const nonTestList = list.filter((a: any) => {
+        const st = Array.isArray(a.student) ? a.student[0] : a.student;
+        const nm = String(st?.name || "").trim();
+        if (!nm || nm.includes("테스트") || nm.toLowerCase().includes("test")) return false;
+        return true;
+      });
+      const targetList = nonTestList.length > 0 ? nonTestList : list;
 
-      const initScore = roundScore(counts.initScore);
-      const finScore = roundScore(counts.finScore);
-      const exKey = String(a.exam_id);
-      if (!examScoreMap.has(exKey)) {
-        examScoreMap.set(exKey, { initSum: 0, finSum: 0, count: 0 });
-      }
-      const avgData = examScoreMap.get(exKey)!;
-      avgData.initSum += initScore;
-      avgData.finSum += finScore;
-      avgData.count += 1;
+      targetList.forEach((a: any) => {
+        const counts = assignCounts[String(a.assignment_id)];
+        if (!counts || counts.totalAns === 0) return;
+
+        const initScore = roundScore(counts.initScore);
+        const finScore = roundScore(counts.finScore);
+        if (!examScoreMap.has(exKey)) {
+          examScoreMap.set(exKey, { initSum: 0, finSum: 0, count: 0 });
+        }
+        const avgData = examScoreMap.get(exKey)!;
+        avgData.initSum += initScore;
+        avgData.finSum += finScore;
+        avgData.count += 1;
+      });
     });
 
     const examResultsBySubTab: Record<PortalTestSubTabId, any[]> = {
@@ -1269,6 +1303,7 @@ export async function getStudentPortalExamDataAction({
       const aIdStr = String(assign.assignment_id);
       const counts = assignCounts[aIdStr] || {
         o: 0,
+        tri: 0,
         ro: 0,
         to: 0,
         tc: 0,
@@ -1320,6 +1355,7 @@ export async function getStudentPortalExamDataAction({
         subTab,
         exam_type: master?.exam_type || "",
         title: cleanTitle,
+        raw_title: rawTitle,
         sub_title: master?.sub_title || "",
         major_grade:
           master?.major_grade && master.major_grade !== "공통 과정" ? master.major_grade : "",
@@ -1330,14 +1366,17 @@ export async function getStudentPortalExamDataAction({
         final_score: finalScore,
         status: assign.status || "",
         oCount: counts.o,
+        triCount: counts.tri,
         roCount: counts.ro,
         toCount: counts.to,
         tcCount: counts.tc,
         xCount: counts.x,
+        takers: avgData?.count || 1,
         isAllResolved:
           counts.x === 0 &&
-          ((counts.o + counts.ro + counts.to + counts.tc > 0 &&
-            counts.o + counts.ro + counts.to + counts.tc >= (cfg?.totalItems || master?.total_questions || counts.totalAns)) ||
+          ((counts.o + counts.tri + counts.ro + counts.to + counts.tc > 0 &&
+            counts.o + counts.tri + counts.ro + counts.to + counts.tc >=
+              (cfg?.totalItems || master?.total_questions || counts.totalAns)) ||
             ["채점완료", "제출완료", "완료", "최종완료"].includes(String(assign.status || "").trim())),
         class_init_avg: classInitAvg,
         class_fin_avg: classFinAvg,
@@ -1648,13 +1687,14 @@ export async function getStudentPortalExamDataAction({
           }
           const obj = agg.get(u.key)!;
           obj.total += 1;
-          if (a.grading_code === "O") {
+          const sc = calcInitialExamItemEarned(a, 1, gcMeta);
+          if (sc.isFullInitial) {
             obj.initCorrect += 1;
             obj.finCorrect += 1;
+          } else if (sc.isPartialInitial) {
+            obj.initCorrect += sc.initRatio;
+            obj.finCorrect += sc.initRatio;
           } else if (a.grading_code === "RO" || a.grading_code === "TO") {
-            obj.finCorrect += 1;
-          } else if (!a.grading_code && a.is_correct) {
-            obj.initCorrect += 1;
             obj.finCorrect += 1;
           }
         });
@@ -1691,87 +1731,6 @@ export async function getStudentPortalExamDataAction({
 
       const expectedMainCount = subTab === "quarterly" ? 30 : 20;
       const hideQuestionPoints = subTab === "midterm";
-
-      const mergedArrays = extractMergedQuestionGroups(master?.layout_settings);
-      const customGroupMap = new Map<string, string>();
-      mergedArrays.forEach((arr, idx) => {
-        const gId = `custom_group_${idx}`;
-        arr.forEach((qid) => customGroupMap.set(String(qid), gId));
-      });
-
-      const examQIdSet = new Set(rawItems.map((it) => String(it.question_id)));
-      const parentCountMap = new Map<string, number>();
-      rawItems.forEach((it) => {
-        const q = qMap[String(it.question_id)] || {};
-        const pId = String(q.parent_question_id || q.parent_tq_id || "").trim();
-        if (pId && pId !== "null") {
-          parentCountMap.set(pId, (parentCountMap.get(pId) || 0) + 1);
-        }
-      });
-
-      const buildExamGroups = (allowSourcePageMerge: boolean) => {
-        const gm = new Map<string, { id: string; sort_order: number; items: any[] }>();
-        const list: { id: string; sort_order: number; items: any[] }[] = [];
-
-        rawItems.forEach((item, idx) => {
-          const qidStr = String(item.question_id);
-          const q = qMap[qidStr] || {};
-          let gId = customGroupMap.get(qidStr) || "";
-
-          if (!gId) {
-            const pId = String(q.parent_question_id || q.parent_tq_id || "").trim();
-            if (
-              pId &&
-              pId !== "null" &&
-              (examQIdSet.has(pId) || (parentCountMap.get(pId) || 0) > 1)
-            ) {
-              gId = `parent_${pId}`;
-            } else if (examQIdSet.has(qidStr) && (parentCountMap.get(qidStr) || 0) >= 1) {
-              gId = `parent_${qidStr}`;
-            }
-          }
-
-          if (!gId && allowSourcePageMerge) {
-            const src = String(q.pdf_source || "").trim();
-            const page = String(q.detected_page_num || q.final_printed_page || "").trim();
-            const baseNumMatch = String(q.question_number || "").match(/\d+/);
-            if (src && page && baseNumMatch) {
-              gId = `src_${src}_${page}_${baseNumMatch[0]}`;
-            }
-          }
-
-          if (!gId) gId = `single_${qidStr}_${idx}`;
-
-          if (!gm.has(gId)) {
-            const newG = { id: gId, sort_order: Number(item.sort_order) || idx, items: [] as any[] };
-            gm.set(gId, newG);
-            list.push(newG);
-          }
-          gm.get(gId)!.items.push({
-            sort_order: Number(item.sort_order) || idx,
-            assigned_score: item.assigned_score,
-            question_id: qidStr,
-            question: q,
-          });
-        });
-
-        list.forEach((g) => {
-          g.sort_order = Math.min(...g.items.map((i) => i.sort_order));
-        });
-        list.sort((a, b) => a.sort_order - b.sort_order);
-        return list;
-      };
-
-      let groups = buildExamGroups(false);
-      if (mergedArrays.length === 0 && groups.length > expectedMainCount) {
-        const fbGroups = buildExamGroups(true);
-        if (fbGroups.length >= Math.min(10, expectedMainCount)) {
-          groups = fbGroups;
-        }
-      }
-
-      const groupCount = groups.length || 1;
-      const baseGroupScore = 100 / groupCount;
       const isWeightedExam =
         subTab === "quarterly" ||
         Boolean(
@@ -1779,47 +1738,22 @@ export async function getStudentPortalExamDataAction({
             (master.exam_type.includes("분기평가") || master.exam_type.includes("분기테스트"))
         );
 
-      const explicitMaxes = groups.map((g) =>
-        Math.max(...g.items.map((i: any) => parseFloat(i.assigned_score) || 0))
+      const { groupConfigs, useExplicitGroupMax } = buildPeriodicMainQuestionConfigs(
+        rawItems,
+        qMap,
+        master?.layout_settings,
+        {
+          expectedMainCount,
+          isWeightedExam,
+        }
       );
-      const useExplicitGroupMax =
-        isWeightedExam && explicitMaxes.reduce((acc, v) => acc + v, 0) > 0;
-
-      const groupConfigs = groups.map((g, idx) => {
-        const gMax = useExplicitGroupMax && explicitMaxes[idx] > 0 ? explicitMaxes[idx] : baseGroupScore;
-        const subScore = gMax / (g.items.length || 1);
-        return { ...g, qNum: idx + 1, maxScore: gMax, subScore };
-      });
+      if (groupConfigs.length === 0) return;
 
       const scoreAssignOriginal = (aIdStr: string) => {
         const ansRows = answersByAssign.get(aIdStr) || [];
         const ansByQId = new Map<string, any>();
         ansRows.forEach((r) => ansByQId.set(String(r.question_id), r));
-
-        let initTotal = 0;
-        const perGroup: number[] = [];
-
-        groupConfigs.forEach((g) => {
-          let gInit = 0;
-          g.items.forEach((it: any) => {
-            const ans = ansByQId.get(String(it.question_id));
-            if (!ans) return;
-            const code = ans.grading_code ? String(ans.grading_code).trim() : "";
-            if (code) {
-              if (code === "O") gInit += g.subScore;
-              else if (["a", "b", "c", "q"].includes(code)) {
-                gInit += calcScoreRatio(code, g.subScore, gcMeta, subTab === "quarterly").newEarned;
-              }
-            } else if (ans.is_correct === true) {
-              gInit += g.subScore;
-            }
-          });
-          gInit = Math.min(g.maxScore, gInit);
-          initTotal += gInit;
-          perGroup.push(gInit);
-        });
-
-        return { hasGraded: ansByQId.size > 0, initTotal, perGroup };
+        return scorePeriodicMainQuestions(groupConfigs, ansByQId, gcMeta);
       };
 
       const targetAId = String(assign.assignment_id);
@@ -1849,8 +1783,8 @@ export async function getStudentPortalExamDataAction({
         if (!sc.hasGraded) return;
         validSampleCount += 1;
         cohortInitSum += roundScore(sc.initTotal);
-        sc.perGroup.forEach((val, idx) => {
-          cohortGroupInitSum[idx] += val;
+        sc.perGroup.forEach((pg, idx) => {
+          cohortGroupInitSum[idx] += pg.initEarned;
         });
       });
 
@@ -1860,29 +1794,20 @@ export async function getStudentPortalExamDataAction({
       const cohortAvgInit =
         validSampleCount > 0 ? roundScore(cohortInitSum / validSampleCount) : initTotalScore;
 
-      let fullCorrectCount = 0;
-      let partialCount = 0;
-      let wrongCount = 0;
+      const fullCorrectCount = myScored.fullCorrectCount;
+      const partialCount = myScored.partialCount;
+      const wrongCount = myScored.wrongCount;
 
       const questions = groupConfigs.map((g, idx) => {
-        const gInit = myScored.perGroup[idx] ?? 0;
+        const pg = myScored.perGroup[idx];
+        const gInit = pg?.initEarned ?? 0;
+        const status: "O" | "TRI" | "X" = pg?.status ?? "X";
         const cohortAvgEarned =
           validSampleCount > 0 ? cohortGroupInitSum[idx] / validSampleCount : gInit;
         const cohortAccPct =
           validSampleCount > 0 && g.maxScore > 0
             ? Math.round((cohortAvgEarned / g.maxScore) * 100)
             : null;
-
-        let status: "O" | "TRI" | "X" = "X";
-        if (gInit >= g.maxScore - 0.05 && g.maxScore > 0) {
-          status = "O";
-          fullCorrectCount += 1;
-        } else if (gInit > 0) {
-          status = "TRI";
-          partialCount += 1;
-        } else {
-          wrongCount += 1;
-        }
 
         // 주·보조 교과역량 추출
         const compList: PortalCompetencyKey[] = [];
@@ -1986,6 +1911,14 @@ export async function getStudentPortalExamDataAction({
           status,
           competencies,
           diffTier,
+          unitName,
+          detailTopic,
+          rawDifficulty: rawDiff,
+          subGrades: (pg?.subGrades || []).map((sg) => ({
+            code: sg.code,
+            earned: roundScore(sg.earned),
+            subScore: roundScore(sg.subScore),
+          })),
         };
       });
 
@@ -2004,6 +1937,18 @@ export async function getStudentPortalExamDataAction({
           cohortPct: maxS > 0 ? Math.round((cohS / maxS) * 100) : null,
         };
       });
+
+      const activeCompSorted = compRows
+        .filter((r) => r.qCount > 0 && r.initPct !== null)
+        .sort((a, b) => (b.initPct ?? 0) - (a.initPct ?? 0) || b.maxScore - a.maxScore);
+      let bestComp = "";
+      let worstComp = "";
+      if (activeCompSorted.length > 0) {
+        const top = activeCompSorted[0];
+        const bottom = activeCompSorted[activeCompSorted.length - 1];
+        if ((top.initPct ?? 0) >= 70) bestComp = top.name;
+        if ((bottom.initPct ?? 0) < 80 && top.name !== bottom.name) worstComp = bottom.name;
+      }
 
       const tierDefs: { key: PortalDiffTierKey; label: string; axisRange: string }[] = [
         { key: "BASIC", label: "핵심 기본", axisRange: "(70%↑)" },
@@ -2034,12 +1979,21 @@ export async function getStudentPortalExamDataAction({
         .filter((q) => q.diffTier === "BASIC" && q.status !== "O")
         .sort((a, b) => b.questionAccPct - a.questionAccPct || a.qNum - b.qNum)
         .slice(0, 5)
-        .map((q) => ({ qNum: q.qNum, questionAccPct: q.questionAccPct }));
+        .map((q) => ({ qNum: q.qNum, questionAccPct: q.questionAccPct, status: q.status }));
       const killerSolvedQuestions = questions
         .filter((q) => q.diffTier === "KILLER" && q.status === "O")
         .sort((a, b) => a.questionAccPct - b.questionAccPct || a.qNum - b.qNum)
         .slice(0, 5)
         .map((q) => ({ qNum: q.qNum, questionAccPct: q.questionAccPct }));
+
+      const weakTopicSet = new Set<string>();
+      [...questions.filter((q) => q.status === "X"), ...questions.filter((q) => q.status === "TRI")].forEach(
+        (q) => {
+          const t = String(q.detailTopic || q.unitName || "").trim();
+          if (t && weakTopicSet.size < 6) weakTopicSet.add(t);
+        }
+      );
+      const weakTopics = Array.from(weakTopicSet);
 
       const rawTitle = master?.title || (subTab === "quarterly" ? "분기평가" : "중간평가");
       const cleanTitle = stripPortalStudentPrefix(rawTitle, studentName) || rawTitle;
@@ -2050,10 +2004,29 @@ export async function getStudentPortalExamDataAction({
           : "") ||
         (subTab === "quarterly" ? "분기평가" : "중간평가");
 
+      // examResultsBySubTab(막대그래프·요약 카드)도 대문항 그룹핑 기반 점수 및 ○/△/× 개수로 100% 동기화
+      const matchingSummary = examResultsBySubTab[subTab].find(
+        (r) => String(r.assignment_id) === String(assign.assignment_id)
+      );
+      if (matchingSummary) {
+        matchingSummary.main_question_count = questions.length;
+        matchingSummary.total_item_count = rawItems.length;
+        matchingSummary.original_score = initTotalScore;
+        matchingSummary.final_score = initTotalScore;
+        matchingSummary.class_init_avg = cohortAvgInit;
+        matchingSummary.class_fin_avg = cohortAvgInit;
+        matchingSummary.takers = validSampleCount;
+        matchingSummary.oCount = fullCorrectCount;
+        matchingSummary.triCount = partialCount;
+        matchingSummary.xCount = wrongCount;
+      }
+
       periodicReportsBySubTab[subTab].push({
         assignment_id: assign.assignment_id,
         exam_id: assign.exam_id,
         subTab,
+        status: assign.status || "",
+        exam_type: master?.exam_type || "",
         evalKindLabel: subTab === "quarterly" ? "분기평가" : "중간평가",
         hideQuestionPoints,
         title: cleanTitle,
@@ -2068,6 +2041,9 @@ export async function getStudentPortalExamDataAction({
         fullCorrectCount,
         partialCount,
         wrongCount,
+        bestComp,
+        worstComp,
+        weakTopics,
         questions: questions.map(({ cohortAvgEarned: _omit, ...rest }) => rest),
         compRows,
         diffRows,

@@ -19,6 +19,91 @@ const supabaseAdmin = createClient(
   process.env.SUPABASE_SERVICE_ROLE_KEY || ""
 );
 
+const DEFAULT_OPERATIONAL_TENANT_ID = "1ff4299c-d72b-4d99-97b0-45fee08e3b73";
+
+function resolveOperationalTenantId(rawTenantId?: string | null): string {
+  const t = String(rawTenantId || "").trim();
+  if (!t || t === "hq") return DEFAULT_OPERATIONAL_TENANT_ID;
+  return t;
+}
+
+// ------------------------------------------------------------------
+// 0. 지점별 발송 대기열 자동발송 / 수동발송 설정 조회 및 변경
+//    - academy_tenant.enabled_modules.alimtalk_auto_send (JSONB)에 영구 저장
+// ------------------------------------------------------------------
+export async function isTenantQueueAutoSendEnabled(
+  rawTenantId?: string | null
+): Promise<boolean> {
+  const targetTenantId = resolveOperationalTenantId(rawTenantId);
+  try {
+    const { data, error } = await supabaseAdmin
+      .from("academy_tenant")
+      .select("enabled_modules")
+      .eq("tenant_id", targetTenantId)
+      .maybeSingle();
+    if (error || !data) return false;
+    const mods =
+      data.enabled_modules && typeof data.enabled_modules === "object"
+        ? (data.enabled_modules as Record<string, any>)
+        : {};
+    return mods.alimtalk_auto_send === true;
+  } catch {
+    return false;
+  }
+}
+
+export async function getQueueAutoSendSetting(rawTenantId?: string | null): Promise<{
+  success: boolean;
+  autoSend: boolean;
+}> {
+  const autoSend = await isTenantQueueAutoSendEnabled(rawTenantId);
+  return { success: true, autoSend };
+}
+
+export async function setQueueAutoSendSetting(
+  rawTenantId: string,
+  autoSend: boolean
+): Promise<{
+  success: boolean;
+  autoSend: boolean;
+  message?: string;
+}> {
+  const targetTenantId = resolveOperationalTenantId(rawTenantId);
+  try {
+    const { data: existing, error: selErr } = await supabaseAdmin
+      .from("academy_tenant")
+      .select("enabled_modules")
+      .eq("tenant_id", targetTenantId)
+      .maybeSingle();
+
+    if (selErr) throw selErr;
+    const prevMods =
+      existing?.enabled_modules && typeof existing.enabled_modules === "object"
+        ? (existing.enabled_modules as Record<string, any>)
+        : {};
+
+    const nextMods = {
+      ...prevMods,
+      alimtalk_auto_send: Boolean(autoSend),
+    };
+
+    const { error: updErr } = await supabaseAdmin
+      .from("academy_tenant")
+      .update({ enabled_modules: nextMods })
+      .eq("tenant_id", targetTenantId);
+
+    if (updErr) throw updErr;
+    return { success: true, autoSend: Boolean(autoSend) };
+  } catch (error: any) {
+    console.error("[setQueueAutoSendSetting]", error);
+    return {
+      success: false,
+      autoSend: !autoSend,
+      message: error?.message || "설정 저장 중 오류가 발생했습니다.",
+    };
+  }
+}
+
 // 🌟 학부모 표기 정리: 관계(relationship)가 공란이거나 빈 괄호 '()'인 경우 괄호를 아예 쓰지 않고 이름만 반환
 function cleanParentDisplayName(
   rawName?: string | null,
@@ -345,10 +430,23 @@ export async function queueAttendanceAlimtalk({
       .eq("status", "대기");
     if (dErr) throw dErr;
 
-    const { error: iErr } = await supabaseAdmin.from("alimtalk_queue").insert(rows);
+    const { data: insertedRows, error: iErr } = await supabaseAdmin
+      .from("alimtalk_queue")
+      .insert(rows)
+      .select("queue_id");
     if (iErr) throw iErr;
 
-    return { success: true, queued: rows.length };
+    const insertedIds = (insertedRows || [])
+      .map((r: any) => String(r.queue_id))
+      .filter(Boolean);
+
+    let autoSent = 0;
+    if (insertedIds.length > 0 && (await isTenantQueueAutoSendEnabled(student.tenant_id))) {
+      const sendRes = await sendQueuedMessages(student.tenant_id, { queueIds: insertedIds });
+      autoSent = sendRes.sent || 0;
+    }
+
+    return { success: true, queued: rows.length, autoSent };
   } catch (error: any) {
     console.error("[queueAttendanceAlimtalk]", error);
     return { success: false, queued: 0, message: error?.message || String(error) };
@@ -370,12 +468,24 @@ function buildKstTimeString(actionTimeIso: string) {
 }
 
 export async function queueAttendanceNotice({
-  studentId, statusLabel, actionTime
+  studentId,
+  statusLabel,
+  actionTime,
+  skipAutoFlush = false,
 }: {
-  studentId: string; statusLabel: string; actionTime: string;
+  studentId: string;
+  statusLabel: string;
+  actionTime: string;
+  skipAutoFlush?: boolean;
 }) {
   if (!studentId || !statusLabel) {
-    return { success: false, queued: 0, message: "필수 값 누락" };
+    return {
+      success: false,
+      queued: 0,
+      tenantId: "",
+      queueIds: [] as string[],
+      message: "필수 값 누락",
+    };
   }
 
   try {
@@ -386,10 +496,26 @@ export async function queueAttendanceNotice({
       .maybeSingle();
 
     if (sErr) throw sErr;
-    if (!stu) return { success: false, queued: 0, message: "학생을 찾을 수 없습니다." };
+    if (!stu) {
+      return {
+        success: false,
+        queued: 0,
+        tenantId: "",
+        queueIds: [] as string[],
+        message: "학생을 찾을 수 없습니다.",
+      };
+    }
 
     const parentObj: any = Array.isArray(stu.parent) ? stu.parent[0] : stu.parent;
-    if (!parentObj) return { success: true, queued: 0, message: "학부모 정보 없음" };
+    if (!parentObj) {
+      return {
+        success: true,
+        queued: 0,
+        tenantId: String(stu.tenant_id || ""),
+        queueIds: [] as string[],
+        message: "학부모 정보 없음",
+      };
+    }
 
     const displayTime = buildKstTimeString(actionTime);
     const rows: any[] = [];
@@ -416,7 +542,15 @@ export async function queueAttendanceNotice({
     pushTarget(parentObj.phone, parentObj.name, parentObj.relationship);
     pushTarget(parentObj.phone_2, parentObj.name_2, parentObj.relationship_2);
 
-    if (rows.length === 0) return { success: true, queued: 0, message: "발송 대상 없음" };
+    if (rows.length === 0) {
+      return {
+        success: true,
+        queued: 0,
+        tenantId: String(stu.tenant_id || ""),
+        queueIds: [] as string[],
+        message: "발송 대상 없음",
+      };
+    }
 
     await supabaseAdmin
       .from("alimtalk_queue")
@@ -425,13 +559,40 @@ export async function queueAttendanceNotice({
       .in("template_id", [ATTENDANCE_TEMPLATE_ID, LEGACY_ATTENDANCE_TEMPLATE_ID])
       .eq("status", "대기");
 
-    const { error: iErr } = await supabaseAdmin.from("alimtalk_queue").insert(rows);
+    const { data: insertedRows, error: iErr } = await supabaseAdmin
+      .from("alimtalk_queue")
+      .insert(rows)
+      .select("queue_id");
     if (iErr) throw iErr;
 
-    return { success: true, queued: rows.length };
+    const insertedIds = (insertedRows || [])
+      .map((r: any) => String(r.queue_id))
+      .filter(Boolean);
+
+    if (
+      !skipAutoFlush &&
+      insertedIds.length > 0 &&
+      stu.tenant_id &&
+      (await isTenantQueueAutoSendEnabled(stu.tenant_id))
+    ) {
+      await sendQueuedMessages(stu.tenant_id, { queueIds: insertedIds });
+    }
+
+    return {
+      success: true,
+      queued: rows.length,
+      tenantId: String(stu.tenant_id || ""),
+      queueIds: insertedIds,
+    };
   } catch (error: any) {
     console.error("[queueAttendanceNotice]", error);
-    return { success: false, queued: 0, message: error?.message || String(error) };
+    return {
+      success: false,
+      queued: 0,
+      tenantId: "",
+      queueIds: [] as string[],
+      message: error?.message || String(error),
+    };
   }
 }
 
@@ -440,11 +601,29 @@ export async function queueAttendanceNoticeBulk(
 ) {
   if (!items?.length) return { success: true, queued: 0, failed: 0 };
 
-  let queued = 0, failed = 0;
+  let queued = 0,
+    failed = 0;
+  const idsByTenant = new Map<string, string[]>();
+
   for (const it of items) {
-    const r = await queueAttendanceNotice(it);
-    if (r.success) queued += r.queued; else failed++;
+    const r = await queueAttendanceNotice({ ...it, skipAutoFlush: true });
+    if (r.success) {
+      queued += r.queued;
+      if (r.tenantId && r.queueIds && r.queueIds.length > 0) {
+        if (!idsByTenant.has(r.tenantId)) idsByTenant.set(r.tenantId, []);
+        idsByTenant.get(r.tenantId)!.push(...r.queueIds);
+      }
+    } else {
+      failed++;
+    }
   }
+
+  for (const [tId, qIds] of idsByTenant.entries()) {
+    if (qIds.length > 0 && (await isTenantQueueAutoSendEnabled(tId))) {
+      await sendQueuedMessages(tId, { queueIds: qIds });
+    }
+  }
+
   return { success: failed === 0, queued, failed };
 }
 
@@ -663,10 +842,22 @@ export async function deleteQueueItem(queueId: string) {
 // ------------------------------------------------------------------
 export async function addToQueue(
   rows: any[],
-  options?: { replaceAttendanceFor?: string[]; origin?: QueueOriginMeta }
+  options?: {
+    replaceAttendanceFor?: string[];
+    origin?: QueueOriginMeta;
+    skipAutoSend?: boolean;
+  }
 ) {
   if (!rows?.length) {
-    return { success: true, inserted: 0, skippedDuplicates: 0, queueIds: [] as string[] };
+    return {
+      success: true,
+      inserted: 0,
+      skippedDuplicates: 0,
+      queueIds: [] as string[],
+      wasAutoSent: false,
+      autoSent: 0,
+      autoFailed: 0,
+    };
   }
 
   try {
@@ -807,11 +998,37 @@ export async function addToQueue(
       insertedIds = (insertedData || []).map((row: any) => String(row.queue_id)).filter(Boolean);
     }
 
+    const allTargetIds = Array.from(new Set([...insertedIds, ...matchedExistingIds]));
+    const isInstructorQueue = options?.origin?.category === "INSTRUCTOR";
+    const isAllAttendanceBatch =
+      toInsert.length > 0 &&
+      toInsert.every((r: any) => isAttendanceTemplateId(r.template_id));
+    let wasAutoSent = false;
+    let autoSent = 0;
+    let autoFailed = 0;
+
+    if (
+      !options?.skipAutoSend &&
+      !isInstructorQueue &&
+      isAllAttendanceBatch &&
+      tenantId &&
+      insertedIds.length > 0 &&
+      (await isTenantQueueAutoSendEnabled(tenantId))
+    ) {
+      const sendRes = await sendQueuedMessages(tenantId, { queueIds: insertedIds });
+      wasAutoSent = true;
+      autoSent = sendRes.sent || 0;
+      autoFailed = sendRes.failed || 0;
+    }
+
     return {
       success: true,
       inserted: toInsert.length,
       skippedDuplicates,
-      queueIds: Array.from(new Set([...insertedIds, ...matchedExistingIds])),
+      queueIds: allTargetIds,
+      wasAutoSent,
+      autoSent,
+      autoFailed,
     };
   } catch (error: any) {
     console.error("[addToQueue]", error);
@@ -820,6 +1037,9 @@ export async function addToQueue(
       inserted: 0,
       skippedDuplicates: 0,
       queueIds: [] as string[],
+      wasAutoSent: false,
+      autoSent: 0,
+      autoFailed: 0,
       message: error?.message || String(error),
     };
   }

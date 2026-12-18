@@ -21,6 +21,8 @@ import {
   deleteQueueItem,
   deleteQueueItems,
   addToQueue,
+  getQueueAutoSendSetting,
+  setQueueAutoSendSetting,
 } from "@/app/actions/alimtalk";
 import {
   QueueCategory,
@@ -221,6 +223,11 @@ export default function AdminDashboardPage() {
   const [uncheckedDeskQueueIds, setUncheckedDeskQueueIds] = useState<string[]>([]);
   const [checkedInstructorQueueIds, setCheckedInstructorQueueIds] = useState<string[]>([]);
   const [isSendingAlimtalk, setIsSendingAlimtalk] = useState(false);
+  const [isQueueAutoSend, setIsQueueAutoSend] = useState<boolean>(false);
+  const [isQueueModeSaving, setIsQueueModeSaving] = useState<boolean>(false);
+  const [isAutoFlushingQueue, setIsAutoFlushingQueue] = useState<boolean>(false);
+  const autoFlushLockRef = useRef<boolean>(false);
+  const attemptedAutoFlushIdsRef = useRef<Set<string>>(new Set());
   const [bulkSubmitMode, setBulkSubmitMode] = useState<'queue' | 'send' | null>(null);
   const bulkSubmitLockRef = useRef<boolean>(false);
   
@@ -286,9 +293,23 @@ export default function AdminDashboardPage() {
     setCheckedInstructorQueueIds((prev) => prev.filter((id) => validIdSet.has(id)));
   };
 
+  const fetchQueueModeSetting = async () => {
+    if (!tenantId) return;
+    const validTenantId = tenantId === 'hq' ? '1ff4299c-d72b-4d99-97b0-45fee08e3b73' : tenantId;
+    try {
+      const res = await getQueueAutoSendSetting(validTenantId);
+      if (res.success) {
+        setIsQueueAutoSend(Boolean(res.autoSend));
+      }
+    } catch (err) {
+      console.error("자동발송 설정 조회 실패:", err);
+    }
+  };
+
   useEffect(() => {
     if (!tenantId) return;
     fetchQueue();
+    fetchQueueModeSetting();
 
     const unsubQueue = subscribePostgresChanges(
       { table: 'alimtalk_queue' },
@@ -297,7 +318,17 @@ export default function AdminDashboardPage() {
       }
     );
 
-    return () => { unsubQueue(); };
+    const unsubTenant = subscribePostgresChanges(
+      { table: 'academy_tenant' },
+      () => {
+        fetchQueueModeSetting();
+      }
+    );
+
+    return () => {
+      unsubQueue();
+      unsubTenant();
+    };
   }, [tenantId]);
 
   useEffect(() => {
@@ -941,6 +972,7 @@ export default function AdminDashboardPage() {
     setBulkSubmitMode(mode);
     try {
       const res = await addToQueue(newMessages, {
+        skipAutoSend: true,
         origin: {
           category: "DESK",
           createdById: currentUser.instId || localStorage.getItem("logica_instructor_id") || "",
@@ -956,7 +988,7 @@ export default function AdminDashboardPage() {
       if (mode === 'send') {
         const targetIds = res.queueIds || [];
         const sendRes = await sendQueuedMessages(validTenantId, { queueIds: targetIds });
-        await fetchQueue();
+        await Promise.all([fetchQueue(), fetchLiveFeeds()]);
         if (!sendRes.success) {
           alert(`즉시 발송 중 오류가 발생했습니다.\n(문자는 [행정·공지] 대기 탭에 보관되어 있습니다)\n${sendRes.message || ""}`);
           setActiveQueueTab("DESK");
@@ -967,11 +999,21 @@ export default function AdminDashboardPage() {
         return;
       }
 
+      if (isQueueAutoSend && res.queueIds && res.queueIds.length > 0) {
+        const holdIds = res.queueIds.map(String);
+        holdIds.forEach((id) => attemptedAutoFlushIdsRef.current.add(id));
+        setUncheckedDeskQueueIds((prev) => Array.from(new Set([...prev, ...holdIds])));
+      }
+
       setActiveQueueTab("DESK");
       setPreviewQueueIdx(null);
       await fetchQueue();
       if (res.inserted === 0 && (res.skippedDuplicates || 0) > 0) {
         alert("이미 동일한 내용의 메시지가 대기열에 등록되어 있습니다.");
+      } else if (isQueueAutoSend) {
+        alert(
+          `${res.inserted}건이 [행정·공지] 대기열에 보류 상태로 담겼습니다.\n(자동발송 모드 중이므로 체크 후 발송 버튼을 누를 때만 발송됩니다)`
+        );
       } else if ((res.skippedDuplicates || 0) > 0) {
         alert(`${res.inserted}건이 [행정·공지] 대기열에 등록되었습니다. (중복 ${res.skippedDuplicates}건 제외)`);
       } else {
@@ -1054,6 +1096,90 @@ export default function AdminDashboardPage() {
     ATTENDANCE: "출결 대기",
     DESK: "행정·공지 대기",
     INSTRUCTOR: "강사 대기",
+  };
+
+  // ⚡ 자동발송 모드가 켜져 있을 때 대기열로 신규 유입된 출결 항목(보류 제외)을 즉시 자동 발송하는 클라이언트 안전망
+  useEffect(() => {
+    if (!isQueueAutoSend || !tenantId) return;
+    if (autoFlushLockRef.current || isSendingAlimtalk) return;
+
+    const autoCandidates = queueByCategory.ATTENDANCE
+      .map((m: any) => String(m.queue_id || ""))
+      .filter(
+        (qId) =>
+          Boolean(qId) &&
+          !uncheckedDeskQueueIds.includes(qId) &&
+          !attemptedAutoFlushIdsRef.current.has(qId)
+      );
+
+    if (autoCandidates.length === 0) return;
+
+    autoFlushLockRef.current = true;
+    autoCandidates.forEach((id) => attemptedAutoFlushIdsRef.current.add(id));
+    setIsAutoFlushingQueue(true);
+
+    const validTenantId =
+      tenantId === "hq" ? "1ff4299c-d72b-4d99-97b0-45fee08e3b73" : tenantId;
+
+    sendQueuedMessages(validTenantId, { queueIds: autoCandidates })
+      .then(async () => {
+        await Promise.all([fetchQueue(), fetchLiveFeeds()]);
+      })
+      .catch((err) => {
+        console.error("[자동발송 처리 오류]", err);
+      })
+      .finally(() => {
+        autoFlushLockRef.current = false;
+        setIsAutoFlushingQueue(false);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isQueueAutoSend, tenantId, queueByCategory.ATTENDANCE, isSendingAlimtalk]);
+
+  const handleToggleQueueMode = async (nextAuto: boolean) => {
+    if (isQueueModeSaving || nextAuto === isQueueAutoSend) return;
+    const validTenantId =
+      tenantId === "hq" ? "1ff4299c-d72b-4d99-97b0-45fee08e3b73" : tenantId;
+
+    const existingCheckedAutoTargets = [...queueByCategory.ATTENDANCE, ...queueByCategory.DESK]
+      .map((m: any) => String(m.queue_id || ""))
+      .filter((qId) => Boolean(qId) && !uncheckedDeskQueueIds.includes(qId));
+
+    let flushExisting = false;
+    if (nextAuto && existingCheckedAutoTargets.length > 0) {
+      flushExisting = confirm(
+        `⚡ [자동발송] 모드로 전환합니다.\n\n현재 대기열(출결·행정)에 선택된 ${existingCheckedAutoTargets.length}건의 메시지도 지금 바로 발송하시겠습니까?\n\n• [확인]: 기존 ${existingCheckedAutoTargets.length}건 즉시 발송 후 자동발송 시작\n• [취소]: 기존 ${existingCheckedAutoTargets.length}건은 체크 해제(보류)로 남기고 새로 들어오는 알림부터 자동 발송`
+      );
+      if (!flushExisting) {
+        existingCheckedAutoTargets.forEach((id) => attemptedAutoFlushIdsRef.current.add(id));
+        setUncheckedDeskQueueIds((prev) =>
+          Array.from(new Set([...prev, ...existingCheckedAutoTargets]))
+        );
+      }
+    }
+
+    setIsQueueModeSaving(true);
+    try {
+      const res = await setQueueAutoSendSetting(validTenantId, nextAuto);
+      if (!res.success) {
+        alert(`발송 모드 변경 실패: ${res.message || "오류가 발생했습니다."}`);
+        return;
+      }
+
+      if (nextAuto && flushExisting && existingCheckedAutoTargets.length > 0) {
+        existingCheckedAutoTargets.forEach((id) => attemptedAutoFlushIdsRef.current.add(id));
+        setIsAutoFlushingQueue(true);
+        try {
+          await sendQueuedMessages(validTenantId, { queueIds: existingCheckedAutoTargets });
+          await Promise.all([fetchQueue(), fetchLiveFeeds()]);
+        } finally {
+          setIsAutoFlushingQueue(false);
+        }
+      }
+
+      setIsQueueAutoSend(nextAuto);
+    } finally {
+      setIsQueueModeSaving(false);
+    }
   };
 
   const handleSendQueuedMessages = async () => {
@@ -1387,7 +1513,11 @@ export default function AdminDashboardPage() {
                     onClick={() => submitBulkMessages('queue')}
                     className="py-2.5 bg-slate-800 text-white font-bold text-xs rounded-xl shadow-sm hover:bg-slate-900 transition-colors disabled:opacity-50"
                   >
-                    {bulkSubmitMode === 'queue' ? "⏳ 대기열 등록 중..." : "📥 대기열에 담기"}
+                    {bulkSubmitMode === 'queue'
+                      ? "⏳ 대기열 등록 중..."
+                      : isQueueAutoSend
+                      ? "📥 대기열에 보류 담기"
+                      : "📥 대기열에 담기"}
                   </button>
                   <button
                     type="button"
@@ -1402,27 +1532,74 @@ export default function AdminDashboardPage() {
             </div>
 
             <div className="lg:col-span-1 bg-white rounded-2xl border border-slate-200 shadow-sm flex flex-col overflow-hidden h-[520px]">
-              <div className="px-4 pt-3.5 pb-2.5 border-b border-slate-200 flex flex-col gap-2.5 bg-slate-50 shrink-0">
-                <div className="flex justify-between items-center">
-                  <h3 className="text-sm font-bold text-slate-800 flex items-center gap-2">
-                    💬 발송 대기열
-                    {visibleQueueMessages.length > 0 && (
-                      <span className="text-[11px] font-bold text-[#3a2929] bg-[#fef01b] px-2 py-0.5 rounded-full shadow-sm">
-                        {selectedIdsInActiveTab.length} / {visibleQueueMessages.length}건 선택
+              <div className="px-4 pt-3.5 pb-2.5 border-b border-slate-200 flex flex-col gap-2 bg-slate-50 shrink-0">
+                <div className="flex justify-between items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-800 flex items-center gap-1.5 min-w-0">
+                    <span className="whitespace-nowrap">💬 발송 대기열</span>
+                    {isAutoFlushingQueue ? (
+                      <span className="text-[10.5px] font-extrabold text-emerald-700 bg-emerald-100 border border-emerald-200 px-2 py-0.5 rounded-full whitespace-nowrap animate-pulse">
+                        ⚡ 자동발송 중...
                       </span>
+                    ) : (
+                      visibleQueueMessages.length > 0 && (
+                        <span className="text-[11px] font-bold text-[#3a2929] bg-[#fef01b] px-2 py-0.5 rounded-full shadow-sm whitespace-nowrap">
+                          {selectedIdsInActiveTab.length}/{visibleQueueMessages.length}건
+                        </span>
+                      )
                     )}
                   </h3>
-                  {visibleQueueMessages.length > 0 && (
-                    <div className="flex items-center gap-2">
+
+                  <div className="flex items-center gap-1.5 shrink-0 whitespace-nowrap">
+                    {visibleQueueMessages.length > 0 && (
                       <button
                         type="button"
                         onClick={() => setPreviewQueueIdx(0)}
-                        className="text-[11px] text-indigo-600 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2 py-0.5 rounded-lg font-bold transition-colors shadow-sm"
+                        className="text-[11px] text-indigo-600 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2 py-1 rounded-lg font-bold transition-colors shadow-sm whitespace-nowrap"
                       >
-                        🔍 내용 미리보기
+                        🔍 미리보기
+                      </button>
+                    )}
+
+                    {/* 우상단 자동발송 / 수동발송 토글 */}
+                    <div
+                      role="group"
+                      aria-label="발송 대기열 자동발송 수동발송 전환"
+                      className="inline-flex items-center bg-slate-200/80 p-0.5 rounded-lg border border-slate-300/70 shadow-inner whitespace-nowrap"
+                    >
+                      <button
+                        type="button"
+                        disabled={isQueueModeSaving}
+                        onClick={() => handleToggleQueueMode(false)}
+                        title="메시지를 대기열에 모아두고 확인 후 직접 발송합니다"
+                        className={`px-2 py-1 rounded-md text-[11px] font-extrabold transition-all whitespace-nowrap ${
+                          !isQueueAutoSend
+                            ? "bg-white text-slate-800 shadow-sm"
+                            : "text-slate-500 hover:text-slate-700"
+                        } disabled:opacity-60`}
+                      >
+                        수동발송
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isQueueModeSaving}
+                        onClick={() => handleToggleQueueMode(true)}
+                        title="키오스크·패드·출결 패널 알림을 대기 없이 즉시 자동 발송합니다 (강사 개인 대기 제외)"
+                        className={`px-2 py-1 rounded-md text-[11px] font-extrabold transition-all inline-flex items-center gap-1 whitespace-nowrap ${
+                          isQueueAutoSend
+                            ? "bg-emerald-600 text-white shadow-sm"
+                            : "text-slate-500 hover:text-slate-700"
+                        } disabled:opacity-60`}
+                      >
+                        {isQueueAutoSend && (
+                          <span className="relative flex h-1.5 w-1.5">
+                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-200 opacity-80"></span>
+                            <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-white"></span>
+                          </span>
+                        )}
+                        <span>자동발송</span>
                       </button>
                     </div>
-                  )}
+                  </div>
                 </div>
 
                 {/* 3분할 탭: 출결 / 행정·공지 / 강사 대기 */}
@@ -1466,11 +1643,32 @@ export default function AdminDashboardPage() {
                   })}
                 </div>
 
+                {isQueueAutoSend && (
+                  <div
+                    className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-[11px] font-bold ${
+                      activeQueueTab === "INSTRUCTOR"
+                        ? "bg-violet-50/80 border-violet-200 text-violet-700"
+                        : "bg-emerald-50/90 border-emerald-200 text-emerald-800"
+                    }`}
+                  >
+                    <span className="truncate">
+                      {activeQueueTab === "INSTRUCTOR"
+                        ? "👩‍🏫 강사 대기는 자동발송에서 제외되어 강사님이 직접 발송합니다."
+                        : "⚡ 자동발송 ON — 키오스크·출결 알림이 대기 없이 즉시 발송됩니다."}
+                    </span>
+                    <span className="text-[10px] font-extrabold opacity-80 whitespace-nowrap shrink-0">
+                      실시간 작동중
+                    </span>
+                  </div>
+                )}
+
                 {visibleQueueMessages.length > 0 && (
                   <div className="flex items-center justify-between text-[11px] pt-0.5 px-0.5">
                     <span className="text-slate-500 font-medium truncate">
                       {activeQueueTab === "INSTRUCTOR"
                         ? "💡 강사님 전용 대기열 (확인용 · 필요시만 체크 후 대리 발송)"
+                        : isQueueAutoSend
+                        ? "💡 보류된 항목입니다 · 체크 후 하단 버튼을 누르면 즉시 발송됩니다"
                         : "💡 보류할 항목은 삭제 대신 체크만 해제하세요"}
                     </span>
                     <div className="flex items-center gap-2 shrink-0 ml-2">
@@ -1503,13 +1701,32 @@ export default function AdminDashboardPage() {
               
               <div className="flex-1 overflow-y-auto custom-scroll p-3 bg-slate-50/50">
                 {visibleQueueMessages.length === 0 ? (
-                  <div className="h-full flex flex-col items-center justify-center text-slate-400 opacity-80">
-                    <span className="text-5xl mb-3 drop-shadow-sm">📬</span>
-                    <p className="font-bold text-sm">[{tabLabelMap[activeQueueTab]}] 메시지가 없습니다.</p>
-                    <p className="text-xs mt-1 px-4 text-center leading-relaxed">
-                      {activeQueueTab === "ATTENDANCE" && "키오스크 등·하원이나 상단 출결 패널에서 넘기면 이곳에 모입니다."}
-                      {activeQueueTab === "DESK" && "좌측 단체 알림톡/문자 작성 폼에서 담으면 이곳에 모입니다."}
-                      {activeQueueTab === "INSTRUCTOR" && "강사님들이 개인 대기열에 담아둔 미발송 과제·공지 문자가 표시됩니다."}
+                  <div className="h-full flex flex-col items-center justify-center text-slate-400 opacity-90">
+                    <span className="text-5xl mb-3 drop-shadow-sm">
+                      {isQueueAutoSend && activeQueueTab !== "INSTRUCTOR" ? "⚡" : "📬"}
+                    </span>
+                    <p
+                      className={`font-bold text-sm ${
+                        isQueueAutoSend && activeQueueTab !== "INSTRUCTOR"
+                          ? "text-emerald-700"
+                          : "text-slate-400"
+                      }`}
+                    >
+                      {isQueueAutoSend && activeQueueTab !== "INSTRUCTOR"
+                        ? `[${tabLabelMap[activeQueueTab]}] 자동발송 모드가 켜져 있습니다.`
+                        : `[${tabLabelMap[activeQueueTab]}] 메시지가 없습니다.`}
+                    </p>
+                    <p className="text-xs mt-1.5 px-5 text-center leading-relaxed text-slate-400">
+                      {activeQueueTab === "ATTENDANCE" &&
+                        (isQueueAutoSend
+                          ? "키오스크 등·하원, 패드 입실 및 출결 패널 알림이 대기열을 거치지 않고 즉시 발송되어 우측 [발송 완료 피드]에 기록됩니다."
+                          : "키오스크 등·하원이나 하단 출결 패널에서 넘기면 이곳에 모입니다.")}
+                      {activeQueueTab === "DESK" &&
+                        (isQueueAutoSend
+                          ? "좌측 폼에서 [대기열에 보류 담기]로 담아둔 메시지나 발송 실패 재시도 건만 이곳에 표시됩니다."
+                          : "좌측 단체 알림톡/문자 작성 폼에서 담으면 이곳에 모입니다.")}
+                      {activeQueueTab === "INSTRUCTOR" &&
+                        "강사님들이 개인 대기열에 담아둔 미발송 과제·공지 문자가 표시됩니다."}
                     </p>
                   </div>
                 ) : (
@@ -1593,13 +1810,36 @@ export default function AdminDashboardPage() {
               </div>
               
               <div className="p-3.5 bg-white border-t border-slate-200 flex justify-end shrink-0">
-                <button onClick={handleSendQueuedMessages} disabled={selectedIdsInActiveTab.length === 0 || isSendingAlimtalk} className="w-full py-2.5 bg-[#fef01b] hover:bg-[#eade16] disabled:opacity-50 disabled:bg-slate-100 disabled:text-slate-400 text-[#3a2929] text-sm font-bold rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2">
-                  {isSendingAlimtalk ? (
-                    <>발송 중... <span className="animate-spin">⏳</span></>
-                  ) : (
-                    <>🚀 [{tabLabelMap[activeQueueTab]}] 선택한 {selectedIdsInActiveTab.length}건 발송</>
-                  )}
-                </button>
+                {isQueueAutoSend &&
+                activeQueueTab !== "INSTRUCTOR" &&
+                selectedIdsInActiveTab.length === 0 &&
+                !isSendingAlimtalk &&
+                !isAutoFlushingQueue ? (
+                  <div className="w-full py-2.5 bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-extrabold rounded-xl flex items-center justify-center gap-2">
+                    <span className="relative flex h-2 w-2">
+                      <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                      <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                    </span>
+                    <span>⚡ [{tabLabelMap[activeQueueTab]}] 자동발송 대기 중 (유입 즉시 전송)</span>
+                  </div>
+                ) : (
+                  <button
+                    onClick={handleSendQueuedMessages}
+                    disabled={selectedIdsInActiveTab.length === 0 || isSendingAlimtalk || isAutoFlushingQueue}
+                    className="w-full py-2.5 bg-[#fef01b] hover:bg-[#eade16] disabled:opacity-50 disabled:bg-slate-100 disabled:text-slate-400 text-[#3a2929] text-sm font-bold rounded-xl shadow-sm transition-colors flex items-center justify-center gap-2"
+                  >
+                    {isSendingAlimtalk || isAutoFlushingQueue ? (
+                      <>
+                        {isAutoFlushingQueue ? "자동 발송 중..." : "발송 중..."}{" "}
+                        <span className="animate-spin">⏳</span>
+                      </>
+                    ) : (
+                      <>
+                        🚀 [{tabLabelMap[activeQueueTab]}] 선택한 {selectedIdsInActiveTab.length}건 발송
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1749,8 +1989,11 @@ export default function AdminDashboardPage() {
                     },
                   });
                   if (!res.success) alert(`대기열 등록 실패: ${res.message}`);
-                  if (attMsgs.length > 0) setActiveQueueTab("ATTENDANCE");
-                  fetchQueue();
+                  if (attMsgs.length > 0 && !res.wasAutoSent) setActiveQueueTab("ATTENDANCE");
+                  await fetchQueue();
+                  if (res.wasAutoSent) {
+                    await fetchLiveFeeds();
+                  }
                 }} 
               />
             </div>

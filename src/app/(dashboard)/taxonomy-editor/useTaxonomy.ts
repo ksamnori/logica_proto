@@ -2197,6 +2197,7 @@ export function useTaxonomy() {
               question_number: baseQNum,
             },
             generated_by: 'AI',
+            twin_type: twin.question_type === '유사' ? '유사' : '쌍둥이',
           },
 
           // 🌟 새로 렌더링된 이미지 URL(또는 기존 이미지 URL) 및 배율 박스 속성 저장

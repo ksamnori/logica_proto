@@ -92,6 +92,10 @@ const CHANGE_KIND_META: Record<
     label: "쌍둥이·유사 생성",
     badgeClass: "bg-purple-50 text-purple-700 border-purple-200",
   },
+  TWIN_VERIFY: {
+    label: "쌍둥이·유사 검수",
+    badgeClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
+  },
   QUESTION_HIDE: {
     label: "출제 숨김 보관",
     badgeClass: "bg-orange-50 text-orange-700 border-orange-200",

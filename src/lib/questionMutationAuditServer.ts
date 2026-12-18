@@ -28,7 +28,8 @@ export type QuestionAuditChangeKind =
   | "BOOK_RENAME"
   | "DISPUTE_RESOLVE"
   | "REVISION_CREATE"
-  | "BULK_UPLOAD";
+  | "BULK_UPLOAD"
+  | "TWIN_VERIFY";
 
 export interface QuestionMutationActor {
   instructorId: string;
@@ -44,6 +45,7 @@ export interface QuestionMutationActor {
 
 export interface ResolvedQuestionPerms {
   accessEditor: boolean;
+  accessTwinReview: boolean;
   add: boolean;
   delete: boolean;
   edit: boolean;
@@ -88,9 +90,13 @@ export const QUESTION_FIELD_LABELS: Record<string, string> = {
   derivation_type: "파생 유형",
   is_hidden: "출제 숨김 여부",
   visual_desc: "시각 요소 설명",
+  is_human_verified: "사람 검수 여부",
+  twin_verification: "쌍둥이·유사 3단계 검수",
 };
 
-const TRACKED_DIFF_FIELDS = Object.keys(QUESTION_FIELD_LABELS);
+const TRACKED_DIFF_FIELDS = Object.keys(QUESTION_FIELD_LABELS).filter(
+  (k) => k !== "twin_verification"
+);
 
 const ROLE_KOREAN_NAMES: Record<string, string> = {
   SUPER_ADMIN: "최고관리자",
@@ -154,6 +160,7 @@ export function resolveQuestionPerms(actor: QuestionMutationActor): ResolvedQues
   if (actor.isStrictSuperAdmin) {
     return {
       accessEditor: true,
+      accessTwinReview: true,
       add: true,
       delete: true,
       edit: true,
@@ -167,6 +174,7 @@ export function resolveQuestionPerms(actor: QuestionMutationActor): ResolvedQues
   if (actor.roleUpper === "GUEST") {
     return {
       accessEditor: false,
+      accessTwinReview: false,
       add: false,
       delete: false,
       edit: false,
@@ -185,6 +193,8 @@ export function resolveQuestionPerms(actor: QuestionMutationActor): ResolvedQues
 
   return {
     accessEditor: hasAll || menus.includes("/taxonomy-editor"),
+    accessTwinReview:
+      hasAll || menus.includes("/twin-review") || menus.includes("/taxonomy-editor"),
     add: hasAll || menus.includes("action_add_question"),
     delete: hasAll || menus.includes("action_delete_question"),
     edit: hasAll || menus.includes("action_edit_question"),
@@ -540,6 +550,24 @@ export async function applyInPlaceQuestionDbPatch(params: {
         p_patch: cleanPatch,
       });
       if (!rpcErr) {
+        // 구버전 authorized_apply_question_patch 배포본에 is_human_verified / raw_source_tags 컬럼이 없을 수 있으므로 보강 반영 (잠금 트리거 대상 아님)
+        const postRpcMetaPatch: Record<string, any> = {};
+        if (Object.prototype.hasOwnProperty.call(cleanPatch, "is_human_verified")) {
+          postRpcMetaPatch.is_human_verified = Boolean(cleanPatch.is_human_verified);
+        }
+        if (Object.prototype.hasOwnProperty.call(cleanPatch, "raw_source_tags")) {
+          postRpcMetaPatch.raw_source_tags = cleanPatch.raw_source_tags;
+        }
+        if (Object.keys(postRpcMetaPatch).length > 0) {
+          const { error: metaErr } = await db
+            .from("question_db")
+            .update({ ...postRpcMetaPatch, updated_at: new Date().toISOString() })
+            .eq("question_id", questionId);
+          if (metaErr) {
+            await deleteTriggerLogsAfter(db, questionId, prevLogId);
+            return { ok: false, error: metaErr.message };
+          }
+        }
         await deleteTriggerLogsAfter(db, questionId, prevLogId);
         return { ok: true };
       }

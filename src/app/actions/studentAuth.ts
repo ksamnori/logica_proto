@@ -235,6 +235,10 @@ import {
   ATTENDANCE_TEMPLATE_ID,
   LEGACY_ATTENDANCE_TEMPLATE_ID,
 } from "@/lib/alimtalkQueueMeta";
+import {
+  isTenantQueueAutoSendEnabled,
+  sendQueuedMessages,
+} from "@/app/actions/alimtalk";
 
 export async function autoAttendOnPadLogin(studentId: string) {
   if (!studentId) return { success: false, message: "studentId가 없습니다." };
@@ -340,8 +344,22 @@ export async function autoAttendOnPadLogin(studentId: string) {
         .in("template_id", [ATTENDANCE_TEMPLATE_ID, LEGACY_ATTENDANCE_TEMPLATE_ID])
         .eq("status", "대기");
 
-      const { error: insQErr } = await supabaseAdmin.from("alimtalk_queue").insert(rows);
+      const { data: insRows, error: insQErr } = await supabaseAdmin
+        .from("alimtalk_queue")
+        .insert(rows)
+        .select("queue_id");
       if (insQErr) throw insQErr;
+
+      const insertedIds = (insRows || [])
+        .map((r: any) => String(r.queue_id))
+        .filter(Boolean);
+      if (
+        insertedIds.length > 0 &&
+        stu.tenant_id &&
+        (await isTenantQueueAutoSendEnabled(stu.tenant_id))
+      ) {
+        await sendQueuedMessages(stu.tenant_id, { queueIds: insertedIds });
+      }
     }
 
     return { success: true, attended: true, queued: rows.length };

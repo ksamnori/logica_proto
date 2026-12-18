@@ -720,6 +720,7 @@ export default function RightPreview({ examData }: { examData: any }) {
               question_number: baseQNum,
             },
             generated_by: "AI",
+            twin_type: twin.question_type === "유사" ? "유사" : "쌍둥이",
           },
           image_url: finalImg1Url,
           image_2_url: finalImg2Url,

@@ -1088,7 +1088,15 @@ export async function PATCH(req: NextRequest) {
         String(body.workspace_subtitle).trim() || null;
     }
     if (body.enabled_modules !== undefined) {
-      tenantPatch.enabled_modules = body.enabled_modules;
+      const prevMods =
+        (existing as any)?.enabled_modules &&
+        typeof (existing as any).enabled_modules === "object"
+          ? (existing as any).enabled_modules
+          : {};
+      tenantPatch.enabled_modules =
+        body.enabled_modules && typeof body.enabled_modules === "object"
+          ? { ...prevMods, ...body.enabled_modules }
+          : body.enabled_modules;
     }
     if (body.share_primary_chat_group !== undefined && !norm.isPrimaryHq) {
       tenantPatch.company_group_id = body.share_primary_chat_group

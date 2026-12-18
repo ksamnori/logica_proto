@@ -1339,6 +1339,14 @@ export async function PUT(req: NextRequest) {
         copy.related_question_ids = null;
         copy.derivation_type = "DERIVED";
 
+        const rawOrigBook = String(copy.book_name || copy.source_book_name || "").normalize("NFC").trim();
+        const inferredTwinType =
+          /유사|SIMILAR/i.test(rawOrigBook) || /-?(?:SIMILAR|S)\d+$/i.test(String(copy.question_number || ""))
+            ? "유사"
+            : /쌍둥이|TWIN/i.test(rawOrigBook) || /-?(?:TWIN|T)\d+$/i.test(String(copy.question_number || ""))
+              ? "쌍둥이"
+              : null;
+
         const cleanBook = normalizeGeneratedBook(copy.book_name || copy.source_book_name);
         copy.book_name = cleanBook;
         copy.source_book_name = cleanBook;
@@ -1367,6 +1375,9 @@ export async function PUT(req: NextRequest) {
         if (!existingTags.generated_from && legacyParentId) {
           existingTags.generated_from = { question_id: legacyParentId };
         }
+        if (!existingTags.twin_type && inferredTwinType) {
+          existingTags.twin_type = inferredTwinType;
+        }
         if (Object.keys(existingTags).length > 0) {
           copy.raw_source_tags = existingTags;
         }
@@ -1382,6 +1393,31 @@ export async function PUT(req: NextRequest) {
       if (insertErr) {
         return NextResponse.json({ success: false, error: insertErr.message });
       }
+
+      // question_relation 테이블에도 TWIN_OF / SIMILAR_TO 관계 동기화 (실패 시 무시하여 하위 호환 유지)
+      try {
+        const relationRows = sanitizedInserts
+          .map((row: any) => {
+            const fromId = String(row?.question_id || "").trim();
+            const toId = String(row?.raw_source_tags?.generated_from?.question_id || "").trim();
+            if (!fromId || !toId || fromId === toId) return null;
+            const tType = String(row?.raw_source_tags?.twin_type || "").trim();
+            const relType = tType === "유사" ? "SIMILAR_TO" : "TWIN_OF";
+            return {
+              from_question_id: fromId,
+              to_question_id: toId,
+              relation_type: relType,
+              source: "AI_GENERATED",
+              created_by: authRes.actor.name || authRes.actor.instructorId,
+            };
+          })
+          .filter((r): r is NonNullable<typeof r> => r !== null);
+        if (relationRows.length > 0) {
+          await authRes.actor.db
+            .from("question_relation")
+            .upsert(relationRows, { onConflict: "from_question_id,to_question_id,relation_type" });
+        }
+      } catch {}
 
       const uniqueBooks = Array.from(
         new Set(sanitizedInserts.map((q: any) => q.source_book_name).filter(Boolean))

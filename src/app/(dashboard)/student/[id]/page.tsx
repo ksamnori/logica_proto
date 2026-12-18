@@ -10,10 +10,15 @@ import StudentDiagnosisProfileTab from "@/components/student/StudentDiagnosisPro
 import { BillingModal, PaymentModal } from "@/components/student/BillingModals";
 import { deleteConsultLog as deleteConsultLogAction } from "@/app/actions/consultation";
 import { deleteStudentCompletely } from "@/app/actions/consultation";
-import { getParentProfileAction, getStudentPortalExtraDataAction } from "@/app/actions/parentAuth";
+import {
+  getParentProfileAction,
+  getStudentPortalExtraDataAction,
+  getStudentPortalExamDataAction,
+} from "@/app/actions/parentAuth";
 import { getStudentMessageHistoryAction } from "@/app/actions/alimtalk";
 import { normalizeMasterCategoryRow } from "@/lib/normalize";
 import { isIncompleteGradeCode, shouldPreferAnswerCandidate } from "@/lib/gradingCodes";
+import { calcInitialExamItemEarned } from "@/lib/examScore";
 
 const DOUBLE_SURNAMES = ["남궁", "황보", "제갈", "선우", "독고", "사공", "서문", "소봉", "장곡", "강전"];
 
@@ -467,6 +472,12 @@ export default function StudentDetailPage() {
     weekly: [],
     weekly_incorrect: [],
   });
+  const [periodicReportsBySubTab, setPeriodicReportsBySubTab] = useState<
+    Record<"midterm" | "quarterly", any[]>
+  >({
+    midterm: [],
+    quarterly: [],
+  });
   const [isExamLoading, setIsExamLoading] = useState<boolean>(false);
   const [hwList, setHwList] = useState<any[]>([]);
   const [lessonLogList, setLessonLogList] = useState<any[]>([]);
@@ -810,6 +821,28 @@ export default function StudentDetailPage() {
   const loadAllTestTabData = async () => {
     setIsExamLoading(true);
     try {
+      const portalRes = await getStudentPortalExamDataAction({ studentId });
+      if (portalRes && portalRes.success) {
+        setExamResultsBySubTab({
+          weekly: portalRes.examResultsBySubTab?.weekly || [],
+          weekly_incorrect: portalRes.examResultsBySubTab?.weekly_incorrect || [],
+          midterm: portalRes.examResultsBySubTab?.midterm || [],
+          quarterly: portalRes.examResultsBySubTab?.quarterly || [],
+        });
+        setCategoryAnalysisBySubTab({
+          weekly: portalRes.categoryAnalysisBySubTab?.weekly || [],
+          weekly_incorrect: portalRes.categoryAnalysisBySubTab?.weekly_incorrect || [],
+        });
+        setPeriodicReportsBySubTab({
+          midterm: portalRes.periodicReportsBySubTab?.midterm || [],
+          quarterly: portalRes.periodicReportsBySubTab?.quarterly || [],
+        });
+        if (portalRes.mainTextbooks && portalRes.mainTextbooks.length > 0) {
+          setMainTextbooks((prev) => (prev && prev.length > 0 ? prev : portalRes.mainTextbooks));
+        }
+        return;
+      }
+
       const { data: assignments, error } = await supabase
         .from("exam_assignment")
         .select("assignment_id, exam_id, class_id, total_score, status, created_at, exam_master(*)")
@@ -933,6 +966,7 @@ export default function StudentDetailPage() {
         string,
         {
           o: number;
+          tri: number;
           ro: number;
           to: number;
           tc: number;
@@ -952,9 +986,19 @@ export default function StudentDetailPage() {
           myAnswersByAssign.get(aId)!.push(ans);
         }
 
-        if (!ans.grading_code) return;
+        if (!ans.grading_code && ans.is_correct == null) return;
         if (!assignCounts[aId]) {
-          assignCounts[aId] = { o: 0, ro: 0, to: 0, tc: 0, totalAns: 0, x: 0, initScore: 0, finScore: 0 };
+          assignCounts[aId] = {
+            o: 0,
+            tri: 0,
+            ro: 0,
+            to: 0,
+            tc: 0,
+            totalAns: 0,
+            x: 0,
+            initScore: 0,
+            finScore: 0,
+          };
         }
         const c = assignCounts[aId];
         c.totalAns++;
@@ -962,19 +1006,23 @@ export default function StudentDetailPage() {
         const cfg = examScoreConfigMap.get(exId);
         const qScore = cfg?.scoreByQuestionId.get(String(ans.question_id)) ?? cfg?.defaultScore ?? 5;
 
-        if (ans.grading_code === "O") {
+        const scored = calcInitialExamItemEarned(ans, qScore, gcMeta);
+        c.initScore += scored.initEarned;
+        c.finScore += scored.finEarned;
+
+        if (scored.isFullInitial) {
           c.o++;
-          c.initScore += qScore;
-        } else if (ans.grading_code === "RO") {
+        } else if (scored.isPartialInitial) {
+          c.tri++;
+        } else if (scored.code === "RO") {
           c.ro++;
-        } else if (ans.grading_code === "TO") {
+        } else if (scored.code === "TO") {
           c.to++;
-        } else if (ans.grading_code === "TC") {
+        } else if (scored.code === "TC") {
           c.tc++;
-        } else if (isIncompleteGradeCode(ans.grading_code)) {
+        } else if (!scored.code || isIncompleteGradeCode(scored.code, gcMeta)) {
           c.x++;
         }
-        c.finScore += calcScoreRatio(ans.grading_code, qScore, gcMeta, false).newEarned;
       });
 
       const examScoreMap = new Map<
@@ -1011,6 +1059,7 @@ export default function StudentDetailPage() {
         const aIdStr = String(assign.assignment_id);
         const counts = assignCounts[aIdStr] || {
           o: 0,
+          tri: 0,
           ro: 0,
           to: 0,
           tc: 0,
@@ -1080,6 +1129,7 @@ export default function StudentDetailPage() {
           original_score: originalScore,
           final_score: finalScore,
           oCount: counts.o,
+          triCount: counts.tri,
           roCount: counts.ro,
           toCount: counts.to,
           tcCount: counts.tc,
@@ -1309,6 +1359,7 @@ export default function StudentDetailPage() {
       console.error("테스트 성적 데이터 로드 실패:", err);
       setExamResultsBySubTab({ weekly: [], weekly_incorrect: [], midterm: [], quarterly: [] });
       setCategoryAnalysisBySubTab({ weekly: [], weekly_incorrect: [] });
+      setPeriodicReportsBySubTab({ midterm: [], quarterly: [] });
     } finally {
       setIsExamLoading(false);
     }
@@ -1731,6 +1782,7 @@ export default function StudentDetailPage() {
                 setActiveExamSubTab={handleSelectExamSubTab}
                 examResultsBySubTab={examResultsBySubTab}
                 categoryAnalysisBySubTab={categoryAnalysisBySubTab}
+                periodicReportsBySubTab={periodicReportsBySubTab}
                 mainTextbooks={mainTextbooks}
                 isExamLoading={isExamLoading}
                 schoolExams={schoolExams}
@@ -2261,11 +2313,53 @@ function estimateSvgPillWidth(label: string): number {
   return Math.max(58, Math.ceil(w));
 }
 
+const ADMIN_COMPETENCY_META: Record<
+  string,
+  { textCls: string; bgCls: string; borderCls: string; barColor: string }
+> = {
+  문제해결: {
+    textCls: "text-blue-700",
+    bgCls: "bg-blue-50",
+    borderCls: "border-blue-200",
+    barColor: "#1d4ed8",
+  },
+  추론: {
+    textCls: "text-indigo-700",
+    bgCls: "bg-indigo-50",
+    borderCls: "border-indigo-200",
+    barColor: "#4338ca",
+  },
+  의사소통: {
+    textCls: "text-emerald-700",
+    bgCls: "bg-emerald-50",
+    borderCls: "border-emerald-200",
+    barColor: "#047857",
+  },
+  연결: {
+    textCls: "text-amber-700",
+    bgCls: "bg-amber-50",
+    borderCls: "border-amber-200",
+    barColor: "#b45309",
+  },
+  정보처리: {
+    textCls: "text-cyan-700",
+    bgCls: "bg-cyan-50",
+    borderCls: "border-cyan-200",
+    barColor: "#0e7490",
+  },
+};
+
+function fmtAdminScore(val: any): string {
+  const r = roundScore(Number(val) || 0);
+  return Number.isInteger(r) ? String(r) : r.toFixed(1);
+}
+
 function ExamTab({
   activeExamSubTab,
   setActiveExamSubTab,
   examResultsBySubTab,
   categoryAnalysisBySubTab,
+  periodicReportsBySubTab,
   mainTextbooks,
   isExamLoading,
   schoolExams,
@@ -2276,6 +2370,7 @@ function ExamTab({
   setActiveExamSubTab: (sub: TestSubTabId) => void;
   examResultsBySubTab: Record<TestSubTabId, any[]>;
   categoryAnalysisBySubTab: Record<"weekly" | "weekly_incorrect", any[]>;
+  periodicReportsBySubTab: Record<"midterm" | "quarterly", any[]>;
   mainTextbooks: any[];
   isExamLoading: boolean;
   schoolExams: any[];
@@ -2286,6 +2381,12 @@ function ExamTab({
   const params = useParams();
   const studentId = params.id as string;
   const growthScrollRef = useRef<HTMLDivElement | null>(null);
+  const [selectedPeriodicIdxByTab, setSelectedPeriodicIdxByTab] = useState<
+    Record<"midterm" | "quarterly", number>
+  >({
+    midterm: 0,
+    quarterly: 0,
+  });
 
   // 가로 스크롤 막대그래프가 열릴 때 가장 최근 성적(오른쪽 끝)이 보이도록 자동 스크롤
   useEffect(() => {
@@ -2348,7 +2449,25 @@ function ExamTab({
       if (mode === "weekly_incorrect") return `${r.week_num}주차 오답`;
       if (mode === "weekly") return `${r.week_num}주차 평가`;
     }
+    if (mode === "quarterly" || mode === "midterm") {
+      const courseStr = String(r.sub_title || r.major_grade || "").trim();
+      if (courseStr) {
+        const compact = courseStr.replace(/^초등\s*/, "초").replace(/^중등\s*/, "중");
+        return compact.length > 10 ? `${compact.substring(0, 10)}..` : compact;
+      }
+    }
     return t.length > 8 ? `${t.substring(0, 8)}..` : t;
+  };
+
+  const formatCompactDate = (r: any) => {
+    const raw = r.effective_date || r.exam_date || r.created_at;
+    if (!raw) return "";
+    const d = new Date(raw);
+    if (isNaN(d.getTime())) return "";
+    const yy = String(d.getFullYear()).slice(2);
+    const mm = String(d.getMonth() + 1).padStart(2, "0");
+    const dd = String(d.getDate()).padStart(2, "0");
+    return `${yy}.${mm}.${dd}`;
   };
 
   const formatDateDisplay = (r: any) => {
@@ -2384,7 +2503,9 @@ function ExamTab({
     mode: TestSubTabId,
     chartHeading: string,
     chartDescription: string,
-    showCourseDivider: boolean
+    showCourseDivider: boolean,
+    selectedAssignmentId?: any,
+    onSelectAssignment?: (assignmentId: any) => void
   ) => {
     if (results.length === 0) {
       return (
@@ -2654,19 +2775,46 @@ function ExamTab({
             {/* 학생 점수 막대 */}
             {chartData.map((r: any, i: number) => {
               const cx = paddingX + i * xStep + 20;
-              const initialScore = r.original_score || 0;
-              const finalScore = isPeriodicMode ? initialScore : (r.final_score || initialScore);
+              const initialScore = Number(r.original_score) || 0;
+              const finalScore = isPeriodicMode ? initialScore : (Number(r.final_score) || initialScore);
               const yInitial = getY(initialScore);
               const yFinal = getY(finalScore);
-              const barWidth = 32;
+              const barWidth = isPeriodicMode ? 36 : 32;
               const shortTitle = formatShortBarLabel(r, mode);
+              const subDateLabel = isPeriodicMode ? formatCompactDate(r) : "";
+              const isSelectedBar =
+                isPeriodicMode &&
+                selectedAssignmentId != null &&
+                String(r.assignment_id) === String(selectedAssignmentId);
+
               return (
-                <g key={`bar-${i}`}>
+                <g
+                  key={`bar-${i}`}
+                  onClick={
+                    isPeriodicMode && onSelectAssignment
+                      ? () => onSelectAssignment(r.assignment_id)
+                      : undefined
+                  }
+                  className={isPeriodicMode && onSelectAssignment ? "cursor-pointer" : undefined}
+                >
                   <title>
                     {isPeriodicMode
-                      ? `${r.title} (${formatDateDisplay(r)}) - 내 점수 ${initialScore}점 / 평균 ${r.class_init_avg}점`
-                      : `${r.title} (${formatDateDisplay(r)}) - 최초 ${initialScore}점 / 최종 ${finalScore}점`}
+                      ? `${r.sub_title ? `[${r.sub_title}] ` : ""}${r.title} (${formatDateDisplay(r)}) - 내 점수 ${fmtAdminScore(initialScore)}점 / 응시자 평균 ${fmtAdminScore(r.class_init_avg)}점`
+                      : `${r.title} (${formatDateDisplay(r)}) - 최초 ${fmtAdminScore(initialScore)}점 / 최종 ${fmtAdminScore(finalScore)}점`}
                   </title>
+                  {isSelectedBar && (
+                    <rect
+                      x={cx - barWidth / 2 - 5}
+                      y={getY(100) - 4}
+                      width={barWidth + 10}
+                      height={plotHeight + 8}
+                      fill="#ecfdf5"
+                      stroke="#10b981"
+                      strokeWidth="1.5"
+                      strokeDasharray="3 2"
+                      rx="8"
+                    />
+                  )}
                   {!isPeriodicMode && finalScore > 0 && (
                     <rect
                       x={cx - barWidth / 2}
@@ -2684,14 +2832,33 @@ function ExamTab({
                       y={yInitial}
                       width={barWidth}
                       height={height - paddingBottom - yInitial}
-                      fill="#002864"
+                      fill={isPeriodicMode ? (isSelectedBar ? "#1e493b" : "#0f3d2e") : "#002864"}
                       rx="6"
                       className="transition-all duration-500 hover:opacity-90"
                     />
                   )}
-                  <text x={cx} y={height - 15} fontSize="10" fill="#64748b" textAnchor="middle" fontWeight="bold">
+                  <text
+                    x={cx}
+                    y={isPeriodicMode ? height - 20 : height - 15}
+                    fontSize="10"
+                    fill={isSelectedBar ? "#0f766e" : "#475569"}
+                    textAnchor="middle"
+                    fontWeight="800"
+                  >
                     {shortTitle}
                   </text>
+                  {isPeriodicMode && subDateLabel && (
+                    <text
+                      x={cx}
+                      y={height - 7}
+                      fontSize="9"
+                      fill="#94a3b8"
+                      textAnchor="middle"
+                      fontWeight="700"
+                    >
+                      {subDateLabel}
+                    </text>
+                  )}
                 </g>
               );
             })}
@@ -2730,11 +2897,22 @@ function ExamTab({
             {chartData.map((r: any, i: number) => {
               const cx = paddingX + i * xStep + 20;
               const topScore = isPeriodicMode
-                ? (r.original_score || 0)
-                : (r.final_score || r.original_score || 0);
+                ? (Number(r.original_score) || 0)
+                : (Number(r.final_score) || Number(r.original_score) || 0);
+              const labelY = isPeriodicMode
+                ? Math.max(22, getY(topScore) - 8)
+                : getY(100) - 10;
               return topScore > 0 ? (
-                <text key={`text-${i}`} x={cx} y={getY(100) - 10} fontSize="13" fill="#1e3a8a" textAnchor="middle" fontWeight="900">
-                  {topScore}
+                <text
+                  key={`text-${i}`}
+                  x={cx}
+                  y={labelY}
+                  fontSize="12.5"
+                  fill={isPeriodicMode ? "#1e493b" : "#1e3a8a"}
+                  textAnchor="middle"
+                  fontWeight="900"
+                >
+                  {fmtAdminScore(topScore)}
                 </text>
               ) : null;
             })}
@@ -2814,11 +2992,12 @@ function ExamTab({
 
         <div className="flex flex-wrap items-center justify-between gap-1.5 mt-auto pt-1">
           <div className="flex flex-wrap gap-1">
-            {ex.oCount > 0 && <span className="bg-emerald-50 text-emerald-600 border border-emerald-200 px-1.5 py-0.5 rounded text-xs font-bold">O 정답 ({ex.oCount})</span>}
+            {ex.oCount > 0 && <span className="bg-emerald-50 text-emerald-600 border border-emerald-200 px-1.5 py-0.5 rounded text-xs font-bold">○ 정답 ({ex.oCount})</span>}
+            {(ex.triCount || 0) > 0 && <span className="bg-amber-50 text-amber-600 border border-amber-200 px-1.5 py-0.5 rounded text-xs font-bold">△ 부분 ({ex.triCount})</span>}
             {!isPeriodicEval && ex.roCount > 0 && <span className="bg-blue-50 text-blue-600 border border-blue-200 px-1.5 py-0.5 rounded text-xs font-bold">RO 정정 ({ex.roCount})</span>}
             {!isPeriodicEval && ex.toCount > 0 && <span className="bg-teal-50 text-teal-600 border border-teal-200 px-1.5 py-0.5 rounded text-xs font-bold">TO 힌트 ({ex.toCount})</span>}
             {!isPeriodicEval && (ex.tcCount || 0) > 0 && <span className="bg-violet-50 text-violet-600 border border-violet-200 px-1.5 py-0.5 rounded text-xs font-bold">TC 선생님고침 ({ex.tcCount})</span>}
-            {ex.xCount > 0 && <span className="bg-rose-50 text-rose-500 border border-rose-200 px-1.5 py-0.5 rounded text-xs font-bold">X 오답 ({ex.xCount})</span>}
+            {ex.xCount > 0 && <span className="bg-rose-50 text-rose-500 border border-rose-200 px-1.5 py-0.5 rounded text-xs font-bold">× 오답 ({ex.xCount})</span>}
             {!isPeriodicEval && ex.xCount === 0 && ex.isAllResolved && (ex.roCount > 0 || ex.toCount > 0 || (ex.tcCount || 0) > 0 || final < 100) && (
               <span className="bg-emerald-50 text-emerald-700 border border-emerald-200 px-1.5 py-0.5 rounded text-xs font-bold">✓ 마무리 완료</span>
             )}
@@ -2959,41 +3138,892 @@ function ExamTab({
     );
   };
 
+  const renderPeriodicQuestionSliceTable = (
+    questions: any[],
+    startIdx: number,
+    endIdx: number,
+    hideQuestionPoints: boolean
+  ) => {
+    const slice = questions.slice(startIdx, endIdx);
+    if (slice.length === 0) return null;
+    const totalCols = Math.max(slice.length, Math.min(15, endIdx - startIdx));
+    const emptyCount = Math.max(0, totalCols - slice.length);
+
+    return (
+      <div className="overflow-x-auto rounded-lg border border-slate-300 bg-white">
+        <table className="w-full min-w-[640px] table-fixed border-collapse text-center">
+          <tbody>
+            {/* 1행: 문항 번호 */}
+            <tr className="bg-slate-100/90 border-b border-slate-300">
+              <th className="w-[74px] py-1.5 px-1 text-[11px] font-extrabold text-slate-700 border-r border-slate-300">
+                문항
+              </th>
+              {slice.map((q: any) => (
+                <td
+                  key={q.qNum}
+                  className="py-1.5 px-0.5 text-xs font-black text-slate-800 border-r border-slate-200 last:border-r-0 tabular-nums"
+                >
+                  <span>{q.qNum}</span>
+                  {q.subCount > 1 && (
+                    <span
+                      className="text-[10px] font-bold text-indigo-600 ml-0.5"
+                      title={`서브문항 ${q.subCount}개로 구성된 대문항`}
+                    >
+                      ({q.subCount})
+                    </span>
+                  )}
+                </td>
+              ))}
+              {Array.from({ length: emptyCount }).map((_, idx) => (
+                <td
+                  key={`empty-h-${idx}`}
+                  className="py-1.5 bg-slate-50 border-r border-slate-200 last:border-r-0"
+                />
+              ))}
+            </tr>
+
+            {/* 2행: 교과역량 */}
+            <tr className="bg-white border-b border-slate-200">
+              <th className="py-1.5 px-1 text-[10.5px] font-bold text-slate-600 bg-slate-50 border-r border-slate-300">
+                교과역량
+              </th>
+              {slice.map((q: any) => {
+                const topicLabel = [q.unitName, q.detailTopic]
+                  .filter(Boolean)
+                  .filter((v, i, arr) => arr.indexOf(v) === i)
+                  .join(" > ");
+                return (
+                  <td
+                    key={q.qNum}
+                    title={topicLabel ? `${q.qNum}번 단원/유형: ${topicLabel}` : `${q.qNum}번`}
+                    className="py-1 px-0.5 border-r border-slate-200 last:border-r-0 align-middle"
+                  >
+                    <div className="flex flex-col items-center justify-center leading-tight gap-0.5">
+                      {(q.competencies || []).map((comp: string, cIdx: number) => {
+                        const meta = ADMIN_COMPETENCY_META[comp] || { textCls: "text-slate-700" };
+                        return (
+                          <span
+                            key={comp}
+                            className={`${meta.textCls} whitespace-nowrap ${
+                              cIdx === 0
+                                ? "text-[10.5px] font-extrabold"
+                                : "text-[9px] font-semibold opacity-80"
+                            }`}
+                          >
+                            {comp}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </td>
+                );
+              })}
+              {Array.from({ length: emptyCount }).map((_, idx) => (
+                <td
+                  key={`empty-c-${idx}`}
+                  className="py-1 bg-slate-50 border-r border-slate-200 last:border-r-0"
+                />
+              ))}
+            </tr>
+
+            {/* 3행: 배점 · 정답률 */}
+            <tr className="bg-white border-b border-slate-200">
+              <th className="py-1.5 px-1 text-[10.5px] font-bold text-slate-600 bg-slate-50 border-r border-slate-300">
+                {hideQuestionPoints ? "정답률" : "배점·정답률"}
+              </th>
+              {slice.map((q: any) => {
+                const tierCls =
+                  q.diffTier === "KILLER"
+                    ? "text-purple-700 font-extrabold"
+                    : q.diffTier === "BASIC"
+                    ? "text-emerald-700 font-bold"
+                    : "text-slate-600 font-semibold";
+                return (
+                  <td
+                    key={q.qNum}
+                    className={`py-1 px-0.5 text-[10px] border-r border-slate-200 last:border-r-0 tabular-nums whitespace-nowrap ${tierCls}`}
+                  >
+                    {hideQuestionPoints
+                      ? `${q.questionAccPct}%`
+                      : `${fmtAdminScore(q.maxScore)}점·${q.questionAccPct}%`}
+                  </td>
+                );
+              })}
+              {Array.from({ length: emptyCount }).map((_, idx) => (
+                <td
+                  key={`empty-p-${idx}`}
+                  className="py-1 bg-slate-50 border-r border-slate-200 last:border-r-0"
+                />
+              ))}
+            </tr>
+
+            {/* 4행: 결과 (○ / △ / ×) 및 부분점수·채점기호 툴팁 */}
+            <tr>
+              <th className="py-1.5 px-1 text-[11px] font-extrabold text-slate-700 bg-slate-50 border-r border-slate-300">
+                결과
+              </th>
+              {slice.map((q: any) => {
+                const isO = q.status === "O";
+                const isTri = q.status === "TRI";
+                const subGrades: any[] = Array.isArray(q.subGrades) ? q.subGrades : [];
+                const subCodeSummary =
+                  subGrades.length > 1
+                    ? subGrades
+                        .map(
+                          (sg, sIdx) =>
+                            `(${sIdx + 1}) ${sg.code || "-"} [${fmtAdminScore(sg.earned)}/${fmtAdminScore(sg.subScore)}점]`
+                        )
+                        .join(", ")
+                    : subGrades.length === 1 && subGrades[0].code
+                    ? `채점기호: ${subGrades[0].code} [${fmtAdminScore(q.initEarned)}/${fmtAdminScore(q.maxScore)}점]`
+                    : `${fmtAdminScore(q.initEarned)}/${fmtAdminScore(q.maxScore)}점`;
+                const topicLabel = [q.unitName, q.detailTopic]
+                  .filter(Boolean)
+                  .filter((v, i, arr) => arr.indexOf(v) === i)
+                  .join(" > ");
+                const tooltipText = [
+                  `${q.qNum}번 (${isO ? "○ 완답" : isTri ? "△ 부분점수" : "× 오답"})`,
+                  topicLabel ? `단원: ${topicLabel}` : "",
+                  subCodeSummary,
+                ]
+                  .filter(Boolean)
+                  .join(" | ");
+
+                return (
+                  <td
+                    key={q.qNum}
+                    title={tooltipText}
+                    className={`py-1.5 px-0.5 border-r border-slate-200 last:border-r-0 align-middle ${
+                      isO
+                        ? "bg-emerald-50/70 text-emerald-600"
+                        : isTri
+                        ? "bg-amber-50/80 text-amber-600"
+                        : "bg-rose-50/60 text-rose-500"
+                    }`}
+                  >
+                    <div className="flex flex-col items-center justify-center leading-none">
+                      <span className="text-[15px] font-black">
+                        {isO ? "○" : isTri ? "△" : "×"}
+                      </span>
+                      {isTri && !hideQuestionPoints && (
+                        <span className="text-[9px] font-extrabold text-amber-700 mt-0.5 tabular-nums">
+                          {fmtAdminScore(q.initEarned)}/{fmtAdminScore(q.maxScore)}
+                        </span>
+                      )}
+                    </div>
+                  </td>
+                );
+              })}
+              {Array.from({ length: emptyCount }).map((_, idx) => (
+                <td
+                  key={`empty-r-${idx}`}
+                  className="py-1.5 bg-slate-50 border-r border-slate-200 last:border-r-0"
+                />
+              ))}
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    );
+  };
+
   const renderPeriodicEvalSection = (mode: "midterm" | "quarterly", results: any[]) => {
     const isMidterm = mode === "midterm";
     const evalLabel = isMidterm ? "중간평가" : "분기평가";
     const expectedMainCount = isMidterm ? 20 : 30;
+    const reports = periodicReportsBySubTab[mode] || [];
+    const safeIdx = Math.min(
+      selectedPeriodicIdxByTab[mode] || 0,
+      Math.max(0, (reports.length || results.length) - 1)
+    );
+    const activeReport = reports[safeIdx] || null;
+    const activeSummary =
+      (activeReport
+        ? results.find((r) => String(r.assignment_id) === String(activeReport.assignment_id))
+        : null) ||
+      results[safeIdx] ||
+      null;
+
+    const handleSelectByAssignmentId = (assignmentId: any) => {
+      const targetIdx = reports.findIndex(
+        (rep) => String(rep.assignment_id) === String(assignmentId)
+      );
+      if (targetIdx >= 0) {
+        setSelectedPeriodicIdxByTab((prev) => ({ ...prev, [mode]: targetIdx }));
+      } else {
+        const resIdx = results.findIndex(
+          (r) => String(r.assignment_id) === String(assignmentId)
+        );
+        if (resIdx >= 0) {
+          setSelectedPeriodicIdxByTab((prev) => ({ ...prev, [mode]: resIdx }));
+        }
+      }
+    };
+
+    if (results.length === 0) {
+      return (
+        <div className="bg-white p-10 rounded-xl border border-slate-200 shadow-sm text-center">
+          <div className="text-sm font-bold text-slate-400">
+            응시한 {evalLabel} 기록이 없습니다.
+          </div>
+          <p className="text-xs text-slate-400 mt-1">
+            {evalLabel} 채점(O/X 또는 abc·xyz·pq)이 완료되면 성적 추이 그래프와 문항별 상세 점수표가 자동으로 표시됩니다.
+          </p>
+        </div>
+      );
+    }
+
+    const reportByAssignMap = new Map<string, any>();
+    reports.forEach((rep) => reportByAssignMap.set(String(rep.assignment_id), rep));
 
     return (
       <div className="space-y-6">
-        {results.length > 0 &&
-          renderGrowthChart(
-            results,
-            mode,
-            `${evalLabel} 성적 추이 (나 vs 응시자 평균)`,
-            `응시한 ${evalLabel}(기본 메인 ${expectedMainCount}문항)의 점수 및 동일 시험지 응시자 평균 비교입니다.`,
-            false
-          )}
+        {/* 1. 상단 분기별/회차별 막대그래프 (막대 클릭 시 아래 상세 점수표 연동) */}
+        {renderGrowthChart(
+          results,
+          mode,
+          `${evalLabel} 성적 추이 막대그래프 (나 vs 응시자 평균)`,
+          `응시한 ${evalLabel}(기본 메인 ${expectedMainCount}문항 · abc/xyz/pq 부분점수 및 서브문항 배점 반영)의 원점수 및 동일 시험지 응시자 평균 비교입니다. 막대를 클릭하면 아래 상세 점수표가 전환됩니다.`,
+          false,
+          activeReport?.assignment_id ?? activeSummary?.assignment_id,
+          handleSelectByAssignmentId
+        )}
 
-        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
-          <div className="flex items-center justify-between mb-4 border-b border-slate-100 pb-2">
-            <h3 className="font-bold text-slate-700 text-[13px] flex items-center gap-1.5">
-              <span className={`w-1 h-3 rounded-full ${isMidterm ? "bg-indigo-500" : "bg-fuchsia-500"}`}></span>
-              {evalLabel} 응시 및 채점 기록
-            </h3>
-            <span className="text-xs font-bold text-slate-400">총 {results.length}건</span>
+        {/* 2. 회차별 종합 성적 요약 비교표 (한눈에 보는 분기별 점수표) */}
+        <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div className="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60">
+            <div className="flex items-center gap-2">
+              <span
+                className={`w-1.5 h-4 rounded-full ${
+                  isMidterm ? "bg-indigo-600" : "bg-[#1e493b]"
+                }`}
+              />
+              <h3 className="font-extrabold text-slate-800 text-[13.5px]">
+                {evalLabel} 회차별 성적 비교 요약표
+              </h3>
+              <span className="text-[11px] font-bold text-slate-400">
+                (행 클릭 시 하단 문항별 정오표 및 상세 분석 전환)
+              </span>
+            </div>
+            <span className="text-xs font-bold text-slate-500">
+              총 {results.length}회 응시
+            </span>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {results.length === 0 ? (
-              <div className="col-span-full text-xs text-slate-400 text-center py-10 bg-slate-50 rounded-xl font-bold">
-                응시한 {evalLabel} 기록이 없습니다.
-              </div>
-            ) : (
-              results.map((ex, i) => renderExamRecordCard(ex, i, true))
-            )}
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[920px] text-xs border-collapse">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 whitespace-nowrap">
+                  <th className="py-2.5 px-4 text-left font-extrabold whitespace-nowrap">시행일</th>
+                  <th className="py-2.5 px-3 text-left font-extrabold whitespace-nowrap">과정 · 평가명</th>
+                  <th className="py-2.5 px-3 text-center font-extrabold whitespace-nowrap">원점수</th>
+                  <th className="py-2.5 px-3 text-center font-extrabold whitespace-nowrap">응시자 평균</th>
+                  <th className="py-2.5 px-3 text-center font-extrabold whitespace-nowrap">평균 대비</th>
+                  <th className="py-2.5 px-3 text-center font-extrabold whitespace-nowrap">
+                    문항 결과 (○ / △ / ×)
+                  </th>
+                  <th className="py-2.5 px-3 text-center font-extrabold whitespace-nowrap">
+                    체감 난이도별 성취율
+                  </th>
+                  <th className="py-2.5 px-4 text-right font-extrabold whitespace-nowrap">상세 · 리포트</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {results.map((ex, idx) => {
+                  const rep = reportByAssignMap.get(String(ex.assignment_id));
+                  const isSelectedRow =
+                    String(ex.assignment_id) ===
+                    String(activeReport?.assignment_id ?? activeSummary?.assignment_id);
+                  const myScore = roundScore(rep?.initTotalScore ?? ex.original_score ?? 0);
+                  const avgScore = roundScore(rep?.cohortAvgInit ?? ex.class_init_avg ?? 0);
+                  const diffScore = roundScore(myScore - avgScore);
+                  const oCnt = rep?.fullCorrectCount ?? ex.oCount ?? 0;
+                  const triCnt = rep?.partialCount ?? ex.triCount ?? 0;
+                  const xCnt = rep?.wrongCount ?? ex.xCount ?? 0;
+                  const courseTag = rep?.courseBadge || ex.sub_title || ex.major_grade || "";
+                  const diffRows: any[] = rep?.diffRows || [];
+                  const basicRow = diffRows.find((d) => d.key === "BASIC");
+                  const midRow = diffRows.find((d) => d.key === "MID");
+                  const killerRow = diffRows.find((d) => d.key === "KILLER");
+
+                  return (
+                    <tr
+                      key={ex.assignment_id || idx}
+                      onClick={() => handleSelectByAssignmentId(ex.assignment_id)}
+                      className={`cursor-pointer transition-colors ${
+                        isSelectedRow
+                          ? "bg-emerald-50/50 hover:bg-emerald-50/80"
+                          : "hover:bg-slate-50"
+                      }`}
+                    >
+                      <td className="py-3 px-4 font-bold text-slate-600 tabular-nums whitespace-nowrap">
+                        <div className="flex items-center gap-1.5 whitespace-nowrap">
+                          {isSelectedRow && (
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#1e493b] shrink-0" />
+                          )}
+                          <span>{formatDateDisplay(ex)}</span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 whitespace-nowrap">
+                        <div className="flex items-center gap-1.5 whitespace-nowrap">
+                          {courseTag && (
+                            <span className="text-[11px] font-extrabold bg-[#1e493b]/10 text-[#1e493b] px-2 py-0.5 rounded whitespace-nowrap shrink-0">
+                              {courseTag}
+                            </span>
+                          )}
+                          <span className="font-extrabold text-slate-800 whitespace-nowrap">{ex.title}</span>
+                          {ex.main_question_count > 0 && (
+                            <span className="text-[10.5px] font-semibold text-slate-400 whitespace-nowrap shrink-0">
+                              ({ex.main_question_count}문항
+                              {ex.total_item_count > ex.main_question_count
+                                ? ` · 세부 ${ex.total_item_count}`
+                                : ""}
+                              )
+                            </span>
+                          )}
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-center whitespace-nowrap">
+                        <span className="text-[14px] font-black text-[#1e493b] tabular-nums whitespace-nowrap">
+                          {fmtAdminScore(myScore)}점
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 text-center font-bold text-slate-600 tabular-nums whitespace-nowrap">
+                        {fmtAdminScore(avgScore)}점
+                        {(rep?.cohortSampleCount || ex.takers || 0) > 1 && (
+                          <span className="text-[10.5px] text-slate-400 font-semibold ml-1 whitespace-nowrap">
+                            ({rep?.cohortSampleCount || ex.takers}명)
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-3 px-3 text-center tabular-nums whitespace-nowrap">
+                        <span
+                          className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-extrabold whitespace-nowrap ${
+                            diffScore > 0
+                              ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                              : diffScore < 0
+                              ? "bg-rose-50 text-rose-600 border border-rose-200"
+                              : "bg-slate-100 text-slate-600"
+                          }`}
+                        >
+                          {diffScore > 0
+                            ? `+${fmtAdminScore(diffScore)}점`
+                            : diffScore < 0
+                            ? `${fmtAdminScore(diffScore)}점`
+                            : "평균 동일"}
+                        </span>
+                      </td>
+                      <td className="py-3 px-3 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1.5 font-extrabold text-[11px] tabular-nums whitespace-nowrap">
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap shrink-0">
+                            ○ {oCnt}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 whitespace-nowrap shrink-0">
+                            △ {triCnt}
+                          </span>
+                          <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-600 border border-rose-200 whitespace-nowrap shrink-0">
+                            × {xCnt}
+                          </span>
+                        </div>
+                      </td>
+                      <td className="py-3 px-3 text-center whitespace-nowrap">
+                        {diffRows.length > 0 ? (
+                          <div className="inline-flex items-center gap-1 text-[10.5px] font-bold tabular-nums whitespace-nowrap">
+                            {basicRow && basicRow.qCount > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-teal-50 text-teal-700 whitespace-nowrap shrink-0">
+                                기본 {basicRow.initPct}%
+                              </span>
+                            )}
+                            {midRow && midRow.qCount > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 whitespace-nowrap shrink-0">
+                                응용 {midRow.initPct}%
+                              </span>
+                            )}
+                            {killerRow && killerRow.qCount > 0 && (
+                              <span className="px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 whitespace-nowrap shrink-0">
+                                심화 {killerRow.initPct}%
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400">-</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center justify-end gap-1.5 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openExamReview(ex);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-[11px] font-extrabold transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1"
+                            title="세부 채점표(abc/xyz/pq 또는 O/X) 열기"
+                          >
+                            📝 채점표
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              window.open(
+                                `/print/eval-report?assignment_id=${ex.assignment_id}`,
+                                "_blank"
+                              );
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-[#1e493b] hover:bg-[#122e25] text-white text-[11px] font-extrabold shadow-sm transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1"
+                            title="A4 1페이지 성적 분석 리포트 새 창 열기"
+                          >
+                            📊 리포트
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
           </div>
         </div>
+
+        {/* 3. 선택 회차 디테일 점수표 (진단평가 리포트 상단형 1~30번 ○/△/× 정오표 + 난이도·교과역량 심층 점수표) */}
+        {activeReport && (
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden space-y-6 p-6">
+            {/* 3-A. 선택 회차 상단 종합 스코어 헤더 */}
+            <div className="rounded-xl bg-gradient-to-r from-[#1e493b] via-[#173a2f] to-[#0f251d] text-white p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-sm">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="px-2.5 py-0.5 rounded-md bg-white/15 text-emerald-100 text-xs font-extrabold">
+                    과정: {activeReport.courseBadge || evalLabel}
+                  </span>
+                  <span className="text-xs font-bold text-emerald-100/80 tabular-nums">
+                    시행일:{" "}
+                    {activeSummary
+                      ? formatDateDisplay(activeSummary)
+                      : formatDateDisplay(activeReport)}
+                  </span>
+                  <span className="text-xs font-semibold text-emerald-200/80">
+                    · 메인 {activeReport.totalMainQuestions}문항
+                    {activeReport.totalSubItems > activeReport.totalMainQuestions
+                      ? ` (세부 ${activeReport.totalSubItems}문항)`
+                      : ""}
+                  </span>
+                </div>
+                <h3 className="text-lg font-black tracking-tight text-white">
+                  {activeReport.title} — 상세 채점 및 영역별 점수표
+                </h3>
+                <p className="text-[11.5px] text-emerald-100/80 font-medium">
+                  채점 기호(abc / xyz / pq 및 O / X) 기준 완답은{" "}
+                  <strong className="text-emerald-300">○</strong>, 부분점수(q 등) 또는 서브문항
+                  일부 정답은 <strong className="text-amber-300">△</strong>, 오답은{" "}
+                  <strong className="text-rose-300">×</strong>로 표시됩니다. (각 문항에 마우스를
+                  올리면 세부 채점기호와 단원을 확인할 수 있습니다)
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <div className="bg-white/10 border border-white/15 rounded-xl px-4 py-2.5 text-right">
+                  <div className="text-[11px] font-bold text-emerald-200">원점수 종합 성적</div>
+                  <div className="flex items-baseline justify-end gap-1 mt-0.5">
+                    <span className="text-3xl font-black leading-none tabular-nums">
+                      {fmtAdminScore(activeReport.initTotalScore)}
+                    </span>
+                    <span className="text-xs font-bold text-emerald-100">점 / 100</span>
+                  </div>
+                </div>
+
+                <div className="bg-white/10 border border-white/15 rounded-xl px-4 py-2.5 space-y-1">
+                  <div className="flex items-center justify-between gap-3 text-xs">
+                    <span className="text-emerald-100/85 font-bold">응시자 평균</span>
+                    <span className="font-black tabular-nums">
+                      {fmtAdminScore(activeReport.cohortAvgInit)}점
+                      {(() => {
+                        const diff = roundScore(
+                          (activeReport.initTotalScore || 0) - (activeReport.cohortAvgInit || 0)
+                        );
+                        if (diff === 0) return null;
+                        return (
+                          <span
+                            className={`ml-1.5 text-[11px] ${
+                              diff > 0 ? "text-emerald-300" : "text-rose-200"
+                            }`}
+                          >
+                            ({diff > 0 ? `+${fmtAdminScore(diff)}` : fmtAdminScore(diff)})
+                          </span>
+                        );
+                      })()}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 text-[11px] font-extrabold tabular-nums">
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-200">
+                      ○ 정답 {activeReport.fullCorrectCount}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-400/25 text-amber-200">
+                      △ 부분 {activeReport.partialCount}
+                    </span>
+                    <span className="px-2 py-0.5 rounded-full bg-rose-400/20 text-rose-200">
+                      × 오답 {activeReport.wrongCount}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1.5">
+                  {activeSummary && (
+                    <button
+                      type="button"
+                      onClick={() => openExamReview(activeSummary)}
+                      className="px-3 py-1.5 rounded-lg bg-white text-[#1e493b] hover:bg-emerald-50 text-xs font-extrabold shadow-sm transition-colors whitespace-nowrap"
+                    >
+                      📝 채점 상세 / 수정
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      window.open(
+                        `/print/eval-report?assignment_id=${activeReport.assignment_id}`,
+                        "_blank"
+                      )
+                    }
+                    className="px-3 py-1.5 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-300/40 text-white text-xs font-extrabold transition-colors whitespace-nowrap"
+                  >
+                    🖨️ 인쇄용 A4 리포트
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* 3-B. 진단평가 리포트 상단 스타일 1~30번 문항별 상세 채점 결과표 */}
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h4 className="text-[13.5px] font-extrabold text-slate-800 flex items-center gap-1.5">
+                  <span className="w-1.5 h-3.5 rounded-full bg-[#1e493b]" />
+                  문항별 상세 채점 결과표 (1~{activeReport.totalMainQuestions}번)
+                </h4>
+                <div className="flex flex-wrap items-center gap-3 text-[11px] font-bold text-slate-500">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="text-emerald-600 font-black">○</span> 완답(100%)
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="text-amber-600 font-black">△</span> 부분점수(q 등) · 서브문항 일부 정답
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="text-rose-500 font-black">×</span> 오답(0점)
+                  </span>
+                </div>
+              </div>
+
+              {(() => {
+                const qs: any[] = activeReport.questions || [];
+                const rowSize = qs.length <= 20 ? 10 : 15;
+                const slices: { start: number; end: number }[] = [];
+                for (let s = 0; s < qs.length; s += rowSize) {
+                  slices.push({ start: s, end: Math.min(qs.length, s + rowSize) });
+                }
+                return (
+                  <div className="space-y-2.5">
+                    {slices.map((sl) => (
+                      <div key={sl.start}>
+                        {renderPeriodicQuestionSliceTable(
+                          qs,
+                          sl.start,
+                          sl.end,
+                          Boolean(activeReport.hideQuestionPoints)
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* 3-C. 하단 2열 심층 점수표: 체감 난이도별 득점표 & 5대 수학 교과역량 성취표 */}
+            <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
+              {/* 좌측: 체감 난이도 구간별 상세 점수표 */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4 flex flex-col gap-3.5">
+                <div className="flex items-center justify-between">
+                  <h4 className="text-[13px] font-extrabold text-slate-800 flex items-center gap-1.5">
+                    <span className="w-1.5 h-3.5 rounded-full bg-teal-600" />
+                    체감 난이도 구간별 상세 점수표
+                  </h4>
+                  <span className="text-[11px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-100 px-2 py-0.5 rounded">
+                    문항 정답률 기준 3단계
+                  </span>
+                </div>
+
+                <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 whitespace-nowrap">
+                        <th className="py-2 px-3 text-left font-extrabold whitespace-nowrap">체감 난이도 구간</th>
+                        <th className="py-2 px-2 text-center font-extrabold whitespace-nowrap">문항수</th>
+                        <th className="py-2 px-2 text-center font-extrabold whitespace-nowrap">배점합</th>
+                        <th className="py-2 px-2 text-center font-extrabold whitespace-nowrap">평균</th>
+                        <th className="py-2 px-2 text-center font-extrabold whitespace-nowrap bg-emerald-50/50 text-[#1e493b]">
+                          내 득점
+                        </th>
+                        <th className="py-2 px-3 text-left font-extrabold whitespace-nowrap w-36">
+                          성취율 (나 vs 평균)
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(activeReport.diffRows || []).map((row: any) => {
+                        const isEmpty = row.qCount === 0;
+                        const barColor =
+                          row.key === "KILLER"
+                            ? "#7c3aed"
+                            : row.key === "MID"
+                            ? "#1d4ed8"
+                            : "#0f766e";
+                        return (
+                          <tr key={row.key} className={isEmpty ? "opacity-45" : ""}>
+                            <td className="py-2.5 px-3 font-extrabold text-slate-800 whitespace-nowrap">
+                              <span>{row.label}</span>
+                              <span className="text-[10.5px] font-semibold text-slate-400 ml-1">
+                                {row.axisRange}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-bold text-slate-600 tabular-nums whitespace-nowrap">
+                              {row.qCount}문항
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+                              {isEmpty ? "-" : `${fmtAdminScore(row.maxScore)}점`}
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+                              {isEmpty ? "-" : `${fmtAdminScore(row.cohortAvg)}점`}
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-black text-[#1e493b] bg-emerald-50/30 tabular-nums whitespace-nowrap">
+                              {isEmpty ? "-" : `${fmtAdminScore(row.initEarned)}점`}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              {isEmpty ? (
+                                <span className="text-slate-400">-</span>
+                              ) : (
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums whitespace-nowrap">
+                                    <span className="font-black text-slate-800">
+                                      {row.initPct}%
+                                    </span>
+                                    <span className="text-[10px] font-semibold text-slate-400 whitespace-nowrap">
+                                      평균 {row.cohortPct}%
+                                    </span>
+                                  </div>
+                                  <div className="w-full h-2 bg-slate-100 rounded-full relative overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full transition-all"
+                                      style={{
+                                        width: `${Math.min(100, row.initPct || 0)}%`,
+                                        backgroundColor: barColor,
+                                      }}
+                                    />
+                                    {row.cohortPct > 0 && (
+                                      <div
+                                        className="absolute top-0 bottom-0 w-0.5 bg-amber-500"
+                                        style={{ left: `${Math.min(99, row.cohortPct)}%` }}
+                                        title={`응시자 평균 성취율 ${row.cohortPct}%`}
+                                      />
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* 실수 / 고난도 정복 / 집중 보완 유형 요약 */}
+                <div className="space-y-2 text-xs">
+                  <div className="rounded-lg bg-amber-50/80 border border-amber-200 px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="font-extrabold text-amber-800 shrink-0">
+                      ⚠️ 아쉬운 기본문항 감점
+                    </span>
+                    {(activeReport.mistakeQuestions || []).length > 0 ? (
+                      <div className="flex flex-wrap justify-end gap-1">
+                        {activeReport.mistakeQuestions.map((q: any) => (
+                          <span
+                            key={q.qNum}
+                            className="text-[11px] font-bold bg-white text-amber-900 border border-amber-300 px-2 py-0.5 rounded tabular-nums"
+                          >
+                            {q.qNum}번 {q.status === "TRI" ? "△" : "×"} ({q.questionAccPct}%)
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="font-bold text-emerald-700">기본 문항 실수 없음 ✨</span>
+                    )}
+                  </div>
+
+                  <div className="rounded-lg bg-purple-50/80 border border-purple-200 px-3 py-2 flex items-center justify-between gap-2">
+                    <span className="font-extrabold text-purple-800 shrink-0">
+                      🌟 고난도 심화 완답
+                    </span>
+                    {(activeReport.killerSolvedQuestions || []).length > 0 ? (
+                      <div className="flex flex-wrap justify-end gap-1">
+                        {activeReport.killerSolvedQuestions.map((q: any) => (
+                          <span
+                            key={q.qNum}
+                            className="text-[11px] font-bold bg-white text-purple-900 border border-purple-300 px-2 py-0.5 rounded tabular-nums"
+                          >
+                            {q.qNum}번 ○ ({q.questionAccPct}%)
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-[11px] font-semibold text-slate-500">
+                        {activeReport.hasKillerQuestions
+                          ? "심화 문항 추가 도전 권장"
+                          : "해당 회차 고난도 문항 없음"}
+                      </span>
+                    )}
+                  </div>
+
+                  {(activeReport.weakTopics || []).length > 0 && (
+                    <div className="rounded-lg bg-white border border-slate-200 px-3 py-2 flex items-start justify-between gap-2">
+                      <span className="font-extrabold text-slate-700 shrink-0 pt-0.5">
+                        📌 보완 핵심 유형
+                      </span>
+                      <div className="flex flex-wrap justify-end gap-1">
+                        {activeReport.weakTopics.map((topic: string, tIdx: number) => (
+                          <span
+                            key={`${topic}-${tIdx}`}
+                            className="text-[11px] font-bold bg-slate-100 text-slate-700 px-2 py-0.5 rounded"
+                          >
+                            {topic}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 우측: 5대 수학 교과역량 성취 점수표 */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4 flex flex-col gap-3.5">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <h4 className="text-[13px] font-extrabold text-slate-800 flex items-center gap-1.5">
+                    <span className="w-1.5 h-3.5 rounded-full bg-indigo-600" />
+                    5대 수학 교과역량 성취 점수표
+                  </h4>
+                  <div className="flex items-center gap-1.5 text-[11px] font-bold">
+                    {activeReport.bestComp && (
+                      <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        강점: {activeReport.bestComp}
+                      </span>
+                    )}
+                    {activeReport.worstComp && (
+                      <span className="px-2 py-0.5 rounded bg-rose-50 text-rose-600 border border-rose-200">
+                        보완: {activeReport.worstComp}
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-white rounded-lg border border-slate-200 overflow-hidden">
+                  <table className="w-full text-xs border-collapse">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-600 whitespace-nowrap">
+                        <th className="py-2 px-3 text-left font-extrabold whitespace-nowrap">교과 역량</th>
+                        <th className="py-2 px-2 text-center font-extrabold whitespace-nowrap">문항수</th>
+                        <th className="py-2 px-2 text-center font-extrabold whitespace-nowrap">만점</th>
+                        <th className="py-2 px-2 text-center font-extrabold whitespace-nowrap">평균</th>
+                        <th className="py-2 px-2 text-center font-extrabold whitespace-nowrap bg-emerald-50/50 text-[#1e493b]">
+                          내 득점
+                        </th>
+                        <th className="py-2 px-3 text-left font-extrabold whitespace-nowrap w-36">
+                          성취율 (나 vs 평균)
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {(activeReport.compRows || []).map((row: any) => {
+                        const meta = ADMIN_COMPETENCY_META[row.name] || {
+                          textCls: "text-slate-800",
+                          barColor: "#334155",
+                        };
+                        const isEmpty = row.qCount === 0;
+                        return (
+                          <tr key={row.name} className={isEmpty ? "opacity-45" : ""}>
+                            <td className="py-2.5 px-3 font-extrabold whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0"
+                                  style={{ backgroundColor: meta.barColor }}
+                                />
+                                <span className={meta.textCls}>{row.name}</span>
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-bold text-slate-600 tabular-nums whitespace-nowrap">
+                              {row.qCount}문항
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+                              {isEmpty ? "-" : `${fmtAdminScore(row.maxScore)}점`}
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-semibold text-slate-500 tabular-nums whitespace-nowrap">
+                              {isEmpty ? "-" : `${fmtAdminScore(row.cohortAvg)}점`}
+                            </td>
+                            <td className="py-2.5 px-2 text-center font-black text-[#1e493b] bg-emerald-50/30 tabular-nums whitespace-nowrap">
+                              {isEmpty ? "-" : `${fmtAdminScore(row.initEarned)}점`}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              {isEmpty || row.initPct === null ? (
+                                <span className="text-slate-400">-</span>
+                              ) : (
+                                <div className="space-y-1">
+                                  <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums whitespace-nowrap">
+                                    <span
+                                      className={`font-black ${
+                                        row.initPct >= 80
+                                          ? "text-emerald-600"
+                                          : row.initPct < 50
+                                          ? "text-rose-500"
+                                          : "text-slate-800"
+                                      }`}
+                                    >
+                                      {row.initPct}%
+                                    </span>
+                                    {row.cohortPct !== null && (
+                                      <span className="text-[10px] font-semibold text-slate-400 whitespace-nowrap">
+                                        평균 {row.cohortPct}%
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="w-full h-2 bg-slate-100 rounded-full relative overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full transition-all"
+                                      style={{
+                                        width: `${Math.min(100, row.initPct || 0)}%`,
+                                        backgroundColor: meta.barColor,
+                                      }}
+                                    />
+                                    {row.cohortPct != null && row.cohortPct > 0 && (
+                                      <div
+                                        className="absolute top-0 bottom-0 w-0.5 bg-amber-500"
+                                        style={{ left: `${Math.min(99, row.cohortPct)}%` }}
+                                        title={`응시자 평균 성취율 ${row.cohortPct}%`}
+                                      />
+                                    )}
+                                  </div>
+                                </div>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <p className="text-[11px] text-slate-400 font-semibold leading-relaxed mt-auto">
+                  * 각 대문항에 매핑된 주 역량·보조 역량을 1:1 동일 가중치로 합산한 점수이며, 세로 주황색 마커(|)는 동일 시험지 응시자 평균 성취율 위치입니다.
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
       </div>
     );
   };
