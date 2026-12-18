@@ -119,6 +119,46 @@ const unwrap = <T,>(val: T | T[] | null | undefined): T | undefined => {
 };
 
 /**
+ * internal_chat_member 테이블에 동일 instructor_id 레코드가 중복 존재하더라도
+ * 최신 last_read_at 및 활성 상태를 병합하여 단일 참여자로 정규화합니다.
+ */
+function dedupeRoomMemberRows(
+  rows: InternalMessengerMemberRow[]
+): InternalMessengerMemberRow[] {
+  const byInstructor = new Map<string, InternalMessengerMemberRow>();
+  for (const row of rows) {
+    const id = String(row?.instructor_id || "").trim();
+    if (!id) continue;
+    const existing = byInstructor.get(id);
+    if (!existing) {
+      byInstructor.set(id, row);
+      continue;
+    }
+    const existingMs = existing.last_read_at
+      ? new Date(existing.last_read_at).getTime()
+      : 0;
+    const nextMs = row.last_read_at ? new Date(row.last_read_at).getTime() : 0;
+    const safeExistingMs = Number.isFinite(existingMs) ? existingMs : 0;
+    const safeNextMs = Number.isFinite(nextMs) ? nextMs : 0;
+    const mergedReadAt =
+      safeNextMs > safeExistingMs
+        ? row.last_read_at
+        : existing.last_read_at || row.last_read_at || null;
+
+    byInstructor.set(id, {
+      ...existing,
+      ...row,
+      is_active: existing.is_active !== false || row.is_active !== false,
+      last_read_at: mergedReadAt,
+      instructor: unwrap(existing.instructor)
+        ? existing.instructor
+        : row.instructor,
+    });
+  }
+  return Array.from(byInstructor.values());
+}
+
+/**
  * 학원/모바일 공통 메신저 접근 권한 판정 헬퍼
  * - 최고관리자(SUPER_ADMIN), 원장(ADMIN/PRINCIPAL), 본부(HQ/EXTERNAL_HQ) 계정은 기본 허용
  * - 일반 교직원은 tenant_role_permissions 의 'action_use_chat' 또는 '/messenger' 허용 여부 확인
@@ -648,10 +688,40 @@ export function useInternalMessengerEngine({
         }
       });
 
+      // 동일 room_id 에 중복 멤버십 행이 있을 경우 최신 last_read_at 기준으로 병합
+      const dedupedMyMembersMap = new Map<string, any>();
+      for (const r of rawMembers) {
+        const rid = String(r?.room_id || "");
+        if (!rid) continue;
+        const prev = dedupedMyMembersMap.get(rid);
+        if (!prev) {
+          dedupedMyMembersMap.set(rid, r);
+          continue;
+        }
+        const prevMs = prev.last_read_at
+          ? new Date(prev.last_read_at).getTime()
+          : 0;
+        const curMs = r.last_read_at ? new Date(r.last_read_at).getTime() : 0;
+        const latestRead =
+          (Number.isFinite(curMs) ? curMs : 0) >
+          (Number.isFinite(prevMs) ? prevMs : 0)
+            ? r.last_read_at
+            : prev.last_read_at || r.last_read_at || null;
+        dedupedMyMembersMap.set(rid, {
+          ...prev,
+          ...r,
+          custom_title: r.custom_title || prev.custom_title || null,
+          last_read_at: latestRead,
+          internal_chat_room:
+            unwrap(prev.internal_chat_room) ? prev.internal_chat_room : r.internal_chat_room,
+        });
+      }
+      const uniqueMyMembers = Array.from(dedupedMyMembersMap.values());
+
       let totalUnread = 0;
       const readRoomIdsForAndroid: Array<{ roomId: string; roomName?: string }> = [];
 
-      const enriched: InternalMessengerRoomItem[] = rawMembers.map((r) => {
+      const enriched: InternalMessengerRoomItem[] = uniqueMyMembers.map((r) => {
         const rid = String(r.room_id);
         const roomMeta = unwrap(r.internal_chat_room) as
           | InternalMessengerRoomMeta
@@ -1190,6 +1260,13 @@ export function useInternalMessengerEngine({
     if (!isSurfaceOpen || !enabled || !instId) return;
     if (activeView === "room" && activeRoomId) {
       const readIso = computeSafeReadIso(messages.map((m) => m.created_at));
+      setRoomMembers((prev) =>
+        prev.map((m) =>
+          String(m.instructor_id) === String(instId)
+            ? { ...m, last_read_at: readIso, is_active: true }
+            : m
+        )
+      );
       void (async () => {
         if (await canQueryChatDirect()) {
           const { error } = await supabase
@@ -1291,7 +1368,14 @@ export function useInternalMessengerEngine({
         }).catch(() => null);
         if (ctxRes?.data) {
           latestMsgs = ctxRes.data.messages || [];
-          syncedMembers = ctxRes.data.members || [];
+          const fallbackReadIso = computeSafeReadIso(
+            latestMsgs.map((m) => m.created_at)
+          );
+          syncedMembers = (ctxRes.data.members || []).map((m) =>
+            activelyViewed && String(m.instructor_id) === String(instId)
+              ? { ...m, last_read_at: fallbackReadIso, is_active: true }
+              : m
+          );
         }
       }
 
@@ -1835,9 +1919,26 @@ export function useInternalMessengerEngine({
         typedMsg = srv?.data?.message || null;
       }
       if (typedMsg) {
+        const readIso = computeSafeReadIso([typedMsg.created_at]);
         setMessages((prev) =>
           mergeChatMessagesChronologically(prev, [typedMsg!])
         );
+        setRoomMembers((prev) =>
+          prev.map((m) =>
+            String(m.instructor_id) === String(instId)
+              ? { ...m, last_read_at: readIso, is_active: true }
+              : m
+          )
+        );
+        activeChannelRef.current?.send({
+          type: "broadcast",
+          event: "room_read",
+          payload: {
+            room_id: activeRoomId,
+            instructor_id: instId,
+            last_read_at: readIso,
+          },
+        });
         void hqFetch("/api/hq/push", {
           method: "POST",
           body: {
@@ -1861,6 +1962,7 @@ export function useInternalMessengerEngine({
       const captionText = chatInput.trim();
       setUploadingFile(true);
       try {
+        const uploadedCreatedAts: string[] = [];
         for (let i = 0; i < files.length; i += 1) {
           const file = files[i];
           const att = await uploadChatAttachmentFile(file, instId);
@@ -1903,6 +2005,7 @@ export function useInternalMessengerEngine({
             typedMsg = srv?.data?.message || null;
           }
           if (typedMsg) {
+            uploadedCreatedAts.push(typedMsg.created_at);
             setMessages((prev) =>
               mergeChatMessagesChronologically(prev, [typedMsg])
             );
@@ -1919,10 +2022,18 @@ export function useInternalMessengerEngine({
         }
         if (captionText) setChatInput("");
         if (currentReply) setReplyTarget(null);
+        const safeUploadReadIso = computeSafeReadIso(uploadedCreatedAts);
+        setRoomMembers((prev) =>
+          prev.map((m) =>
+            String(m.instructor_id) === String(instId)
+              ? { ...m, last_read_at: safeUploadReadIso, is_active: true }
+              : m
+          )
+        );
         if (await canQueryChatDirect()) {
           await supabase
             .from("internal_chat_member")
-            .update({ last_read_at: new Date().toISOString() })
+            .update({ last_read_at: safeUploadReadIso })
             .eq("room_id", activeRoomId)
             .eq("instructor_id", instId);
         } else {
@@ -1931,7 +2042,7 @@ export function useInternalMessengerEngine({
             body: {
               action: "MARK_READ",
               room_id: activeRoomId,
-              last_read_at: new Date().toISOString(),
+              last_read_at: safeUploadReadIso,
             },
           }).catch(() => {});
         }
@@ -2464,19 +2575,24 @@ export function useInternalMessengerEngine({
     activeRoomId && teamHubIds.includes(String(activeRoomId))
   );
 
+  const dedupedRoomMembers = useMemo(
+    () => dedupeRoomMemberRows(roomMembers),
+    [roomMembers]
+  );
+
   const isActiveGroupRoom = Boolean(
     String(activeRoomObj?.internal_chat_room?.room_type || "").toUpperCase() ===
       "GROUP" ||
       isActiveTeamHub ||
-      roomMembers.length > 2
+      dedupedRoomMembers.length > 2
   );
 
   const activeRoomMembers = useMemo(
     () =>
       isActiveGroupRoom
-        ? roomMembers.filter((m) => m.is_active !== false)
-        : roomMembers,
-    [isActiveGroupRoom, roomMembers]
+        ? dedupedRoomMembers.filter((m) => m.is_active !== false)
+        : dedupedRoomMembers,
+    [isActiveGroupRoom, dedupedRoomMembers]
   );
 
   const isActivePinnedRoom = Boolean(

@@ -159,7 +159,8 @@ export default function AcademyUpcomingMeetingsBanner({
           }
           return true;
         }
-        // 일정 미정인 경우 최근 14일 이내 생성건만 노출
+        // 일정 미정인 경우: 이미 회의록 본문이 작성된 아카이브는 참석 요청 배너에서 제외
+        if (m.summary_notes?.trim() || m.has_summary_notes) return false;
         const createdMs = new Date(m.created_at).getTime();
         return Number.isNaN(createdMs) || nowMs - createdMs <= 14 * 86_400_000;
       })

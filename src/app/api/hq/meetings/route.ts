@@ -47,6 +47,43 @@ function normalizeIsoMillis(iso?: string | null): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
+/**
+ * 현재 시각 이후에 시작 예정인 '다가오는 일정 있는 미팅'인지 판별합니다.
+ * - 이미 시작/종료 시각이 지난 과거 회의록이거나 '일정 없음' 상시 회의록이면 false
+ */
+function isUpcomingScheduledMeeting(
+  meeting: Pick<HqMeetingItem, "has_schedule" | "start_at" | "end_at">,
+  nowMs = Date.now()
+): boolean {
+  if (!meeting.has_schedule || !meeting.start_at) return false;
+  const startMs = normalizeIsoMillis(meeting.start_at);
+  if (startMs === null || startMs <= nowMs) return false;
+  const endMs = normalizeIsoMillis(meeting.end_at);
+  if (endMs !== null && endMs <= nowMs) return false;
+  return true;
+}
+
+/**
+ * 푸시 알림 및 타 지점(원장 등) 메신저 초대/일정변경 카드를 즉시 발송해야 하는 미팅인지 판별합니다.
+ * - 지나간 회의(시작 시각 경과) 또는 일정 없는 회의록 수정·작성 시에는 절대 발송하지 않음
+ * - KST 기준 7일 이내(D-Day ~ D-7) 예정된 미래 미팅에만 즉시 발송
+ */
+function shouldSendImmediateMeetingInviteAlert(
+  meeting: Pick<HqMeetingItem, "has_schedule" | "start_at" | "end_at">,
+  nowMs = Date.now()
+): boolean {
+  if (!isUpcomingScheduledMeeting(meeting, nowMs)) return false;
+  const startMs = normalizeIsoMillis(meeting.start_at)!;
+  const toKstMidnight = (ms: number) => {
+    const kst = new Date(ms + 9 * 60 * 60 * 1000);
+    return Date.UTC(kst.getUTCFullYear(), kst.getUTCMonth(), kst.getUTCDate());
+  };
+  const diffDays = Math.round(
+    (toKstMidnight(startMs) - toKstMidnight(nowMs)) / 86_400_000
+  );
+  return diffDays >= 0 && diffDays <= 7;
+}
+
 async function readMeetingsPayload(
   supabaseAdmin: SupabaseClient
 ): Promise<StoredMeetingsPayload> {
@@ -84,6 +121,93 @@ interface MeetingCaller {
   isHq: boolean;
   isHrManager: boolean;
   isHqAdmin: boolean;
+}
+
+function isCallerExecutiveOrAdmin(caller: MeetingCaller): boolean {
+  return Boolean(
+    caller.isHqAdmin ||
+      caller.rankCode === "CEO" ||
+      caller.rankCode === "SUPER_ADMIN" ||
+      (caller.rankLevel ?? 0) >= 5
+  );
+}
+
+/**
+ * 회의록 본문(사전 안건·부서별 사전회의록·AI 요약 및 화자분리 대화록) 열람·작성 권한:
+ * 일정 자체는 본부 내에 공유하되, 회의록 본문은 [주최자 + 참석 구성원 + 대표/최고관리자]만 접근 가능.
+ */
+function isCallerMeetingParticipantOrAdmin(
+  meeting: HqMeetingItem,
+  caller: MeetingCaller
+): boolean {
+  if (isCallerExecutiveOrAdmin(caller)) return true;
+  const callerName = caller.name.trim();
+  if (
+    (meeting.organizer_id && String(meeting.organizer_id) === caller.userId) ||
+    (meeting.organizer_name && meeting.organizer_name.trim() === callerName)
+  ) {
+    return true;
+  }
+  return (meeting.attendees || []).some(
+    (a) =>
+      (a.member_id && String(a.member_id) === caller.userId) ||
+      (!a.member_id && a.name.trim() === callerName)
+  );
+}
+
+function redactMeetingMinutesForCaller(
+  meeting: HqMeetingItem,
+  caller: MeetingCaller
+): HqMeetingItem {
+  const cols = Array.isArray(meeting.pre_meeting_columns)
+    ? meeting.pre_meeting_columns
+    : [];
+  const totalPreCols = cols.length;
+  const writtenPreCols = cols.filter((c) =>
+    Boolean((c.content || "").trim())
+  ).length;
+  const hasSummary = Boolean((meeting.summary_notes || "").trim());
+  const canViewMinutes = isCallerMeetingParticipantOrAdmin(meeting, caller);
+
+  if (canViewMinutes) {
+    return {
+      ...meeting,
+      minutes_restricted: false,
+      has_summary_notes: hasSummary,
+      pre_meeting_col_count: totalPreCols,
+      pre_meeting_written_count: writtenPreCols,
+    };
+  }
+
+  return {
+    ...meeting,
+    agenda: "",
+    summary_notes: "",
+    pre_meeting_columns: [],
+    minutes_restricted: true,
+    has_summary_notes: hasSummary,
+    pre_meeting_col_count: totalPreCols,
+    pre_meeting_written_count: writtenPreCols,
+  };
+}
+
+function formatMeetingsForCaller(
+  meetings: HqMeetingItem[],
+  caller: MeetingCaller,
+  scope = ""
+): HqMeetingItem[] {
+  const filtered =
+    !caller.isHq || scope === "my_invited"
+      ? meetings.filter((m) =>
+          m.attendees.some(
+            (a) =>
+              (a.member_id && String(a.member_id) === caller.userId) ||
+              (!a.member_id && a.name === caller.name)
+          )
+        )
+      : meetings;
+
+  return filtered.map((m) => redactMeetingMinutesForCaller(m, caller));
 }
 
 /**
@@ -196,6 +320,7 @@ async function sendBranchMeetingInviteCards(
   }
 ): Promise<void> {
   try {
+    if (!shouldSendImmediateMeetingInviteAlert(params.meeting)) return;
     const cleanIds = Array.from(
       new Set(
         params.targetMemberIds
@@ -365,16 +490,11 @@ export async function GET(req: NextRequest) {
     const payload = await readMeetingsPayload(supabaseAdmin);
     const scope = req.nextUrl.searchParams.get("scope") || "";
 
-    const visibleMeetings =
-      !caller.isHq || scope === "my_invited"
-        ? payload.meetings.filter((m) =>
-            m.attendees.some(
-              (a) =>
-                (a.member_id && String(a.member_id) === caller.userId) ||
-                (!a.member_id && a.name === caller.name)
-            )
-          )
-        : payload.meetings;
+    const visibleMeetings = formatMeetingsForCaller(
+      payload.meetings,
+      caller,
+      scope
+    );
 
     return NextResponse.json({
       success: true,
@@ -468,11 +588,16 @@ export async function POST(req: NextRequest) {
         const idx = payload.meetings.findIndex((m) => m.id === id);
         if (idx === -1) return apiFail("수정할 미팅을 찾을 수 없습니다.", 404);
         const prev = payload.meetings[idx];
+        if (!isCallerMeetingParticipantOrAdmin(prev, caller)) {
+          return apiFail(
+            "회의 주최자 및 참석 구성원만 회의록을 열람·수정할 수 있습니다.",
+            403
+          );
+        }
         const canEditFull =
           prev.organizer_id === caller.userId ||
           prev.organizer_name === caller.name ||
-          caller.isHrManager ||
-          caller.isHqAdmin;
+          isCallerExecutiveOrAdmin(caller);
 
         if (!canEditFull) {
           // 일반 참석자는 회의록 요약만 업데이트 가능
@@ -487,8 +612,14 @@ export async function POST(req: NextRequest) {
             Boolean(prev.has_schedule) !== Boolean(hasSchedule) ||
             normalizeIsoMillis(prev.start_at) !== normalizeIsoMillis(startAt) ||
             normalizeIsoMillis(prev.end_at) !== normalizeIsoMillis(endAt);
+          const nextIsUpcoming = isUpcomingScheduledMeeting({
+            has_schedule: hasSchedule,
+            start_at: startAt,
+            end_at: endAt,
+          });
 
-          const nextVersion = isScheduleChanged ? prevVersion + 1 : prevVersion;
+          const nextVersion =
+            isScheduleChanged && nextIsUpcoming ? prevVersion + 1 : prevVersion;
 
           const mergedAttendees: HqMeetingAttendee[] = rawAttendees.map((att) => {
             const isCaller =
@@ -569,7 +700,10 @@ export async function POST(req: NextRequest) {
             .filter(
               (id: string) => Boolean(id) && (isScheduleChanged || !prevIds.has(id))
             );
-          if (notifyIds.length > 0) {
+          if (
+            notifyIds.length > 0 &&
+            shouldSendImmediateMeetingInviteAlert(payload.meetings[idx])
+          ) {
             void sendHqPushToMembers(supabaseAdmin, {
               targetMemberIds: notifyIds,
               excludeMemberId: caller.userId,
@@ -643,7 +777,10 @@ export async function POST(req: NextRequest) {
         const invitedIds: string[] = initialAttendees
           .map((a: HqMeetingAttendee) => String(a.member_id || "").trim())
           .filter(Boolean);
-        if (invitedIds.length > 0) {
+        if (
+          invitedIds.length > 0 &&
+          shouldSendImmediateMeetingInviteAlert(created)
+        ) {
           void sendHqPushToMembers(supabaseAdmin, {
             targetMemberIds: invitedIds,
             excludeMemberId: caller.userId,
@@ -670,7 +807,7 @@ export async function POST(req: NextRequest) {
       await writeMeetingsPayload(supabaseAdmin, payload);
       return NextResponse.json({
         success: true,
-        data: { meetings: payload.meetings },
+        data: { meetings: formatMeetingsForCaller(payload.meetings, caller) },
       });
     }
 
@@ -720,9 +857,16 @@ export async function POST(req: NextRequest) {
           const curVer = target.schedule_version || 1;
           const nextAttendees = [...target.attendees];
           const attIdx = nextAttendees.findIndex(
-            (a) => a.member_id === caller.userId || a.name === caller.name
+            (a) =>
+              (a.member_id && String(a.member_id) === caller.userId) ||
+              (!a.member_id && a.name === caller.name)
           );
-          if (!caller.isHq && attIdx === -1) {
+          const isOrganizer =
+            target.organizer_id === caller.userId ||
+            target.organizer_name === caller.name;
+
+          // 비참석자가 임의로 RSVP를 보내 참석자 명단에 편입·회의록 잠금을 우회하는 것을 차단
+          if (attIdx === -1 && !isOrganizer && !isCallerExecutiveOrAdmin(caller)) {
             return {
               nextPayload: { meetings: list },
               result: {
@@ -792,19 +936,9 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      const returnedMeetings = caller.isHq
-        ? latestMeetings
-        : latestMeetings.filter((m) =>
-            m.attendees.some(
-              (a) =>
-                (a.member_id && String(a.member_id) === caller.userId) ||
-                (!a.member_id && a.name === caller.name)
-            )
-          );
-
       return NextResponse.json({
         success: true,
-        data: { meetings: returnedMeetings },
+        data: { meetings: formatMeetingsForCaller(latestMeetings, caller) },
       });
     }
 
@@ -834,12 +968,21 @@ export async function POST(req: NextRequest) {
           }
 
           const target = list[idx];
+          if (!isCallerMeetingParticipantOrAdmin(target, caller)) {
+            return {
+              nextPayload: { meetings: list },
+              result: {
+                ok: false,
+                error: "회의 주최자 및 참석 구성원만 사전 회의록을 설정할 수 있습니다.",
+                status: 403,
+              },
+              skipWrite: true,
+            };
+          }
           const canConfigure =
             target.organizer_id === caller.userId ||
             target.organizer_name === caller.name ||
-            caller.isHrManager ||
-            caller.isHqAdmin ||
-            (caller.rankLevel ?? 0) >= 5;
+            isCallerExecutiveOrAdmin(caller);
 
           if (!canConfigure) {
             return {
@@ -888,7 +1031,7 @@ export async function POST(req: NextRequest) {
       if (!outcome.ok) return apiFail(outcome.error, outcome.status);
       return NextResponse.json({
         success: true,
-        data: { meetings: outcome.meetings },
+        data: { meetings: formatMeetingsForCaller(outcome.meetings, caller) },
       });
     }
 
@@ -943,6 +1086,17 @@ export async function POST(req: NextRequest) {
           }
 
           const target = list[idx];
+          if (!isCallerMeetingParticipantOrAdmin(target, caller)) {
+            return {
+              nextPayload: { meetings: list },
+              result: {
+                ok: false,
+                error: "회의 참석 구성원만 사전 회의록을 작성할 수 있습니다.",
+                status: 403,
+              },
+              skipWrite: true,
+            };
+          }
           const cols: HqPreMeetingDeptColumn[] = Array.isArray(
             target.pre_meeting_columns
           )
@@ -1049,7 +1203,9 @@ export async function POST(req: NextRequest) {
       if (!colOutcome.ok) return apiFail(colOutcome.error, colOutcome.status);
       return NextResponse.json({
         success: true,
-        data: { meetings: colOutcome.meetings },
+        data: {
+          meetings: formatMeetingsForCaller(colOutcome.meetings, caller),
+        },
       });
     }
 
@@ -1058,6 +1214,20 @@ export async function POST(req: NextRequest) {
       const id = String(body?.id || "").trim();
       const incomingNotes = String(body?.summary_notes ?? "").trim();
       const mode = String(body?.mode || "REPLACE").toUpperCase();
+      const rawExtraAttendees: HqMeetingAttendee[] = Array.isArray(
+        body?.add_attendees
+      )
+        ? body.add_attendees
+            .map((a: Record<string, unknown>) => ({
+              member_id: a?.member_id ? String(a.member_id) : undefined,
+              name: String(a?.name || "").trim(),
+              department: a?.department ? String(a.department) : undefined,
+              rsvp: "ATTENDING" as HqMeetingRsvpStatus,
+              responded: true,
+              responded_at: nowIso,
+            }))
+            .filter((a: HqMeetingAttendee) => a.name.length > 0)
+        : [];
       if (!id) return apiFail("미팅 ID가 필요합니다.");
 
       const sumOutcome = await mutateHqKvPayload<
@@ -1080,6 +1250,17 @@ export async function POST(req: NextRequest) {
             };
           }
           const target = list[idx];
+          if (!isCallerMeetingParticipantOrAdmin(target, caller)) {
+            return {
+              nextPayload: { meetings: list },
+              result: {
+                ok: false,
+                error: "회의 주최자 및 참석 구성원만 회의록을 작성·수정할 수 있습니다.",
+                status: 403,
+              },
+              skipWrite: true,
+            };
+          }
           const nextSummary =
             mode === "APPEND"
               ? [target.summary_notes?.trim(), incomingNotes]
@@ -1087,8 +1268,24 @@ export async function POST(req: NextRequest) {
                   .join("\n\n────────────────────\n\n")
               : incomingNotes;
 
+          const mergedAttendees = [...(target.attendees || [])];
+          for (const extra of rawExtraAttendees) {
+            const exists = mergedAttendees.some(
+              (p) =>
+                (extra.member_id && p.member_id === extra.member_id) ||
+                p.name.trim() === extra.name.trim()
+            );
+            if (!exists) {
+              mergedAttendees.push({
+                ...extra,
+                acknowledged_schedule_version: target.schedule_version || 1,
+              });
+            }
+          }
+
           list[idx] = {
             ...target,
+            attendees: mergedAttendees,
             summary_notes: nextSummary,
             updated_at: nowIso,
           };
@@ -1103,7 +1300,9 @@ export async function POST(req: NextRequest) {
       if (!sumOutcome.ok) return apiFail(sumOutcome.error, sumOutcome.status);
       return NextResponse.json({
         success: true,
-        data: { meetings: sumOutcome.meetings },
+        data: {
+          meetings: formatMeetingsForCaller(sumOutcome.meetings, caller),
+        },
       });
     }
 
@@ -1115,8 +1314,7 @@ export async function POST(req: NextRequest) {
       const canDelete =
         target.organizer_id === caller.userId ||
         target.organizer_name === caller.name ||
-        caller.isHrManager ||
-        caller.isHqAdmin;
+        isCallerExecutiveOrAdmin(caller);
       if (!canDelete) {
         return apiFail("미팅 주최자 또는 관리자만 삭제할 수 있습니다.", 403);
       }
@@ -1125,7 +1323,7 @@ export async function POST(req: NextRequest) {
       await writeMeetingsPayload(supabaseAdmin, payload);
       return NextResponse.json({
         success: true,
-        data: { meetings: payload.meetings },
+        data: { meetings: formatMeetingsForCaller(payload.meetings, caller) },
       });
     }
 

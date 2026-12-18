@@ -1,11 +1,24 @@
 // src/components/hq/meetings/HqPcAiRecorderModal.tsx
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useHqShell } from "@/components/hq/HqShellContext";
+import HqSpeakerAssignPanel from "@/components/hq/meetings/HqSpeakerAssignPanel";
 import { hqFetch } from "@/lib/hq/clientApi";
+import {
+  applySpeakerMapToAiResult,
+  applySpeakerMapToTurns,
+  extractSpeakerProfilesFromTurns,
+  resolveAssignedHqAttendeesFromSpeakerMap,
+} from "@/lib/hq/meetingSpeakerMapper";
 import { notifyHqMeetingsMutated } from "@/lib/hq/meetingsRealtime";
-import type { HqMeetingItem } from "@/lib/hq/types";
+import type { HqMeetingAttendee, HqMeetingItem } from "@/lib/hq/types";
 import {
   acquireMixedMeetingAudioSession,
   createOptimalSpeechRecorder,
@@ -52,6 +65,7 @@ interface Props {
   onApplyToForm?: (params: {
     formattedNotes: string;
     shortSummary: string;
+    extraAttendees?: HqMeetingAttendee[];
   }) => void;
   onSaved?: (updatedMeetings: HqMeetingItem[]) => void;
   onClose: () => void;
@@ -127,11 +141,18 @@ export default function HqPcAiRecorderModal({
   onSaved,
   onClose,
 }: Props) {
-  const { me } = useHqShell();
+  const { me, members, companySettings } = useHqShell();
+
+  const selectableMeetings = useMemo(
+    () => availableMeetings.filter((m) => !m.minutes_restricted),
+    [availableMeetings]
+  );
 
   // 대상 미팅 선택 ("__NEW__" 이면 새 회의록 생성)
   const [selectedMeetingId, setSelectedMeetingId] = useState<string>(
-    initialTargetMeeting?.id || "__NEW__"
+    initialTargetMeeting && !initialTargetMeeting.minutes_restricted
+      ? initialTargetMeeting.id
+      : "__NEW__"
   );
   const [newMeetingTitle, setNewMeetingTitle] = useState<string>("");
 
@@ -159,6 +180,22 @@ export default function HqPcAiRecorderModal({
   const [waveData, setWaveData] = useState<number[]>(IDLE_BARS);
   const [sttTranscript, setSttTranscript] = useState<SttTurn[]>([]);
   const [aiResult, setAiResult] = useState<AiMinutesResult | null>(null);
+  const [speakerMap, setSpeakerMap] = useState<Record<string, string>>({});
+  const [reanalyzingAi, setReanalyzingAi] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+
+  const speakerProfiles = useMemo(
+    () => extractSpeakerProfilesFromTurns(sttTranscript),
+    [sttTranscript]
+  );
+  const mappedTranscript = useMemo(
+    () => applySpeakerMapToTurns(sttTranscript, speakerMap),
+    [sttTranscript, speakerMap]
+  );
+  const mappedAiResult = useMemo(
+    () => applySpeakerMapToAiResult(aiResult, speakerMap),
+    [aiResult, speakerMap]
+  );
 
   // 로컬 백업 및 미리듣기 상태
   const [lastAudioBlob, setLastAudioBlob] = useState<Blob | null>(null);
@@ -399,6 +436,7 @@ export default function HqPcAiRecorderModal({
     setAnalyzeProgress(5);
     setAnalyzeStage("녹음 음성을 표준 호환 포맷으로 변환 중...");
     setUiError("");
+    setTranscriptOpen(false);
 
     try {
       const {
@@ -540,6 +578,7 @@ export default function HqPcAiRecorderModal({
       setRecordingTime(0);
       setAiResult(null);
       setSttTranscript([]);
+      setSpeakerMap({});
     } catch (err: unknown) {
       releaseResources();
       const msg = err instanceof Error ? err.message : "";
@@ -601,6 +640,7 @@ export default function HqPcAiRecorderModal({
     const { ext } = inferAudioExtFromBlob(file, file.name);
     setAiResult(null);
     setSttTranscript([]);
+    setSpeakerMap({});
     setLastAudioBlob(file);
     setLastAudioName(file.name);
     setLastAudioExt(ext);
@@ -640,17 +680,68 @@ export default function HqPcAiRecorderModal({
     setBackupsOpen(false);
     setAiResult(null);
     setSttTranscript([]);
+    setSpeakerMap({});
     setLastAudioBlob(rec.blob);
     setLastAudioName(`backup_${rec.id}.${rec.fileExt}`);
     setLastAudioExt(rec.fileExt);
     setLastBackupId(rec.id);
     if (
       rec.targetMeetingId &&
-      availableMeetings.some((m) => m.id === rec.targetMeetingId)
+      selectableMeetings.some((m) => m.id === rec.targetMeetingId)
     ) {
       setSelectedMeetingId(rec.targetMeetingId);
     }
     await processAudio(rec.blob, `backup_${rec.id}.${rec.fileExt}`);
+  };
+
+  const handleReanalyzeAiWithSpeakers = async () => {
+    if (mappedTranscript.length === 0) return;
+    setReanalyzingAi(true);
+    setUiError("");
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      const baseAttendees = targetMeeting
+        ? targetMeeting.attendees.map((a) => a.name)
+        : me?.name
+          ? [me.name]
+          : [];
+      const assignedNames = Object.values(speakerMap)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const mergedAttendeeNames = Array.from(
+        new Set([...baseAttendees, ...assignedNames])
+      ).join(", ");
+
+      const res = await fetch("/api/ai-minutes", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          ...(session?.access_token
+            ? { Authorization: `Bearer ${session.access_token}` }
+            : {}),
+        },
+        body: JSON.stringify({
+          transcript: mappedTranscript
+            .map((t) => `${t.speaker}: ${t.text}`)
+            .join("\n"),
+          attendees: mergedAttendeeNames,
+          scope: "hq",
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.data) {
+        throw new Error(json?.error || "AI 요약 재생성에 실패했습니다.");
+      }
+      setAiResult(json.data);
+    } catch (err: unknown) {
+      setUiError(getErrMsg(err, "AI 요약 재생성 중 오류가 발생했습니다."));
+    } finally {
+      setReanalyzingAi(false);
+    }
   };
 
   const buildFormattedNotes = (): string => {
@@ -662,9 +753,9 @@ export default function HqPcAiRecorderModal({
       minute: "2-digit",
     });
 
-    if (!aiResult) {
-      if (sttTranscript.length > 0) {
-        return `[🎙️ PC 화자 분리 회의 대화록 · ${stamp}]\n■ 화자 분리 대화록\n${sttTranscript
+    if (!mappedAiResult) {
+      if (mappedTranscript.length > 0) {
+        return `[🎙️ PC 화자 분리 회의 대화록 · ${stamp}]\n■ 화자 분리 대화록\n${mappedTranscript
           .map((t) => `${t.speaker}: ${t.text}`)
           .join("\n")}`;
       }
@@ -674,14 +765,14 @@ export default function HqPcAiRecorderModal({
     return [
       `[🎙️ PC AI 음성 회의록 요약 · ${stamp}]`,
       `■ 핵심 요약`,
-      aiResult.summary,
-      aiResult.decisions && aiResult.decisions.length > 0
-        ? `\n■ 결정·합의 사항\n${aiResult.decisions
+      mappedAiResult.summary,
+      mappedAiResult.decisions && mappedAiResult.decisions.length > 0
+        ? `\n■ 결정·합의 사항\n${mappedAiResult.decisions
             .map((d) => `- ${d}`)
             .join("\n")}`
         : "",
-      aiResult.tasks && aiResult.tasks.length > 0
-        ? `\n■ 후속 액션 아이템\n${aiResult.tasks
+      mappedAiResult.tasks && mappedAiResult.tasks.length > 0
+        ? `\n■ 후속 액션 아이템\n${mappedAiResult.tasks
             .map(
               (t) =>
                 `- [${t.assignee}] ${t.description}${
@@ -690,8 +781,8 @@ export default function HqPcAiRecorderModal({
             )
             .join("\n")}`
         : "",
-      sttTranscript.length > 0
-        ? `\n■ 화자 분리 대화록\n${sttTranscript
+      mappedTranscript.length > 0
+        ? `\n■ 화자 분리 대화록\n${mappedTranscript
             .map((t) => `${t.speaker}: ${t.text}`)
             .join("\n")}`
         : "",
@@ -701,24 +792,55 @@ export default function HqPcAiRecorderModal({
   };
 
   const handleApplyToOpenForm = async () => {
-    if (!onApplyToForm || (!aiResult && sttTranscript.length === 0)) return;
+    if (!onApplyToForm || (!mappedAiResult && mappedTranscript.length === 0)) {
+      return;
+    }
+    const extraAttendees = resolveAssignedHqAttendeesFromSpeakerMap(
+      speakerMap,
+      members,
+      targetMeeting?.attendees || []
+    );
     onApplyToForm({
       formattedNotes: buildFormattedNotes(),
-      shortSummary: aiResult?.summary || "PC 음성 녹음 회의록",
+      shortSummary: mappedAiResult?.summary || "PC 음성 녹음 회의록",
+      extraAttendees,
     });
-    if (aiResult && lastBackupId) {
+    if (mappedAiResult && lastBackupId) {
       await deleteMeetingAudioBackup(lastBackupId);
     }
     onClose();
   };
 
   const handleSaveDirectly = async (allowWithoutAi = false) => {
-    if (!aiResult && sttTranscript.length === 0 && !allowWithoutAi) return;
+    if (
+      !mappedAiResult &&
+      mappedTranscript.length === 0 &&
+      !allowWithoutAi
+    ) {
+      return;
+    }
     const now = new Date();
     const formattedNotes = buildFormattedNotes();
 
     setSaving(true);
     try {
+      const seedAttendees: HqMeetingAttendee[] = me
+        ? [
+            {
+              member_id: me.instructor_id,
+              name: me.name,
+              department: me.department,
+              rsvp: "ATTENDING",
+              responded: true,
+            },
+          ]
+        : [];
+      const resolvedAttendees = resolveAssignedHqAttendeesFromSpeakerMap(
+        speakerMap,
+        members,
+        targetMeeting ? targetMeeting.attendees : seedAttendees
+      );
+
       if (targetMeeting) {
         const res = await hqFetch<{
           success: boolean;
@@ -730,6 +852,7 @@ export default function HqPcAiRecorderModal({
             id: targetMeeting.id,
             summary_notes: formattedNotes,
             mode: "APPEND",
+            add_attendees: resolvedAttendees,
           },
         });
         const list = res.data?.meetings || [];
@@ -761,17 +884,8 @@ export default function HqPcAiRecorderModal({
             location_or_url: includeSystemAudio
               ? "PC 화상회의 녹음"
               : "본사 회의실 (PC 녹음)",
-            attendees: me
-              ? [
-                  {
-                    member_id: me.instructor_id,
-                    name: me.name,
-                    department: me.department,
-                    rsvp: "ATTENDING",
-                  },
-                ]
-              : [],
-            agenda: aiResult?.summary || "PC 음성 녹음 회의",
+            attendees: resolvedAttendees,
+            agenda: mappedAiResult?.summary || "PC 음성 녹음 회의",
             summary_notes: formattedNotes,
           },
         });
@@ -780,7 +894,7 @@ export default function HqPcAiRecorderModal({
         onSaved?.(list);
       }
 
-      if (aiResult && lastBackupId) {
+      if (mappedAiResult && lastBackupId) {
         await deleteMeetingAudioBackup(lastBackupId);
       }
       onClose();
@@ -927,7 +1041,7 @@ export default function HqPcAiRecorderModal({
                   <option value="__NEW__">
                     ✨ 새 본부 미팅 회의록으로 자동 생성하기
                   </option>
-                  {availableMeetings.map((m) => (
+                  {selectableMeetings.map((m) => (
                     <option key={m.id} value={m.id}>
                       📋 {m.title}
                       {m.start_at ? ` (${m.start_at.slice(0, 10)})` : " (일정 없음)"}
@@ -1280,7 +1394,7 @@ export default function HqPcAiRecorderModal({
             </div>
 
             <div className="flex-1 overflow-y-auto py-4 space-y-4">
-              {!aiResult && sttTranscript.length === 0 ? (
+              {!mappedAiResult && mappedTranscript.length === 0 ? (
                 <div className="h-full min-h-[220px] flex flex-col items-center justify-center text-center px-4 text-slate-400 space-y-2">
                   <span className="text-3xl">📝</span>
                   <p className="text-xs font-bold text-slate-500">
@@ -1291,65 +1405,93 @@ export default function HqPcAiRecorderModal({
                 </div>
               ) : (
                 <>
-                  {aiResult && (
+                  {speakerProfiles.length > 0 && (
+                    <HqSpeakerAssignPanel
+                      speakers={speakerProfiles}
+                      speakerMap={speakerMap}
+                      onChangeSpeakerMap={setSpeakerMap}
+                      meetingAttendees={targetMeeting?.attendees || []}
+                      allMembers={members}
+                      orgNodes={companySettings?.extra_settings?.org_chart_nodes}
+                      onReanalyzeAiSummary={handleReanalyzeAiWithSpeakers}
+                      isReanalyzingAi={reanalyzingAi}
+                      compact
+                    />
+                  )}
+
+                  {mappedAiResult && (
                     <>
                       <div className="rounded-2xl bg-blue-50/70 border border-blue-200 p-3.5 space-y-1.5">
                         <h4 className="text-xs font-extrabold text-blue-900">
                           📋 핵심 요약
                         </h4>
                         <p className="text-xs text-slate-700 leading-relaxed font-semibold">
-                          {aiResult.summary}
+                          {mappedAiResult.summary}
                         </p>
                       </div>
 
-                      {aiResult.decisions && aiResult.decisions.length > 0 && (
-                        <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3.5 space-y-1.5">
-                          <h4 className="text-xs font-extrabold text-emerald-900">
-                            🎯 결정 · 합의 사항
-                          </h4>
-                          <ul className="space-y-1 text-xs text-slate-700 font-semibold">
-                            {aiResult.decisions.map((d, i) => (
-                              <li key={i}>• {d}</li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
+                      {mappedAiResult.decisions &&
+                        mappedAiResult.decisions.length > 0 && (
+                          <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3.5 space-y-1.5">
+                            <h4 className="text-xs font-extrabold text-emerald-900">
+                              🎯 결정 · 합의 사항
+                            </h4>
+                            <ul className="space-y-1 text-xs text-slate-700 font-semibold">
+                              {mappedAiResult.decisions.map((d, i) => (
+                                <li key={i}>• {d}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
 
-                      {aiResult.tasks && aiResult.tasks.length > 0 && (
-                        <div className="rounded-2xl bg-amber-50/70 border border-amber-200 p-3.5 space-y-1.5">
-                          <h4 className="text-xs font-extrabold text-amber-900">
-                            📌 후속 실행 과제 ({aiResult.tasks.length}건)
-                          </h4>
-                          <ul className="space-y-1.5 text-xs text-slate-700 font-semibold">
-                            {aiResult.tasks.map((t, i) => (
-                              <li key={i}>
-                                <span className="inline-block px-1.5 py-0.5 rounded bg-amber-200/70 text-amber-900 text-[10.5px] font-extrabold mr-1.5">
-                                  {t.assignee}
-                                </span>
-                                {t.description}
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      )}
+                      {mappedAiResult.tasks &&
+                        mappedAiResult.tasks.length > 0 && (
+                          <div className="rounded-2xl bg-amber-50/70 border border-amber-200 p-3.5 space-y-1.5">
+                            <h4 className="text-xs font-extrabold text-amber-900">
+                              📌 후속 실행 과제 ({mappedAiResult.tasks.length}건)
+                            </h4>
+                            <ul className="space-y-1.5 text-xs text-slate-700 font-semibold">
+                              {mappedAiResult.tasks.map((t, i) => (
+                                <li key={i}>
+                                  <span className="inline-block px-1.5 py-0.5 rounded bg-amber-200/70 text-amber-900 text-[10.5px] font-extrabold mr-1.5">
+                                    {t.assignee}
+                                  </span>
+                                  {t.description}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
                     </>
                   )}
 
-                  {sttTranscript.length > 0 && (
-                    <div className="rounded-2xl border border-slate-200 p-3.5 space-y-2">
-                      <h4 className="text-xs font-extrabold text-slate-700">
-                        🗣️ 화자 분리 대화 기록
-                      </h4>
-                      <div className="max-h-60 overflow-y-auto space-y-2 pr-1">
-                        {sttTranscript.map((turn, idx) => (
-                          <div key={idx} className="text-xs leading-relaxed">
-                            <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-extrabold text-[10.5px] mr-1.5">
-                              {turn.speaker}
-                            </span>
-                            <span className="text-slate-700">{turn.text}</span>
-                          </div>
-                        ))}
-                      </div>
+                  {mappedTranscript.length > 0 && (
+                    <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => setTranscriptOpen((v) => !v)}
+                        aria-expanded={transcriptOpen}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-left hover:bg-slate-50 transition-colors"
+                      >
+                        <span className="text-xs font-extrabold text-slate-700">
+                          🗣️ 화자 분리 대화 기록 ({mappedTranscript.length}구간)
+                        </span>
+                        <span className="shrink-0 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-extrabold">
+                          {transcriptOpen ? "접기 ▲" : "펼치기 ▼"}
+                        </span>
+                      </button>
+                      {transcriptOpen && (
+                        <div className="border-t border-slate-100 px-3.5 py-3 bg-slate-50/40 max-h-60 overflow-y-auto space-y-2">
+                          {mappedTranscript.map((turn, idx) => (
+                            <div key={idx} className="text-xs leading-relaxed">
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-extrabold text-[10.5px] mr-1.5">
+                                {turn.speaker}
+                              </span>
+                              <span className="text-slate-700">{turn.text}</span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </>
@@ -1368,7 +1510,7 @@ export default function HqPcAiRecorderModal({
               {onApplyToForm ? (
                 <button
                   type="button"
-                  disabled={!aiResult && sttTranscript.length === 0}
+                  disabled={!mappedAiResult && mappedTranscript.length === 0}
                   onClick={() => void handleApplyToOpenForm()}
                   className="px-5 py-2.5 rounded-xl bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-extrabold shadow-xs disabled:opacity-40"
                 >
@@ -1377,7 +1519,9 @@ export default function HqPcAiRecorderModal({
               ) : (
                 <button
                   type="button"
-                  disabled={(!aiResult && sttTranscript.length === 0) || saving}
+                  disabled={
+                    (!mappedAiResult && mappedTranscript.length === 0) || saving
+                  }
                   onClick={() => void handleSaveDirectly(false)}
                   className="px-5 py-2.5 rounded-xl bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-extrabold shadow-xs disabled:opacity-40"
                 >

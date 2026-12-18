@@ -7,9 +7,11 @@ import type {
   HqCalendarEventItem,
 } from "@/app/api/hq/calendar/route";
 import { useHqShell } from "@/components/hq/HqShellContext";
+import HqFormattedSummaryNotesView from "@/components/hq/meetings/HqFormattedSummaryNotesView";
 import HqMeetingAttendeePicker from "@/components/hq/meetings/HqMeetingAttendeePicker";
 import HqMeetingSchedulePicker from "@/components/hq/meetings/HqMeetingSchedulePicker";
 import HqPreMeetingBoardModal from "@/components/hq/meetings/HqPreMeetingBoardModal";
+import HqSavedMinutesSpeakerAssigner from "@/components/hq/meetings/HqSavedMinutesSpeakerAssigner";
 import { hqFetch } from "@/lib/hq/clientApi";
 import {
   dismissDeliveredMeetingNotifications,
@@ -1722,40 +1724,54 @@ export default function HqMobileCalendarTab({
                       {mtg.organizer_name}
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                      {(mtg.use_pre_meeting_doc ||
-                        (mtg.pre_meeting_columns &&
-                          mtg.pre_meeting_columns.length > 0)) && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 text-[11.5px] font-extrabold">
-                          📊 사전회의록 (
-                          {
-                            (mtg.pre_meeting_columns || []).filter((c) =>
-                              Boolean((c.content || "").trim())
-                            ).length
-                          }
-                          /{(mtg.pre_meeting_columns || []).length}단)
-                        </span>
-                      )}
-                      {mtg.summary_notes && (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-brand text-[11.5px] font-extrabold">
-                          📝 AI·회의록 등록됨
-                        </span>
+                      {mtg.minutes_restricted ? (
+                        (mtg.has_summary_notes ||
+                          mtg.use_pre_meeting_doc ||
+                          (mtg.pre_meeting_col_count ?? 0) > 0) && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 text-[11.5px] font-extrabold">
+                            🔒 회의록 등록됨 (참석자만 열람)
+                          </span>
+                        )
+                      ) : (
+                        <>
+                          {(mtg.use_pre_meeting_doc ||
+                            (mtg.pre_meeting_columns &&
+                              mtg.pre_meeting_columns.length > 0)) && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-50 border border-sky-200 text-sky-800 text-[11.5px] font-extrabold">
+                              📊 사전회의록 (
+                              {
+                                (mtg.pre_meeting_columns || []).filter((c) =>
+                                  Boolean((c.content || "").trim())
+                                ).length
+                              }
+                              /{(mtg.pre_meeting_columns || []).length}단)
+                            </span>
+                          )}
+                          {mtg.summary_notes && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 text-brand text-[11.5px] font-extrabold">
+                              📝 AI·회의록 등록됨
+                            </span>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
 
                   <div className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1">
-                      {isEnded ? (
+                      {!myAtt ? (
+                        <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-500 text-[12px] font-bold">
+                          참석 대상 아님
+                        </span>
+                      ) : isEnded ? (
                         <span className="px-2.5 py-1 rounded-lg bg-slate-100 border border-slate-200 text-slate-500 text-[12px] font-extrabold">
-                          {myAtt
-                            ? `${
-                                myAtt.rsvp === "ATTENDING"
-                                  ? "참석"
-                                  : myAtt.rsvp === "DECLINED"
-                                    ? "불참"
-                                    : "미정"
-                              } (종료)`
-                            : "종료된 회의"}
+                          {`${
+                            myAtt.rsvp === "ATTENDING"
+                              ? "참석"
+                              : myAtt.rsvp === "DECLINED"
+                                ? "불참"
+                                : "미정"
+                          } (종료)`}
                         </span>
                       ) : (
                         RSVP_BUTTONS.map((btn) => {
@@ -1779,23 +1795,31 @@ export default function HqMobileCalendarTab({
                     </div>
 
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => setPreMeetingTargetId(mtg.id)}
-                        className="px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200 text-sky-800 text-[12px] font-extrabold shrink-0"
-                      >
-                        📊 사전회의록
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAiTargetMeeting(mtg);
-                          setAiRecorderOpen(true);
-                        }}
-                        className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[12px] font-extrabold shrink-0"
-                      >
-                        🎙️ 녹음
-                      </button>
+                      {mtg.minutes_restricted ? (
+                        <span className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-500 text-[11.5px] font-extrabold">
+                          🔒 회의록 참석자 전용
+                        </span>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setPreMeetingTargetId(mtg.id)}
+                            className="px-2.5 py-1 rounded-lg bg-sky-50 border border-sky-200 text-sky-800 text-[12px] font-extrabold shrink-0"
+                          >
+                            📊 사전회의록
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAiTargetMeeting(mtg);
+                              setAiRecorderOpen(true);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-[12px] font-extrabold shrink-0"
+                          >
+                            🎙️ 녹음
+                          </button>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -2069,95 +2093,127 @@ export default function HqMobileCalendarTab({
                 </div>
               )}
 
-              {viewingMeeting.agenda && (
-                <div className="space-y-1">
-                  <div className="font-extrabold text-slate-800">사전 안건</div>
-                  <p className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-slate-700 whitespace-pre-wrap leading-relaxed">
-                    {viewingMeeting.agenda}
+              {viewingMeeting.minutes_restricted ? (
+                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-5 text-center space-y-2">
+                  <div className="text-2xl">🔒</div>
+                  <div className="text-[14px] font-extrabold text-slate-800">
+                    회의록 본문은 참석자만 열람할 수 있습니다
+                  </div>
+                  <p className="text-[12.5px] text-slate-500 leading-relaxed">
+                    미팅 일정과 참석 대상은 공유되지만, 사전 안건·부서별 사전 회의록·AI 음성 회의록 본문은 주최자 및 참석 구성원에게만 공개됩니다.
                   </p>
                 </div>
-              )}
-
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="font-extrabold text-slate-800">
-                    부서별 사전 회의록
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const id = viewingMeeting.id;
-                      setViewingMeeting(null);
-                      setPreMeetingTargetId(id);
-                    }}
-                    className="text-[12.5px] font-extrabold text-sky-700"
-                  >
-                    📊 다단 보드 열기·작성 →
-                  </button>
-                </div>
-                {viewingMeeting.pre_meeting_columns &&
-                viewingMeeting.pre_meeting_columns.length > 0 ? (
-                  <div className="space-y-2">
-                    {viewingMeeting.pre_meeting_columns.map((col) => (
-                      <div
-                        key={col.dept_id}
-                        className="rounded-xl bg-sky-50/50 border border-sky-200 p-3 space-y-1"
-                      >
-                        <div className="flex items-center justify-between text-[12px] font-extrabold text-slate-800">
-                          <span>🏢 {col.dept_name}</span>
-                          {col.updated_by_name && (
-                            <span className="text-[11px] font-semibold text-slate-500">
-                              {col.updated_by_name} 작성
-                            </span>
-                          )}
-                        </div>
-                        {col.content?.trim() ? (
-                          <p className="text-[13px] text-slate-700 whitespace-pre-wrap leading-relaxed">
-                            {col.content}
-                          </p>
-                        ) : (
-                          <p className="text-[12px] text-slate-400">
-                            아직 작성 전입니다.
-                          </p>
-                        )}
+              ) : (
+                <>
+                  {viewingMeeting.agenda && (
+                    <div className="space-y-1">
+                      <div className="font-extrabold text-slate-800">
+                        사전 안건
                       </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-[12.5px] text-slate-400">
-                    우측 상단 [다단 보드 열기·작성]에서 부서별 단을 구성하고 조직장이 사전 내용을 작성할 수 있습니다.
-                  </p>
-                )}
-              </div>
+                      <p className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-slate-700 whitespace-pre-wrap leading-relaxed">
+                        {viewingMeeting.agenda}
+                      </p>
+                    </div>
+                  )}
 
-              <div className="space-y-1">
-                <div className="flex items-center justify-between">
-                  <span className="font-extrabold text-slate-800">
-                    회의록 · AI 요약 아카이브
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const target = viewingMeeting;
-                      setViewingMeeting(null);
-                      setAiTargetMeeting(target);
-                      setAiRecorderOpen(true);
-                    }}
-                    className="text-[12.5px] font-extrabold text-rose-600"
-                  >
-                    🎙️ 음성 녹음 추가 →
-                  </button>
-                </div>
-                {viewingMeeting.summary_notes ? (
-                  <div className="rounded-2xl bg-blue-50/40 border border-blue-200 p-3.5 text-slate-800 whitespace-pre-wrap leading-relaxed">
-                    {viewingMeeting.summary_notes}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-extrabold text-slate-800">
+                        부서별 사전 회의록
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const id = viewingMeeting.id;
+                          setViewingMeeting(null);
+                          setPreMeetingTargetId(id);
+                        }}
+                        className="text-[12.5px] font-extrabold text-sky-700"
+                      >
+                        📊 다단 보드 열기·작성 →
+                      </button>
+                    </div>
+                    {viewingMeeting.pre_meeting_columns &&
+                    viewingMeeting.pre_meeting_columns.length > 0 ? (
+                      <div className="space-y-2">
+                        {viewingMeeting.pre_meeting_columns.map((col) => (
+                          <div
+                            key={col.dept_id}
+                            className="rounded-xl bg-sky-50/50 border border-sky-200 p-3 space-y-1"
+                          >
+                            <div className="flex items-center justify-between text-[12px] font-extrabold text-slate-800">
+                              <span>🏢 {col.dept_name}</span>
+                              {col.updated_by_name && (
+                                <span className="text-[11px] font-semibold text-slate-500">
+                                  {col.updated_by_name} 작성
+                                </span>
+                              )}
+                            </div>
+                            {col.content?.trim() ? (
+                              <p className="text-[13px] text-slate-700 whitespace-pre-wrap leading-relaxed">
+                                {col.content}
+                              </p>
+                            ) : (
+                              <p className="text-[12px] text-slate-400">
+                                아직 작성 전입니다.
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[12.5px] text-slate-400">
+                        우측 상단 [다단 보드 열기·작성]에서 부서별 단을 구성하고 조직장이 사전 내용을 작성할 수 있습니다.
+                      </p>
+                    )}
                   </div>
-                ) : (
-                  <p className="text-slate-400 py-3">
-                    아직 작성된 회의록이 없습니다. 우측 상단 [음성 녹음 추가]로 자동 요약할 수 있습니다.
-                  </p>
-                )}
-              </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-extrabold text-slate-800">
+                        회의록 · AI 요약 아카이브
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const target = viewingMeeting;
+                          setViewingMeeting(null);
+                          setAiTargetMeeting(target);
+                          setAiRecorderOpen(true);
+                        }}
+                        className="text-[12.5px] font-extrabold text-rose-600"
+                      >
+                        🎙️ 음성 녹음 추가 →
+                      </button>
+                    </div>
+                    {viewingMeeting.summary_notes ? (
+                      <div className="space-y-2">
+                        <HqSavedMinutesSpeakerAssigner
+                          summaryNotes={viewingMeeting.summary_notes}
+                          attendees={viewingMeeting.attendees}
+                          meetingId={viewingMeeting.id}
+                          onSavedMeetings={(updated) => {
+                            setMeetings(updated);
+                            const refreshed = updated.find(
+                              (x) => x.id === viewingMeeting.id
+                            );
+                            if (refreshed) setViewingMeeting(refreshed);
+                          }}
+                        />
+                        <HqFormattedSummaryNotesView
+                          summaryNotes={viewingMeeting.summary_notes}
+                          meetingKey={viewingMeeting.id}
+                          mobile
+                        />
+                      </div>
+                    ) : (
+                      <p className="text-slate-400 py-3">
+                        아직 작성된 회의록이 없습니다. 우측 상단 [음성 녹음 추가]로 자동 요약할 수 있습니다.
+                      </p>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>

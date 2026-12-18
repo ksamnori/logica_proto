@@ -1,10 +1,24 @@
 // src/components/hq/mobile/HqMobileAiRecorderSheet.tsx
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useHqShell } from "@/components/hq/HqShellContext";
+import HqSpeakerAssignPanel from "@/components/hq/meetings/HqSpeakerAssignPanel";
 import { hqFetch } from "@/lib/hq/clientApi";
-import type { HqMeetingItem } from "@/lib/hq/types";
+import {
+  applySpeakerMapToAiResult,
+  applySpeakerMapToTurns,
+  extractSpeakerProfilesFromTurns,
+  resolveAssignedHqAttendeesFromSpeakerMap,
+} from "@/lib/hq/meetingSpeakerMapper";
+import { notifyHqMeetingsMutated } from "@/lib/hq/meetingsRealtime";
+import type { HqMeetingAttendee, HqMeetingItem } from "@/lib/hq/types";
 import {
   acquireMixedMeetingAudioSession,
   createOptimalSpeechRecorder,
@@ -57,7 +71,7 @@ export default function HqMobileAiRecorderSheet({
   onClose,
   onSaved,
 }: Props) {
-  const { me } = useHqShell();
+  const { me, members, companySettings } = useHqShell();
 
   const [isRecording, setIsRecording] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
@@ -74,6 +88,22 @@ export default function HqMobileAiRecorderSheet({
   const [waveData, setWaveData] = useState<number[]>(IDLE_WAVE);
   const [sttTranscript, setSttTranscript] = useState<SttTurn[]>([]);
   const [aiResult, setAiResult] = useState<AiMinutesResult | null>(null);
+  const [speakerMap, setSpeakerMap] = useState<Record<string, string>>({});
+  const [reanalyzingAi, setReanalyzingAi] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+
+  const speakerProfiles = useMemo(
+    () => extractSpeakerProfilesFromTurns(sttTranscript),
+    [sttTranscript]
+  );
+  const mappedTranscript = useMemo(
+    () => applySpeakerMapToTurns(sttTranscript, speakerMap),
+    [sttTranscript, speakerMap]
+  );
+  const mappedAiResult = useMemo(
+    () => applySpeakerMapToAiResult(aiResult, speakerMap),
+    [aiResult, speakerMap]
+  );
 
   // 로컬 원본 보존 상태 (에러 시에도 재시도/다운로드 가능)
   const [lastAudioBlob, setLastAudioBlob] = useState<Blob | null>(null);
@@ -196,6 +226,7 @@ export default function HqMobileAiRecorderSheet({
     setIsAnalyzing(true);
     setAnalyzeStage("녹음 파일 호환 변환 및 음성 인식 준비 중...");
     setUiError("");
+    setTranscriptOpen(false);
     try {
       const {
         data: { session },
@@ -318,6 +349,7 @@ export default function HqMobileAiRecorderSheet({
       setRecordingTime(0);
       setAiResult(null);
       setSttTranscript([]);
+      setSpeakerMap({});
     } catch (err: unknown) {
       releaseResources();
       const msg = err instanceof Error ? err.message : "";
@@ -379,6 +411,7 @@ export default function HqMobileAiRecorderSheet({
     const { ext } = inferAudioExtFromBlob(file, file.name);
     setAiResult(null);
     setSttTranscript([]);
+    setSpeakerMap({});
     setLastAudioBlob(file);
     setLastAudioName(file.name);
     setLastAudioExt(ext);
@@ -402,6 +435,7 @@ export default function HqMobileAiRecorderSheet({
     setBackupsOpen(false);
     setAiResult(null);
     setSttTranscript([]);
+    setSpeakerMap({});
     setLastAudioBlob(rec.blob);
     setLastAudioName(`backup_${rec.id}.${rec.fileExt}`);
     setLastAudioExt(rec.fileExt);
@@ -409,8 +443,64 @@ export default function HqMobileAiRecorderSheet({
     await processAudio(rec.blob, `backup_${rec.id}.${rec.fileExt}`);
   };
 
+  const handleReanalyzeAiWithSpeakers = async () => {
+    if (mappedTranscript.length === 0) return;
+    setReanalyzingAi(true);
+    setUiError("");
+    try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      const baseAttendees = targetMeeting
+        ? targetMeeting.attendees.map((a) => a.name)
+        : me?.name
+          ? [me.name]
+          : [];
+      const assignedNames = Object.values(speakerMap)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const mergedAttendeeNames = Array.from(
+        new Set([...baseAttendees, ...assignedNames])
+      ).join(", ");
+
+      const res = await fetch("/api/ai-minutes", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          ...(session?.access_token
+            ? { Authorization: `Bearer ${session.access_token}` }
+            : {}),
+        },
+        body: JSON.stringify({
+          transcript: mappedTranscript
+            .map((t) => `${t.speaker}: ${t.text}`)
+            .join("\n"),
+          attendees: mergedAttendeeNames,
+          scope: "hq",
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json?.data) {
+        throw new Error(json?.error || "AI 요약 재생성에 실패했습니다.");
+      }
+      setAiResult(json.data);
+    } catch (err: unknown) {
+      setUiError(getErrMsg(err, "AI 요약 재생성 중 오류가 발생했습니다."));
+    } finally {
+      setReanalyzingAi(false);
+    }
+  };
+
   const handleSaveToHqMeeting = async (allowWithoutAi = false) => {
-    if (!aiResult && sttTranscript.length === 0 && !allowWithoutAi) return;
+    if (
+      !mappedAiResult &&
+      mappedTranscript.length === 0 &&
+      !allowWithoutAi
+    ) {
+      return;
+    }
 
     const now = new Date();
     const stamp = now.toLocaleString("ko-KR", {
@@ -420,37 +510,54 @@ export default function HqMobileAiRecorderSheet({
       minute: "2-digit",
     });
 
-    const formattedNotes = aiResult
+    const formattedNotes = mappedAiResult
       ? [
           `[🎙️ AI 음성 회의록 요약 · ${stamp}]`,
           `■ 핵심 요약`,
-          aiResult.summary,
-          aiResult.decisions && aiResult.decisions.length > 0
-            ? `\n■ 결정·합의 사항\n${aiResult.decisions
+          mappedAiResult.summary,
+          mappedAiResult.decisions && mappedAiResult.decisions.length > 0
+            ? `\n■ 결정·합의 사항\n${mappedAiResult.decisions
                 .map((d) => `- ${d}`)
                 .join("\n")}`
             : "",
-          aiResult.tasks && aiResult.tasks.length > 0
-            ? `\n■ 후속 액션 아이템\n${aiResult.tasks
+          mappedAiResult.tasks && mappedAiResult.tasks.length > 0
+            ? `\n■ 후속 액션 아이템\n${mappedAiResult.tasks
                 .map((t) => `- [${t.assignee}] ${t.description}`)
                 .join("\n")}`
             : "",
-          sttTranscript.length > 0
-            ? `\n■ 화자 분리 대화록\n${sttTranscript
+          mappedTranscript.length > 0
+            ? `\n■ 화자 분리 대화록\n${mappedTranscript
                 .map((t) => `${t.speaker}: ${t.text}`)
                 .join("\n")}`
             : "",
         ]
           .filter(Boolean)
           .join("\n")
-      : sttTranscript.length > 0
-        ? `[🎙️ 화자 분리 회의 대화록 · ${stamp}]\n■ 화자 분리 대화록\n${sttTranscript
+      : mappedTranscript.length > 0
+        ? `[🎙️ 화자 분리 회의 대화록 · ${stamp}]\n■ 화자 분리 대화록\n${mappedTranscript
             .map((t) => `${t.speaker}: ${t.text}`)
             .join("\n")}`
         : `[🎙️ 현장 음성 녹음 기록 · ${stamp}]\n- 음성 분석 전 임시 회의록으로 먼저 등록되었습니다. (녹음 원본은 기기 다운로드 파일 또는 백업 보관함에서 재분석 가능)`;
 
     setSaving(true);
     try {
+      const seedAttendees: HqMeetingAttendee[] = me
+        ? [
+            {
+              member_id: me.instructor_id,
+              name: me.name,
+              department: me.department,
+              rsvp: "ATTENDING",
+              responded: true,
+            },
+          ]
+        : [];
+      const resolvedAttendees = resolveAssignedHqAttendeesFromSpeakerMap(
+        speakerMap,
+        members,
+        targetMeeting ? targetMeeting.attendees : seedAttendees
+      );
+
       if (targetMeeting) {
         const res = await hqFetch<{
           success: boolean;
@@ -462,8 +569,10 @@ export default function HqMobileAiRecorderSheet({
             id: targetMeeting.id,
             summary_notes: formattedNotes,
             mode: "APPEND",
+            add_attendees: resolvedAttendees,
           },
         });
+        notifyHqMeetingsMutated();
         onSaved(res.data?.meetings);
       } else {
         const fallbackTitle =
@@ -489,25 +598,17 @@ export default function HqMobileAiRecorderSheet({
             start_at: `${ymd}T${hhmm}:00+09:00`,
             end_at: null,
             location_or_url: "모바일 현장 녹음",
-            attendees: me
-              ? [
-                  {
-                    member_id: me.instructor_id,
-                    name: me.name,
-                    department: me.department,
-                    rsvp: "ATTENDING",
-                  },
-                ]
-              : [],
-            agenda: aiResult?.summary || "현장 음성 녹음 회의",
+            attendees: resolvedAttendees,
+            agenda: mappedAiResult?.summary || "현장 음성 녹음 회의",
             summary_notes: formattedNotes,
           },
         });
+        notifyHqMeetingsMutated();
         onSaved(res.data?.meetings);
       }
 
       // 정상 저장 완료된 경우에만 임시 백업 정리 (임시 보관만 한 경우는 백업 유지)
-      if (aiResult && lastBackupId) {
+      if (mappedAiResult && lastBackupId) {
         await deleteMeetingAudioBackup(lastBackupId);
       }
       onClose();
@@ -821,7 +922,7 @@ export default function HqMobileAiRecorderSheet({
           )}
 
           {/* AI 분석 결과 또는 화자 분리 대화록 */}
-          {(aiResult || sttTranscript.length > 0) && (
+          {(mappedAiResult || mappedTranscript.length > 0) && (
             <div className="space-y-3">
               {!targetMeeting && (
                 <div className="space-y-1">
@@ -838,25 +939,57 @@ export default function HqMobileAiRecorderSheet({
                 </div>
               )}
 
-              {aiResult && (
+              {speakerProfiles.length > 0 && (
+                <HqSpeakerAssignPanel
+                  speakers={speakerProfiles}
+                  speakerMap={speakerMap}
+                  onChangeSpeakerMap={setSpeakerMap}
+                  meetingAttendees={targetMeeting?.attendees || []}
+                  allMembers={members}
+                  orgNodes={companySettings?.extra_settings?.org_chart_nodes}
+                  onReanalyzeAiSummary={handleReanalyzeAiWithSpeakers}
+                  isReanalyzingAi={reanalyzingAi}
+                />
+              )}
+
+              {mappedAiResult && (
                 <>
                   <div className="rounded-2xl bg-blue-50/70 border border-blue-200 p-3.5 space-y-1.5">
                     <h4 className="text-[13.5px] font-extrabold text-blue-900">
                       📋 회의 요약
                     </h4>
                     <p className="text-[13.5px] text-slate-700 leading-relaxed font-medium">
-                      {aiResult.summary}
+                      {mappedAiResult.summary}
                     </p>
                   </div>
 
-                  {aiResult.decisions && aiResult.decisions.length > 0 && (
-                    <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3.5 space-y-1.5">
-                      <h4 className="text-[13.5px] font-extrabold text-emerald-900">
-                        🎯 결정 · 합의 사항
+                  {mappedAiResult.decisions &&
+                    mappedAiResult.decisions.length > 0 && (
+                      <div className="rounded-2xl bg-emerald-50/70 border border-emerald-200 p-3.5 space-y-1.5">
+                        <h4 className="text-[13.5px] font-extrabold text-emerald-900">
+                          🎯 결정 · 합의 사항
+                        </h4>
+                        <ul className="space-y-1 text-[13.5px] text-slate-700 font-medium">
+                          {mappedAiResult.decisions.map((d, i) => (
+                            <li key={i}>• {d}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                  {mappedAiResult.tasks && mappedAiResult.tasks.length > 0 && (
+                    <div className="rounded-2xl bg-amber-50/70 border border-amber-200 p-3.5 space-y-1.5">
+                      <h4 className="text-[13.5px] font-extrabold text-amber-900">
+                        📌 후속 액션 아이템 ({mappedAiResult.tasks.length}건)
                       </h4>
-                      <ul className="space-y-1 text-[13.5px] text-slate-700 font-medium">
-                        {aiResult.decisions.map((d, i) => (
-                          <li key={i}>• {d}</li>
+                      <ul className="space-y-1.5 text-[13px] text-slate-700 font-medium">
+                        {mappedAiResult.tasks.map((t, i) => (
+                          <li key={i}>
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-amber-200/70 text-amber-900 text-[11px] font-extrabold mr-1.5">
+                              {t.assignee}
+                            </span>
+                            {t.description}
+                          </li>
                         ))}
                       </ul>
                     </div>
@@ -864,28 +997,40 @@ export default function HqMobileAiRecorderSheet({
                 </>
               )}
 
-              {sttTranscript.length > 0 && (
-                <div className="rounded-2xl bg-white border border-slate-200 p-3.5 space-y-2">
-                  <h4 className="text-[13.5px] font-extrabold text-slate-700">
-                    🗣️ 화자 분리 대화 기록 ({sttTranscript.length}구간)
-                  </h4>
-                  <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
-                    {sttTranscript.map((turn, idx) => (
-                      <div key={idx} className="text-[13.5px]">
-                        <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 font-extrabold text-slate-700 text-[11.5px] mr-1.5">
-                          {turn.speaker}
-                        </span>
-                        <span className="text-slate-600">{turn.text}</span>
-                      </div>
-                    ))}
-                  </div>
+              {mappedTranscript.length > 0 && (
+                <div className="rounded-2xl bg-white border border-slate-200 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setTranscriptOpen((v) => !v)}
+                    aria-expanded={transcriptOpen}
+                    className="w-full px-3.5 py-3 flex items-center justify-between gap-2 text-left hover:bg-slate-50 transition-colors"
+                  >
+                    <span className="text-[13.5px] font-extrabold text-slate-700">
+                      🗣️ 화자 분리 대화 기록 ({mappedTranscript.length}구간)
+                    </span>
+                    <span className="shrink-0 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11.5px] font-extrabold">
+                      {transcriptOpen ? "접기 ▲" : "펼치기 ▼"}
+                    </span>
+                  </button>
+                  {transcriptOpen && (
+                    <div className="border-t border-slate-100 px-3.5 py-3 bg-slate-50/40 max-h-56 overflow-y-auto space-y-2">
+                      {mappedTranscript.map((turn, idx) => (
+                        <div key={idx} className="text-[13.5px]">
+                          <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 font-extrabold text-slate-700 text-[11.5px] mr-1.5">
+                            {turn.speaker}
+                          </span>
+                          <span className="text-slate-600">{turn.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           )}
         </div>
 
-        {(aiResult || sttTranscript.length > 0) && (
+        {(mappedAiResult || mappedTranscript.length > 0) && (
           <div className="border-t border-slate-200 p-3.5 pb-[max(0.875rem,env(safe-area-inset-bottom))] shrink-0">
             <button
               type="button"

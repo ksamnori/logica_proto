@@ -518,6 +518,18 @@ export async function GET(req: NextRequest) {
 
       const startHm = formatKstHm(mtg.start_at);
       const endHm = mtg.end_at ? formatKstHm(mtg.end_at) : "";
+      const canViewMtgBody =
+        caller.isHqAdmin ||
+        caller.rankCode === "CEO" ||
+        caller.rankCode === "SUPER_ADMIN" ||
+        (caller.rankLevel ?? 0) >= 5 ||
+        (mtg.organizer_id && String(mtg.organizer_id) === caller.userId) ||
+        (mtg.organizer_name && mtg.organizer_name.trim() === caller.name.trim()) ||
+        (mtg.attendees || []).some(
+          (a) =>
+            (a.member_id && String(a.member_id) === caller.userId) ||
+            (!a.member_id && a.name.trim() === caller.name.trim())
+        );
       internalEvents.push({
         id: `mtg-${mtg.id}`,
         category: "MEETING",
@@ -525,7 +537,7 @@ export async function GET(req: NextRequest) {
         subtitle:
           mtg.location_or_url ||
           `${mtg.organizer_name} 주최 (${mtg.attendees?.length || 1}명)`,
-        description: mtg.agenda || undefined,
+        description: canViewMtgBody ? mtg.agenda || undefined : undefined,
         startDate: sDate,
         endDate: eDate >= sDate ? eDate : sDate,
         timeLabel: endHm ? `${startHm} ~ ${endHm}` : startHm || "시간 미정",

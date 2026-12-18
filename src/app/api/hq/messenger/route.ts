@@ -37,6 +37,22 @@ import {
   verifyStaffSessionToken,
 } from "@/lib/staffSessionServer";
 
+function computeServerSafeReadIso(
+  referenceTimestamps?: Array<string | null | undefined>
+): string {
+  let maxMs = Date.now();
+  if (referenceTimestamps) {
+    for (const ts of referenceTimestamps) {
+      if (!ts) continue;
+      const t = new Date(ts).getTime();
+      if (Number.isFinite(t) && t >= maxMs) {
+        maxMs = t + 1;
+      }
+    }
+  }
+  return new Date(maxMs).toISOString();
+}
+
 interface MessengerCaller {
   userId: string;
   name: string;
@@ -1325,11 +1341,9 @@ export async function POST(req: NextRequest) {
         orderedMsgs.length > 0
           ? String((orderedMsgs[orderedMsgs.length - 1] as any).created_at || "")
           : "";
-      const readIso =
-        body?.read_iso ||
-        (latestCreated && new Date(latestCreated).getTime() > Date.now()
-          ? latestCreated
-          : new Date().toISOString());
+      const readIso = body?.read_iso
+        ? String(body.read_iso)
+        : computeServerSafeReadIso([latestCreated]);
 
       if (markRead || activateMember) {
         await supabaseAdmin
@@ -1343,11 +1357,22 @@ export async function POST(req: NextRequest) {
           .eq("instructor_id", caller.userId);
       }
 
+      const syncedMembers = (memRes.data || []).map((m: any) =>
+        (markRead || activateMember) &&
+        String(m.instructor_id) === String(caller.userId)
+          ? {
+              ...m,
+              is_active: true,
+              ...(markRead ? { last_read_at: readIso } : {}),
+            }
+          : m
+      );
+
       return NextResponse.json({
         success: true,
         data: {
           messages: orderedMsgs,
-          members: memRes.data || [],
+          members: syncedMembers,
           readIso,
         },
       });
@@ -1538,7 +1563,7 @@ export async function POST(req: NextRequest) {
         .single();
       if (error || !newMsg) return apiFail(error?.message || "메시지 전송 실패", 500);
 
-      const readIso = new Date().toISOString();
+      const readIso = computeServerSafeReadIso([newMsg.created_at]);
       await supabaseAdmin
         .from("internal_chat_member")
         .update({ last_read_at: readIso, is_active: true })

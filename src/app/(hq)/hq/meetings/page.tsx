@@ -3,9 +3,11 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { useHqShell } from "@/components/hq/HqShellContext";
+import HqFormattedSummaryNotesView from "@/components/hq/meetings/HqFormattedSummaryNotesView";
 import HqMeetingAttendeePicker from "@/components/hq/meetings/HqMeetingAttendeePicker";
 import HqPcAiRecorderModal from "@/components/hq/meetings/HqPcAiRecorderModal";
 import HqPreMeetingBoardModal from "@/components/hq/meetings/HqPreMeetingBoardModal";
+import HqSavedMinutesSpeakerAssigner from "@/components/hq/meetings/HqSavedMinutesSpeakerAssigner";
 import HqMeetingSchedulePicker, {
   formatDurationKorean,
   formatMinutesToKoreanAmPm,
@@ -130,10 +132,12 @@ export default function HqMeetingsPage() {
   const [formStartDate, setFormStartDate] = useState(getLocalTodayYmd);
   const [formStartTime, setFormStartTime] = useState("10:00");
   const [formEndTime, setFormEndTime] = useState("11:00");
+  const [formScheduleDirty, setFormScheduleDirty] = useState(false);
   const [formLocation, setFormLocation] = useState("본사 회의실");
   const [formAttendees, setFormAttendees] = useState<HqMeetingAttendee[]>([]);
   const [formAgenda, setFormAgenda] = useState("");
   const [formSummary, setFormSummary] = useState("");
+  const [editingSummaryRaw, setEditingSummaryRaw] = useState(false);
   const [formUsePreDoc, setFormUsePreDoc] = useState(false);
   const [formPreColLayout, setFormPreColLayout] =
     useState<HqPreMeetingColLayout>(0);
@@ -324,6 +328,7 @@ export default function HqMeetingsPage() {
     setFormStartDate(getLocalTodayYmd());
     setFormStartTime("10:00");
     setFormEndTime("11:00");
+    setFormScheduleDirty(true);
     setFormLocation("본사 회의실");
     setFormAttendees(
       me
@@ -339,6 +344,7 @@ export default function HqMeetingsPage() {
     );
     setFormAgenda("");
     setFormSummary("");
+    setEditingSummaryRaw(true);
     setFormUsePreDoc(false);
     setFormPreColLayout(0);
     setFormPreColumns([]);
@@ -349,6 +355,7 @@ export default function HqMeetingsPage() {
     setEditingId(item.id);
     setFormTitle(item.title);
     setFormHasSchedule(item.has_schedule);
+    setFormScheduleDirty(false);
     if (item.start_at) {
       const d = new Date(item.start_at);
       if (!Number.isNaN(d.getTime())) {
@@ -363,6 +370,18 @@ export default function HqMeetingsPage() {
             d.getMinutes()
           ).padStart(2, "0")}`
         );
+        if (!item.end_at) {
+          const fallbackEndMin = Math.min(
+            23 * 60 + 50,
+            d.getHours() * 60 + d.getMinutes() + 60
+          );
+          setFormEndTime(
+            `${String(Math.floor(fallbackEndMin / 60)).padStart(
+              2,
+              "0"
+            )}:${String(fallbackEndMin % 60).padStart(2, "0")}`
+          );
+        }
       }
     }
     if (item.end_at) {
@@ -379,6 +398,7 @@ export default function HqMeetingsPage() {
     setFormAttendees(item.attendees || []);
     setFormAgenda(item.agenda || "");
     setFormSummary(item.summary_notes || "");
+    setEditingSummaryRaw(!item.summary_notes?.trim());
     setFormUsePreDoc(Boolean(item.use_pre_meeting_doc));
     setFormPreColLayout(item.pre_meeting_col_layout ?? 0);
     setFormPreColumns(item.pre_meeting_columns || []);
@@ -409,13 +429,18 @@ export default function HqMeetingsPage() {
 
   const canEditSelectedMeeting = useMemo(() => {
     if (!editingId || !editingMeeting) return true;
-    if (isHrManager || isHqAdmin) return true;
+    if (editingMeeting.minutes_restricted) return false;
+    if (isHqAdmin || (me?.rank_level ?? 0) >= 5) return true;
     if (!me) return false;
     return (
       editingMeeting.organizer_id === me.instructor_id ||
       editingMeeting.organizer_name === me.name
     );
-  }, [editingId, editingMeeting, isHrManager, isHqAdmin, me]);
+  }, [editingId, editingMeeting, isHqAdmin, me]);
+
+  const isSelectedMeetingRestricted = Boolean(
+    editingId && editingMeeting?.minutes_restricted
+  );
 
   const handleSaveMeeting = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -429,14 +454,24 @@ export default function HqMeetingsPage() {
     }
     setSubmitting(true);
     try {
+      const keepOriginalSchedule = Boolean(
+        editingId && editingMeeting && !formScheduleDirty
+      );
       const normStartHm = (formStartTime || "10:00").slice(0, 5);
       const normEndHm = (formEndTime || "11:00").slice(0, 5);
-      const startIso = formHasSchedule
-        ? `${formStartDate}T${normStartHm}:00+09:00`
-        : null;
-      const endIso = formHasSchedule
-        ? `${formStartDate}T${normEndHm}:00+09:00`
-        : null;
+      const effectiveHasSchedule = keepOriginalSchedule
+        ? editingMeeting!.has_schedule
+        : formHasSchedule;
+      const startIso = keepOriginalSchedule
+        ? editingMeeting!.start_at ?? null
+        : formHasSchedule
+          ? `${formStartDate}T${normStartHm}:00+09:00`
+          : null;
+      const endIso = keepOriginalSchedule
+        ? editingMeeting!.end_at ?? null
+        : formHasSchedule
+          ? `${formStartDate}T${normEndHm}:00+09:00`
+          : null;
 
       const res = await hqFetch<{
         success: boolean;
@@ -447,7 +482,7 @@ export default function HqMeetingsPage() {
           action: "SAVE",
           id: editingId || undefined,
           title: formTitle.trim(),
-          has_schedule: formHasSchedule,
+          has_schedule: effectiveHasSchedule,
           start_at: startIso,
           end_at: endIso,
           location_or_url: formLocation.trim(),
@@ -844,13 +879,15 @@ export default function HqMeetingsPage() {
                     const isEnded = timeState === "ENDED";
                     const isLive = timeState === "LIVE";
                     const hasStarted = isEnded || isLive;
+                    const isRestricted = Boolean(m.minutes_restricted);
 
                     return (
                       <tr
                         key={m.id}
                         onClick={() =>
-                          m.use_pre_meeting_doc ||
-                          (m.pre_meeting_columns?.length ?? 0) > 0
+                          !isRestricted &&
+                          (m.use_pre_meeting_doc ||
+                            (m.pre_meeting_columns?.length ?? 0) > 0)
                             ? setPreBoardMeetingId(m.id)
                             : openEditModal(m)
                         }
@@ -928,53 +965,69 @@ export default function HqMeetingsPage() {
                           className="py-3.5 px-4"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            {m.use_pre_meeting_doc ||
-                            (m.pre_meeting_columns?.length ?? 0) > 0 ? (
-                              <button
-                                type="button"
-                                onClick={() => setPreBoardMeetingId(m.id)}
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 font-extrabold text-[11px] transition-colors"
-                              >
-                                📊 사전회의록 (
-                                {
-                                  (m.pre_meeting_columns || []).filter((c) =>
-                                    Boolean((c.content || "").trim())
-                                  ).length
-                                }
-                                /{(m.pre_meeting_columns || []).length})
-                              </button>
-                            ) : (
-                              <button
-                                type="button"
-                                onClick={() => setPreBoardMeetingId(m.id)}
-                                title="부서별 다단 사전 회의록 보드 열기"
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-[11px] transition-colors"
-                              >
-                                📊 사전회의록
-                              </button>
-                            )}
-                            {m.summary_notes && (
+                          {isRestricted ? (
+                            <div className="flex items-center gap-1.5 flex-wrap">
                               <span
-                                onClick={() =>
-                                  m.use_pre_meeting_doc
-                                    ? setPreBoardMeetingId(m.id)
-                                    : openEditModal(m)
-                                }
-                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 font-bold text-[11px] cursor-pointer"
+                                onClick={() => openEditModal(m)}
+                                className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 font-bold text-[11px] cursor-pointer"
                               >
-                                📝 AI·요약됨
+                                🔒{" "}
+                                {m.has_summary_notes ||
+                                m.use_pre_meeting_doc ||
+                                (m.pre_meeting_col_count ?? 0) > 0
+                                  ? "회의록 (참석자 전용)"
+                                  : "참석자 전용"}
                               </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => openStandaloneRecorder(m)}
-                              title="이 회의를 PC 마이크·스피커폰으로 녹음 및 AI 요약"
-                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-extrabold text-[11px] transition-colors"
-                            >
-                              🎙️ 녹음
-                            </button>
-                          </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              {m.use_pre_meeting_doc ||
+                              (m.pre_meeting_columns?.length ?? 0) > 0 ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setPreBoardMeetingId(m.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 font-extrabold text-[11px] transition-colors"
+                                >
+                                  📊 사전회의록 (
+                                  {
+                                    (m.pre_meeting_columns || []).filter((c) =>
+                                      Boolean((c.content || "").trim())
+                                    ).length
+                                  }
+                                  /{(m.pre_meeting_columns || []).length})
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setPreBoardMeetingId(m.id)}
+                                  title="부서별 다단 사전 회의록 보드 열기"
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-[11px] transition-colors"
+                                >
+                                  📊 사전회의록
+                                </button>
+                              )}
+                              {m.summary_notes && (
+                                <span
+                                  onClick={() =>
+                                    m.use_pre_meeting_doc
+                                      ? setPreBoardMeetingId(m.id)
+                                      : openEditModal(m)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 text-blue-700 border border-blue-200 font-bold text-[11px] cursor-pointer"
+                                >
+                                  📝 AI·요약됨
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openStandaloneRecorder(m)}
+                                title="이 회의를 PC 마이크·스피커폰으로 녹음 및 AI 요약"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-extrabold text-[11px] transition-colors"
+                              >
+                                🎙️ 녹음
+                              </button>
+                            </div>
+                          )}
                         </td>
                         <td
                           className="py-3.5 pl-4 pr-8"
@@ -1044,12 +1097,14 @@ export default function HqMeetingsPage() {
                   const timeState = getMeetingTimeState(m, nowMs);
                   const isEnded = timeState === "ENDED";
                   const isLive = timeState === "LIVE";
+                  const isRestricted = Boolean(m.minutes_restricted);
                   return (
                   <div
                     key={m.id}
                     onClick={() =>
-                      m.use_pre_meeting_doc ||
-                      (m.pre_meeting_columns?.length ?? 0) > 0
+                      !isRestricted &&
+                      (m.use_pre_meeting_doc ||
+                        (m.pre_meeting_columns?.length ?? 0) > 0)
                         ? setPreBoardMeetingId(m.id)
                         : openEditModal(m)
                     }
@@ -1098,30 +1153,38 @@ export default function HqMeetingsPage() {
                         📍 {m.location_or_url}
                       </div>
                     )}
-                    {m.summary_notes && (
-                      <p className="text-xs text-slate-600 line-clamp-2 bg-slate-50 rounded-xl p-2.5 border border-slate-100">
-                        {m.summary_notes}
-                      </p>
+                    {isRestricted ? (
+                      <div className="text-xs text-slate-500 bg-slate-100/80 rounded-xl px-3 py-2 border border-slate-200 font-semibold">
+                        🔒 회의록 본문은 참석 구성원만 열람할 수 있습니다.
+                      </div>
+                    ) : (
+                      <>
+                        {m.summary_notes && (
+                          <p className="text-xs text-slate-600 line-clamp-2 bg-slate-50 rounded-xl p-2.5 border border-slate-100">
+                            {m.summary_notes}
+                          </p>
+                        )}
+                        <div
+                          className="pt-1 flex items-center justify-end gap-1.5"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setPreBoardMeetingId(m.id)}
+                            className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 text-[11px] font-extrabold"
+                          >
+                            📊 사전회의록 보드
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openStandaloneRecorder(m)}
+                            className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-extrabold"
+                          >
+                            🎙️ PC 녹음 · AI 요약
+                          </button>
+                        </div>
+                      </>
                     )}
-                    <div
-                      className="pt-1 flex items-center justify-end gap-1.5"
-                      onClick={(e) => e.stopPropagation()}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setPreBoardMeetingId(m.id)}
-                        className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 text-[11px] font-extrabold"
-                      >
-                        📊 사전회의록 보드
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => openStandaloneRecorder(m)}
-                        className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-extrabold"
-                      >
-                        🎙️ PC 녹음 · AI 요약
-                      </button>
-                    </div>
                   </div>
                   );
                 })}
@@ -1158,10 +1221,11 @@ export default function HqMeetingsPage() {
                 </label>
                 <input
                   required
+                  readOnly={isSelectedMeetingRestricted}
                   value={formTitle}
                   onChange={(e) => setFormTitle(e.target.value)}
                   placeholder="예: 2027 상반기 신간 기획 회의 / 주간 편집회의"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold text-slate-900 focus:border-brand outline-none"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold text-slate-900 focus:border-brand outline-none read-only:bg-slate-50"
                 />
               </div>
 
@@ -1169,8 +1233,12 @@ export default function HqMeetingsPage() {
                 <label className="inline-flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer">
                   <input
                     type="checkbox"
+                    disabled={!canEditSelectedMeeting}
                     checked={formHasSchedule}
-                    onChange={(e) => setFormHasSchedule(e.target.checked)}
+                    onChange={(e) => {
+                      setFormHasSchedule(e.target.checked);
+                      setFormScheduleDirty(true);
+                    }}
                     className="rounded border-slate-300"
                   />
                   <span>미팅 일시 지정하기 (해제 시 &apos;일정 없음&apos; 회의록으로 보관)</span>
@@ -1187,6 +1255,7 @@ export default function HqMeetingsPage() {
                     setFormStartDate(dateYmd);
                     setFormStartTime(startHm);
                     setFormEndTime(endHm);
+                    setFormScheduleDirty(true);
                   }}
                 />
               )}
@@ -1196,10 +1265,11 @@ export default function HqMeetingsPage() {
                   회의 장소 또는 화상 링크
                 </label>
                 <input
+                  readOnly={isSelectedMeetingRestricted}
                   value={formLocation}
                   onChange={(e) => setFormLocation(e.target.value)}
                   placeholder="예: 본사 대회의실 / Google Meet 링크"
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-800"
+                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-semibold text-slate-800 read-only:bg-slate-50"
                 />
               </div>
 
@@ -1271,184 +1341,232 @@ export default function HqMeetingsPage() {
                 readOnly={!canEditSelectedMeeting}
               />
 
-              <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  사전 안건 (Agenda)
-                </label>
-                <textarea
-                  rows={2}
-                  value={formAgenda}
-                  onChange={(e) => setFormAgenda(e.target.value)}
-                  placeholder="논의할 주요 안건을 입력해 주세요."
-                  className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-medium text-slate-800"
-                />
-              </div>
-
-              {/* 부서별 다단 사전 회의록 시트 설정 카드 */}
-              <div className="rounded-2xl border border-sky-200 bg-sky-50/45 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="inline-flex items-center gap-2 text-xs font-extrabold text-slate-900 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      disabled={!canEditSelectedMeeting}
-                      checked={formUsePreDoc}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setFormUsePreDoc(checked);
-                        if (checked && formPreColumns.length === 0) {
-                          setFormPreColumns(
-                            buildDefaultPreMeetingColumns(
-                              companySettings?.extra_settings?.org_chart_nodes,
-                              members
-                            )
-                          );
-                        }
-                      }}
-                      className="rounded border-slate-300"
-                    />
-                    <span>
-                      📊 부서별 다단 사전 회의록 시트 사용 (팀장·조직장 파트별 사전 작성 보드)
-                    </span>
-                  </label>
-
-                  {editingId && editingMeeting && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setModalOpen(false);
-                        setPreBoardMeetingId(editingMeeting.id);
-                      }}
-                      className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-extrabold"
-                    >
-                      📊 다단 사전 회의록 보드 열기 →
-                    </button>
-                  )}
+              {isSelectedMeetingRestricted ? (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-6 text-center space-y-2">
+                  <div className="text-2xl">🔒</div>
+                  <div className="text-sm font-extrabold text-slate-800">
+                    회의록 본문은 참석 구성원만 열람할 수 있습니다
+                  </div>
+                  <p className="text-xs text-slate-500 leading-relaxed">
+                    미팅 일정과 참석 대상은 공유되지만, 사전 안건·부서별 사전 회의록·AI 음성 회의록 본문은 회의 주최자 및 참석자에게만 공개됩니다.
+                  </p>
                 </div>
+              ) : (
+                <>
+                  <div>
+                    <label className="block text-xs font-bold text-slate-700 mb-1">
+                      사전 안건 (Agenda)
+                    </label>
+                    <textarea
+                      rows={2}
+                      value={formAgenda}
+                      onChange={(e) => setFormAgenda(e.target.value)}
+                      placeholder="논의할 주요 안건을 입력해 주세요."
+                      className="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs font-medium text-slate-800"
+                    />
+                  </div>
 
-                {formUsePreDoc && (
-                  <div className="space-y-2.5 pt-1 border-t border-sky-200/70">
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span className="font-bold text-slate-600">
-                        참여 부서 단 선택 (각 부서 조직장에게 작성 권한 자동 부여)
-                      </span>
-                      <div className="inline-flex items-center gap-1">
-                        <span className="text-slate-500 font-semibold mr-1">
-                          기본 단 배치:
+                  {/* 부서별 다단 사전 회의록 시트 설정 카드 */}
+                  <div className="rounded-2xl border border-sky-200 bg-sky-50/45 p-4 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex items-center gap-2 text-xs font-extrabold text-slate-900 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={!canEditSelectedMeeting}
+                          checked={formUsePreDoc}
+                          onChange={(e) => {
+                            const checked = e.target.checked;
+                            setFormUsePreDoc(checked);
+                            if (checked && formPreColumns.length === 0) {
+                              setFormPreColumns(
+                                buildDefaultPreMeetingColumns(
+                                  companySettings?.extra_settings
+                                    ?.org_chart_nodes,
+                                  members
+                                )
+                              );
+                            }
+                          }}
+                          className="rounded border-slate-300"
+                        />
+                        <span>
+                          📊 부서별 다단 사전 회의록 시트 사용 (팀장·조직장 파트별 사전 작성 보드)
                         </span>
-                        {(
-                          [
-                            { v: 0 as HqPreMeetingColLayout, l: "시트형" },
-                            { v: 2 as HqPreMeetingColLayout, l: "2단" },
-                            { v: 3 as HqPreMeetingColLayout, l: "3단" },
-                            { v: 4 as HqPreMeetingColLayout, l: "4단" },
-                          ] as const
-                        ).map((opt) => (
+                      </label>
+
+                      {editingId && editingMeeting && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setModalOpen(false);
+                            setPreBoardMeetingId(editingMeeting.id);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-extrabold"
+                        >
+                          📊 다단 사전 회의록 보드 열기 →
+                        </button>
+                      )}
+                    </div>
+
+                    {formUsePreDoc && (
+                      <div className="space-y-2.5 pt-1 border-t border-sky-200/70">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="font-bold text-slate-600">
+                            참여 부서 단 선택 (각 부서 조직장에게 작성 권한 자동 부여)
+                          </span>
+                          <div className="inline-flex items-center gap-1">
+                            <span className="text-slate-500 font-semibold mr-1">
+                              기본 단 배치:
+                            </span>
+                            {(
+                              [
+                                { v: 0 as HqPreMeetingColLayout, l: "시트형" },
+                                { v: 2 as HqPreMeetingColLayout, l: "2단" },
+                                { v: 3 as HqPreMeetingColLayout, l: "3단" },
+                                { v: 4 as HqPreMeetingColLayout, l: "4단" },
+                              ] as const
+                            ).map((opt) => (
+                              <button
+                                key={opt.v}
+                                type="button"
+                                onClick={() => setFormPreColLayout(opt.v)}
+                                className={`px-2 py-0.5 rounded border font-bold ${
+                                  formPreColLayout === opt.v
+                                    ? "bg-slate-900 text-white border-slate-900"
+                                    : "bg-white text-slate-600 border-slate-200"
+                                }`}
+                              >
+                                {opt.l}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {preMeetingDeptOptions.map((opt) => {
+                            const active = formPreColumns.some(
+                              (c) =>
+                                c.dept_id === opt.deptId ||
+                                c.dept_name === opt.deptName
+                            );
+                            return (
+                              <button
+                                key={opt.deptId}
+                                type="button"
+                                disabled={!canEditSelectedMeeting}
+                                onClick={() => {
+                                  setFormPreColumns((prev) => {
+                                    if (active) {
+                                      return prev
+                                        .filter(
+                                          (c) =>
+                                            c.dept_id !== opt.deptId &&
+                                            c.dept_name !== opt.deptName
+                                        )
+                                        .map((c, idx) => ({ ...c, order: idx }));
+                                    }
+                                    return [
+                                      ...prev,
+                                      {
+                                        dept_id: opt.deptId,
+                                        dept_name: opt.deptName,
+                                        order: prev.length,
+                                        writer_member_id: null,
+                                        writer_member_name: null,
+                                        content: "",
+                                        updated_by_name: null,
+                                        updated_at: null,
+                                      },
+                                    ];
+                                  });
+                                }}
+                                className={`px-2.5 py-1 rounded-full border text-xs font-bold transition-colors ${
+                                  active
+                                    ? "bg-sky-600 text-white border-sky-600"
+                                    : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+                                }`}
+                              >
+                                {active ? "✓ " : "+ "}
+                                {opt.deptName}
+                                {opt.leaderName ? ` (${opt.leaderName})` : ""}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="block text-xs font-bold text-slate-700">
+                        대화 기록 · 요약 (회의록 / 결정 사항)
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        {formSummary.trim() && (
                           <button
-                            key={opt.v}
                             type="button"
-                            onClick={() => setFormPreColLayout(opt.v)}
-                            className={`px-2 py-0.5 rounded border font-bold ${
-                              formPreColLayout === opt.v
-                                ? "bg-slate-900 text-white border-slate-900"
-                                : "bg-white text-slate-600 border-slate-200"
-                            }`}
+                            onClick={() => setEditingSummaryRaw((v) => !v)}
+                            className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 text-[11.5px] font-bold transition-colors"
                           >
-                            {opt.l}
+                            {editingSummaryRaw ? "📖 요약 보기" : "✏️ 직접 편집"}
                           </button>
-                        ))}
+                        )}
+                        <button
+                          type="button"
+                          onClick={openFormRecorder}
+                          className="px-3 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11.5px] font-extrabold flex items-center gap-1 transition-colors"
+                        >
+                          <span>🎙️</span>
+                          <span>실시간 녹음 · 음성파일 AI 요약 채우기</span>
+                        </button>
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap gap-1.5">
-                      {preMeetingDeptOptions.map((opt) => {
-                        const active = formPreColumns.some(
-                          (c) =>
-                            c.dept_id === opt.deptId ||
-                            c.dept_name === opt.deptName
-                        );
-                        return (
-                          <button
-                            key={opt.deptId}
-                            type="button"
-                            disabled={!canEditSelectedMeeting}
-                            onClick={() => {
-                              setFormPreColumns((prev) => {
-                                if (active) {
-                                  return prev
-                                    .filter(
-                                      (c) =>
-                                        c.dept_id !== opt.deptId &&
-                                        c.dept_name !== opt.deptName
-                                    )
-                                    .map((c, idx) => ({ ...c, order: idx }));
-                                }
-                                return [
-                                  ...prev,
-                                  {
-                                    dept_id: opt.deptId,
-                                    dept_name: opt.deptName,
-                                    order: prev.length,
-                                    writer_member_id: null,
-                                    writer_member_name: null,
-                                    content: "",
-                                    updated_by_name: null,
-                                    updated_at: null,
-                                  },
-                                ];
-                              });
-                            }}
-                            className={`px-2.5 py-1 rounded-full border text-xs font-bold transition-colors ${
-                              active
-                                ? "bg-sky-600 text-white border-sky-600"
-                                : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
-                            }`}
-                          >
-                            {active ? "✓ " : "+ "}
-                            {opt.deptName}
-                            {opt.leaderName ? ` (${opt.leaderName})` : ""}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
+                    <HqSavedMinutesSpeakerAssigner
+                      summaryNotes={formSummary}
+                      attendees={formAttendees}
+                      onApplyLocal={({ nextSummaryNotes, mergedAttendees }) => {
+                        setFormSummary(nextSummaryNotes);
+                        if (canEditSelectedMeeting) {
+                          setFormAttendees(mergedAttendees);
+                        }
+                      }}
+                      compact
+                    />
 
-              <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                  <label className="block text-xs font-bold text-slate-700">
-                    대화 기록 · 요약 (회의록 / 결정 사항)
-                  </label>
-                  <button
-                    type="button"
-                    onClick={openFormRecorder}
-                    className="px-3 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11.5px] font-extrabold flex items-center gap-1 transition-colors"
-                  >
-                    <span>🎙️</span>
-                    <span>실시간 녹음 · 음성파일 AI 요약 채우기</span>
-                  </button>
-                </div>
-                <textarea
-                  rows={5}
-                  value={formSummary}
-                  onChange={(e) => setFormSummary(e.target.value)}
-                  placeholder="미팅 후 주요 논의 결과와 Action Item을 기록하거나 우측 상단 [실시간 녹음 · 음성파일 AI 요약 채우기] 버튼으로 자동 작성하세요."
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-800"
-                />
-              </div>
+                    {!editingSummaryRaw && formSummary.trim() ? (
+                      <HqFormattedSummaryNotesView
+                        summaryNotes={formSummary}
+                        meetingKey={editingId || "draft"}
+                      />
+                    ) : (
+                      <textarea
+                        rows={6}
+                        value={formSummary}
+                        onChange={(e) => setFormSummary(e.target.value)}
+                        placeholder="미팅 후 주요 논의 결과와 Action Item을 기록하거나 우측 상단 [실시간 녹음 · 음성파일 AI 요약 채우기] 버튼으로 자동 작성하세요."
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-xs font-medium text-slate-800"
+                      />
+                    )}
+                  </div>
+                </>
+              )}
 
               <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
                 <div>
-                  {editingId && (isHrManager || isHqAdmin || true) && (
-                    <button
-                      type="button"
-                      disabled={submitting}
-                      onClick={handleDeleteMeeting}
-                      className="px-3.5 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-bold"
-                    >
-                      미팅 삭제
-                    </button>
-                  )}
+                  {editingId &&
+                    canEditSelectedMeeting &&
+                    !isSelectedMeetingRestricted && (
+                      <button
+                        type="button"
+                        disabled={submitting}
+                        onClick={handleDeleteMeeting}
+                        className="px-3.5 py-2 rounded-xl border border-rose-200 text-rose-600 hover:bg-rose-50 text-xs font-bold"
+                      >
+                        미팅 삭제
+                      </button>
+                    )}
                 </div>
                 <div className="flex items-center gap-2">
                   <button
@@ -1458,13 +1576,19 @@ export default function HqMeetingsPage() {
                   >
                     닫기
                   </button>
-                  <button
-                    type="submit"
-                    disabled={submitting}
-                    className="px-5 py-2 rounded-xl bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-extrabold shadow-xs disabled:opacity-50"
-                  >
-                    {submitting ? "저장 중..." : editingId ? "변경사항 저장" : "미팅 등록"}
-                  </button>
+                  {!isSelectedMeetingRestricted && (
+                    <button
+                      type="submit"
+                      disabled={submitting}
+                      className="px-5 py-2 rounded-xl bg-[#16a34a] hover:bg-[#15803d] text-white text-xs font-extrabold shadow-xs disabled:opacity-50"
+                    >
+                      {submitting
+                        ? "저장 중..."
+                        : editingId
+                          ? "변경사항 저장"
+                          : "미팅 등록"}
+                    </button>
+                  )}
                 </div>
               </div>
             </form>
@@ -1497,13 +1621,28 @@ export default function HqMeetingsPage() {
           availableMeetings={meetings}
           onApplyToForm={
             recorderApplyToForm
-              ? ({ formattedNotes, shortSummary }) => {
+              ? ({ formattedNotes, shortSummary, extraAttendees }) => {
                   setFormSummary((prev) =>
                     [prev.trim(), formattedNotes]
                       .filter(Boolean)
                       .join("\n\n────────────────────\n\n")
                   );
+                  setEditingSummaryRaw(false);
                   setFormAgenda((prev) => prev.trim() || shortSummary);
+                  if (extraAttendees && extraAttendees.length > 0 && canEditSelectedMeeting) {
+                    setFormAttendees((prev) => {
+                      const next = [...prev];
+                      for (const att of extraAttendees) {
+                        const exists = next.some(
+                          (p) =>
+                            (att.member_id && p.member_id === att.member_id) ||
+                            p.name.trim() === att.name.trim()
+                        );
+                        if (!exists) next.push(att);
+                      }
+                      return next;
+                    });
+                  }
                 }
               : undefined
           }

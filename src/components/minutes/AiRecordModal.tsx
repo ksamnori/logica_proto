@@ -35,6 +35,7 @@ export default function AiRecordModal({
 
   const [sttTranscript, setSttTranscript] = useState<any[]>([]);
   const [aiResult, setAiResult] = useState<any>(null);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -64,8 +65,10 @@ export default function AiRecordModal({
   };
 
   useEffect(() => {
-    contentEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [sttTranscript]);
+    if (transcriptOpen) {
+      contentEndRef.current?.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [sttTranscript, transcriptOpen]);
 
   useEffect(() => {
     let waveInterval: ReturnType<typeof setInterval> | undefined;
@@ -160,6 +163,7 @@ export default function AiRecordModal({
       setRecordingTime(0);
       setAiResult(null);
       setSttTranscript([]);
+      setTranscriptOpen(false);
     } catch (err: any) {
       releaseResources();
       const msg = String(err?.message || "");
@@ -263,9 +267,9 @@ export default function AiRecordModal({
           `
               : ""
           }
-          <div style="margin-top: 15px;">
-            <strong style="font-size: 12px; color: #334155;">🗣️ 상세 대화 기록 (원본):</strong>
-            <div style="background: #ffffff; padding: 12px; border-radius: 8px; border: 1px solid #e2e8f0; margin-top: 4px; max-height: 300px; overflow-y: auto;">
+          <details style="margin-top: 15px; background: #ffffff; border-radius: 10px; border: 1px solid #e2e8f0; padding: 10px 12px;">
+            <summary style="font-size: 12px; font-weight: bold; color: #334155; cursor: pointer; user-select: none;">🗣️ 화자 분리 대화록 (${sttTranscript.length}구간 · 클릭하여 펼치기)</summary>
+            <div style="background: #f8fafc; padding: 12px; border-radius: 8px; border: 1px solid #f1f5f9; margin-top: 8px; max-height: 300px; overflow-y: auto;">
               ${sttTranscript
                 .map(
                   (t) =>
@@ -273,7 +277,7 @@ export default function AiRecordModal({
                 )
                 .join("")}
             </div>
-          </div>
+          </details>
         </div>
       `;
 
@@ -432,20 +436,34 @@ export default function AiRecordModal({
                 </div>
               ) : sttTranscript.length > 0 ? (
                 <div className="space-y-3 animate-[fadeIn_0.5s_ease-out]">
-                  <p className="text-xs text-slate-400 font-bold mb-3 border-b border-slate-100 pb-2">
-                    🗣️ 원본 대화 기록
-                  </p>
-                  {sttTranscript.map((turn, idx) => (
-                    <div key={idx} className="flex flex-col gap-1">
-                      <span className="text-xs font-bold text-brand bg-blue-50 w-fit px-1.5 py-0.5 rounded border border-blue-100">
-                        {turn.speaker}
-                      </span>
-                      <p className="text-[13px] text-slate-700 font-medium pl-1 leading-relaxed">
-                        {turn.text}
-                      </p>
-                    </div>
-                  ))}
-                  <div ref={contentEndRef} />
+                  <button
+                    type="button"
+                    onClick={() => setTranscriptOpen((v) => !v)}
+                    aria-expanded={transcriptOpen}
+                    className="w-full flex items-center justify-between gap-2 text-left pb-2 border-b border-slate-100"
+                  >
+                    <span className="text-xs text-slate-600 font-bold">
+                      🗣️ 화자 분리 대화록 ({sttTranscript.length}구간)
+                    </span>
+                    <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[11px] font-bold">
+                      {transcriptOpen ? "접기 ▲" : "펼치기 ▼"}
+                    </span>
+                  </button>
+                  {transcriptOpen && (
+                    <>
+                      {sttTranscript.map((turn, idx) => (
+                        <div key={idx} className="flex flex-col gap-1">
+                          <span className="text-xs font-bold text-brand bg-blue-50 w-fit px-1.5 py-0.5 rounded border border-blue-100">
+                            {turn.speaker}
+                          </span>
+                          <p className="text-[13px] text-slate-700 font-medium pl-1 leading-relaxed">
+                            {turn.text}
+                          </p>
+                        </div>
+                      ))}
+                      <div ref={contentEndRef} />
+                    </>
+                  )}
                 </div>
               ) : (
                 <div className="text-[12px] text-slate-400 font-bold h-full flex flex-col items-center justify-center">

@@ -1727,6 +1727,14 @@ export interface HqMeetingItem {
   pre_meeting_col_layout?: HqPreMeetingColLayout;
   /** 부서별 사전 회의록 단(컬럼) 데이터 */
   pre_meeting_columns?: HqPreMeetingDeptColumn[];
+  /** 현재 로그인 구성원에게 회의록 본문(안건·사전회의록·AI요약) 열람이 제한되는지 여부 (비참석자 true) */
+  minutes_restricted?: boolean;
+  /** 본문 마스킹 시에도 회의록 등록 여부 배지를 표시하기 위한 플래그 */
+  has_summary_notes?: boolean;
+  /** 본문 마스킹 시에도 사전회의록 단 개수를 표시하기 위한 메타 */
+  pre_meeting_col_count?: number;
+  /** 본문 마스킹 시에도 사전회의록 작성 완료 단 개수를 표시하기 위한 메타 */
+  pre_meeting_written_count?: number;
   created_at: string;
   updated_at: string;
 }

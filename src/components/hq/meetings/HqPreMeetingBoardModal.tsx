@@ -20,6 +20,8 @@ import type {
   HqPreMeetingColLayout,
   HqPreMeetingDeptColumn,
 } from "@/lib/hq/types";
+import HqFormattedSummaryNotesView from "./HqFormattedSummaryNotesView";
+import HqSavedMinutesSpeakerAssigner from "./HqSavedMinutesSpeakerAssigner";
 
 interface Props {
   meeting: HqMeetingItem;
@@ -499,22 +501,26 @@ export default function HqPreMeetingBoardModal({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => void handleCopyIntegratedText()}
-              className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-slate-200"
-            >
-              {copiedToast ? "✓ 복사됨" : "📋 전체복사"}
-            </button>
+            {!meeting.minutes_restricted && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyIntegratedText()}
+                  className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-slate-200"
+                >
+                  {copiedToast ? "✓ 복사됨" : "📋 전체복사"}
+                </button>
 
-            <button
-              type="button"
-              onClick={() => onOpenAiRecorder(meeting)}
-              className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold shadow-xs flex items-center gap-1"
-            >
-              <span>🎙️</span>
-              <span>AI 회의 녹음 · 요약 붙이기</span>
-            </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenAiRecorder(meeting)}
+                  className="px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-xs font-extrabold shadow-xs flex items-center gap-1"
+                >
+                  <span>🎙️</span>
+                  <span>AI 회의 녹음 · 요약 붙이기</span>
+                </button>
+              </>
+            )}
 
             <button
               type="button"
@@ -727,6 +733,19 @@ export default function HqPreMeetingBoardModal({
         )}
 
         {/* 본문 스크롤 영역: (1) 공통 안건 배너 + (2) 다단 부서별 사전 회의록 시트 + (3) 결합된 AI 회의록 */}
+        {meeting.minutes_restricted ? (
+          <div className="flex-1 flex items-center justify-center p-6">
+            <div className="max-w-md w-full rounded-3xl bg-white border border-slate-200 p-8 text-center space-y-2.5 shadow-xs">
+              <div className="text-3xl">🔒</div>
+              <h3 className="text-base font-extrabold text-slate-900">
+                회의록 본문은 참석 구성원만 열람할 수 있습니다
+              </h3>
+              <p className="text-xs text-slate-500 leading-relaxed">
+                이 미팅의 일정과 참석 대상은 공유되지만, 사전 안건·부서별 사전 회의록·AI 음성 회의록 본문은 주최자 및 참석 구성원에게만 공개됩니다.
+              </p>
+            </div>
+          </div>
+        ) : (
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5">
           {meeting.agenda?.trim() && (
             <div className="rounded-2xl bg-white border border-slate-200 px-4 py-3 flex items-start gap-2.5 shadow-2xs">
@@ -1019,7 +1038,16 @@ export default function HqPreMeetingBoardModal({
               </div>
             </div>
 
-            <div className="p-5">
+            <div className="p-5 space-y-3">
+              {!editingAiNotes && meeting.summary_notes?.trim() && (
+                <HqSavedMinutesSpeakerAssigner
+                  summaryNotes={meeting.summary_notes}
+                  attendees={meeting.attendees}
+                  meetingId={meeting.id}
+                  onSavedMeetings={onUpdatedMeetings}
+                  compact
+                />
+              )}
               {editingAiNotes ? (
                 <textarea
                   rows={8}
@@ -1031,13 +1059,11 @@ export default function HqPreMeetingBoardModal({
                   }`}
                 />
               ) : meeting.summary_notes?.trim() ? (
-                <div
-                  className={`whitespace-pre-wrap text-slate-800 font-medium leading-relaxed bg-blue-50/35 border border-blue-100 rounded-xl p-4 ${
-                    largeFont ? "text-[14.5px]" : "text-[12.5px]"
-                  }`}
-                >
-                  {meeting.summary_notes}
-                </div>
+                <HqFormattedSummaryNotesView
+                  summaryNotes={meeting.summary_notes}
+                  meetingKey={meeting.id}
+                  largeFont={largeFont}
+                />
               ) : (
                 <div className="py-8 text-center space-y-2">
                   <p className="text-xs font-bold text-slate-500">
@@ -1055,6 +1081,7 @@ export default function HqPreMeetingBoardModal({
             </div>
           </div>
         </div>
+        )}
       </div>
     </div>
   );

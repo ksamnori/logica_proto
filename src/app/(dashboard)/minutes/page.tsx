@@ -11,6 +11,46 @@ import ScheduleMeetingModal from "@/components/minutes/ScheduleMeetingModal";
 import AiRecordModal from "@/components/minutes/AiRecordModal";
 import SimpleEditor from "@/components/minutes/SimpleEditor";
 
+function foldDialogueSectionsInHtml(rawHtml: string): string {
+  if (
+    typeof DOMParser === "undefined" ||
+    (!rawHtml.includes("상세 대화 기록") && !rawHtml.includes("화자 분리"))
+  ) {
+    return rawHtml;
+  }
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(rawHtml, "text/html");
+  let mutated = false;
+  doc.querySelectorAll("strong").forEach((strongEl) => {
+    const label = (strongEl.textContent || "").trim();
+    if (!/(상세\s*대화\s*기록|화자\s*분리\s*대화)/.test(label)) return;
+    if (strongEl.closest("details")) return;
+    const wrapper = strongEl.parentElement;
+    const bodyDiv = strongEl.nextElementSibling;
+    if (!wrapper || !bodyDiv) return;
+    const details = doc.createElement("details");
+    details.setAttribute(
+      "style",
+      "margin-top: 14px; background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px;"
+    );
+    const summary = doc.createElement("summary");
+    summary.setAttribute(
+      "style",
+      "font-size: 12px; font-weight: 800; color: #334155; cursor: pointer; user-select: none;"
+    );
+    summary.textContent = `${label.replace(/:$/, "")} (클릭하여 펼치기)`;
+    details.appendChild(summary);
+    bodyDiv.setAttribute(
+      "style",
+      "background: #f8fafc; padding: 10px 12px; border-radius: 8px; border: 1px solid #f1f5f9; margin-top: 8px; max-height: 300px; overflow-y: auto;"
+    );
+    details.appendChild(bodyDiv.cloneNode(true));
+    wrapper.replaceWith(details);
+    mutated = true;
+  });
+  return mutated ? doc.body.innerHTML : rawHtml;
+}
+
 export default function MinutesPage() {
   const router = useRouter();
 
@@ -295,7 +335,7 @@ export default function MinutesPage() {
             }
           }
         }
-        setDisplayHtml(html);
+          setDisplayHtml(foldDialogueSectionsInHtml(html));
       };
       loadHtml();
     }

@@ -280,13 +280,31 @@ export default function InternalMessengerWorkspaceView({
     }
   };
 
-  const computeMsgUnreadMembersCount = (msgCreatedAt: string): number => {
+  const computeMsgUnreadMembersCount = (
+    msgCreatedAt: string,
+    msgSenderId?: string | null
+  ): number => {
     const msgTime = new Date(msgCreatedAt).getTime();
     if (!Number.isFinite(msgTime)) return 0;
-    let count = 0;
+    const viewerId = String(myInstId || "");
+    const senderId = String(msgSenderId || "");
+
+    // 동일 instructor_id 중복 레코드가 있더라도 가장 최신 last_read_at 기준으로 1회만 집계하며,
+    // 현재 화면을 보고 있는 본인(viewerId)과 메시지를 보낸 작성자 본인(senderId)은 미열람 대상에서 제외합니다.
+    const latestReadByPeer = new Map<string, number>();
     engine.activeRoomMembers.forEach((m) => {
-      if (String(m.instructor_id) === String(myInstId)) return;
-      const lr = m.last_read_at ? new Date(m.last_read_at).getTime() : 0;
+      const memberId = String(m.instructor_id || "");
+      if (!memberId || memberId === viewerId || memberId === senderId) return;
+      const lrRaw = m.last_read_at ? new Date(m.last_read_at).getTime() : 0;
+      const lr = Number.isFinite(lrRaw) ? lrRaw : 0;
+      const prev = latestReadByPeer.get(memberId) ?? 0;
+      if (!latestReadByPeer.has(memberId) || lr > prev) {
+        latestReadByPeer.set(memberId, lr);
+      }
+    });
+
+    let count = 0;
+    latestReadByPeer.forEach((lr) => {
       if (!lr || lr < msgTime) count += 1;
     });
     return count;
@@ -678,7 +696,8 @@ export default function InternalMessengerWorkspaceView({
                   hqMembers: engine.hqMembers,
                 });
                 const unreadByPeers = computeMsgUnreadMembersCount(
-                  msg.created_at
+                  msg.created_at,
+                  msg.sender_id
                 );
                 const isImportant = engine.importantMessageIdSet.has(
                   String(msg.message_id)
