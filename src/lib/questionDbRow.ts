@@ -11,6 +11,37 @@ export const normalizeNfc = (v: unknown): string | null => {
   return s ? s : null;
 };
 
+/** 모든 LaTeX 분수 명령어(\frac)를 전자칠판 가독성 표준인 \dfrac 으로 통일합니다. */
+export function upgradeLatexFracToDfrac(val: string): string {
+  if (!val || !val.includes("frac")) return val;
+  return val
+    .replace(/\\frac(?![a-zA-Z])/g, "\\dfrac")
+    .replace(/\\dd+frac(?![a-zA-Z])/g, "\\dfrac");
+}
+
+export function upgradeLatexFracNullable(val: unknown): string | null {
+  if (val === null || val === undefined) return null;
+  const s = String(val);
+  return s ? upgradeLatexFracToDfrac(s) : null;
+}
+
+export function upgradeLatexFracDeep<T>(val: T): T {
+  if (typeof val === "string") {
+    return upgradeLatexFracToDfrac(val) as unknown as T;
+  }
+  if (Array.isArray(val)) {
+    return val.map((item) => upgradeLatexFracDeep(item)) as unknown as T;
+  }
+  if (val && typeof val === "object") {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val as Record<string, any>)) {
+      out[k] = upgradeLatexFracDeep(v);
+    }
+    return out as T;
+  }
+  return val;
+}
+
 export const safeJsonb = (val: unknown): any => {
   if (!val) return null;
   if (typeof val === "string") {
@@ -157,14 +188,14 @@ export function buildQuestionDbInsertRow(q: Record<string, any>, finalBookName: 
     problem_type: sanitizeProblemType(q.problem_type),
     difficulty: mapDifficulty(q.difficulty),
     solving_probability: safeInteger(q.solving_probability),
-    question: q.question || "",
-    question_2: q.question_2 || null,
-    options: safeJsonb(q.options),
-    answer: q.answer || null,
-    step_1_concept: q.step_1_concept || null,
-    step_2_approach: q.step_2_approach || null,
-    step_3_process: q.step_3_process || null,
-    step_4_conclusion: q.step_4_conclusion || null,
+    question: upgradeLatexFracToDfrac(String(q.question || "")),
+    question_2: upgradeLatexFracNullable(q.question_2),
+    options: upgradeLatexFracDeep(safeJsonb(q.options)),
+    answer: upgradeLatexFracNullable(q.answer),
+    step_1_concept: upgradeLatexFracNullable(q.step_1_concept),
+    step_2_approach: upgradeLatexFracNullable(q.step_2_approach),
+    step_3_process: upgradeLatexFracNullable(q.step_3_process),
+    step_4_conclusion: upgradeLatexFracNullable(q.step_4_conclusion),
     image_box: safeJsonb(q.image_box),
     image_url: q.image_url || null,
     image_type: clampVarchar(q.image_type, 20, null),
@@ -192,8 +223,8 @@ export function buildQuestionDbInsertRow(q: Record<string, any>, finalBookName: 
     is_hidden: safeBoolean(q.is_hidden, false),
     parent_relations: safeJsonb(q.parent_relations),
     raw_source_tags: safeJsonb(q.raw_source_tags) || safeJsonb(q.source_tag),
-    explanation: q.explanation || null,
-    solution: q.solution || null,
+    explanation: upgradeLatexFracNullable(q.explanation),
+    solution: upgradeLatexFracNullable(q.solution),
     image_2_box:
       typeof q.image_2_box === "string" ? q.image_2_box : q.image_2_box ? JSON.stringify(q.image_2_box) : null,
     image_2_url: q.image_2_url || null,

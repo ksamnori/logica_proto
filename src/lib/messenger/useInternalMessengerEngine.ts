@@ -26,7 +26,11 @@ import {
   uploadChatAttachmentFile,
   useSyncActiveChatRoomForPush,
 } from "@/lib/hq/chatMessageHelper";
-import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
+import {
+  hqFetch,
+  hqFireAndForgetKeepalive,
+  resolveStoragePublicUrl,
+} from "@/lib/hq/clientApi";
 import {
   dismissDeliveredChatRoomNotifications,
   dismissReadChatRoomsNotifications,
@@ -1939,15 +1943,12 @@ export function useInternalMessengerEngine({
             last_read_at: readIso,
           },
         });
-        void hqFetch("/api/hq/push", {
-          method: "POST",
-          body: {
-            action: "NOTIFY_CHAT_ROOM",
-            room_id: activeRoomId,
-            message_id: String(typedMsg.message_id),
-            preview: getChatMessagePreview(encodedContent, 80),
-          },
-        }).catch(() => {});
+        hqFireAndForgetKeepalive("/api/hq/push", {
+          action: "NOTIFY_CHAT_ROOM",
+          room_id: activeRoomId,
+          message_id: String(typedMsg.message_id),
+          preview: getChatMessagePreview(encodedContent, 80),
+        });
         void loadRooms();
       }
     } catch (e: any) {
@@ -2009,15 +2010,12 @@ export function useInternalMessengerEngine({
             setMessages((prev) =>
               mergeChatMessagesChronologically(prev, [typedMsg])
             );
-            void hqFetch("/api/hq/push", {
-              method: "POST",
-              body: {
-                action: "NOTIFY_CHAT_ROOM",
-                room_id: activeRoomId,
-                message_id: String(typedMsg.message_id),
-                preview: getChatMessagePreview(encoded, 80),
-              },
-            }).catch(() => {});
+            hqFireAndForgetKeepalive("/api/hq/push", {
+              action: "NOTIFY_CHAT_ROOM",
+              room_id: activeRoomId,
+              message_id: String(typedMsg.message_id),
+              preview: getChatMessagePreview(encoded, 80),
+            });
           }
         }
         if (captionText) setChatInput("");

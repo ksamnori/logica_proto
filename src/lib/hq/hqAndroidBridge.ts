@@ -488,6 +488,26 @@ function matchesChatRoomNotification(
   return false;
 }
 
+async function closeWebPushNotificationsByPredicate(
+  predicate: (notif: Notification) => boolean
+): Promise<void> {
+  if (typeof navigator === "undefined" || !("serviceWorker" in navigator)) {
+    return;
+  }
+  try {
+    const reg = await navigator.serviceWorker.getRegistration("/");
+    if (!reg || typeof reg.getNotifications !== "function") return;
+    const list = await reg.getNotifications();
+    for (const n of list || []) {
+      if (predicate(n)) {
+        n.close();
+      }
+    }
+  } catch {
+    // ignore serviceWorker lookup error
+  }
+}
+
 /**
  * 특정 대화방을 열거나 포그라운드로 복귀하여 확인했을 때 상단바의 해당 대화방 알림 제거
  */
@@ -495,7 +515,16 @@ export async function dismissDeliveredChatRoomNotifications(
   roomId: string,
   roomName?: string
 ): Promise<void> {
-  if (!roomId || !isHqAndroidApk()) return;
+  if (!roomId) return;
+  const cleanId = String(roomId).trim();
+  if (!isHqAndroidApk()) {
+    await closeWebPushNotificationsByPredicate(
+      (n) =>
+        n.tag === `hq_chat__${cleanId}` ||
+        String((n as any).data?.roomId || "") === cleanId
+    );
+    return;
+  }
   await removeDeliveredNotificationsWithRetry((item) =>
     matchesChatRoomNotification(item, roomId, roomName)
   );
@@ -508,8 +537,22 @@ export async function dismissReadChatRoomsNotifications(
   readRooms: Array<{ roomId: string; roomName?: string }>,
   allRoomsRead = false
 ): Promise<void> {
-  if (!isHqAndroidApk()) return;
   if (readRooms.length === 0 && !allRoomsRead) return;
+  if (!isHqAndroidApk()) {
+    const readIdSet = new Set(readRooms.map((r) => String(r.roomId).trim()));
+    await closeWebPushNotificationsByPredicate((n) => {
+      const tag = String(n.tag || "");
+      const dataRoomId = String((n as any).data?.roomId || "");
+      if (allRoomsRead) {
+        return tag.startsWith("hq_chat__") || Boolean(dataRoomId);
+      }
+      return (
+        (dataRoomId && readIdSet.has(dataRoomId)) ||
+        Array.from(readIdSet).some((id) => tag === `hq_chat__${id}`)
+      );
+    });
+    return;
+  }
   await removeDeliveredNotificationsWithRetry((item) => {
     if (allRoomsRead) {
       if (item.tag.startsWith("hq_chat__")) return true;

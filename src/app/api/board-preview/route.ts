@@ -23,6 +23,7 @@ import {
   isMissingV3ColumnError,
   mapDifficulty,
   stripV3QuestionColumns,
+  upgradeLatexFracDeep,
 } from "@/lib/questionDbRow";
 import { compareNatural } from "@/app/(dashboard)/taxonomy-editor/taxonomyUtils";
 import {
@@ -1215,6 +1216,29 @@ export async function PATCH(req: NextRequest) {
   }
 
   const action = String(body?.action || "").trim();
+  if (action && action !== "upload_image" && body && typeof body === "object") {
+    for (const mathKey of [
+      "question",
+      "question_2",
+      "shared_stem",
+      "common_stem",
+      "answer",
+      "explanation",
+      "solution",
+      "step_1_concept",
+      "step_2_approach",
+      "step_3_process",
+      "step_4_conclusion",
+      "content",
+      "options",
+      "sub_questions",
+      "sub_items",
+    ]) {
+      if (mathKey in body && body[mathKey] !== null && body[mathKey] !== undefined) {
+        body[mathKey] = upgradeLatexFracDeep(body[mathKey]);
+      }
+    }
+  }
 
   // 1) 클립보드 붙여넣기 / 크롭 / 원본 PDF 300dpi 재타겟팅 이미지 Storage 업로드
   if (action === "upload_image") {

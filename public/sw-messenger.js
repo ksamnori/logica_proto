@@ -1,4 +1,4 @@
-/* public/sw-messenger.js — Logica · 팀플로우 Web Push Service Worker (v5) */
+/* public/sw-messenger.js — Logica · 팀플로우 Web Push Service Worker (v6) */
 
 self.addEventListener("install", (event) => {
   event.waitUntil(self.skipWaiting());
@@ -89,12 +89,10 @@ self.addEventListener("push", (event) => {
   const portal = payload.portal || "hq";
   const targetTab = payload.targetTab || "";
 
-  // 안드로이드 구 버전 상단 상태바에 ?! 아이콘이 여러 개 일렬로 쌓이지 않도록 모바일에서는 단일 태그로 병합
-  const tag = isMobile
-    ? "teamflow-mobile-push"
-    : roomId
-      ? `hq_chat__${roomId}`
-      : payload.tag || "teamflow-web-push";
+  // 대화방별로 독립 태그(hq_chat__<roomId>)를 분리하여 다른 대화방·업무 알림 덮어쓰기 및 OS 동일 태그 알림 쿨다운(무음) 현상 방지
+  const tag = roomId
+    ? `hq_chat__${roomId}`
+    : payload.tag || (isMobile ? "teamflow-mobile-push" : "teamflow-web-push");
 
   const targetUrl = resolveClickTargetUrl({
     url: payload.url,
@@ -128,15 +126,14 @@ self.addEventListener("push", (event) => {
           : 1;
 
       const finalTitle =
-        isMobile && nextCount > 1
-          ? `${baseTitle} (+${nextCount - 1}건)`
-          : baseTitle;
+        nextCount > 1 ? `${baseTitle} (+${nextCount - 1}건)` : baseTitle;
 
-      await self.registration.showNotification(finalTitle, {
+      const notifOptions = {
         body,
         icon,
         badge,
         tag,
+        timestamp: Date.now(),
         renotify: !isSameMessageDup,
         silent: isSameMessageDup,
         data: {
@@ -148,7 +145,59 @@ self.addEventListener("push", (event) => {
           lastMsgId: msgId || prevData.lastMsgId || "",
           unreadCount: nextCount,
         },
+      };
+      if (!isSameMessageDup) {
+        notifOptions.vibrate = [180, 80, 180];
+      }
+
+      await self.registration.showNotification(finalTitle, notifOptions);
+    })()
+  );
+});
+
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const appServerKey =
+          event.oldSubscription &&
+          event.oldSubscription.options &&
+          event.oldSubscription.options.applicationServerKey;
+        if (appServerKey && self.registration && self.registration.pushManager) {
+          const newSub = await self.registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: appServerKey,
+          });
+          const subJson = newSub && newSub.toJSON ? newSub.toJSON() : null;
+          if (subJson && subJson.endpoint && subJson.keys) {
+            await fetch("/api/hq/push", {
+              method: "POST",
+              credentials: "same-origin",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "REGISTER_WEB_PUSH",
+                portal: "hq",
+                device_label: isMobileRuntime()
+                  ? "Mobile Web · AutoResync"
+                  : "Desktop Web · AutoResync",
+                subscription: {
+                  endpoint: subJson.endpoint,
+                  keys: subJson.keys,
+                },
+              }),
+            });
+          }
+        }
+      } catch {
+        // ignore background resubscribe failure; client visibility resync will heal on open
+      }
+      const clients = await self.clients.matchAll({
+        type: "window",
+        includeUncontrolled: true,
       });
+      for (const client of clients) {
+        client.postMessage({ type: "LOGICA_RESYNC_WEB_PUSH" });
+      }
     })()
   );
 });

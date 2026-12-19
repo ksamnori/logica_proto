@@ -1,7 +1,11 @@
 // src/lib/hq/chatMessageHelper.ts
 import { useEffect, useRef, type RefObject } from "react";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { hqFetch, resolveStoragePublicUrl } from "@/lib/hq/clientApi";
+import {
+  hqFetch,
+  hqFireAndForgetKeepalive,
+  resolveStoragePublicUrl,
+} from "@/lib/hq/clientApi";
 import {
   isHqAndroidApk,
   isHqAppActivelyVisible,
@@ -732,6 +736,14 @@ export function useSyncActiveChatRoomForPush(
       return;
     }
 
+    const isMobileRuntime =
+      isHqAndroidApk() ||
+      (typeof navigator !== "undefined" &&
+        /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || ""));
+    const deviceKind: "mobile" | "desktop" = isMobileRuntime
+      ? "mobile"
+      : "desktop";
+
     const effectiveRoomId =
       isSurfaceOpen && activeRoomId ? String(activeRoomId).trim() : "";
 
@@ -745,12 +757,21 @@ export function useSyncActiveChatRoomForPush(
 
     const postActiveRoom = (roomIdToReport: string | null) => {
       setWindowActiveRoom(roomIdToReport);
+      if (roomIdToReport === null) {
+        // 화면 잠금·홈 버튼·앱 전환 시 비동기 getSession 대기 없이 이벤트 틱에서 즉시 keepalive 전송
+        hqFireAndForgetKeepalive("/api/hq/push", {
+          action: "SET_ACTIVE_CHAT_ROOM",
+          room_id: null,
+          device_kind: deviceKind,
+        });
+        return;
+      }
       void hqFetch("/api/hq/push", {
         method: "POST",
-        keepalive: roomIdToReport === null,
         body: {
           action: "SET_ACTIVE_CHAT_ROOM",
           room_id: roomIdToReport,
+          device_kind: deviceKind,
         },
       }).catch(() => {});
     };
@@ -788,7 +809,7 @@ export function useSyncActiveChatRoomForPush(
       if (isHqAppActivelyVisible()) {
         postActiveRoom(effectiveRoomId);
       }
-    }, 25_000);
+    }, 15_000);
 
     document.addEventListener("visibilitychange", onVisibilityChange);
     window.addEventListener("hq:app-visibility-change", reportActiveIfFocused);

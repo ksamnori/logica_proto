@@ -1,7 +1,8 @@
 // src/app/api/hq/push/route.ts
 import { NextRequest, NextResponse } from "next/server";
 import {
-  getActiveViewerMemberIdsForRoom,
+  type ActiveViewerDeviceKind,
+  getActiveViewerInfoForRoom,
   getMemberPushPreference,
   type HqPushDeviceRecord,
   readPushDevicesPayload,
@@ -28,6 +29,9 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+const recentNotifiedChatMessages = new Map<string, number>();
+const NOTIFIED_MSG_DEDUP_TTL_MS = 30_000;
 
 interface PushCaller {
   userId: string;
@@ -285,13 +289,24 @@ export async function POST(req: NextRequest) {
       const rawRoom = body?.room_id;
       const roomId =
         typeof rawRoom === "string" && rawRoom.trim() ? rawRoom.trim() : null;
+      const rawKind = String(body?.device_kind || "").toLowerCase();
+      const ua = req.headers.get("user-agent") || "";
+      const deviceKind: ActiveViewerDeviceKind =
+        rawKind === "desktop"
+          ? "desktop"
+          : rawKind === "mobile"
+            ? "mobile"
+            : /Android|iPhone|iPad|iPod|Mobile/i.test(ua)
+              ? "mobile"
+              : "desktop";
       await updateMemberActiveChatRoom(supabaseAdmin, {
         memberId: caller.userId,
         roomId,
+        deviceKind,
       });
       return NextResponse.json({
         success: true,
-        data: { active_room_id: roomId },
+        data: { active_room_id: roomId, device_kind: deviceKind },
       });
     }
 
@@ -306,7 +321,23 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      const [{ data: members }, { data: roomRow }, activeViewerIds] =
+      if (messageId) {
+        const now = Date.now();
+        recentNotifiedChatMessages.forEach((ts, k) => {
+          if (now - ts > NOTIFIED_MSG_DEDUP_TTL_MS) {
+            recentNotifiedChatMessages.delete(k);
+          }
+        });
+        if (recentNotifiedChatMessages.has(messageId)) {
+          return NextResponse.json({
+            success: true,
+            data: { skipped: true, deduplicated: true },
+          });
+        }
+        recentNotifiedChatMessages.set(messageId, now);
+      }
+
+      const [{ data: members }, { data: roomRow }, viewerInfo] =
         await Promise.all([
           supabaseAdmin
             .from("internal_chat_member")
@@ -317,21 +348,39 @@ export async function POST(req: NextRequest) {
             .select("title, room_type")
             .eq("room_id", roomId)
             .maybeSingle(),
-          getActiveViewerMemberIdsForRoom(supabaseAdmin, roomId),
+          getActiveViewerInfoForRoom(supabaseAdmin, roomId),
         ]);
 
-      const memberIds = (members || [])
-        .filter((m: { instructor_id?: string }) => Boolean(m?.instructor_id))
-        .map((m: { instructor_id?: string }) => String(m.instructor_id));
+      const isGroup = String(roomRow?.room_type || "").toUpperCase() === "GROUP";
+
+      const allMemberIds = Array.from(
+        new Set(
+          (members || [])
+            .filter((m: { instructor_id?: string }) => Boolean(m?.instructor_id))
+            .map((m: { instructor_id?: string }) => String(m.instructor_id))
+        )
+      );
 
       // 비본부(학원) 발신자는 본인이 속한 대화방에만 알림 발송 가능
-      if (!caller.isHq && !memberIds.includes(caller.userId)) {
+      if (!caller.isHq && !allMemberIds.includes(caller.userId)) {
         return apiFail("참여 중인 대화방이 아닙니다.", 403);
       }
 
-      // 발신자 본인 및 현재 이 대화방을 화면에 띄워 두고 대화 중인 활성 참여자는 푸시 알림 제외!
-      const recipientIds = memberIds.filter(
-        (id: string) => id !== caller.userId && !activeViewerIds.has(id)
+      // 단체방에서 이미 나간(is_active === false) 인원은 제외하되, 1:1 방은 숨김 상태여도 새 메시지 수신 대상 유지
+      const activeRoomMemberIds = Array.from(
+        new Set(
+          (members || [])
+            .filter(
+              (m: { instructor_id?: string; is_active?: boolean | null }) =>
+                Boolean(m?.instructor_id) && (!isGroup || m.is_active !== false)
+            )
+            .map((m: { instructor_id?: string }) => String(m.instructor_id))
+        )
+      );
+
+      // 발신자 본인 제외 (모바일 vs PC 열람 여부는 sendHqPushToMembers 내부에서 기기별로 분리 필터링!)
+      const recipientIds = activeRoomMemberIds.filter(
+        (id: string) => id !== caller.userId
       );
 
       if (recipientIds.length === 0) {
@@ -341,7 +390,6 @@ export async function POST(req: NextRequest) {
         });
       }
 
-      const isGroup = String(roomRow?.room_type || "").toUpperCase() === "GROUP";
       const roomTitle = String(roomRow?.title || "").trim();
       const senderLabel = caller.jobTitle
         ? `${caller.name} ${caller.jobTitle}`
@@ -358,6 +406,8 @@ export async function POST(req: NextRequest) {
       const result = await sendHqPushToMembers(supabaseAdmin, {
         targetMemberIds: recipientIds,
         excludeMemberId: caller.userId,
+        excludeMobileMemberIds: viewerInfo.mobileActiveIds,
+        excludeDesktopMemberIds: viewerInfo.desktopActiveIds,
         title: pushTitle,
         body: pushBody,
         data: {

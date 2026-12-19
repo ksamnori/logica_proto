@@ -36,8 +36,8 @@ const BOX_AND_UNIT_RULES = String.raw`### [빈칸(네모박스) 형태별 정밀
    - 여러 자리 수, 수식, 또는 긴 답을 써넣도록 가로로 길게 그려진 빈 네모박스는 절대 \square로 처리하지 마십시오.
    - 박스의 실제 가로 길이에 비례하여 0의 개수를 조절한 \boxed{\phantom{000}} 형태로 달러($) 수식 안에 작성하십시오.
    - 길이 기준: 짧은 직사각형 $\boxed{\phantom{000}}$ | 중간 길이 $\boxed{\phantom{00000}}$ | 긴 답안칸 $\boxed{\phantom{00000000}}$
-3. **분수가 들어가는 큰 네모박스 ($\frac{\boxed{\phantom{000}}}{\boxed{\phantom{000}}}$)**:
-   - 분수를 써넣는 세로로 큰 빈 박스나 분자·분모 빈칸은 분자와 분모 자리에 각각 \boxed{\phantom{000}}을 배치하여 $\frac{\boxed{\phantom{000}}}{\boxed{\phantom{000}}}$ (대분수면 $\boxed{\phantom{00}}\frac{\boxed{\phantom{000}}}{\boxed{\phantom{000}}}$, 폭에 맞춰 0 개수 조절)로 크게 표기하십시오.
+3. **분수가 들어가는 큰 네모박스 ($\dfrac{\boxed{\phantom{000}}}{\boxed{\phantom{000}}}$)**:
+   - 분수를 써넣는 세로로 큰 빈 박스나 분자·분모 빈칸은 분자와 분모 자리에 각각 \boxed{\phantom{000}}을 배치하여 $\dfrac{\boxed{\phantom{000}}}{\boxed{\phantom{000}}}$ (대분수면 $\boxed{\phantom{00}}\dfrac{\boxed{\phantom{000}}}{\boxed{\phantom{000}}}$, 폭에 맞춰 0 개수 조절)로 크게 표기하십시오. (모든 분수는 \frac 대신 \dfrac을 사용하십시오.)
 4. **\squarecm, \squarem 등 명령어+단위 붙임 절대 금지 (빨간색 수식 오류 방지)**:
    - \square 바로 뒤에 cm, m, mm, km, g, kg, L, mL 등 영문 단위나 알파벳을 공백 없이 붙여 $\squarecm$, $\squarem$처럼 쓰면 치명적인 LaTeX 렌더링 에러가 발생합니다.
    - 문제와 해설 모든 곳에서 반드시 $\square\text{ cm}$ 또는 $\square$ cm (긴 박스면 $\boxed{\phantom{000}}\text{ cm}$ 또는 $\boxed{\phantom{000}}$ cm)처럼 명령어와 단위를 명확히 분리하십시오.`;
@@ -62,7 +62,7 @@ ${BOX_AND_UNIT_RULES}
 2. **페이지 번호 탐지**: 이미지 최하단 구석에 인쇄된 실제 페이지 번호(숫자)를 찾아 final_printed_page에 기입하십시오.
 
 [추출 예시]
-{"problems": [{"final_printed_page": "15", "question_number": "4", "sub_num": 1, "sub_sub_num": 1, "question": "$\\square$ 안에 알맞은 수를 써넣으시오. (1) 넓이를 구하는 과정이다. 빈칸을 채우시오. ① 윗변의 길이는 $\\square\\text{ cm}$이고, 분수로 나타내면 $\\frac{\\boxed{\\phantom{000}}}{\\boxed{\\phantom{000}}}\\text{ m}$, 식은 $\\boxed{\\phantom{000000}}$이다."}]}`;
+{"problems": [{"final_printed_page": "15", "question_number": "4", "sub_num": 1, "sub_sub_num": 1, "question": "$\\square$ 안에 알맞은 수를 써넣으시오. (1) 넓이를 구하는 과정이다. 빈칸을 채우시오. ① 윗변의 길이는 $\\square\\text{ cm}$이고, 분수로 나타내면 $\\dfrac{\\boxed{\\phantom{000}}}{\\boxed{\\phantom{000}}}\\text{ m}$, 식은 $\\boxed{\\phantom{000000}}$이다."}]}`;
 
 // 🌟 V121.1 1-Pass [추출 + 4단계 풀이] 통합 고정 프롬프트 (페이지 이미지 1회 전송으로 최대 비용 절감)
 const STATIC_SINGLE_PASS_PROMPT = String.raw`당신은 초중등 수학 교재(로지카 MAX) 문제 판독 및 해설 작성 엔진입니다.
@@ -78,7 +78,7 @@ const STATIC_SINGLE_PASS_PROMPT = String.raw`당신은 초중등 수학 교재(�
    - 2단계 소문항 (1) 안의 ①: sub_num: 1, sub_sub_num: 1
 2. **문항 번호 규칙**: "개념 확인", "개념 노트", "QUIZ" 등은 "Q", 확인 3은 띄어쓰기 없이 "확인3"으로 기입하십시오.
 3. **공통 지시문 복제**: 쪼개진 모든 소문항 question 앞에 공통 지시문을 복사하여 붙이십시오.
-4. **수식/그림/쪽수**: 분수는 \frac{}{}를 써서 달러($) LaTeX으로 표기하고, 도형/표 조건은 발문 끝에 [그림 정보: ...]로 요약하십시오. 하단 구석 인쇄 쪽수는 final_printed_page에 숫자로 기입하십시오.
+4. **수식/그림/쪽수**: 모든 분수는 \frac 대신 \dfrac{}{}를 써서 달러($) LaTeX으로 표기하고, 도형/표 조건은 발문 끝에 [그림 정보: ...]로 요약하십시오. 하단 구석 인쇄 쪽수는 final_printed_page에 숫자로 기입하십시오.
 
 ${BOX_AND_UNIT_RULES}
 
@@ -194,6 +194,19 @@ export interface GeminiUsageMeta {
   model: string;
 }
 
+function upgradeFracDeep(val: any): any {
+  if (typeof val === "string") {
+    return val.replace(/\\frac(?![a-zA-Z])/g, "\\dfrac").replace(/\\dd+frac(?![a-zA-Z])/g, "\\dfrac");
+  }
+  if (Array.isArray(val)) return val.map(upgradeFracDeep);
+  if (val && typeof val === "object") {
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(val)) out[k] = upgradeFracDeep(v);
+    return out;
+  }
+  return val;
+}
+
 function safeParseJson(rawText: string): any {
   let text = (rawText || "").trim();
   if (text.startsWith("```")) {
@@ -202,21 +215,21 @@ function safeParseJson(rawText: string): any {
   }
   text = text.replace(/@@/g, "\\\\");
   try {
-    return JSON.parse(text);
+    return upgradeFracDeep(JSON.parse(text));
   } catch {
     // 1차 복구: LaTeX 단일 백슬래시(\square, \phantom, \boxed, \frac, \text 등)가 이스케이프 없이 노출된 경우 방어
     const repairedEscapes = text
       .replace(/\\(?!["\\/bfnrtu])/g, "\\\\")
-      .replace(/\\(?=boxed|blacksquare|because|frac|text|times|triangle|therefore|neq|nabla)/g, "\\\\")
+      .replace(/\\(?=boxed|blacksquare|because|d?frac|text|times|triangle|therefore|neq|nabla)/g, "\\\\")
       .replace(/,\s*([\]}])/g, "$1")
       .replace(/[\u0000-\u0007\u000B\u000E-\u001F]/g, "");
     try {
-      return JSON.parse(repairedEscapes);
+      return upgradeFracDeep(JSON.parse(repairedEscapes));
     } catch {
       const cleaned = text
         .replace(/,\s*([\]}])/g, "$1")
         .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
-      return JSON.parse(cleaned);
+      return upgradeFracDeep(JSON.parse(cleaned));
     }
   }
 }

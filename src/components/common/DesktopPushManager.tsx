@@ -254,22 +254,47 @@ export function DesktopPushManager({
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  // 이미 알림이 허용된 브라우저라면 조용히 SW 등록 + 구독 동기화
+  // 이미 알림이 허용된 브라우저라면 조용히 SW 등록 + 구독 동기화 (모바일 웹앱 복귀 시에도 주기적 자가 복구)
   useEffect(() => {
     if (!instId || !isWebPushSupportedInBrowser()) return;
-    if (Notification.permission === "granted") {
-      void ensureServiceWorkerAndSubscribe(portal)
-        .then((res) => {
-          if (res.subscribed) {
-            window.dispatchEvent(new CustomEvent("logica:web-push-state"));
-          }
-        })
-        .catch(() => {});
-    } else {
-      navigator.serviceWorker
-        .register("/sw-messenger.js", { scope: "/", updateViaCache: "none" })
-        .catch(() => {});
-    }
+    let lastSyncedAt = 0;
+
+    const syncSubscriptionIfGranted = (force = false) => {
+      if (Notification.permission === "granted") {
+        const now = Date.now();
+        if (!force && now - lastSyncedAt < 20 * 60_000) return;
+        lastSyncedAt = now;
+        void ensureServiceWorkerAndSubscribe(portal)
+          .then((res) => {
+            if (res.subscribed) {
+              window.dispatchEvent(new CustomEvent("logica:web-push-state"));
+            }
+          })
+          .catch(() => {});
+      } else {
+        navigator.serviceWorker
+          .register("/sw-messenger.js", { scope: "/", updateViaCache: "none" })
+          .catch(() => {});
+      }
+    };
+
+    syncSubscriptionIfGranted(true);
+
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        syncSubscriptionIfGranted(false);
+      }
+    };
+    const onForceResync = () => syncSubscriptionIfGranted(true);
+
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("online", onForceResync);
+    window.addEventListener("logica:resync-web-push", onForceResync);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("online", onForceResync);
+      window.removeEventListener("logica:resync-web-push", onForceResync);
+    };
   }, [instId, portal]);
 
   // 실시간 메시지 수신 리스너 (탭이 열려 있는 동안 다른 창 작업·최소화 상태에서도 즉시 OS 우측하단 토스트 표시)
@@ -443,9 +468,7 @@ export function DesktopPushManager({
           portal === "academy"
             ? "/favicon.png"
             : "/badge-teamflow-mono-v1.png?v=2026120704";
-        const tag = isMobileUa
-          ? "teamflow-mobile-push"
-          : `hq_chat__${msg.room_id}`;
+        const tag = `hq_chat__${msg.room_id}`;
 
         // 5. 브라우저 알림 권한이 허용되어 있으면 OS 우측 하단 네이티브 토스트 즉시 표시!
         if (
@@ -527,6 +550,8 @@ export function DesktopPushManager({
 
       if (msg.type === "LOGICA_OPEN_CHAT_ROOM" && msg.payload) {
         openChatRoom(msg.payload);
+      } else if (msg.type === "LOGICA_RESYNC_WEB_PUSH") {
+        window.dispatchEvent(new CustomEvent("logica:resync-web-push"));
       }
     };
 

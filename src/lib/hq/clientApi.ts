@@ -47,10 +47,33 @@ export function setHqWorkspaceOverride(
   }
 }
 
+let cachedAccessToken: string | null = null;
+let authCacheListenerBound = false;
+
+function ensureAuthTokenCacheBound(): void {
+  if (authCacheListenerBound || typeof window === "undefined") return;
+  authCacheListenerBound = true;
+  void supabase.auth
+    .getSession()
+    .then(({ data }) => {
+      cachedAccessToken = data?.session?.access_token || cachedAccessToken;
+    })
+    .catch(() => {});
+  supabase.auth.onAuthStateChange((_event, session) => {
+    cachedAccessToken = session?.access_token || null;
+  });
+}
+
+if (typeof window !== "undefined") {
+  ensureAuthTokenCacheBound();
+}
+
 export async function getHqAuthHeaders(): Promise<Record<string, string>> {
+  ensureAuthTokenCacheBound();
   const {
     data: { session },
   } = await supabase.auth.getSession();
+  cachedAccessToken = session?.access_token || null;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
@@ -62,6 +85,42 @@ export async function getHqAuthHeaders(): Promise<Record<string, string>> {
     headers["x-hq-workspace-tenant"] = tenantId;
   }
   return headers;
+}
+
+/**
+ * 모바일 화면 잠금·앱 전환·언마운트 직전이나 메시지 전송 직후처럼
+ * 비동기 getSession() 대기 없이 이벤트 틱에서 즉시 keepalive 패킷을 출발시켜야 할 때 사용합니다.
+ */
+export function hqFireAndForgetKeepalive(
+  url: string,
+  body: Record<string, unknown>
+): void {
+  if (typeof window === "undefined") return;
+  ensureAuthTokenCacheBound();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (cachedAccessToken) {
+    headers.Authorization = `Bearer ${cachedAccessToken}`;
+  }
+  const { tenantId } = getHqWorkspaceOverride();
+  if (tenantId) {
+    headers["x-hq-workspace-tenant"] = tenantId;
+  }
+  try {
+    void window
+      .fetch(url, {
+        method: "POST",
+        headers,
+        credentials: "same-origin",
+        cache: "no-store",
+        keepalive: true,
+        body: JSON.stringify(body),
+      })
+      .catch(() => {});
+  } catch {
+    // ignore network errors during unload
+  }
 }
 
 export async function hqFetch<T = any>(

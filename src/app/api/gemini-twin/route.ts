@@ -19,6 +19,7 @@ import {
   type WorkbookDuplicateSummary,
 } from "@/lib/questionDuplicateAnalyzer";
 import { isConfidentialExamText, isConfidentialQuestionObj } from "@/lib/confidentialExamGuard";
+import { upgradeLatexFracDeep } from "@/lib/questionDbRow";
 import { isDraftEditionBookName } from "@/lib/questionLatestVersionFilter";
 import {
   buildLogicaFlatIllustrationPrompt,
@@ -893,7 +894,7 @@ export async function POST(req: NextRequest) {
 
       [🚨 학년 수준에 맞는 해설 교정 및 수식 규칙]
       1. 분류 코드(Taxonomy)나 문제 수준이 초등 저·중학년(예: 초3 E3...)인 경우, 고학년 공식을 쓰지 말고 해당 학년 눈높이에 맞게 해설을 정확히 작성하십시오.
-      2. 수식 포맷: 달러 기호($)를 사용한 LaTeX 형식을 유지하십시오. (예: $\\square$, $\\frac{1}{2}$, $18\\text{cm}$)
+      2. 수식 포맷: 달러 기호($)를 사용한 LaTeX 형식을 유지하며, 모든 분수는 \\frac 대신 \\dfrac 을 사용하십시오. (예: $\\square$, $\\dfrac{1}{2}$, $18\\text{cm}$)
       3. 원본에 \`question_2\`(이미지 아래에 나오는 질문)가 있었다면 생성되는 문항도 상단 도입부는 \`question\`에, 이미지 아래 질문은 \`question_2\`에 나누어 담으십시오. 원본에 \`question_2\`가 없었다면 \`question_2\`는 ""(빈 문자열)로 두십시오.
       4. 이미지(\`svg_code\`)를 함께 생성하는 문항의 경우, 그림/표/말풍선 내부에 그려 넣은 텍스트·라벨·수치를 상단 발문(\`question\`)에 중복으로 나열하지 마십시오.
       ${imageInstructions}
@@ -1009,8 +1010,8 @@ export async function POST(req: NextRequest) {
       modelUsed: usedModel,
       hasImageGenerated: hasProblemImage,
       imageStyleMode,
-      data: processedData,
-      twins: processedData,
+      data: upgradeLatexFracDeep(processedData),
+      twins: upgradeLatexFracDeep(processedData),
     });
   } catch (error: any) {
     console.error("Twin Generator Error:", error);
@@ -1640,6 +1641,22 @@ export async function PUT(req: NextRequest) {
 
       const sanitizedInserts = twinInserts.map((raw: any) => {
         const copy: Record<string, any> = { ...raw };
+        for (const fKey of [
+          "question",
+          "question_2",
+          "answer",
+          "explanation",
+          "solution",
+          "step_1_concept",
+          "step_2_approach",
+          "step_3_process",
+          "step_4_conclusion",
+          "options",
+        ]) {
+          if (copy[fKey] !== null && copy[fKey] !== undefined) {
+            copy[fKey] = upgradeLatexFracDeep(copy[fKey]);
+          }
+        }
         const legacyParentId = copy.parent_question_id ? String(copy.parent_question_id).trim() : "";
         copy.parent_question_id = null;
         copy.parent_relations = null;

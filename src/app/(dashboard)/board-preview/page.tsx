@@ -729,7 +729,9 @@ function sanitizeProseOutsideMath(seg: string): string {
   t = t.replace(KNOWN_DOUBLE_ESCAPED_CMD_RE, "\\");
   t = t.replace(/(\d+(?:\.\d+)?)\s*\^\s*(?:\{\s*\\circ\s*\}|\\circ\b)/g, (_m, deg: string) => `$${deg}^{\\circ}$`);
   t = t.replace(/\^\s*(?:\{\s*\\circ\s*\}|\\circ\b)/g, "°");
-  t = t.replace(/([+-]?\d*\\(?:d|t)?frac\{[^{}]+\}\{[^{}]+\})/g, (frac) => `$${frac}$`);
+  t = t.replace(/([+-]?\d*\\(?:d|t)?frac\{[^{}]+\}\{[^{}]+\})/g, (frac) =>
+    `$${frac.replace(/\\frac(?![a-zA-Z])/g, "\\dfrac")}$`
+  );
   t = t
     .replace(/\\times\b/g, "×")
     .replace(/\\div\b/g, "÷")
@@ -755,6 +757,19 @@ function sanitizeProseOutsideMath(seg: string): string {
   return t;
 }
 
+const INLINE_MATH_COLOR_MAP: Record<string, string> = {
+  주황글자: "#f7941d",
+  주황색: "#f7941d",
+  주황: "#f7941d",
+  색칠: "#f7941d",
+  노랑: "#ca8a04",
+  빨강: "#dc2626",
+  파랑: "#2563eb",
+  초록: "#059669",
+  보라: "#9333ea",
+  분홍: "#db2777",
+};
+
 function sanitizeInsideMathSpan(span: string): string {
   let m = span;
   const hasEnv = /\\begin\s*\{/.test(m);
@@ -763,6 +778,28 @@ function sanitizeInsideMathSpan(span: string): string {
   } else {
     m = m.replace(/\\\\\\+(?=[A-Za-z])/g, "\\");
     m = m.replace(/([${(+\-=<>0-9])\\\\(?=(?:d?frac|tfrac|times|div|heartsuit|diamondsuit|odot|circ)\b)/g, "$1\\");
+  }
+  m = m.replace(/\\frac(?![a-zA-Z])/g, "\\dfrac").replace(/\\dd+frac(?![a-zA-Z])/g, "\\dfrac");
+  for (let pass = 0; pass < 3; pass++) {
+    const prevM = m;
+    m = m
+      .replace(
+        /(?<!\*)\*\*([^\*\n]+?)\*\*(?!\*)/g,
+        (_m, inner: string) => `{\\class{logica-extra-bold}{${inner}}}`
+      )
+      .replace(
+        /\[(?:굵게|볼드):([^\[\]\n]+)\]/g,
+        (_m, inner: string) => `{\\class{logica-extra-bold}{${inner}}}`
+      )
+      .replace(
+        /\[(주황글자|주황색|주황|색칠|노랑|빨강|파랑|초록|보라|분홍):([^\[\]\n]+)\]/g,
+        (_m, k: string, inner: string) => `{\\color{${INLINE_MATH_COLOR_MAP[k] || "#f7941d"}}{${inner}}}`
+      )
+      .replace(
+        /\[(?:색상:)?(#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?):([^\[\]\n]+)\]/g,
+        (_m, hex: string, inner: string) => `{\\color{${hex}}{${inner}}}`
+      );
+    if (m === prevM) break;
   }
   m = m.replace(/(^|[^\\])%/g, "$1\\%");
   return m;
@@ -820,21 +857,21 @@ function preSanitizeBoardLatex(raw: string): string {
 const SMALL_BLANK_PROMPT_TAIL_RE = /^\s*(?:안에|안의|안은|안이|안(?![가-힣])|에\s*알맞은|표(?![가-힣]))/;
 
 /**
- * 발문 안내용('□ 안에', '□표') 및 분수·세로셈 중괄호 내부(\frac{\square}{5}, \begin{array})는 그대로 보존하고,
- * 답안 필기용 작은 빈칸(□, $\square$, \square)만 필기용 둥근 큰 빈칸(▢)으로 안전하게 변환합니다.
+ * 발문 안내용('□ 안에', '□표') 및 세로셈(\begin{array})을 제외한
+ * 답안 필기용 작은 빈칸(□, $\square$, \square, 분수 내부 \square / \boxed{\phantom{...}})을 필기용 둥근 큰 빈칸(▢)으로 안전하게 변환합니다.
  */
 function replaceConvertibleSmallBlanksWithBig(raw: string): string {
   if (!raw) return raw;
   // 1) 단독 수식 빈칸($\square$, $\boxed{\phantom{...}}$) 우선 변환
   let s = raw.replace(
-    /\$\s*(?:\\square|\\boxed\{\\phantom\{[^{}]*\}\})\s*\$/g,
-    (m, offset: number, full: string) => {
+    /\$\s*(?:\\square|\\boxed\{\\phantom\{([^{}]*)\}\})\s*\$/g,
+    (m, ph: string | undefined, offset: number, full: string) => {
       if (SMALL_BLANK_PROMPT_TAIL_RE.test(full.slice(offset + m.length))) return m;
-      return "▢";
+      return (ph || "").length >= 4 ? "[큰빈칸:2]" : "▢";
     }
   );
 
-  // 2) 수식 블록 내부(중괄호 깊이 0인 최상위 \square, □ 만) vs 수식 바깥 분리 변환
+  // 2) 수식 블록 내부(\dfrac{\square}{6} 등 분수 내부 포함, \begin{array} 세로셈 제외) vs 수식 바깥 분리 변환
   let out = "";
   let last = 0;
   MATH_SPAN_TOKEN_RE.lastIndex = 0;
@@ -855,40 +892,16 @@ function replaceConvertibleSmallBlanksWithBig(raw: string): string {
       !span.startsWith("$$") &&
       !/\\begin\s*\{/.test(span) &&
       !span.includes("\n") &&
-      (span.includes("\\square") || span.includes("□"))
+      (span.includes("\\square") || span.includes("□") || span.includes("\\boxed{\\phantom{"))
     ) {
-      const inner = span.slice(1, -1);
-      let depth = 0;
-      let rebuilt = "";
-      let i = 0;
-      while (i < inner.length) {
-        const ch = inner[i];
-        if (ch === "{") {
-          depth++;
-          rebuilt += ch;
-          i++;
-          continue;
-        }
-        if (ch === "}") {
-          depth = Math.max(0, depth - 1);
-          rebuilt += ch;
-          i++;
-          continue;
-        }
-        if (depth === 0 && ch === "□") {
-          rebuilt += "▢";
-          i++;
-          continue;
-        }
-        if (depth === 0 && inner.startsWith("\\square", i) && !/[A-Za-z]/.test(inner[i + 7] || "")) {
-          rebuilt += "▢";
-          i += 7;
-          continue;
-        }
-        rebuilt += ch;
-        i++;
-      }
-      out += `$${rebuilt}$`;
+      const inner = span
+        .slice(1, -1)
+        .replace(/\\boxed\{\\phantom\{([^{}]*)\}\}/g, (_bm, ph: string) =>
+          (ph || "").length >= 4 ? "[큰빈칸:2]" : "▢"
+        )
+        .replace(/\\square(?![A-Za-z])/g, "▢")
+        .replace(/□/g, "▢");
+      out += `$${inner}$`;
     } else {
       out += span;
     }
@@ -1875,6 +1888,15 @@ function PdfRetargetCropPanel({
   );
 }
 
+function buildMjxBigBlankTex(rawWeight?: string | number): string {
+  const n = Math.max(
+    0.8,
+    Math.min(8, typeof rawWeight === "number" ? rawWeight : parseFloat(String(rawWeight || "1")) || 1)
+  );
+  const wMjx = (n <= 1 ? 1.92 * n : Math.min(12.8, 1.92 + (n - 1) * 1.68)).toFixed(2);
+  return `{\\vcenter{\\class{logica-mjx-bigblank}{\\boxed{\\phantom{\\rule{${wMjx}em}{1.66em}}}}}}`;
+}
+
 function normalizeMathBlanksBeforeEscape(raw: string): string {
   // 0) 명시적 필기용 둥근 큰 빈칸 태그([큰빈칸], [큰빈칸:2], [둥근빈칸], [둥근큰빈칸], [넓은빈칸], [넓은큰빈칸], [큰네모], [필기칸]) 선변환
   let s = raw
@@ -1907,15 +1929,17 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
       !mathBody.includes("\\bigcirc") &&
       !mathBody.includes("○") &&
       !mathBody.includes("□") &&
-      !mathBody.includes("▢")
+      !mathBody.includes("▢") &&
+      !mathBody.includes("@@BIG_BLANK_")
     ) {
       return full;
     }
     if (isDisp || /\\begin\s*\{/.test(mathBody) || mathBody.includes("\n")) {
       const safeEnvBody = mathBody
+        .replace(/@@BIG_BLANK_([0-9.]+)@@/g, (_m, wStr: string) => buildMjxBigBlankTex(wStr))
         .replace(/\\square\b/g, "\\boxed{\\phantom{0}}")
         .replace(/□/g, "\\boxed{\\phantom{0}}")
-        .replace(/▢/g, "\\boxed{\\phantom{00}}");
+        .replace(/▢/g, () => buildMjxBigBlankTex(1));
       return isDisp ? `$$${safeEnvBody}$$` : `$${safeEnvBody}$`;
     }
 
@@ -1967,13 +1991,28 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
         i++;
         continue;
       }
+      if (body.startsWith("@@BIG_BLANK_", i)) {
+        const endTok = body.indexOf("@@", i + 12);
+        if (endTok > i + 12) {
+          const wStr = body.slice(i + 12, endTok);
+          if (depth === 0) {
+            pushMathOrProseOpSegment(buf);
+            buf = "";
+            segments.push(`@@BIG_BLANK_${wStr}@@`);
+          } else {
+            buf += buildMjxBigBlankTex(wStr);
+          }
+          i = endTok + 2;
+          continue;
+        }
+      }
       if (ch === "▢") {
         if (depth === 0) {
           pushMathOrProseOpSegment(buf);
           buf = "";
           segments.push("@@BIG_BLANK_1@@");
         } else {
-          buf += "\\boxed{\\phantom{00}}";
+          buf += buildMjxBigBlankTex(1);
         }
         i++;
         continue;
@@ -2047,6 +2086,7 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
 
 const PROSE_MATH_OP_DISPLAY: Record<string, string> = {
   PLUS: "+",
+  MINUS: "−",
   MUL: "×",
   DIV: "÷",
   EQ: "=",
@@ -2252,12 +2292,19 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
     `<span style="${badgeBase}background:#059669;color:#ffffff;">서술형</span>`
   );
 
-  // '[방법 1] 뺄셈식으로 구하기', '[나눗셈의 개념 1] 똑같이 나누는 나눗셈' 등 리본형 소제목 줄 조판
+  // '[방법 1] 뺄셈식으로 구하기', '(1) [방법 1] 자연수 부분은 자연수 부분끼리, 분수 부분은 분수 부분끼리 계산하기' 등 리본형 소제목 줄 조판
   s = s.replace(
-    /(?:<br\/>)?\s*\[((?:방법|규칙|단계|조건)\s*\d+|[가-힣]{1,8}(?:의\s*)?개념\s*\d+)\]([^\n<[\]]{0,36})/g,
-    (_m, rawLbl: string, rawTrail: string) => {
+    /((?:^|<br\/>)[ \t]*)?((?:\(\d+\)|[①-⑳])[ \t]*)?\[((?:방법|규칙|단계|조건)\s*\d+|[가-힣]{1,8}(?:의\s*)?개념\s*\d+)\]((?:(?!@@|<br\/>|\[|<)[^\n]){0,100})/g,
+    (
+      fullMatch,
+      lineStartPre: string | undefined,
+      subNumPre: string | undefined,
+      rawLbl: string,
+      rawTrail: string,
+      offset: number,
+      fullStr: string
+    ) => {
       const lbl = rawLbl.replace(/\s+/g, " ").trim();
-      const trail = rawTrail.trim();
       const isSecond = /2\s*$/.test(lbl);
       const isConcept = /개념/.test(lbl);
       const ribbonBg = isConcept
@@ -2279,10 +2326,19 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
         `display:inline-block;vertical-align:middle;padding:2px 10px 2px 14px;` +
         `clip-path:polygon(0 0,100% 0,100% 100%,0 100%,6px 50%);border-radius:0 5px 5px 0;` +
         `font-size:0.70em;font-weight:900;line-height:1.45;background:${ribbonBg};color:${ribbonFg};`;
+      if (/^(?:과|와|은|는|이|가|을|를|의|로|으로|처럼|에서|이나|나)(?=[\s,.:;?!)\]<]|$)/.test(rawTrail)) {
+        return `${lineStartPre || ""}${subNumPre || ""}<span style="${ribbonStyle}">${lbl}</span>${rawTrail}`;
+      }
+      const trail = rawTrail.trim();
       const titleHtml = trail
         ? `<span style="display:inline-block;vertical-align:middle;padding:1px 10px;border-radius:5px;background:${titleBg};font-weight:800;line-height:1.45;">${trail}</span>`
         : "";
-      return `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:14px;margin-bottom:2px;"><span style="${ribbonStyle}">${lbl}</span>${titleHtml}</div>`;
+      const leadBr = lineStartPre !== undefined ? lineStartPre : offset > 0 ? "<br/>" : "";
+      const subHtml = subNumPre ? `<span>${subNumPre.trim()}</span>` : "";
+      const afterStr = fullStr.slice(offset + fullMatch.length);
+      const trailBr = trail && afterStr && !/^\s*(?:<br\/>|<div|$)/.test(afterStr) ? "<br/>" : "";
+      const topGap = leadBr ? "margin-top:8px;" : "margin-top:2px;";
+      return `${leadBr}<span style="display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;vertical-align:middle;${topGap}margin-bottom:2px;margin-right:${trail ? "0" : "6px"};">${subHtml}<span style="${ribbonStyle}">${lbl}</span>${titleHtml}</span>${trailBr}`;
     }
   );
 
@@ -2505,7 +2561,7 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
     return `${pre}${sp.replace(/ /g, "&nbsp;")}`;
   });
   s = s.replace(/(@@BIG_BLANK_[0-9.]+@@)( +)(?=@@BIG_BLANK_[0-9.]+@@)/g, (_m, tok: string, sp: string) => {
-    const gapEm = Math.min(8.0, 1.15 + Math.max(0, sp.length - 1) * 0.36);
+    const gapEm = Math.min(6.4, 0.92 + Math.max(0, sp.length - 1) * 0.30);
     return `${tok}<span style="display:inline-block;width:${gapEm.toFixed(2)}em;"></span>`;
   });
   s = s.replace(/(@@BLANK_\d+@@)( {2,})(?=@@BLANK_\d+@@)/g, (_m, tok: string, sp: string) => {
@@ -2523,18 +2579,17 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
     return `<span style="${boxStyle}min-width:${wEm.toFixed(2)}em;"></span>`;
   });
 
-  // 원본 교재의 답안 기입용 둥근 모서리 큰 네모 빈칸(▢ / [큰빈칸] / [큰빈칸:2] 등) — 전자칠판 판서 필기가 편하도록 큼직한 크기와 부드러운 라운드 적용
-  // - 박스 크기(3.12em/5.70em × 2.72em)는 그대로 유지하고, margin-bottom(0.26em)을 반영한 vertical-align(-1.26em)으로
-  //   등호(=)·뺄셈(−)·원문자(㉡)와 박스 수직 중심축(+0.36em)을 정확히 일치시킴
+  // 원본 교재의 답안 기입용 둥근 모서리 큰 네모 빈칸(▢ / [큰빈칸] / [큰빈칸:2] 등 — 기존 대비 80% 크기: 2.50em/4.56em × 2.18em)
+  // - margin-bottom(0.21em)을 반영한 vertical-align(-0.94em)으로 등호(=)·뺄셈(−)·원문자(㉡)와 박스 수직 중심축(+0.36em)을 정확히 일치시킴
   const bigBoxStyle = dark
-    ? "display:inline-block;vertical-align:-1.26em;height:2.72em;margin:0.26em 0.28em;border:2.4px solid #94a3b8;border-radius:0.56em;background:rgba(255,255,255,0.10);"
-    : "display:inline-block;vertical-align:-1.26em;height:2.72em;margin:0.26em 0.28em;border:2.4px solid #64748b;border-radius:0.56em;background:#ffffff;box-shadow:0 1px 2px rgba(15,23,42,0.06),inset 0 1px 2px rgba(15,23,42,0.05);";
+    ? "display:inline-block;vertical-align:-0.94em;height:2.18em;margin:0.21em 0.22em;border:2.4px solid #94a3b8;border-radius:0.45em;background:rgba(255,255,255,0.10);"
+    : "display:inline-block;vertical-align:-0.94em;height:2.18em;margin:0.21em 0.22em;border:2.4px solid #64748b;border-radius:0.45em;background:#ffffff;box-shadow:0 1px 2px rgba(15,23,42,0.06),inset 0 1px 2px rgba(15,23,42,0.05);";
 
   s = s.replace(
     /(?:@@BIG_BLANK_([0-9]+(?:\.[0-9]+)?)@@|\[\[BIG_BLANK_([0-9]+(?:\.[0-9]+)?)\]\])/g,
     (_m, a?: string, b?: string) => {
       const n = Math.max(0.8, Math.min(8, parseFloat(a || b || "1") || 1));
-      const wEm = n <= 1 ? 3.12 * n : Math.min(20.0, 3.12 + (n - 1) * 2.58);
+      const wEm = n <= 1 ? 2.50 * n : Math.min(16.0, 2.50 + (n - 1) * 2.06);
       return `<span style="${bigBoxStyle}min-width:${wEm.toFixed(2)}em;"></span>`;
     }
   );
@@ -2544,11 +2599,13 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
     : "display:inline-block;vertical-align:-0.34em;width:1.28em;height:1.28em;margin:0 0.14em;border:2.2px solid #475569;border-radius:9999px;background:#ffffff;box-shadow:inset 0 1px 2px rgba(15,23,42,0.08);";
   s = s.replace(/(?:@@CIRCLE_BLANK@@|\[\[CIRCLE_BLANK\]\])/g, `<span style="${circleStyle}"></span>`);
 
-  // 각도 기호(°) 및 본문 수학 연산자(+, −, ×, ÷, =, <, >, ≠, ≤, ≥, ±, →) 자동 확대 렌더링
+  // 각도 기호(°) 및 본문 수학 연산자(+, −, ×, ÷, =, <, >, ≠, ≤, ≥, ±, →) 렌더링
+  // - $...$ 수식 바깥($ 사이의 연산자·등호·부등호 포함)에서도 MathJax 수식 내부(<mjx-mo>)와 1:1로 동일한 선 굵기·크기가 되도록 MathJax_Main-Regular(LogicaBoardMath/MJXTEX) 글리프 사용
   const mathGlyphFont = "'Pretendard','SUITE','NanumSquare','Segoe UI Symbol',sans-serif";
+  const mathOpTexFont = "'LogicaBoardMath','MJXTEX','Cambria Math','Latin Modern Math','STIX Two Math',serif";
   s = s.replace(
     /@@BIG_DEG@@/g,
-    `<span class="logica-big-blank-deg" style="display:inline-block;font-family:${mathGlyphFont};font-size:1.18em;font-weight:800;line-height:1;vertical-align:0.70em;margin:0 0.04em 0 -0.15em;">°</span>`
+    `<span class="logica-big-blank-deg" style="display:inline-block;font-family:${mathGlyphFont};font-size:1.18em;font-weight:800;line-height:1;vertical-align:0.47em;margin:0 0.04em 0 -0.12em;">°</span>`
   );
   s = s.replace(
     /@@BOX_DEG@@/g,
@@ -2570,21 +2627,6 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
       const hasTrailingParticle =
         /^(?:은|는|이|가|을|를|의|와|과|이나|나)(?:[\s,.:;?!)\]<]|$)/.test(afterStr);
 
-      if (opKey === "MINUS") {
-        const minusMargin = isWrappedInParens
-          ? "0 0.04em"
-          : hasTrailingPunct
-            ? "0 0.03em 0 0.24em"
-            : hasTrailingParticle
-              ? "0 0.06em 0 0.24em"
-              : "0 0.20em";
-        return (
-          `<span class="logica-math-op logica-math-minus" style="display:inline-block;position:relative;width:0.65em;height:0.15em;vertical-align:0.265em;margin:${minusMargin};background:currentColor;border-radius:999px;">` +
-          `<span style="position:absolute;left:0;top:0;opacity:0;pointer-events:none;user-select:text;font-size:0.5em;line-height:1;">−</span>` +
-          `</span>`
-        );
-      }
-
       const disp = PROSE_MATH_OP_DISPLAY[opKey] || opKey;
       const opMargin = isWrappedInParens
         ? "0 0.03em"
@@ -2593,7 +2635,7 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
           : hasTrailingParticle
             ? "0 0.05em 0 0.24em"
             : "0 0.16em";
-      return `<span class="logica-math-op" style="display:inline-block;font-family:${mathGlyphFont};font-size:1.26em;font-weight:800;line-height:1;vertical-align:-0.02em;margin:${opMargin};">${disp}</span>`;
+      return `<span class="logica-math-op" style="display:inline-block;font-family:${mathOpTexFont};font-size:1.16em;font-weight:400;-webkit-text-stroke:0.35px currentColor;line-height:1;vertical-align:-0.02em;margin:${opMargin};">${disp}</span>`;
     }
   );
 
@@ -2804,7 +2846,8 @@ function normalizeStemForComparison(raw: string): string {
       /\$\s*\\boxed\{\\phantom\{[0\s]*\}\}\s*\$|\$\s*\\square\s*\$|\\square\b|▢|\[(?:큰\s*빈칸|둥근\s*빈칸|넓은\s*빈칸|큰\s*네모|필기\s*빈칸|필기칸|각도2?|미니\s*그림|인라인\s*그림|작은\s*그림|기호\s*그림)(?:\s*:\s*[^\]]+)?\]/g,
       "□"
     )
-    .replace(/\[(?:색칠|주황|노랑|빨강|파랑|초록):([^\[\]\n]+)\]/g, "$1")
+    .replace(/\[(?:굵게|볼드|색칠|주황글자|주황색|주황|노랑|빨강|파랑|초록|보라|분홍|(?:색상:)?#[0-9a-fA-F]{3,6}):([^\[\]\n]+)\]/g, "$1")
+    .replace(/(?<!\*)\*\*([^\*\n]+?)\*\*(?!\*)/g, "$1")
     .replace(/==([^=\n]+)==/g, "$1")
     .replace(/\$\s*(?:\\bigcirc|○)\s*\$|\\bigcirc\b/g, "○")
     .replace(/\$\s*([0-9]+(?:[.,][0-9]+)?|[A-Za-z]|[ㄱ-ㅎ가-힣]|[+\-=<>×÷])\s*\$/g, "$1")
@@ -2817,7 +2860,7 @@ function scoreRichInlineStemTags(s: string): number {
   const figRe = /\[(?:오른쪽\s*(?:도형|그림)|우측\s*(?:도형|그림)|도형|그림):[^\]]+\]/g;
   while (figRe.exec(s) !== null) score += 2;
   const re =
-    /\[(?:각도2?|미니\s*그림|인라인\s*그림|작은\s*그림|기호\s*그림|색칠|주황|노랑|빨강|파랑|초록|큰\s*빈칸|둥근\s*빈칸|넓은\s*빈칸)(?::[^\]]*)?\]|▢|==[^=\n]+==/g;
+    /\[(?:각도2?|미니\s*그림|인라인\s*그림|작은\s*그림|기호\s*그림|굵게|볼드|색칠|주황글자|주황색|주황|노랑|빨강|파랑|초록|보라|분홍|(?:색상:)?#[0-9a-fA-F]{3,6}|큰\s*빈칸|둥근\s*빈칸|넓은\s*빈칸)(?::[^\]]*)?\]|▢|==[^=\n]+==|\*\*[^\*\n]+?\*\*/g;
   while (re.exec(s) !== null) score++;
   return score;
 }
@@ -2863,7 +2906,7 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
     const imgs = [!hasShared1 ? p?.image_url : null, !hasShared2 ? p?.image_2_url : null].filter(Boolean) as string[];
     const qText = cleanedQuestions[0]?.restText || p?.question || "";
     if (sNum > 0) {
-      const reSingle = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${sNum}\\s*\\))`);
+      const reSingle = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${sNum}\\s*\\)|\\[\\s*(?:방법|규칙|단계|조건)\\s*${sNum}\\s*\\])`);
       const mSingle = reSingle.exec(qText);
       if (mSingle) {
         const off = mSingle.index + (mSingle[0].length - mSingle[1].length);
@@ -2965,7 +3008,7 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
       markerIndices.push(-1);
       continue;
     }
-    const re = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${sNum}\\s*\\))`);
+    const re = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${sNum}\\s*\\)|\\[\\s*(?:방법|규칙|단계|조건)\\s*${sNum}\\s*\\])`);
     const match = re.exec(qText);
     if (!match) {
       markerIndices.push(-1);
@@ -4767,27 +4810,184 @@ function BoardPreviewInner() {
     });
   };
 
+  const savedColorSelRef = useRef<{
+    field: "question" | "question_2" | "inquiry_lead";
+    start: number;
+    end: number;
+    shiftKey?: boolean;
+  } | null>(null);
+
+  const captureColorSelection = (
+    field: "question" | "question_2" | "inquiry_lead",
+    shiftKey = false
+  ) => {
+    const el =
+      field === "inquiry_lead"
+        ? inquiryLeadTextareaRef.current
+        : field === "question"
+          ? questionTextareaRef.current
+          : question2TextareaRef.current;
+    const val = probForm[field] || "";
+    savedColorSelRef.current = {
+      field,
+      start: el?.selectionStart ?? val.length,
+      end: el?.selectionEnd ?? val.length,
+      shiftKey,
+    };
+  };
+
   const wrapQuestionSelection = (
     openTag: string,
     closeTag: string,
-    fallbackInner = "5",
-    field: "question" | "question_2" = "question"
+    fallbackInner = "★",
+    field: "question" | "question_2" | "inquiry_lead" = "question",
+    applyAllMatches = false,
+    explicitRange?: { start: number; end: number } | null
   ) => {
-    const el = field === "question" ? questionTextareaRef.current : question2TextareaRef.current;
-    const val = probForm[field];
-    if (!el) {
+    const el =
+      field === "inquiry_lead"
+        ? inquiryLeadTextareaRef.current
+        : field === "question"
+          ? questionTextareaRef.current
+          : question2TextareaRef.current;
+    const val = probForm[field] || "";
+    const stripExistingColorTags = (src: string) =>
+      src
+        .replace(/\[(?:색칠|주황글자|주황색|주황|노랑|빨강|파랑|초록|보라|분홍|(?:색상:)?#[0-9a-fA-F]{3,6}):([^\[\]\n]+)\]/g, "$1")
+        .replace(/==([^=\n]+)==/g, "$1");
+
+    if (!el && !explicitRange) {
       setProbForm((prev) => ({ ...prev, [field]: `${prev[field]}${openTag}${fallbackInner}${closeTag}` }));
       return;
     }
-    const start = el.selectionStart ?? val.length;
-    const end = el.selectionEnd ?? val.length;
-    const selected = val.slice(start, end) || fallbackInner;
-    const nextVal = `${val.slice(0, start)}${openTag}${selected}${closeTag}${val.slice(end)}`;
+
+    let start = explicitRange ? explicitRange.start : (el?.selectionStart ?? val.length);
+    let end = explicitRange ? explicitRange.end : (el?.selectionEnd ?? val.length);
+
+    // 이미 색상 태그 안쪽 글자만 드래그한 경우('[빨강:' + 선택 + ']') 바깥 기존 태그까지 교체 범위로 확장
+    const beforeSlice = val.slice(0, start);
+    const afterSlice = val.slice(end);
+    const openPrefixMatch = /\[(?:색칠|주황글자|주황색|주황|노랑|빨강|파랑|초록|보라|분홍|(?:색상:)?#[0-9a-fA-F]{3,6}):$/.exec(
+      beforeSlice
+    );
+    if (openPrefixMatch && afterSlice.startsWith("]")) {
+      start -= openPrefixMatch[0].length;
+      end += 1;
+    }
+
+    const rawSelected = val.slice(start, end);
+    const cleanTarget = stripExistingColorTags(rawSelected) || fallbackInner;
+
+    // Shift+클릭 시 문항 내 동일한 글자·기호(예: ★, ♥, ◎)를 한 번에 모두 해당 색상으로 일괄 변경
+    if (applyAllMatches && rawSelected && cleanTarget.trim().length > 0) {
+      const escapedTarget = cleanTarget.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const existingWrappedRe = new RegExp(
+        `\\[(?:색칠|주황글자|주황색|주황|노랑|빨강|파랑|초록|보라|분홍|(?:색상:)?#[0-9a-fA-F]{3,6}):${escapedTarget}\\]|${escapedTarget}`,
+        "g"
+      );
+      const nextVal = val.replace(existingWrappedRe, `${openTag}${cleanTarget}${closeTag}`);
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+      setTimeout(() => {
+        if (el) el.focus();
+      }, 10);
+      return;
+    }
+
+    const nextVal = `${val.slice(0, start)}${openTag}${cleanTarget}${closeTag}${val.slice(end)}`;
+    setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+    setTimeout(() => {
+      if (el) {
+        el.focus();
+        const cursor = start + openTag.length + cleanTarget.length + closeTag.length;
+        el.setSelectionRange(cursor, cursor);
+      }
+    }, 10);
+  };
+
+  /**
+   * 선택한 텍스트나 기호(안쪽에 '[주황글자:★]' 같은 색상 태그가 섞여 있어도 그대로 유지!)에
+   * 더 두꺼운 Extra-Bold('[굵게:...]')를 적용하거나, 이미 굵게가 적용된 상태라면 해제(토글)합니다.
+   * - Shift+클릭 시 문항 내 동일한 단어·기호 전체에 굵게를 일괄 적용합니다.
+   */
+  const toggleExtraBoldInField = (
+    field: "question" | "question_2" | "inquiry_lead" = "question",
+    applyAllMatches = false
+  ) => {
+    const el =
+      field === "inquiry_lead"
+        ? inquiryLeadTextareaRef.current
+        : field === "question"
+          ? questionTextareaRef.current
+          : question2TextareaRef.current;
+    const val = probForm[field] || "";
+    if (!el) {
+      setProbForm((prev) => ({ ...prev, [field]: `${prev[field]}[굵게:강조]` }));
+      return;
+    }
+
+    let start = el.selectionStart ?? val.length;
+    let end = el.selectionEnd ?? val.length;
+    const beforeSlice = val.slice(0, start);
+    const afterSlice = val.slice(end);
+
+    // 안쪽 텍스트만 선택한 채 다시 누른 경우 바깥 '[굵게:...]' 또는 '**...**' 를 해제(토글 Off)
+    const boldPre = /\[(?:굵게|볼드):$/.exec(beforeSlice);
+    if (boldPre && afterSlice.startsWith("]")) {
+      const inner = val.slice(start, end);
+      const unboldStart = start - boldPre[0].length;
+      const nextVal = `${val.slice(0, unboldStart)}${inner}${val.slice(end + 1)}`;
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+      setTimeout(() => {
+        el.focus();
+        el.setSelectionRange(unboldStart, unboldStart + inner.length);
+      }, 10);
+      return;
+    }
+    if (beforeSlice.endsWith("**") && afterSlice.startsWith("**")) {
+      const inner = val.slice(start, end);
+      const unboldStart = start - 2;
+      const nextVal = `${val.slice(0, unboldStart)}${inner}${val.slice(end + 2)}`;
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+      setTimeout(() => {
+        el.focus();
+        el.setSelectionRange(unboldStart, unboldStart + inner.length);
+      }, 10);
+      return;
+    }
+
+    const rawSelected = val.slice(start, end);
+    const exactBoldWrap = /^(?:\[(?:굵게|볼드):([\s\S]+)\]|\*\*([\s\S]+)\*\*)$/.exec(rawSelected);
+    if (exactBoldWrap && !applyAllMatches) {
+      const inner = exactBoldWrap[1] ?? exactBoldWrap[2] ?? "";
+      const nextVal = `${val.slice(0, start)}${inner}${val.slice(end)}`;
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+      setTimeout(() => {
+        el.focus();
+        el.setSelectionRange(start, start + inner.length);
+      }, 10);
+      return;
+    }
+
+    const cleanInner =
+      rawSelected
+        .replace(/\[(?:굵게|볼드):([^\[\]\n]+)\]/g, "$1")
+        .replace(/(?<!\*)\*\*([^\*\n]+?)\*\*(?!\*)/g, "$1") || "강조";
+
+    if (applyAllMatches && rawSelected && cleanInner.trim().length > 0) {
+      const escaped = cleanInner.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const allRe = new RegExp(`\\[(?:굵게|볼드):${escaped}\\]|\\*\\*${escaped}\\*\\*|${escaped}`, "g");
+      const nextVal = val.replace(allRe, `[굵게:${cleanInner}]`);
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+      setTimeout(() => el.focus(), 10);
+      return;
+    }
+
+    const wrapped = `[굵게:${cleanInner}]`;
+    const nextVal = `${val.slice(0, start)}${wrapped}${val.slice(end)}`;
     setProbForm((prev) => ({ ...prev, [field]: nextVal }));
     setTimeout(() => {
       el.focus();
-      const cursor = start + openTag.length + selected.length + closeTag.length;
-      el.setSelectionRange(cursor, cursor);
+      el.setSelectionRange(start + 4, start + 4 + cleanInner.length);
     }, 10);
   };
 
@@ -4851,7 +5051,7 @@ function BoardPreviewInner() {
   };
 
   const ANY_BLANK_IN_SELECTION_RE =
-    /\$\s*\\boxed\{\\phantom\{[^{}]*\}\}\s*\$|\$\s*\\square\s*\$|\\square\b|□|▢|\[(?:큰\s*빈칸|둥근\s*빈칸|넓은\s*빈칸|큰\s*네모|필기\s*빈칸|필기칸)(?:\s*:\s*\d+)?\]/g;
+    /\$\s*\\boxed\{\\phantom\{[^{}]*\}\}\s*\$|\$\s*\\square\s*\$|\\boxed\{\\phantom\{[^{}]*\}\}|\\square\b|□|▢|\[(?:큰\s*빈칸|둥근\s*큰?\s*빈칸|넓은\s*큰?\s*빈칸|큰\s*네모|필기\s*빈칸|필기칸)(?:\s*:\s*[0-9.]+)?\]/g;
 
   /**
    * 작은 빈칸(□), 필기용 둥근 큰 빈칸(▢), 가로로 넓은 둥근 큰 빈칸([큰빈칸:2])을 삽입하거나 선택 영역 내 기존 빈칸을 일괄 변환합니다.
@@ -4916,6 +5116,42 @@ function BoardPreviewInner() {
     }));
   };
 
+  /** 커서 위치에 $\dfrac{분자}{분모}$ 수식을 삽입하거나, 텍스트 내 \frac·선택한 'a/b'를 \dfrac으로 변환합니다. */
+  const insertOrConvertDfracInField = (field: "question" | "question_2") => {
+    const el = field === "question" ? questionTextareaRef.current : question2TextareaRef.current;
+    const val = probForm[field] || "";
+    const s = el?.selectionStart ?? val.length;
+    const e = el?.selectionEnd ?? val.length;
+    if (s !== e) {
+      const sel = val.slice(s, e);
+      let rep = sel
+        .replace(/\\frac(?![a-zA-Z])/g, "\\dfrac")
+        .replace(/(\d+)\s*\/\s*(\d+)/g, (_m, n, d) => `$\\dfrac{${n}}{${d}}$`);
+      if (rep === sel) rep = `$\\dfrac{${sel.trim()}}{}$`;
+      const nextVal = val.slice(0, s) + rep + val.slice(e);
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+      setTimeout(() => {
+        if (el) {
+          el.focus();
+          const pos = s + rep.length;
+          el.setSelectionRange(pos, pos);
+        }
+      }, 10);
+      return;
+    }
+    const token = "$\\dfrac{}{}$";
+    const nextVal = val.slice(0, s) + token + val.slice(s);
+    const upgraded = nextVal.replace(/\\frac(?![a-zA-Z])/g, "\\dfrac");
+    setProbForm((prev) => ({ ...prev, [field]: upgraded }));
+    setTimeout(() => {
+      if (el) {
+        el.focus();
+        const cursorInNumerator = s + "$\\dfrac{".length;
+        el.setSelectionRange(cursorInNumerator, cursorInNumerator);
+      }
+    }, 10);
+  };
+
   const hasConvertibleSmallBlanksInQ1 = useMemo(
     () => hasConvertibleSmallBlanks(probForm.question),
     [probForm.question]
@@ -4962,22 +5198,30 @@ function BoardPreviewInner() {
     }));
   };
 
-  const clearColorHighlightInSelection = () => {
-    const el = questionTextareaRef.current;
-    const val = probForm.question;
-    const stripTags = (s: string) =>
-      s
-        .replace(/\[(?:색칠|주황|노랑|빨강|파랑|초록):([^\[\]\n]+)\]/g, "$1")
-        .replace(/==([^=\n]+)==/g, "$1");
+  const clearColorHighlightInSelection = (field: "question" | "question_2" = "question") => {
+    const el = field === "question" ? questionTextareaRef.current : question2TextareaRef.current;
+    const val = probForm[field];
+    const stripTags = (s: string) => {
+      let cur = s;
+      for (let pass = 0; pass < 3; pass++) {
+        const next = cur
+          .replace(/\[(?:굵게|볼드|색칠|주황글자|주황색|주황|노랑|빨강|파랑|초록|보라|분홍|(?:색상:)?#[0-9a-fA-F]{3,6}):([^\[\]\n]+)\]/g, "$1")
+          .replace(/(?<!\*)\*\*([^\*\n]+?)\*\*(?!\*)/g, "$1")
+          .replace(/==([^=\n]+)==/g, "$1");
+        if (next === cur) break;
+        cur = next;
+      }
+      return cur;
+    };
 
     if (!el || el.selectionStart === el.selectionEnd) {
-      setProbForm((prev) => ({ ...prev, question: stripTags(prev.question) }));
+      setProbForm((prev) => ({ ...prev, [field]: stripTags(prev[field]) }));
       return;
     }
     const start = el.selectionStart;
     const end = el.selectionEnd;
     const cleaned = stripTags(val.slice(start, end));
-    setProbForm((prev) => ({ ...prev, question: `${val.slice(0, start)}${cleaned}${val.slice(end)}` }));
+    setProbForm((prev) => ({ ...prev, [field]: `${val.slice(0, start)}${cleaned}${val.slice(end)}` }));
   };
 
   const moveDuplicateSubTextToVisualDesc = () => {
@@ -5498,8 +5742,8 @@ function BoardPreviewInner() {
         shouldSaveLeadOnProb && (nextLeadTrim || null) !== (editingProb.learning_goal || null);
       if (appliedSubNum > 0 || wantPromoteShared1 || wantPromoteShared2) {
         const oldMarkerNum = oldSubNum > 0 ? oldSubNum : appliedSubNum;
-        const oldMarkerRe = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${oldMarkerNum}\\s*\\))`);
-        const newMarkerRe = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${appliedSubNum}\\s*\\))`);
+        const oldMarkerRe = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${oldMarkerNum}\\s*\\)|\\[\\s*(?:방법|규칙|단계|조건)\\s*${oldMarkerNum}\\s*\\])`);
+        const newMarkerRe = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${appliedSubNum}\\s*\\)|\\[\\s*(?:방법|규칙|단계|조건)\\s*${appliedSubNum}\\s*\\])`);
         const oldOrig = extractLeadingSubTopicHeader(editingProb.question || "").restText || editingProb.question || "";
         const oldM = appliedSubNum > 0 ? oldMarkerRe.exec(oldOrig) : null;
         const newM = appliedSubNum > 0 ? newMarkerRe.exec(probForm.question) : null;
@@ -5521,7 +5765,7 @@ function BoardPreviewInner() {
             let nextSibQ = sib.question;
             if (prefixChanged) {
               const sibSub = Number(sib.sub_num) || 0;
-              const sibRe = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${sibSub}\\s*\\))`);
+              const sibRe = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${sibSub}\\s*\\)|\\[\\s*(?:방법|규칙|단계|조건)\\s*${sibSub}\\s*\\])`);
               const { subTopic: sibTop, restText: sibRest } = extractLeadingSubTopicHeader(sib.question || "");
               const sibM = sibRe.exec(sibRest);
               if (sibM) {
@@ -9271,10 +9515,47 @@ function BoardPreviewInner() {
                       <div className="flex flex-wrap items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => wrapInquiryLeadSelection("[색칠:", "]", "5")}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => toggleExtraBoldInField("inquiry_lead", e.shiftKey)}
+                          className="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-900 text-white border border-slate-900 text-[11px] font-black"
+                          title="선택한 글자·식·기호를 더 두꺼운 Extra-Bold([굵게:...])로 강조/해제합니다 (Shift+클릭 시 동일 글자 전체 적용)"
+                        >
+                          𝐁 굵게
+                        </button>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => wrapQuestionSelection("[색칠:", "]", "5", "inquiry_lead", e.shiftKey)}
                           className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-200 text-orange-900 border border-orange-300 text-[11px] font-black"
                         >
                           🖍️ 주황 색칠
+                        </button>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => wrapQuestionSelection("[주황글자:", "]", "★", "inquiry_lead", e.shiftKey)}
+                          className="px-2 py-0.5 rounded-md bg-orange-50 hover:bg-orange-100 text-[#ea580c] border border-orange-300 text-[11px] font-black"
+                          title="선택한 글자·기호를 주황색으로 변경 (Shift+클릭 시 동일 기호 전체 변경)"
+                        >
+                          🟠 주황
+                        </button>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => wrapQuestionSelection("[빨강:", "]", "★", "inquiry_lead", e.shiftKey)}
+                          className="px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-black"
+                          title="선택한 글자·기호를 빨간색으로 변경 (Shift+클릭 시 동일 기호 전체 변경)"
+                        >
+                          🔴 빨강
+                        </button>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={(e) => wrapQuestionSelection("[보라:", "]", "♥", "inquiry_lead", e.shiftKey)}
+                          className="px-2 py-0.5 rounded-md bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-[11px] font-black"
+                          title="선택한 글자·기호를 보라색으로 변경 (Shift+클릭 시 동일 기호 전체 변경)"
+                        >
+                          🟣 보라
                         </button>
                         <button
                           type="button"
@@ -9351,40 +9632,110 @@ function BoardPreviewInner() {
                     <div className="flex flex-wrap items-center gap-1">
                       <button
                         type="button"
-                        onClick={() => wrapQuestionSelection("[색칠:", "]")}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => toggleExtraBoldInField("question", e.shiftKey)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white border border-slate-900 text-xs font-black"
+                        title="선택한 텍스트·기호·수식을 기본 본문보다 확실히 더 두꺼운 Extra-Bold([굵게:...] 또는 **...**)로 강조하거나 해제합니다 (색상 태그와 중첩 가능, Shift+클릭 시 같은 단어·기호 전체 적용)"
+                      >
+                        𝐁 굵게
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => wrapQuestionSelection("[색칠:", "]", "5", "question", e.shiftKey)}
                         className="px-2.5 py-1 rounded-lg bg-orange-100 hover:bg-orange-200 text-orange-900 border border-orange-300 text-xs font-black"
-                        title="선택한 글자에 원본 교재와 같은 주황색 색칠 박스를 입힙니다 ([색칠:5])"
+                        title="선택한 글자에 원본 교재와 같은 주황색 배경 색칠 박스를 입힙니다 ([색칠:5])"
                       >
                         🖍️ 주황 색칠
                       </button>
                       <button
                         type="button"
-                        onClick={() => wrapQuestionSelection("[노랑:", "]")}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => wrapQuestionSelection("[노랑:", "]", "5", "question", e.shiftKey)}
                         className="px-2.5 py-1 rounded-lg bg-yellow-100 hover:bg-yellow-200 text-yellow-900 border border-yellow-300 text-xs font-black"
+                        title="선택한 글자에 노란색 형광 배경을 입힙니다 ([노랑:...])"
                       >
                         💛 노랑 형광
                       </button>
                       <button
                         type="button"
-                        onClick={() => wrapQuestionSelection("[빨강:", "]")}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => wrapQuestionSelection("[주황글자:", "]", "★", "question", e.shiftKey)}
+                        className="px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-[#ea580c] border border-orange-300 text-xs font-black"
+                        title="글자·기호 색을 주황색([주황글자:★])으로 변경합니다 (Shift+클릭 시 문항 내 같은 기호 전체 일괄 변경, $...$ 수식 내부도 지원)"
+                      >
+                        🟠 주황
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => wrapQuestionSelection("[빨강:", "]", "★", "question", e.shiftKey)}
                         className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-black"
+                        title="글자·기호 색을 빨간색([빨강:...])으로 변경합니다 (Shift+클릭 시 같은 기호 전체 일괄 변경)"
                       >
                         🔴 빨강
                       </button>
                       <button
                         type="button"
-                        onClick={() => wrapQuestionSelection("[파랑:", "]")}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => wrapQuestionSelection("[파랑:", "]", "★", "question", e.shiftKey)}
                         className="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-black"
+                        title="글자·기호 색을 파란색([파랑:...])으로 변경합니다 (Shift+클릭 시 같은 기호 전체 일괄 변경)"
                       >
                         🔵 파랑
                       </button>
                       <button
                         type="button"
-                        onClick={() => wrapQuestionSelection("[초록:", "]")}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => wrapQuestionSelection("[초록:", "]", "★", "question", e.shiftKey)}
                         className="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-black"
+                        title="글자·기호 색을 초록색([초록:...])으로 변경합니다 (Shift+클릭 시 같은 기호 전체 일괄 변경)"
                       >
                         🟢 초록
                       </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => wrapQuestionSelection("[보라:", "]", "♥", "question", e.shiftKey)}
+                        className="px-2 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-black"
+                        title="글자·기호 색을 보라색([보라:♥])으로 변경합니다 (Shift+클릭 시 같은 기호 전체 일괄 변경)"
+                      >
+                        🟣 보라
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => wrapQuestionSelection("[분홍:", "]", "♥", "question", e.shiftKey)}
+                        className="px-2 py-1 rounded-lg bg-pink-50 hover:bg-pink-100 text-pink-700 border border-pink-200 text-xs font-black"
+                        title="글자·기호 색을 분홍색([분홍:...])으로 변경합니다 (Shift+클릭 시 같은 기호 전체 일괄 변경)"
+                      >
+                        🩷 분홍
+                      </button>
+                      <label
+                        onMouseDown={(e) => captureColorSelection("question", e.shiftKey)}
+                        className="cursor-pointer inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-white hover:bg-slate-50 text-slate-700 border border-slate-300 text-xs font-black"
+                        title="원하는 색상을 직접 골라 글자·기호 색([#RRGGBB:...])을 지정합니다 (Shift+클릭 후 선택 시 같은 기호 전체 일괄 변경)"
+                      >
+                        🎨 자유색
+                        <input
+                          type="color"
+                          defaultValue="#f7941d"
+                          className="w-4 h-4 p-0 border-0 bg-transparent cursor-pointer"
+                          onChange={(e) => {
+                            const hex = e.target.value;
+                            const saved =
+                              savedColorSelRef.current?.field === "question" ? savedColorSelRef.current : null;
+                            wrapQuestionSelection(
+                              `[${hex}:`,
+                              "]",
+                              "★",
+                              "question",
+                              Boolean(saved?.shiftKey),
+                              saved ? { start: saved.start, end: saved.end } : null
+                            );
+                          }}
+                        />
+                      </label>
                       <button
                         type="button"
                         onMouseDown={(e) => e.preventDefault()}
@@ -9411,6 +9762,15 @@ function BoardPreviewInner() {
                         title="두세 자리 수·각도 등을 쓰기 편한 가로로 넓은 둥근 큰 빈칸([큰빈칸:2]) 삽입 (:3, :4로 폭 조절 가능)"
                       >
                         ▭ 넓은 큰빈칸
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertOrConvertDfracInField("question")}
+                        className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-xs font-black"
+                        title="큰 분수($\dfrac{}{}$)를 커서 위치에 삽입합니다 ('3/4' 드래그 후 클릭 시 $\dfrac{3}{4}$로 자동 변환)"
+                      >
+                        ➗ 분수(\dfrac)
                       </button>
                       {hasConvertibleSmallBlanksInQ1 && (
                         <button
@@ -9503,8 +9863,9 @@ function BoardPreviewInner() {
                       )}
                       <button
                         type="button"
-                        onClick={clearColorHighlightInSelection}
+                        onClick={() => clearColorHighlightInSelection("question")}
                         className="px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 text-xs font-bold"
+                        title="선택한 영역(또는 전체)의 글자색·형광 색칠 태그를 모두 해제합니다"
                       >
                         색칠 해제
                       </button>
@@ -9900,6 +10261,59 @@ function BoardPreviewInner() {
                     <div className="flex flex-wrap items-center gap-1">
                       <button
                         type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => toggleExtraBoldInField("question_2", e.shiftKey)}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white border border-slate-900 text-xs font-black"
+                        title="선택한 텍스트·기호를 더 두꺼운 Extra-Bold([굵게:...])로 강조/해제합니다 (Shift+클릭 시 동일 단어 전체 적용)"
+                      >
+                        𝐁 굵게
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => wrapQuestionSelection("[주황글자:", "]", "★", "question_2", e.shiftKey)}
+                        className="px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-[#ea580c] border border-orange-300 text-xs font-black"
+                        title="글자·기호 색을 주황색([주황글자:★])으로 변경 (Shift+클릭 시 동일 기호 전체 변경)"
+                      >
+                        🟠 주황
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => wrapQuestionSelection("[빨강:", "]", "★", "question_2", e.shiftKey)}
+                        className="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-black"
+                        title="글자·기호 색을 빨간색([빨강:...])으로 변경 (Shift+클릭 시 동일 기호 전체 변경)"
+                      >
+                        🔴 빨강
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => wrapQuestionSelection("[파랑:", "]", "★", "question_2", e.shiftKey)}
+                        className="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-xs font-black"
+                        title="글자·기호 색을 파란색([파랑:...])으로 변경 (Shift+클릭 시 동일 기호 전체 변경)"
+                      >
+                        🔵 파랑
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => wrapQuestionSelection("[보라:", "]", "♥", "question_2", e.shiftKey)}
+                        className="px-2 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-xs font-black"
+                        title="글자·기호 색을 보라색([보라:♥])으로 변경 (Shift+클릭 시 동일 기호 전체 변경)"
+                      >
+                        🟣 보라
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => clearColorHighlightInSelection("question_2")}
+                        className="px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 text-xs font-bold"
+                        title="하단 발문의 글자색·형광 색칠 해제"
+                      >
+                        색칠 해제
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => insertGuideLineInField("question_2", "___")}
                         className="px-2.5 py-1 rounded-lg bg-teal-100 hover:bg-teal-200 text-teal-900 border border-teal-300 text-xs font-black"
                         title="배지 없이 점선 언더라인만 표시되는 필기 줄(___)을 한 줄 추가합니다 (원하는 줄 수만큼 클릭)"
@@ -9963,6 +10377,15 @@ function BoardPreviewInner() {
                         title="두세 자리 수·단위 등을 쓰기 편한 가로로 넓은 둥근 큰 빈칸([큰빈칸:2]) 삽입 (:3, :4로 폭 조절 가능)"
                       >
                         ▭ 넓은 큰빈칸
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertOrConvertDfracInField("question_2")}
+                        className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-xs font-black"
+                        title="큰 분수($\dfrac{}{}$)를 커서 위치에 삽입합니다 ('3/4' 드래그 후 클릭 시 $\dfrac{3}{4}$로 자동 변환)"
+                      >
+                        ➗ 분수(\dfrac)
                       </button>
                       {hasConvertibleSmallBlanksInQ2 && (
                         <button

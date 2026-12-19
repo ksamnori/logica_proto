@@ -740,8 +740,8 @@ export default function HqMobileWorkspacePage() {
       // ignore
     }
 
-    // 앱을 열어 확인했을 때 상단 상태바에 남아 있는 Web Push 알림 아이콘 자동 정리
-    const clearDeliveredWebPushIcons = () => {
+    // 앱을 열어 확인했을 때 상단 상태바에 남아 있는 테스트/구형 단일 태그 Web Push 알림만 정리 (미열람 대화방별 알림은 해당 방 열람 시 개별 정리)
+    const clearDeliveredWebPushIcons = (targetRoomId?: string) => {
       if (
         typeof document !== "undefined" &&
         document.visibilityState !== "visible"
@@ -753,7 +753,17 @@ export default function HqMobileWorkspacePage() {
           .getRegistration("/")
           .then((reg) => reg?.getNotifications())
           .then((list) => {
-            list?.forEach((n) => n.close());
+            list?.forEach((n) => {
+              const t = String(n.tag || "");
+              if (
+                (targetRoomId && t === `hq_chat__${targetRoomId}`) ||
+                t === "teamflow-mobile-push" ||
+                t === "hq_test_push" ||
+                t.startsWith("logica-web-test-")
+              ) {
+                n.close();
+              }
+            });
           })
           .catch(() => {});
       }
@@ -777,7 +787,7 @@ export default function HqMobileWorkspacePage() {
           targetTab?: string;
         }>
       ).detail;
-      clearDeliveredWebPushIcons();
+      clearDeliveredWebPushIcons(detail?.roomId);
       if (detail?.roomId) {
         setMessengerSubTab("list");
         setActiveTab("MESSENGER");
@@ -806,8 +816,9 @@ export default function HqMobileWorkspacePage() {
     window.addEventListener("appinstalled", onAppInstalled);
     window.addEventListener("hq:mobile-open-chat-room", onOpenMobileChatRoom);
     window.addEventListener("hq:overlay-stack-change", onOverlayStackChange);
-    window.addEventListener("focus", clearDeliveredWebPushIcons);
-    document.addEventListener("visibilitychange", clearDeliveredWebPushIcons);
+    const onFocusClear = () => clearDeliveredWebPushIcons();
+    window.addEventListener("focus", onFocusClear);
+    document.addEventListener("visibilitychange", onFocusClear);
     return () => {
       window.removeEventListener("beforeinstallprompt", onBeforeInstallPrompt);
       window.removeEventListener("appinstalled", onAppInstalled);
@@ -819,11 +830,8 @@ export default function HqMobileWorkspacePage() {
         "hq:overlay-stack-change",
         onOverlayStackChange
       );
-      window.removeEventListener("focus", clearDeliveredWebPushIcons);
-      document.removeEventListener(
-        "visibilitychange",
-        clearDeliveredWebPushIcons
-      );
+      window.removeEventListener("focus", onFocusClear);
+      document.removeEventListener("visibilitychange", onFocusClear);
     };
   }, []);
 

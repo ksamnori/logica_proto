@@ -218,6 +218,8 @@ export async function sendWebPushToMembers(
   supabaseAdmin: SupabaseClient,
   params: {
     targetMemberIds: string[];
+    excludeMobileMemberIds?: Iterable<string>;
+    excludeDesktopMemberIds?: Iterable<string>;
     title: string;
     body: string;
     roomId?: string;
@@ -238,12 +240,32 @@ export async function sendWebPushToMembers(
       return { targetedBrowsers: 0, sentCount: 0, prunedCount: 0, errors: [] };
     }
 
+    const mobileExcludeSet = new Set(
+      Array.from(params.excludeMobileMemberIds || []).map((x) =>
+        String(x || "").trim()
+      )
+    );
+    const desktopExcludeSet = new Set(
+      Array.from(params.excludeDesktopMemberIds || []).map((x) =>
+        String(x || "").trim()
+      )
+    );
+
     const [vapid, allSubs] = await Promise.all([
       getOrCreateWebPushVapidKeys(supabaseAdmin),
       readWebPushSubscriptions(supabaseAdmin),
     ]);
 
-    const targets = allSubs.filter((s) => targetSet.has(String(s.member_id)));
+    const targets = allSubs.filter((s) => {
+      const mId = String(s.member_id);
+      if (!targetSet.has(mId)) return false;
+      const isMobileSub = /Android|iOS|iPhone|iPad|iPod|Mobile/i.test(
+        String(s.device_label || "")
+      );
+      if (isMobileSub && mobileExcludeSet.has(mId)) return false;
+      if (!isMobileSub && desktopExcludeSet.has(mId)) return false;
+      return true;
+    });
     if (targets.length === 0) {
       return { targetedBrowsers: 0, sentCount: 0, prunedCount: 0, errors: [] };
     }
@@ -301,11 +323,11 @@ export async function sendWebPushToMembers(
             ? "/favicon.png"
             : "/badge-teamflow-mono-v1.png?v=2026120704";
 
-        const deterministicTag = isMobileSub
-          ? "teamflow-mobile-push"
-          : params.roomId
-            ? `hq_chat__${params.roomId}`
-            : params.tag || "teamflow-web-push";
+        // 대화방별로 독립 태그(hq_chat__<roomId>)를 부여해 타 대화방 알림 덮어쓰기 및 OS 동일 태그 알림 쿨다운(무음) 현상 방지
+        const deterministicTag = params.roomId
+          ? `hq_chat__${params.roomId}`
+          : params.tag ||
+            (isMobileSub ? "teamflow-mobile-push" : "teamflow-web-push");
 
         const payload = JSON.stringify({
           title: params.title,

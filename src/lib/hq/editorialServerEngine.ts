@@ -1283,9 +1283,22 @@ export function buildTargetContext(
 // ============================================================================
 
 const BOX_AND_UNIT_RULES = String.raw`### [빈칸(네모박스) 및 수식 표기 규칙]
-1. 글자 1칸 크기의 작은 네모 기호는 $\square$, 가로로 긴 답안 빈칸은 $\boxed{\phantom{000}}$, 분수 빈칸은 $\frac{\boxed{\phantom{000}}}{\boxed{\phantom{000}}}$로 표기하십시오.
+1. 글자 1칸 크기의 작은 네모 기호는 $\square$, 가로로 긴 답안 빈칸은 $\boxed{\phantom{000}}$, 분수 빈칸은 $\dfrac{\boxed{\phantom{000}}}{\boxed{\phantom{000}}}$로 표기하십시오. (모든 분수는 \frac 대신 \dfrac을 사용하십시오.)
 2. 절대 \squarecm, \squarem처럼 명령어와 영문 단위를 붙여 쓰지 말고 $\square\text{ cm}$처럼 분리하십시오.
-3. 분수·제곱·기호는 반드시 달러($) 수식 안에 LaTeX으로 표기하고, 도형/표/그래프 조건은 발문 끝에 [그림 정보: ...]로 핵심 수치와 모양을 요약하십시오.`;
+3. 분수(\dfrac)·제곱·기호는 반드시 달러($) 수식 안에 LaTeX으로 표기하고, 도형/표/그래프 조건은 발문 끝에 [그림 정보: ...]로 핵심 수치와 모양을 요약하십시오.`;
+
+function upgradeFracDeepUnknown(val: unknown): unknown {
+  if (typeof val === "string") {
+    return val.replace(/\\frac(?![a-zA-Z])/g, "\\dfrac").replace(/\\dd+frac(?![a-zA-Z])/g, "\\dfrac");
+  }
+  if (Array.isArray(val)) return val.map(upgradeFracDeepUnknown);
+  if (val && typeof val === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) out[k] = upgradeFracDeepUnknown(v);
+    return out;
+  }
+  return val;
+}
 
 function safeParseJson(rawText: string): unknown {
   let text = (rawText || "").trim();
@@ -1294,13 +1307,13 @@ function safeParseJson(rawText: string): unknown {
   }
   text = text.replace(/@@/g, "\\\\");
   try {
-    return JSON.parse(text);
+    return upgradeFracDeepUnknown(JSON.parse(text));
   } catch {
     const repaired = text
       .replace(/\\(?!["\\/bfnrtu])/g, "\\\\")
       .replace(/,\s*([\]}])/g, "$1")
       .replace(/[\u0000-\u0007\u000B\u000E-\u001F]/g, "");
-    return JSON.parse(repaired);
+    return upgradeFracDeepUnknown(JSON.parse(repaired));
   }
 }
 

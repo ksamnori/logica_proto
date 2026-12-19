@@ -230,6 +230,8 @@ export async function unregisterMemberPushDevice(
 export interface SendHqPushOptions {
   targetMemberIds: string[];
   excludeMemberId?: string;
+  excludeMobileMemberIds?: Iterable<string>;
+  excludeDesktopMemberIds?: Iterable<string>;
   allowSelf?: boolean;
   title: string;
   body: string;
@@ -324,9 +326,22 @@ export async function sendHqPushToMembers(
 
     const webPushTag = notificationTag;
 
-    // 브라우저·모바일 웹앱(PWA) Web Push(VAPID) 병렬 발송
+    const mobileExcludeSet = new Set(
+      Array.from(options.excludeMobileMemberIds || []).map((x) =>
+        String(x || "").trim()
+      )
+    );
+    const desktopExcludeSet = new Set(
+      Array.from(options.excludeDesktopMemberIds || []).map((x) =>
+        String(x || "").trim()
+      )
+    );
+
+    // 브라우저·모바일 웹앱(PWA) Web Push(VAPID) 병렬 발송 (PC 열람 중이어도 모바일 푸시는 차단하지 않음)
     const webPushPromise = sendWebPushToMembers(supabaseAdmin, {
       targetMemberIds: Array.from(targetSet),
+      excludeMobileMemberIds: mobileExcludeSet,
+      excludeDesktopMemberIds: desktopExcludeSet,
       title: options.title,
       body: options.body,
       roomId: stringifiedData.roomId,
@@ -351,9 +366,10 @@ export async function sendHqPushToMembers(
     }
 
     const store = await readPushDevicesPayload(supabaseAdmin);
-    const targetDevices = store.devices.filter((d) =>
-      targetSet.has(String(d.member_id))
-    );
+    const targetDevices = store.devices.filter((d) => {
+      const mId = String(d.member_id);
+      return targetSet.has(mId) && !mobileExcludeSet.has(mId);
+    });
     if (targetDevices.length === 0) {
       const webRes = await webPushPromise;
       return {
@@ -482,42 +498,72 @@ export async function sendHqPushToMembers(
 export const CHAT_ACTIVE_VIEWERS_KEY = "HQ_CHAT_ACTIVE_VIEWERS";
 export const CHAT_ACTIVE_VIEWERS_PATH =
   "hq_system_config/chat_active_viewers.json";
-const ACTIVE_VIEWER_TTL_MS = 55_000;
+// 클라이언트 하트비트(15초)의 약 1.85배로 단축하여 비정상 네트워크 단절 시에도 잔류 억제 시간을 최소화
+const ACTIVE_VIEWER_TTL_MS = 28_000;
 let activeViewerTableUnsupportedUntil = 0;
+
+export type ActiveViewerDeviceKind = "mobile" | "desktop";
 
 export interface HqActiveChatViewerEntry {
   room_id: string;
   updated_at_ms: number;
+  device_kind?: ActiveViewerDeviceKind;
 }
 
 interface StoredActiveChatViewersPayload {
   viewersByMember: Record<string, HqActiveChatViewerEntry>;
 }
 
-// 동일 서버리스 인스턴스 내 초고속 조회용 메모리 캐시
+// 동일 서버리스 인스턴스 내 초고속 조회용 메모리 캐시 (key: `${memberId}::${deviceKind}`)
 const memoryActiveViewers = new Map<string, HqActiveChatViewerEntry>();
+
+function parseScopedViewerKey(rawKey: string): {
+  memberId: string;
+  deviceKind: ActiveViewerDeviceKind;
+} {
+  const idx = rawKey.lastIndexOf("::");
+  if (idx > 0) {
+    const mId = rawKey.slice(0, idx).trim();
+    const kind = rawKey.slice(idx + 2).trim();
+    if (kind === "desktop" || kind === "mobile") {
+      return { memberId: mId, deviceKind: kind };
+    }
+  }
+  return { memberId: rawKey.trim(), deviceKind: "mobile" };
+}
 
 export async function updateMemberActiveChatRoom(
   supabaseAdmin: SupabaseClient,
-  params: { memberId: string; roomId: string | null }
+  params: {
+    memberId: string;
+    roomId: string | null;
+    deviceKind?: ActiveViewerDeviceKind;
+  }
 ): Promise<void> {
   const memberId = String(params.memberId || "").trim();
   if (!memberId) return;
 
+  const deviceKind: ActiveViewerDeviceKind =
+    params.deviceKind === "desktop" ? "desktop" : "mobile";
+  const scopedKey = `${memberId}::${deviceKind}`;
   const cleanRoomId = params.roomId ? String(params.roomId).trim() : "";
   const now = Date.now();
 
   if (cleanRoomId) {
-    memoryActiveViewers.set(memberId, {
+    memoryActiveViewers.set(scopedKey, {
       room_id: cleanRoomId,
       updated_at_ms: now,
+      device_kind: deviceKind,
     });
   } else {
-    memoryActiveViewers.delete(memberId);
+    memoryActiveViewers.delete(scopedKey);
+    if (deviceKind === "mobile") {
+      memoryActiveViewers.delete(memberId);
+    }
   }
 
-  // 1순위: UNLOGGED 정규화 테이블 RPC (행 단위 격리, WAL 부하 0)
-  if (now >= activeViewerTableUnsupportedUntil) {
+  // 모바일 활성 상태는 1순위 UNLOGGED 정규화 테이블 RPC 에 기록 (PC 포커스가 모바일 푸시를 가로막지 않도록 분리)
+  if (deviceKind === "mobile" && now >= activeViewerTableUnsupportedUntil) {
     const { error: rpcErr } = await supabaseAdmin.rpc(
       "hq_upsert_active_chat_viewer",
       {
@@ -532,83 +578,124 @@ export async function updateMemberActiveChatRoom(
     activeViewerTableUnsupportedUntil = now + 60_000;
   }
 
-  // 폴백: SQL 패치 미적용 시에도 원자적 부분 맵 갱신으로 덮어쓰기 방지
+  // KV 맵(PC 활성 상태 + SQL 패치 미적용 환경의 모바일 활성 상태) 원자적 부분 갱신
+  const deleteKeys = cleanRoomId
+    ? []
+    : deviceKind === "mobile"
+      ? [scopedKey, memberId]
+      : [scopedKey];
+
   await patchHqKvMapAtomic(supabaseAdmin, {
     settingKey: CHAT_ACTIVE_VIEWERS_KEY,
     subKey: "viewersByMember",
     setEntries: cleanRoomId
       ? {
-          [memberId]: {
+          [scopedKey]: {
             room_id: cleanRoomId,
             updated_at_ms: now,
+            device_kind: deviceKind,
           },
         }
       : {},
-    deleteKeys: cleanRoomId ? [] : [memberId],
+    deleteKeys,
     legacyStoragePath: CHAT_ACTIVE_VIEWERS_PATH,
   }).catch(() => {});
+}
+
+export async function getActiveViewerInfoForRoom(
+  supabaseAdmin: SupabaseClient,
+  roomId: string
+): Promise<{
+  mobileActiveIds: Set<string>;
+  desktopActiveIds: Set<string>;
+}> {
+  const targetRoom = String(roomId || "").trim();
+  const mobileActiveIds = new Set<string>();
+  const desktopActiveIds = new Set<string>();
+  if (!targetRoom) return { mobileActiveIds, desktopActiveIds };
+
+  const now = Date.now();
+  memoryActiveViewers.forEach(
+    (entry: HqActiveChatViewerEntry, rawKey: string) => {
+      if (
+        entry.room_id === targetRoom &&
+        now - entry.updated_at_ms <= ACTIVE_VIEWER_TTL_MS
+      ) {
+        const parsed = parseScopedViewerKey(rawKey);
+        if (!parsed.memberId) return;
+        const kind = entry.device_kind || parsed.deviceKind;
+        if (kind === "desktop") desktopActiveIds.add(parsed.memberId);
+        else mobileActiveIds.add(parsed.memberId);
+      }
+    }
+  );
+
+  const tasks: Promise<void>[] = [];
+
+  if (now >= activeViewerTableUnsupportedUntil) {
+    tasks.push(
+      (async () => {
+        const minIso = new Date(now - ACTIVE_VIEWER_TTL_MS).toISOString();
+        const { data, error } = await supabaseAdmin
+          .from("hq_active_chat_viewer")
+          .select("member_id")
+          .eq("room_id", targetRoom)
+          .gte("updated_at", minIso);
+
+        if (!error) {
+          for (const row of data || []) {
+            const mId = String((row as any).member_id || "").trim();
+            if (mId) mobileActiveIds.add(mId);
+          }
+        } else {
+          activeViewerTableUnsupportedUntil = now + 60_000;
+        }
+      })()
+    );
+  }
+
+  tasks.push(
+    (async () => {
+      try {
+        const raw = await readHqKvPayload<
+          Partial<StoredActiveChatViewersPayload>
+        >(supabaseAdmin, CHAT_ACTIVE_VIEWERS_KEY, CHAT_ACTIVE_VIEWERS_PATH);
+        const map = raw?.viewersByMember;
+        if (map && typeof map === "object") {
+          for (const [rawKey, entry] of Object.entries(map)) {
+            if (
+              entry &&
+              entry.room_id === targetRoom &&
+              typeof entry.updated_at_ms === "number" &&
+              now - entry.updated_at_ms <= ACTIVE_VIEWER_TTL_MS
+            ) {
+              const parsed = parseScopedViewerKey(rawKey);
+              if (!parsed.memberId) continue;
+              const kind = entry.device_kind || parsed.deviceKind;
+              if (kind === "desktop") desktopActiveIds.add(parsed.memberId);
+              else mobileActiveIds.add(parsed.memberId);
+            }
+          }
+        }
+      } catch {
+        // ignore KV read failure
+      }
+    })()
+  );
+
+  await Promise.all(tasks);
+  return { mobileActiveIds, desktopActiveIds };
 }
 
 export async function getActiveViewerMemberIdsForRoom(
   supabaseAdmin: SupabaseClient,
   roomId: string
 ): Promise<Set<string>> {
-  const targetRoom = String(roomId || "").trim();
-  const activeIds = new Set<string>();
-  if (!targetRoom) return activeIds;
-
-  const now = Date.now();
-  memoryActiveViewers.forEach((entry: HqActiveChatViewerEntry, mId: string) => {
-    if (
-      entry.room_id === targetRoom &&
-      now - entry.updated_at_ms <= ACTIVE_VIEWER_TTL_MS
-    ) {
-      activeIds.add(mId);
-    }
-  });
-
-  if (now >= activeViewerTableUnsupportedUntil) {
-    const minIso = new Date(now - ACTIVE_VIEWER_TTL_MS).toISOString();
-    const { data, error } = await supabaseAdmin
-      .from("hq_active_chat_viewer")
-      .select("member_id")
-      .eq("room_id", targetRoom)
-      .gte("updated_at", minIso);
-
-    if (!error) {
-      for (const row of data || []) {
-        const mId = String((row as any).member_id || "").trim();
-        if (mId) activeIds.add(mId);
-      }
-      return activeIds;
-    }
-    activeViewerTableUnsupportedUntil = now + 60_000;
-  }
-
-  try {
-    const raw = await readHqKvPayload<Partial<StoredActiveChatViewersPayload>>(
-      supabaseAdmin,
-      CHAT_ACTIVE_VIEWERS_KEY,
-      CHAT_ACTIVE_VIEWERS_PATH
-    );
-    const map = raw?.viewersByMember;
-    if (map && typeof map === "object") {
-      for (const [mId, entry] of Object.entries(map)) {
-        if (
-          entry &&
-          entry.room_id === targetRoom &&
-          typeof entry.updated_at_ms === "number" &&
-          now - entry.updated_at_ms <= ACTIVE_VIEWER_TTL_MS
-        ) {
-          activeIds.add(mId);
-        }
-      }
-    }
-  } catch {
-    // ignore KV read failure and rely on memory map
-  }
-
-  return activeIds;
+  const { mobileActiveIds } = await getActiveViewerInfoForRoom(
+    supabaseAdmin,
+    roomId
+  );
+  return mobileActiveIds;
 }
 
 export const PUSH_PREFS_SETTING_KEY = "HQ_PUSH_PREFERENCES";

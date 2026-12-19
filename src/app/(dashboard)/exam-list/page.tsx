@@ -1081,13 +1081,25 @@ export default function ExamListPage() {
               padding-bottom: 0.35em !important;
             }
             mjx-container[jax="CHTML"] mjx-mfrac > mjx-frac { padding-left: 0.12em !important; padding-right: 0.12em !important; }
-            mjx-container[jax="CHTML"] mjx-mfrac > mjx-frac > mjx-num { margin-bottom: 0.045em !important; }
-            mjx-container[jax="CHTML"] mjx-mfrac > mjx-frac > mjx-dbox mjx-den { margin-top: 0.045em !important; }
+            mjx-container[jax="CHTML"] mjx-mfrac mjx-utext { padding-top: 0.24em !important; padding-bottom: 0.06em !important; }
+            mjx-container[jax="CHTML"] mjx-mfrac > mjx-frac > mjx-num { margin-bottom: 0 !important; }
+            mjx-container[jax="CHTML"] mjx-mfrac > mjx-frac > mjx-dbox mjx-den { margin-top: 0 !important; }
+            mjx-container[jax="CHTML"] mjx-mfrac > mjx-frac[type="d"] { vertical-align: 0.125em !important; }
+            mjx-container[jax="CHTML"] mjx-mfrac mjx-line[type="d"] { margin: 0.095em -0.1em !important; }
+            mjx-container[jax="CHTML"] mjx-mfrac mjx-nstrut[type="d"] { height: 0.065em !important; vertical-align: -0.065em !important; }
+            mjx-container[jax="CHTML"] mjx-mfrac mjx-dstrut[type="d"] { height: 0.651em !important; }
+            mjx-container[jax="CHTML"] mjx-mfrac mjx-nstrut:not([type="d"]) { height: 0.04em !important; vertical-align: -0.04em !important; }
+            mjx-container[jax="CHTML"] mjx-mfrac mjx-dstrut:not([type="d"]) { height: 0.56em !important; }
+            mjx-container[jax="CHTML"] mjx-menclose > mjx-box { border: 1.8px solid #475569 !important; border-radius: 5px !important; background: #ffffff !important; }
+            mjx-container[jax="CHTML"] mjx-mfrac mjx-menclose mjx-utext { padding-top: 0.56em !important; padding-bottom: 0.10em !important; }
+            mjx-container[jax="CHTML"] mjx-mfrac mjx-menclose > mjx-box { padding: 0.16em 0.24em !important; }
+            mjx-container[jax="CHTML"] mjx-menclose.logica-mjx-bigblank { padding: 0.08em 0 !important; }
+            mjx-container[jax="CHTML"] mjx-menclose.logica-mjx-bigblank > mjx-box { border: 2px solid #64748b !important; border-radius: 0.37em !important; background: #ffffff !important; padding: 0 !important; }
             mjx-container[jax="CHTML"] .logica-mjx-script { display: inline-block !important; transform: scale(0.70); transform-origin: 0 100%; }
             mjx-container[jax="CHTML"] .logica-mjx-script-sm { display: inline-block !important; transform: scale(0.54); transform-origin: 0 100%; }
             mjx-container[jax="CHTML"] mjx-msup > mjx-script, mjx-container[jax="CHTML"] mjx-msubsup > mjx-script { padding-right: 0.18em !important; }
             mjx-container[jax="CHTML"] mjx-c::before { font-weight: normal; }
-            mjx-container[jax="CHTML"] mjx-line { border-bottom-width: 0.08em !important; }
+            mjx-container[jax="CHTML"] mjx-line { height: 0.072em !important; border-top-width: 0.072em !important; border-bottom-width: 0 !important; }
             mjx-container[jax="CHTML"] :is(mjx-mo > mjx-c, mjx-c.TEX-A, mjx-c.TEX-I)::before { -webkit-text-stroke: 0.02em currentColor; }
 
             @media print {

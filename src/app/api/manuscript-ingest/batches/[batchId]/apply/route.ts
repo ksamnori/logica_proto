@@ -21,6 +21,9 @@ import {
   sanitizeTaxonomyLeafName,
   sanitizeThinkingId,
   stripV3QuestionColumns,
+  upgradeLatexFracDeep,
+  upgradeLatexFracNullable,
+  upgradeLatexFracToDfrac,
 } from "@/lib/questionDbRow";
 import { INGEST_REVIEW_MENUS, asObject, jsonError, loadBatch } from "@/lib/manuscriptIngestServer";
 import { invalidateSupersededLineageCache } from "@/lib/questionLatestVersionFilter";
@@ -260,7 +263,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
 
   for (const r of rows) {
     const placementKey = String(r.placement_key);
-    const payload = asObject(r.payload);
+    const payload = upgradeLatexFracDeep(asObject(r.payload));
     const flags = asObject(r.audit_flags);
     const fail = (msg: string) => failed.push({ staging_id: r.staging_id, placement_key: placementKey, error: msg });
 
@@ -494,7 +497,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       sub_num: safeInteger(payload.sub_num, 0) ?? 0,
       sub_sub_num: safeInteger(payload.sub_sub_num, 0) ?? 0,
       sort_order: safeInteger(payload.sort_order, null) ?? 0,
-      answer: finalAnswer,
+      answer: upgradeLatexFracNullable(finalAnswer),
       question_category: "일반",
       problem_type: payload.problem_type || null,
       question_id: finalQid,
@@ -505,7 +508,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       sub_taxonomy_name: sanitizeTaxonomyLeafName(payload.sub_taxonomy_name, 100) || linkedEx?.sub_taxonomy_name || null,
       thk_taxonomy_id: sanitizeThinkingId(payload.thk_taxonomy_id) || linkedEx?.thk_taxonomy_id || null,
       thk_taxonomy_name: clampVarchar(payload.thk_taxonomy_name, 100, null) || linkedEx?.thk_taxonomy_name || null,
-      question: finalQuestion,
+      question: upgradeLatexFracNullable(finalQuestion),
       raw_metadata: rawMetaForPlacement,
       corner_name: payload.corner_name || payload.sub_unit || null,
       placement_key: placementKey,
@@ -615,8 +618,8 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       corner_name: corner || null,
       block_type: btype,
       title: np.title || null,
-      content: String(np.content || "").trim(),
-      content_idml_raw: np.content_idml_raw || null,
+      content: upgradeLatexFracToDfrac(String(np.content || "").trim()),
+      content_idml_raw: upgradeLatexFracNullable(np.content_idml_raw),
       related_question_number: np.related_question_number != null ? String(np.related_question_number) : null,
       card_image_url: np.card_image_url || null,
       image_url: np.image_url || np.card_image_url || null,

@@ -49,22 +49,53 @@ export const applyInlineColorHighlightHtml = (input: string, dark = false): stri
     : "display:inline-block;background:#fdba74;color:#0f172a;padding:0 0.2em;margin:0 0.03em;border-radius:4px;font-weight:900;line-height:1.25;";
   const yellowStyle =
     "display:inline-block;background:#fde047;color:#0f172a;padding:0 0.2em;margin:0 0.03em;border-radius:4px;font-weight:900;line-height:1.25;";
+  const extraBoldStyle =
+    "font-weight:900;-webkit-text-stroke:0.55px currentColor;letter-spacing:0.01em;";
 
-  s = s.replace(/==([^=\n]+)==/g, (_m, inner: string) => `<mark style="${orangeStyle}">${inner}</mark>`);
-  s = s.replace(/\[(?:색칠|주황):([^\[\]\n]+)\]/g, (_m, inner: string) => `<mark style="${orangeStyle}">${inner}</mark>`);
-  s = s.replace(/\[노랑:([^\[\]\n]+)\]/g, (_m, inner: string) => `<mark style="${yellowStyle}">${inner}</mark>`);
-  s = s.replace(
-    /\[빨강:([^\[\]\n]+)\]/g,
-    (_m, inner: string) => `<span style="color:${dark ? "#f87171" : "#dc2626"};font-weight:800;">${inner}</span>`
-  );
-  s = s.replace(
-    /\[파랑:([^\[\]\n]+)\]/g,
-    (_m, inner: string) => `<span style="color:${dark ? "#60a5fa" : "#2563eb"};font-weight:800;">${inner}</span>`
-  );
-  s = s.replace(
-    /\[초록:([^\[\]\n]+)\]/g,
-    (_m, inner: string) => `<span style="color:${dark ? "#34d399" : "#059669"};font-weight:800;">${inner}</span>`
-  );
+  // 색상 태그와 굵게 태그([굵게:가 [주황글자:★] 나] 또는 [주황글자:[굵게:★]])가 어떤 순서로 중첩되어도 모두 변환되도록 최대 3회 패스 수행
+  for (let pass = 0; pass < 3; pass++) {
+    const prev = s;
+    s = s.replace(/==([^=\n]+)==/g, (_m, inner: string) => `<mark style="${orangeStyle}">${inner}</mark>`);
+    s = s.replace(
+      /(?<!\*)\*\*([^\*\n]+?)\*\*(?!\*)/g,
+      (_m, inner: string) => `<strong class="logica-extra-bold" style="${extraBoldStyle}">${inner}</strong>`
+    );
+    s = s.replace(
+      /\[(?:굵게|볼드):([^\[\]\n]+)\]/g,
+      (_m, inner: string) => `<strong class="logica-extra-bold" style="${extraBoldStyle}">${inner}</strong>`
+    );
+    s = s.replace(/\[(?:색칠|주황):([^\[\]\n]+)\]/g, (_m, inner: string) => `<mark style="${orangeStyle}">${inner}</mark>`);
+    s = s.replace(/\[노랑:([^\[\]\n]+)\]/g, (_m, inner: string) => `<mark style="${yellowStyle}">${inner}</mark>`);
+    s = s.replace(
+      /\[(?:주황글자|주황색):([^\[\]\n]+)\]/g,
+      (_m, inner: string) => `<span style="color:${dark ? "#fb923c" : "#f7941d"};font-weight:800;">${inner}</span>`
+    );
+    s = s.replace(
+      /\[빨강:([^\[\]\n]+)\]/g,
+      (_m, inner: string) => `<span style="color:${dark ? "#f87171" : "#dc2626"};font-weight:800;">${inner}</span>`
+    );
+    s = s.replace(
+      /\[파랑:([^\[\]\n]+)\]/g,
+      (_m, inner: string) => `<span style="color:${dark ? "#60a5fa" : "#2563eb"};font-weight:800;">${inner}</span>`
+    );
+    s = s.replace(
+      /\[초록:([^\[\]\n]+)\]/g,
+      (_m, inner: string) => `<span style="color:${dark ? "#34d399" : "#059669"};font-weight:800;">${inner}</span>`
+    );
+    s = s.replace(
+      /\[보라:([^\[\]\n]+)\]/g,
+      (_m, inner: string) => `<span style="color:${dark ? "#c084fc" : "#9333ea"};font-weight:800;">${inner}</span>`
+    );
+    s = s.replace(
+      /\[분홍:([^\[\]\n]+)\]/g,
+      (_m, inner: string) => `<span style="color:${dark ? "#f472b6" : "#db2777"};font-weight:800;">${inner}</span>`
+    );
+    s = s.replace(
+      /\[(?:색상:)?(#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?):([^\[\]\n]+)\]/g,
+      (_m, hex: string, inner: string) => `<span style="color:${hex};font-weight:800;">${inner}</span>`
+    );
+    if (s === prev) break;
+  }
   return s;
 };
 
