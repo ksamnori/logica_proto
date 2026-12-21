@@ -516,10 +516,148 @@ export async function insertDetailedAuditLog(params: {
 
 let authorizedPatchRpcMissing = false;
 
+const QUESTION_DB_VARCHAR_OR_TEXT_COLS = new Set([
+  "question",
+  "question_2",
+  "answer",
+  "explanation",
+  "solution",
+  "step_1_concept",
+  "step_2_approach",
+  "step_3_process",
+  "step_4_conclusion",
+  "image_url",
+  "image_2_url",
+  "answer_image_url",
+  "answer_image_2_url",
+  "visual_desc",
+  "difficulty",
+  "final_printed_page",
+  "question_number",
+  "taxonomy_id",
+  "taxonomy_name",
+  "sub_taxonomy_id",
+  "sub_taxonomy_name",
+  "thk_taxonomy_id",
+  "thk_taxonomy_name",
+  "book_name",
+  "source_book_name",
+  "derivation_type",
+  "parent_question_id",
+  "origin_question_id",
+]);
+
+const QUESTION_DB_INT_COLS = new Set([
+  "solving_probability",
+  "ai_solving_probability",
+  "detected_page_num",
+  "sub_num",
+  "sub_sub_num",
+  "calibrated_sample_count",
+]);
+
+const QUESTION_DB_BOOL_COLS = new Set([
+  "has_visual",
+  "is_hidden",
+  "is_human_verified",
+  "is_new_trend",
+  "ai_gradable",
+  "solution_grounded",
+]);
+
+const QUESTION_DB_JSONB_COLS = new Set([
+  "options",
+  "image_box",
+  "answer_image_box",
+  "raw_source_tags",
+  "parent_relations",
+  "related_question_ids",
+  "tutor_hints",
+  "visual_spec",
+]);
+
+function normalizeQuestionDbPatchTypes(rawPatch: Record<string, any>): Record<string, any> {
+  const out: Record<string, any> = {};
+  for (const [key, val] of Object.entries(rawPatch)) {
+    if (val === undefined) continue;
+
+    // image_2_box 는 question_db 에서 jsonb 가 아니라 text 컬럼
+    if (key === "image_2_box") {
+      if (val === null || val === "") {
+        out[key] = null;
+      } else if (typeof val === "string") {
+        const trimmed = val.trim();
+        out[key] = !trimmed || trimmed === "null" || trimmed === "undefined" ? null : trimmed;
+      } else {
+        out[key] = JSON.stringify(val);
+      }
+      continue;
+    }
+
+    if (QUESTION_DB_JSONB_COLS.has(key)) {
+      if (val === null || val === "") {
+        out[key] = null;
+      } else if (typeof val === "string") {
+        const trimmed = val.trim();
+        if (!trimmed || trimmed === "null" || trimmed === "undefined") {
+          out[key] = null;
+        } else {
+          try {
+            out[key] = JSON.parse(trimmed);
+          } catch {
+            out[key] = null;
+          }
+        }
+      } else {
+        out[key] = val;
+      }
+      continue;
+    }
+
+    if (QUESTION_DB_INT_COLS.has(key)) {
+      if (val === null || String(val).trim() === "") {
+        out[key] = key === "sub_num" ? 0 : null;
+      } else {
+        const num = Number(val);
+        out[key] = Number.isFinite(num) ? Math.round(num) : key === "sub_num" ? 0 : null;
+      }
+      continue;
+    }
+
+    if (QUESTION_DB_BOOL_COLS.has(key)) {
+      if (val === null && (key === "ai_gradable" || key === "solution_grounded")) {
+        out[key] = null;
+      } else if (typeof val === "string") {
+        const lower = val.trim().toLowerCase();
+        out[key] = lower === "true" || lower === "1" || lower === "t";
+      } else {
+        out[key] = Boolean(val);
+      }
+      continue;
+    }
+
+    if (QUESTION_DB_VARCHAR_OR_TEXT_COLS.has(key)) {
+      if (val === null) {
+        out[key] = null;
+      } else if (key === "final_printed_page") {
+        const s = String(val).trim();
+        out[key] = s === "" ? null : s;
+      } else {
+        out[key] = typeof val === "string" ? val : String(val);
+      }
+      continue;
+    }
+
+    out[key] = val;
+  }
+  return out;
+}
+
 /**
  * 잠긴 문항(content_locked=true) 포함 모든 question_db 컬럼을 복제 없이 제자리(in-place) 업데이트합니다.
- * - 1순위: authorized_apply_question_patch RPC (마이그레이션 적용 환경)
- * - 2순위: 기존 운영 DB RPC(correct_locked_question + overwrite_question_images_from_ingest) + service_role 직접 업데이트 조합
+ * - 잠겨 있지 않은 문항(새로 생성한 문항 포함): 일반 service_role 직접 UPDATE 로 즉시 처리 (RPC 불필요)
+ * - 잠긴 문항 1순위: authorized_apply_question_patch RPC (마이그레이션 적용 환경)
+ * - 잠긴 문항 2순위: 기존 운영 DB RPC(correct_locked_question + overwrite_question_images_from_ingest) + service_role 직접 업데이트 조합
  * - 과정에서 DB 트리거가 자동 생성한 임시 로그를 즉시 정리하여 최고관리자 무로그 및 일반 사용자 중복 로그 방지를 보장합니다.
  */
 export async function applyInPlaceQuestionDbPatch(params: {
@@ -529,9 +667,10 @@ export async function applyInPlaceQuestionDbPatch(params: {
   updateData: Record<string, any>;
 }): Promise<{ ok: true } | { ok: false; error: string }> {
   const { db, questionId, beforeRow, updateData } = params;
-  const cleanPatch: Record<string, any> = { ...updateData };
-  delete cleanPatch.question_id;
-  delete cleanPatch.created_at;
+  const rawCopy: Record<string, any> = { ...updateData };
+  delete rawCopy.question_id;
+  delete rawCopy.created_at;
+  const cleanPatch = normalizeQuestionDbPatchTypes(rawCopy);
 
   if (
     Object.prototype.hasOwnProperty.call(cleanPatch, "image_url") ||
@@ -551,7 +690,18 @@ export async function applyInPlaceQuestionDbPatch(params: {
   const prevLogId = await getLatestLogIdForQuestion(db, questionId);
 
   try {
-    // 1) 신규 통합 RPC 시도
+    // 1) 잠겨 있지 않은 문항(새로 생성한 문항 포함)은 RPC를 거치지 않고 일반 service_role UPDATE 로 즉시 완료
+    if (!beforeRow.content_locked) {
+      const { error: updErr } = await db
+        .from("question_db")
+        .update({ ...cleanPatch, updated_at: new Date().toISOString() })
+        .eq("question_id", questionId);
+      await deleteTriggerLogsAfter(db, questionId, prevLogId);
+      if (updErr) return { ok: false, error: updErr.message };
+      return { ok: true };
+    }
+
+    // 2) 잠긴 문항: 신규 통합 RPC 시도
     if (!authorizedPatchRpcMissing) {
       const { error: rpcErr } = await db.rpc("authorized_apply_question_patch", {
         p_question_id: String(questionId),
@@ -584,23 +734,15 @@ export async function applyInPlaceQuestionDbPatch(params: {
       if (
         code === "42883" ||
         code === "PGRST202" ||
-        /authorized_apply_question_patch/i.test(msg)
+        code === "42804" ||
+        /authorized_apply_question_patch|cannot be matched/i.test(msg)
       ) {
+        // 미적용 또는 구버전 타입 불일치(42804) RPC 환경일 경우 아래 다단계 폴백으로 자동 전환
         authorizedPatchRpcMissing = true;
       } else {
+        await deleteTriggerLogsAfter(db, questionId, prevLogId);
         return { ok: false, error: msg };
       }
-    }
-
-    // 2) 잠겨 있지 않은 문항은 일반 service_role UPDATE 로 즉시 완료
-    if (!beforeRow.content_locked) {
-      const { error: updErr } = await db
-        .from("question_db")
-        .update({ ...cleanPatch, updated_at: new Date().toISOString() })
-        .eq("question_id", questionId);
-      await deleteTriggerLogsAfter(db, questionId, prevLogId);
-      if (updErr) return { ok: false, error: updErr.message };
-      return { ok: true };
     }
 
     // 3) 잠긴 문항 폴백: 본문/정답/보기 -> correct_locked_question RPC

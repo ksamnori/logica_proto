@@ -79,6 +79,8 @@ END;
 $guard$;
 
 -- 2) 권한 검증 완료된 서버 전용 인플레이스 패치 RPC (이미지 삭제·본문·정답 통합 지원)
+--    public.question_db 의 실제 컬럼 타입(final_printed_page: varchar, solving_probability: integer,
+--    image_2_box: text, image_box/answer_image_box/options/raw_source_tags: jsonb 등)과 1:1 일치합니다.
 CREATE OR REPLACE FUNCTION public.authorized_apply_question_patch(
   p_question_id text,
   p_patch jsonb
@@ -96,7 +98,7 @@ BEGIN
   SET question            = CASE WHEN p_patch ? 'question'            THEN p_patch->>'question'            ELSE question END,
       question_2          = CASE WHEN p_patch ? 'question_2'          THEN p_patch->>'question_2'          ELSE question_2 END,
       answer              = CASE WHEN p_patch ? 'answer'              THEN p_patch->>'answer'              ELSE answer END,
-      options             = CASE WHEN p_patch ? 'options'             THEN p_patch->'options'              ELSE options END,
+      options             = CASE WHEN p_patch ? 'options'             THEN CASE WHEN jsonb_typeof(p_patch->'options') = 'null' THEN NULL::jsonb ELSE p_patch->'options' END ELSE options END,
       explanation         = CASE WHEN p_patch ? 'explanation'         THEN p_patch->>'explanation'         ELSE explanation END,
       solution            = CASE WHEN p_patch ? 'solution'            THEN p_patch->>'solution'            ELSE solution END,
       step_1_concept      = CASE WHEN p_patch ? 'step_1_concept'      THEN p_patch->>'step_1_concept'      ELSE step_1_concept END,
@@ -107,16 +109,18 @@ BEGIN
       image_2_url         = CASE WHEN p_patch ? 'image_2_url'         THEN p_patch->>'image_2_url'         ELSE image_2_url END,
       answer_image_url    = CASE WHEN p_patch ? 'answer_image_url'    THEN p_patch->>'answer_image_url'    ELSE answer_image_url END,
       answer_image_2_url  = CASE WHEN p_patch ? 'answer_image_2_url'  THEN p_patch->>'answer_image_2_url'  ELSE answer_image_2_url END,
-      image_box           = CASE WHEN p_patch ? 'image_box'           THEN CASE WHEN jsonb_typeof(p_patch->'image_box') = 'null' THEN NULL ELSE p_patch->'image_box' END ELSE image_box END,
+      image_box           = CASE WHEN p_patch ? 'image_box'           THEN CASE WHEN jsonb_typeof(p_patch->'image_box') = 'null' THEN NULL::jsonb ELSE p_patch->'image_box' END ELSE image_box END,
       image_2_box         = CASE WHEN p_patch ? 'image_2_box'         THEN p_patch->>'image_2_box'         ELSE image_2_box END,
-      answer_image_box    = CASE WHEN p_patch ? 'answer_image_box'    THEN CASE WHEN jsonb_typeof(p_patch->'answer_image_box') = 'null' THEN NULL ELSE p_patch->'answer_image_box' END ELSE answer_image_box END,
-      has_visual          = CASE WHEN p_patch ? 'has_visual'          THEN COALESCE((p_patch->>'has_visual')::boolean, false) ELSE has_visual END,
+      answer_image_box    = CASE WHEN p_patch ? 'answer_image_box'    THEN CASE WHEN jsonb_typeof(p_patch->'answer_image_box') = 'null' THEN NULL::jsonb ELSE p_patch->'answer_image_box' END ELSE answer_image_box END,
+      has_visual          = CASE WHEN p_patch ? 'has_visual'          THEN COALESCE(NULLIF(BTRIM(p_patch->>'has_visual'), '')::boolean, false) ELSE has_visual END,
       visual_desc         = CASE WHEN p_patch ? 'visual_desc'         THEN p_patch->>'visual_desc'         ELSE visual_desc END,
       difficulty          = CASE WHEN p_patch ? 'difficulty'          THEN p_patch->>'difficulty'          ELSE difficulty END,
-      solving_probability = CASE WHEN p_patch ? 'solving_probability' THEN (p_patch->>'solving_probability')::numeric ELSE solving_probability END,
-      final_printed_page  = CASE WHEN p_patch ? 'final_printed_page'  THEN (p_patch->>'final_printed_page')::integer  ELSE final_printed_page END,
+      solving_probability = CASE WHEN p_patch ? 'solving_probability' THEN ROUND(NULLIF(BTRIM(p_patch->>'solving_probability'), '')::numeric)::integer ELSE solving_probability END,
+      final_printed_page  = CASE WHEN p_patch ? 'final_printed_page'  THEN NULLIF(BTRIM(p_patch->>'final_printed_page'), '') ELSE final_printed_page END,
+      detected_page_num   = CASE WHEN p_patch ? 'detected_page_num'   THEN NULLIF(BTRIM(p_patch->>'detected_page_num'), '')::integer ELSE detected_page_num END,
       question_number     = CASE WHEN p_patch ? 'question_number'     THEN p_patch->>'question_number'     ELSE question_number END,
-      sub_num             = CASE WHEN p_patch ? 'sub_num'             THEN COALESCE((p_patch->>'sub_num')::integer, 0) ELSE sub_num END,
+      sub_num             = CASE WHEN p_patch ? 'sub_num'             THEN COALESCE(NULLIF(BTRIM(p_patch->>'sub_num'), '')::integer, 0) ELSE sub_num END,
+      sub_sub_num         = CASE WHEN p_patch ? 'sub_sub_num'         THEN NULLIF(BTRIM(p_patch->>'sub_sub_num'), '')::integer ELSE sub_sub_num END,
       taxonomy_id         = CASE WHEN p_patch ? 'taxonomy_id'         THEN p_patch->>'taxonomy_id'         ELSE taxonomy_id END,
       taxonomy_name       = CASE WHEN p_patch ? 'taxonomy_name'       THEN p_patch->>'taxonomy_name'       ELSE taxonomy_name END,
       sub_taxonomy_id     = CASE WHEN p_patch ? 'sub_taxonomy_id'     THEN p_patch->>'sub_taxonomy_id'     ELSE sub_taxonomy_id END,
@@ -125,9 +129,9 @@ BEGIN
       thk_taxonomy_name   = CASE WHEN p_patch ? 'thk_taxonomy_name'   THEN p_patch->>'thk_taxonomy_name'   ELSE thk_taxonomy_name END,
       book_name           = CASE WHEN p_patch ? 'book_name'           THEN p_patch->>'book_name'           ELSE book_name END,
       source_book_name    = CASE WHEN p_patch ? 'source_book_name'    THEN p_patch->>'source_book_name'    ELSE source_book_name END,
-      is_hidden           = CASE WHEN p_patch ? 'is_hidden'           THEN COALESCE((p_patch->>'is_hidden')::boolean, false) ELSE is_hidden END,
-      is_human_verified   = CASE WHEN p_patch ? 'is_human_verified'   THEN COALESCE((p_patch->>'is_human_verified')::boolean, false) ELSE is_human_verified END,
-      raw_source_tags     = CASE WHEN p_patch ? 'raw_source_tags'     THEN CASE WHEN jsonb_typeof(p_patch->'raw_source_tags') = 'null' THEN NULL ELSE p_patch->'raw_source_tags' END ELSE raw_source_tags END,
+      is_hidden           = CASE WHEN p_patch ? 'is_hidden'           THEN COALESCE(NULLIF(BTRIM(p_patch->>'is_hidden'), '')::boolean, false) ELSE is_hidden END,
+      is_human_verified   = CASE WHEN p_patch ? 'is_human_verified'   THEN COALESCE(NULLIF(BTRIM(p_patch->>'is_human_verified'), '')::boolean, false) ELSE is_human_verified END,
+      raw_source_tags     = CASE WHEN p_patch ? 'raw_source_tags'     THEN CASE WHEN jsonb_typeof(p_patch->'raw_source_tags') = 'null' THEN NULL::jsonb ELSE p_patch->'raw_source_tags' END ELSE raw_source_tags END,
       updated_at          = now()
   WHERE question_id::text = p_question_id;
 

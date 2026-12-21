@@ -620,19 +620,19 @@ export async function GET(req: NextRequest) {
         .from("textbook")
         .select("book_id, title, book_type, edition_code, edition_status, canonical_key, is_archived, created_at")
         .order("created_at", { ascending: false })
-        .limit(300),
+        .limit(600),
       db
         .from("ingest_batch")
         .select("batch_id, canonical_key, target_book_id, source_file_name, status, stats, created_at")
         .in("status", ["REVIEW", "APPLIED"])
         .order("created_at", { ascending: false })
-        .limit(40),
+        .limit(200),
       db
         .from("question_db")
         .select("book_name, source_book_name, is_hidden")
         .not("book_name", "is", null)
         .order("updated_at", { ascending: false })
-        .limit(800),
+        .limit(1500),
     ]);
 
     const booksRaw = (tbRes.data || []).filter((b: any) => b?.title && !isConfidentialExamText(b.title));
@@ -997,8 +997,9 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // 연결된 최신 원고 배치(ingest_batch) 및 커트(SKIP)된 문항 목록 조회 (초안 교재에서도 1클릭 복구 지원)
+  // 연결된 최신 원고 배치(ingest_batch) 및 커트(SKIP)된 문항 목록 조회 (초안 교재에서도 1클릭 복구 및 반영 중 비문항 폴백 지원)
   let linkedBatchId: string | null = null;
+  let linkedBatchApplying = false;
   const batchSlidePlansByPage: Record<string, string[][]> = {};
   let batchImageScales: Record<string, number> = {};
   let batchItemGaps: Record<string, number> = {};
@@ -1008,12 +1009,24 @@ export async function GET(req: NextRequest) {
       .from("ingest_batch")
       .select("batch_id, status, stats")
       .eq("target_book_id", resolvedBookId)
-      .in("status", ["APPLIED", "REVIEW"])
+      .in("status", ["APPLIED", "PROCESSING", "REVIEW"])
       .order("created_at", { ascending: false })
       .limit(1);
     if (linkedBatches && linkedBatches[0]?.batch_id) {
       linkedBatchId = String(linkedBatches[0].batch_id);
+      linkedBatchApplying = String(linkedBatches[0].status || "").toUpperCase() === "PROCESSING";
       const lbStats = asObject(linkedBatches[0].stats);
+      // 초안 반영(PROCESSING) 도중에는 문항(150+건)이 먼저 적재되고 question_db_n 이 마지막에 적재되므로,
+      // 아직 question_db_n 이 비어 있으면 배치 stats.non_problems 를 즉시 폴백으로 내려주어 개념 노트 누락을 원천 차단
+      if (nonProblems.length === 0 && Array.isArray(lbStats.non_problems) && lbStats.non_problems.length > 0) {
+        nonProblems = reconcileChallengeStrategyNonProblems(
+          lbStats.non_problems
+            .filter((np: any) => np && String(np.content || "").trim())
+            .map((np: any, idx: number) => normalizeNonProblemRecord(np, idx))
+            .sort((a: any, b: any) => a.page_number - b.page_number || a.sort_order - b.sort_order),
+          problems
+        );
+      }
       const rawBp = asObject(lbStats.board_slide_plans);
       for (const [pgKey, rawMat] of Object.entries(rawBp)) {
         const cleanPlan = sanitizeSlideGroupMatrix(rawMat);
@@ -1179,6 +1192,7 @@ export async function GET(req: NextRequest) {
       kind: "BOOK",
       book_id: resolvedBookId || null,
       batch_id: linkedBatchId,
+      apply_in_progress: linkedBatchApplying,
       title: resolvedTitle || "교재 미리보기",
       canonical_key: targetBook?.canonical_key || null,
       edition_status: targetBook?.edition_status || "PUBLISHED",

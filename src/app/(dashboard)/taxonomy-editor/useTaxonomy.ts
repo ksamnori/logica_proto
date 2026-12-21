@@ -1506,7 +1506,7 @@ export function useTaxonomy() {
       
       const qDbInsert = {
         ...selectedQuestion, question_id: newUuid, source_book_name: trimmedTargetBook, book_name: trimmedTargetBook, 
-        final_printed_page: cloneForm.pageNumber ? parseInt(cloneForm.pageNumber) : null, question_number: cloneForm.questionNumber || 'NEW',
+        final_printed_page: cloneForm.pageNumber && cloneForm.pageNumber.trim() ? String(parseInt(cloneForm.pageNumber) || cloneForm.pageNumber.trim()) : null, question_number: cloneForm.questionNumber || 'NEW',
         sub_num: parsedSubNum, parent_question_id: null, derivation_type: '복제',
         created_at: new Date().toISOString(), updated_at: new Date().toISOString()
       };
@@ -1809,8 +1809,15 @@ export function useTaxonomy() {
       const parsedImg2Box = cleanImage2Url ? normalizeBoxForDb(editForm.image_2_box) : null;
       const parsedAnsImgBox = cleanAnswerImageUrl ? normalizeBoxForDb(editForm.answer_image_box) : null;
 
+      const finalPrintedPageStr =
+        parsedPage !== null
+          ? String(parsedPage)
+          : editForm.page_number && String(editForm.page_number).trim()
+            ? String(editForm.page_number).trim()
+            : null;
+
       const updateData = {
-        final_printed_page: parsedPage, question_number: editForm.question_number, sub_num: parsedSubNum,
+        final_printed_page: finalPrintedPageStr, question_number: editForm.question_number, sub_num: parsedSubNum,
         difficulty: editForm.difficulty === '미지정' ? null : editForm.difficulty, solving_probability: parsedProbability,
         question: editForm.question, question_2: editForm.question_2 || null, answer: editForm.answer,
         

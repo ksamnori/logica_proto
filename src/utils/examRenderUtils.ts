@@ -99,8 +99,41 @@ export const applyInlineColorHighlightHtml = (input: string, dark = false): stri
   return s;
 };
 
+export const normalizeExamPairedShapeSquares = (raw: string): string => {
+  if (!raw) return raw;
+  let s = raw
+    .replace(/\[(?:빈\s*네모|흰\s*네모|작은\s*네모|네모\s*기호)\]/g, '▫')
+    .replace(/\[(?:검은\s*네모|색칠\s*네모)\]/g, '■');
+
+  if (!/[■▪◾]/.test(s) && !s.includes('\\blacksquare')) {
+    return s;
+  }
+
+  const WSQ = '(?:\\$\\s*\\\\square\\s*\\$|\\\\square\\b|□)';
+  const BSQ = '(?:\\$\\s*\\\\blacksquare\\s*\\$|\\\\blacksquare\\b|[■▪◾])';
+
+  s = s.replace(new RegExp(`(${WSQ})(?=\\s*(?:와|과|나|이나|,|·|/)\\s*${BSQ})`, 'g'), '▫');
+  s = s.replace(new RegExp(`(${BSQ}\\s*(?:와|과|나|이나|,|·|/)\\s*)(?:${WSQ})`, 'g'), '$1▫');
+
+  for (let pass = 0; pass < 5; pass++) {
+    const prev = s;
+    s = s.replace(new RegExp(`((?:${BSQ}|▫)[ \\t]+)(?:${WSQ})(?![ \\t]*[=+\\-×÷<>])`, 'g'), '$1▫');
+    s = s.replace(new RegExp(`(^|[^=+\\-×÷<> \\t])([ \\t]*)(?:${WSQ})([ \\t]+(?:${BSQ}|▫))`, 'gm'), '$1$2▫$3');
+    if (s === prev) break;
+  }
+
+  s = s.replace(
+    new RegExp(
+      `(^|[^=+\\-×÷<>→⇒ \\t])([ \\t]*)(?:${WSQ})(?=\\s*\\d+\\s*개|(?:가|는|은|를|을|의|도|만)(?=[\\s,.:;?!)\\]]|$))`,
+      'gm'
+    ),
+    '$1$2▫'
+  );
+  return s;
+};
+
 export const formatQText = (str: string) => {
-  if (!str) return ''; str = String(str);
+  if (!str) return ''; str = normalizeExamPairedShapeSquares(String(str));
   str = str.replace(/</g, ' &lt; ').replace(/>/g, ' &gt; ').replace(/\n/g, '<br>');
   str = str.replace(/<br>\s*,\s*<br>/g, ', ').replace(/<br>\s*,/g, ', ').replace(/,\s*<br>/g, ', ');
   while (/\\text\s*\{\s*\\text\s*\{/.test(str)) { str = str.replace(/\\text\s*\{\s*\\text\s*\{([^{}]+)\}\s*\}/g, '\\text{$1}'); }
@@ -109,7 +142,26 @@ export const formatQText = (str: string) => {
   str = str.replace(/[◀◁]\s*\|?\s*[▶▷]/g, '□').replace(/◁\|▷/g, '□').replace(/◀\|▶/g, '□');
   str = str.replace(/\\overset\s*\{\s*([^}]+)\s*\}\s*\{\s*\\square\s*\}/g, ' $1 ').replace(/\\overset\s*\{\s*([^}]+)\s*\}\s*\{\s*□\s*\}/g, ' $1 '); 
   str = applyInlineColorHighlightHtml(str, false);
-  return str;
+  const symSqBase = 'display:inline-block;box-sizing:border-box;width:0.78em;height:0.78em;vertical-align:-0.09em;margin:0 0.06em;border-radius:1.5px;';
+  const wSqHtml = `<span style="${symSqBase}border:max(1.5px,0.095em) solid currentColor;background:#ffffff;"></span>`;
+  const bSqHtml = `<span style="${symSqBase}border:max(1.5px,0.095em) solid currentColor;background:currentColor;"></span>`;
+  const mathTokRe = /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|\$(?:\\.|[^$\\])+\$/g;
+  let outStr = '';
+  let lastIdx = 0;
+  let mTok: RegExpExecArray | null;
+  while ((mTok = mathTokRe.exec(str)) !== null) {
+    outStr += str
+      .slice(lastIdx, mTok.index)
+      .replace(/[▫◽]/g, wSqHtml)
+      .replace(/[■▪◾]/g, bSqHtml);
+    outStr += mTok[0].replace(/[▫◽]/g, '{\\square}').replace(/[■▪◾]/g, '{\\blacksquare}');
+    lastIdx = mTok.index + mTok[0].length;
+  }
+  outStr += str
+    .slice(lastIdx)
+    .replace(/[▫◽]/g, wSqHtml)
+    .replace(/[■▪◾]/g, bSqHtml);
+  return outStr;
 };
 
 export const buildHeaderHtml = (

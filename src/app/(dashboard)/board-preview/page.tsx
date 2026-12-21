@@ -13,6 +13,7 @@ import { supabase } from "@/lib/supabase";
 import { applyInlineColorHighlightHtml, getCleanUrl } from "@/utils/examRenderUtils";
 import { ensureAdminMathJaxLoaded, typesetAdminMathInElement } from "@/lib/mathJaxFontConfig";
 import { normalizeLogicaSvgTypographyAndStyle } from "@/lib/logicaPublisherImageStyle";
+import BoardPreviewBookSelector from "@/components/board-preview/BoardPreviewBookSelector";
 
 type SplitMode = "auto_band" | "band_2" | "band_3" | "focus_1";
 type SeriesThemeKey = "PRO" | "MAX" | "CHALK_DARK";
@@ -111,7 +112,7 @@ const NP_VISIBILITY_META: Array<{ key: NpCategoryKey; label: string; desc: strin
   { key: "REFERENCE", label: "학습 안내/참고", desc: "참고 자료 · 학습 안내" },
 ];
 
-const NP_VISIBILITY_STORAGE_KEY = "logica_board_np_visibility_v1";
+const NP_VISIBILITY_STORAGE_KEY = "logica_board_np_visibility_v2";
 
 function classifyNonProblemCategory(np: PreviewNonProblem): Exclude<NpCategoryKey, "SUB_TOPIC"> {
   const bt = String(np.block_type || "").toUpperCase();
@@ -138,10 +139,13 @@ type LogicalUnit =
       subTopicRibbon: string | null;
       inquiryLead: string | null;
       commonStem: string;
+      commonQuestion2: string;
       sharedImages: string[];
       members: Array<{
         prob: PreviewProblem;
         subPrompt: string;
+        subQuestion2: string;
+        subGroupIntro?: string | null;
         ownImages: string[];
       }>;
       hasAnyImage: boolean;
@@ -860,10 +864,49 @@ const SMALL_BLANK_PROMPT_TAIL_RE = /^\s*(?:안에|안의|안은|안이|안(?![�
  * 발문 안내용('□ 안에', '□표') 및 세로셈(\begin{array})을 제외한
  * 답안 필기용 작은 빈칸(□, $\square$, \square, 분수 내부 \square / \boxed{\phantom{...}})을 필기용 둥근 큰 빈칸(▢)으로 안전하게 변환합니다.
  */
+function normalizePairedShapeSquares(raw: string): string {
+  if (!raw) return raw;
+  let s = raw
+    .replace(/\[(?:빈\s*네모|흰\s*네모|작은\s*네모|네모\s*기호)\]/g, "▫")
+    .replace(/\[(?:검은\s*네모|색칠\s*네모)\]/g, "■");
+
+  if (!/[■▪◾]/.test(s) && !s.includes("\\blacksquare")) {
+    return s;
+  }
+
+  const WSQ = "(?:\\$\\s*\\\\square\\s*\\$|\\\\square\\b|□)";
+  const BSQ = "(?:\\$\\s*\\\\blacksquare\\s*\\$|\\\\blacksquare\\b|[■▪◾])";
+
+  s = s.replace(new RegExp(`(${WSQ})(?=\\s*(?:와|과|나|이나|,|·|/)\\s*${BSQ})`, "g"), "▫");
+  s = s.replace(new RegExp(`(${BSQ}\\s*(?:와|과|나|이나|,|·|/)\\s*)(?:${WSQ})`, "g"), "$1▫");
+
+  for (let pass = 0; pass < 5; pass++) {
+    const prev = s;
+    s = s.replace(new RegExp(`((?:${BSQ}|▫)[ \\t]+)(?:${WSQ})(?![ \\t]*[=+\\-×÷<>])`, "g"), "$1▫");
+    s = s.replace(
+      new RegExp(`(^|[^=+\\-×÷<> \\t])([ \\t]*)(?:${WSQ})([ \\t]+(?:${BSQ}|▫))`, "gm"),
+      "$1$2▫$3"
+    );
+    if (s === prev) break;
+  }
+
+  s = s.replace(
+    new RegExp(
+      `(^|[^=+\\-×÷<>→⇒ \\t])([ \\t]*)(?:${WSQ})(?=\\s*\\d+\\s*개|(?:가|는|은|를|을|의|도|만)(?=[\\s,.:;?!)\\]]|$))`,
+      "gm"
+    ),
+    "$1$2▫"
+  );
+
+  return s;
+}
+
 function replaceConvertibleSmallBlanksWithBig(raw: string): string {
   if (!raw) return raw;
+  // 0) 검은 네모(■)와 짝을 이루는 도형 기호용 빈 네모(▫)는 답안 빈칸이 아니므로 먼저 보호
+  let s = normalizePairedShapeSquares(raw);
   // 1) 단독 수식 빈칸($\square$, $\boxed{\phantom{...}}$) 우선 변환
-  let s = raw.replace(
+  s = s.replace(
     /\$\s*(?:\\square|\\boxed\{\\phantom\{([^{}]*)\}\})\s*\$/g,
     (m, ph: string | undefined, offset: number, full: string) => {
       if (SMALL_BLANK_PROMPT_TAIL_RE.test(full.slice(offset + m.length))) return m;
@@ -1898,8 +1941,8 @@ function buildMjxBigBlankTex(rawWeight?: string | number): string {
 }
 
 function normalizeMathBlanksBeforeEscape(raw: string): string {
-  // 0) 명시적 필기용 둥근 큰 빈칸 태그([큰빈칸], [큰빈칸:2], [둥근빈칸], [둥근큰빈칸], [넓은빈칸], [넓은큰빈칸], [큰네모], [필기칸]) 선변환
-  let s = raw
+  // 0) 검은 네모(■)와 짝을 이루는 도형 기호용 빈 네모(▫) 선분리 및 명시적 둥근 큰 빈칸 태그 선변환
+  let s = normalizePairedShapeSquares(raw)
     .replace(
       /\[(?:큰\s*빈칸|둥근\s*큰?\s*빈칸|큰\s*네모|필기\s*빈칸|필기칸)(?:\s*:\s*([1-8](?:\.[0-9])?))?\]/g,
       (_m, wStr?: string) => `@@BIG_BLANK_${wStr || "1"}@@`
@@ -1909,7 +1952,9 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
       (_m, wStr?: string) => `@@BIG_BLANK_${wStr || "2"}@@`
     );
 
-  // 1) 단독 수식 빈칸, 둥근 큰 빈칸($▢$) 및 원형 부등호 빈칸($\bigcirc$, $○$)
+  // 1) 단독 수식 빈칸, 도형 기호 네모($▫$, $\blacksquare$), 둥근 큰 빈칸($▢$) 및 원형 부등호 빈칸($\bigcirc$, $○$)
+  s = s.replace(/\$\s*(?:▫|◽)\s*\$/g, "@@SYM_WSQ@@");
+  s = s.replace(/\$\s*(?:\\blacksquare|[■▪◾])\s*\$/g, "@@SYM_BSQ@@");
   s = s.replace(/\$\s*\\boxed\{\\phantom\{([0\s]*)\}\}\s*\$/g, (_m, ph: string) => {
     const len = Math.max(1, Math.min(6, (ph || "").length || 2));
     return `@@BLANK_${len}@@`;
@@ -1925,11 +1970,17 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
     const mathBody = isDisp ? dispBody! : inlBody!;
     if (
       !mathBody.includes("\\square") &&
+      !mathBody.includes("\\blacksquare") &&
       !mathBody.includes("\\boxed") &&
       !mathBody.includes("\\bigcirc") &&
       !mathBody.includes("○") &&
       !mathBody.includes("□") &&
       !mathBody.includes("▢") &&
+      !mathBody.includes("▫") &&
+      !mathBody.includes("◽") &&
+      !mathBody.includes("■") &&
+      !mathBody.includes("▪") &&
+      !mathBody.includes("◾") &&
       !mathBody.includes("@@BIG_BLANK_")
     ) {
       return full;
@@ -1937,13 +1988,18 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
     if (isDisp || /\\begin\s*\{/.test(mathBody) || mathBody.includes("\n")) {
       const safeEnvBody = mathBody
         .replace(/@@BIG_BLANK_([0-9.]+)@@/g, (_m, wStr: string) => buildMjxBigBlankTex(wStr))
+        .replace(/[▫◽]/g, "{\\square}")
+        .replace(/[■▪◾]/g, "{\\blacksquare}")
         .replace(/\\square\b/g, "\\boxed{\\phantom{0}}")
         .replace(/□/g, "\\boxed{\\phantom{0}}")
         .replace(/▢/g, () => buildMjxBigBlankTex(1));
       return isDisp ? `$$${safeEnvBody}$$` : `$${safeEnvBody}$`;
     }
 
-    const body = mathBody.replace(/\\bigcirc/g, "○");
+    const body = mathBody
+      .replace(/\\bigcirc/g, "○")
+      .replace(/[■▪◾]/g, "{\\blacksquare}")
+      .replace(/[▫◽]/g, "{\\square}");
     let depth = 0;
     let buf = "";
     const segments: string[] = [];
@@ -2071,6 +2127,8 @@ function normalizeMathBlanksBeforeEscape(raw: string): string {
     chunk
       .replace(/\\bigcirc(?=\s*표)/g, "○")
       .replace(/\\bigcirc/g, "@@CIRCLE_BLANK@@")
+      .replace(/[▫◽]/g, "@@SYM_WSQ@@")
+      .replace(/\\blacksquare\b|[■▪◾]/g, "@@SYM_BSQ@@")
       .replace(/\\square\b/g, "@@BLANK_1@@")
       .replace(/□/g, "@@BLANK_1@@")
       .replace(/▢/g, "@@BIG_BLANK_1@@");
@@ -2113,25 +2171,25 @@ function tokenizeProseMathOperators(escaped: string): string {
 
   t = t.replace(/－/g, "−");
 
-  // 1-a) 빈칸·수식·각도(°)에 인접한 뺄셈 하이픈(-) -> 수학 뺄셈(−)
+  // 1-a) 빈칸·수식·도형기호·각도(°)에 인접한 뺄셈 하이픈(-) -> 수학 뺄셈(−)
   t = t.replace(
-    /((?:@@(?:BIG_)?BLANK_[0-9.]+@@|@@CIRCLE_BLANK@@|@@MJX_\d+@@|°))[ \t]*-[ \t]*(?=[0-9(]|[㉠-㉭㉮-㉻①-⑳]|@@(?:BIG_)?BLANK_[0-9.]+@@|@@CIRCLE_BLANK@@|@@MJX_\d+@@)/g,
+    /((?:@@(?:BIG_)?BLANK_[0-9.]+@@|@@CIRCLE_BLANK@@|@@SYM_[WB]SQ@@|@@MJX_\d+@@|°))[ \t]*-[ \t]*(?=[0-9(]|[㉠-㉭㉮-㉻①-⑳]|@@(?:BIG_)?BLANK_[0-9.]+@@|@@CIRCLE_BLANK@@|@@SYM_[WB]SQ@@|@@MJX_\d+@@)/g,
     "$1 − "
   );
   t = t.replace(
-    /((?:[0-9)]|[㉠-㉭㉮-㉻①-⑳]))[ \t]*-[ \t]*(?=@@(?:BIG_)?BLANK_[0-9.]+@@|@@CIRCLE_BLANK@@|@@MJX_\d+@@)/g,
+    /((?:[0-9)]|[㉠-㉭㉮-㉻①-⑳]))[ \t]*-[ \t]*(?=@@(?:BIG_)?BLANK_[0-9.]+@@|@@CIRCLE_BLANK@@|@@SYM_[WB]SQ@@|@@MJX_\d+@@)/g,
     "$1 − "
   );
 
   // 1-b) 단위('7시간 14분 4초-2시간 53분 19초', '5m 40cm-2m 15cm' 등) 뒤의 뺄셈
   t = t.replace(
-    /(\d[ \t]*(?:초|분|시|시간|일|개월|년|cm|mm|km|m|kg|g|t|mL|L|개|명|권|장|칸|배|원|살|마리|송이|자루))[ \t]*-[ \t]*(?=\d|@@(?:BIG_)?BLANK_[0-9.]+@@|@@MJX_\d+@@|[㉠-㉭㉮-㉻])/g,
+    /(\d[ \t]*(?:초|분|시|시간|일|개월|년|cm|mm|km|m|kg|g|t|mL|L|개|명|권|장|칸|배|원|살|마리|송이|자루))[ \t]*-[ \t]*(?=\d|@@(?:BIG_)?BLANK_[0-9.]+@@|@@SYM_[WB]SQ@@|@@MJX_\d+@@|[㉠-㉭㉮-㉻])/g,
     "$1 − "
   );
 
   // 1-c) 좌우 공백이 명시된 이항 뺄셈 ('45 - 18', '㉠ - ㉡', '(12 + 5) - 8')
   t = t.replace(
-    /((?:[0-9)\]}°]|[㉠-㉭㉮-㉻]))[ \t]+-[ \t]+(?=[0-9(\[{]|[㉠-㉭㉮-㉻]|@@(?:BIG_)?BLANK_[0-9.]+@@|@@CIRCLE_BLANK@@|@@MJX_\d+@@)/g,
+    /((?:[0-9)\]}°]|[㉠-㉭㉮-㉻]))[ \t]+-[ \t]+(?=[0-9(\[{]|[㉠-㉭㉮-㉻]|@@(?:BIG_)?BLANK_[0-9.]+@@|@@CIRCLE_BLANK@@|@@SYM_[WB]SQ@@|@@MJX_\d+@@)/g,
     "$1 − "
   );
 
@@ -2599,6 +2657,18 @@ function renderBoardMathHtml(raw: string | null | undefined, dark = false): stri
     : "display:inline-block;vertical-align:-0.34em;width:1.28em;height:1.28em;margin:0 0.14em;border:2.2px solid #475569;border-radius:9999px;background:#ffffff;box-shadow:inset 0 1px 2px rgba(15,23,42,0.08);";
   s = s.replace(/(?:@@CIRCLE_BLANK@@|\[\[CIRCLE_BLANK\]\])/g, `<span style="${circleStyle}"></span>`);
 
+  // 빈 네모 기호(▫ / [빈네모])와 검은 네모 기호(■ / [검은네모]): 외곽 크기(0.78em × 0.78em)·모서리·수직 중심을 1:1로 완전 일치
+  const symSquareBase =
+    "display:inline-block;box-sizing:border-box;width:0.78em;height:0.78em;vertical-align:-0.09em;margin:0 0.08em;border-radius:1.5px;";
+  s = s.replace(
+    /@@SYM_WSQ@@/g,
+    `<span class="logica-sym-wsq" style="${symSquareBase}border:max(1.6px,0.095em) solid currentColor;background:${dark ? "transparent" : "#ffffff"};"></span>`
+  );
+  s = s.replace(
+    /@@SYM_BSQ@@/g,
+    `<span class="logica-sym-bsq" style="${symSquareBase}border:max(1.6px,0.095em) solid currentColor;background:currentColor;"></span>`
+  );
+
   // 각도 기호(°) 및 본문 수학 연산자(+, −, ×, ÷, =, <, >, ≠, ≤, ≥, ±, →) 렌더링
   // - $...$ 수식 바깥($ 사이의 연산자·등호·부등호 포함)에서도 MathJax 수식 내부(<mjx-mo>)와 1:1로 동일한 선 굵기·크기가 되도록 MathJax_Main-Regular(LogicaBoardMath/MJXTEX) 글리프 사용
   const mathGlyphFont = "'Pretendard','SUITE','NanumSquare','Segoe UI Symbol',sans-serif";
@@ -2842,8 +2912,9 @@ function splitInquiryLeadFromCommonStem(
 function normalizeStemForComparison(raw: string): string {
   return String(raw || "")
     .replace(/\[(?:오른쪽\s*(?:도형|그림)|우측\s*(?:도형|그림)|도형|그림)\s*:\s*[^\]]+\]|\[서브번호표시\]/g, " ")
+    .replace(/\[(?:검은\s*네모|색칠\s*네모)\]|[▪◾]/g, "■")
     .replace(
-      /\$\s*\\boxed\{\\phantom\{[0\s]*\}\}\s*\$|\$\s*\\square\s*\$|\\square\b|▢|\[(?:큰\s*빈칸|둥근\s*빈칸|넓은\s*빈칸|큰\s*네모|필기\s*빈칸|필기칸|각도2?|미니\s*그림|인라인\s*그림|작은\s*그림|기호\s*그림)(?:\s*:\s*[^\]]+)?\]/g,
+      /\$\s*\\boxed\{\\phantom\{[0\s]*\}\}\s*\$|\$\s*\\square\s*\$|\\square\b|▢|[▫◽]|\[(?:빈\s*네모|흰\s*네모|작은\s*네모|네모\s*기호|큰\s*빈칸|둥근\s*빈칸|넓은\s*빈칸|큰\s*네모|필기\s*빈칸|필기칸|각도2?|미니\s*그림|인라인\s*그림|작은\s*그림|기호\s*그림)(?:\s*:\s*[^\]]+)?\]/g,
       "□"
     )
     .replace(/\[(?:굵게|볼드|색칠|주황글자|주황색|주황|노랑|빨강|파랑|초록|보라|분홍|(?:색상:)?#[0-9a-fA-F]{3,6}):([^\[\]\n]+)\]/g, "$1")
@@ -2878,14 +2949,344 @@ function pickRichestStemCandidate(candidates: string[]): string {
   return best;
 }
 
+/** 하단 추가 발문(question_2) 또는 소소문항(①②③) 공통 접두어가 실제 공통 지시문인지 판별 ([식]/[답]/[풀이]/___ 및 '두 수의 차 :' 등 답안 라벨 제외) */
+function isHoistableCommonQuestion2Prefix(raw: string): boolean {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return false;
+  if (/_{3,}/.test(trimmed)) return false;
+  if (/^\s*(?:\[\s*(?:풀이|식|답|예|설명|이유)\s*\]|(?:풀이|식|답|이유|설명)\s*:)/.test(trimmed)) {
+    return false;
+  }
+  if (/:\s*$/.test(trimmed) && !/(?:다음|아래|같습니다|고르|찾으|써넣|구하|계산|나타내|그리|답하)/.test(trimmed)) {
+    return false;
+  }
+  const plainForHangul = normalizeStemForComparison(trimmed).replace(/\[[^\]]*\]|\$[^$]*\$/g, " ");
+  const hangulMatches = plainForHangul.match(/[가-힣]/g);
+  return (hangulMatches ? hangulMatches.length : 0) >= 4;
+}
+
+/**
+ * 소문항((1),(2),(3)) 또는 소소문항((2) 아래 ①,②,③) 텍스트 배열에서
+ * 공통 지시문(예: '같은 방법으로 다음 식을 계산하세요.' 또는 '(2) 같은 방법으로 다음 식을 계산하세요.')과 개별 항목 본문을 분리
+ */
+function splitSharedInstructionFromTexts(
+  members: Array<Pick<PreviewProblem, "sub_num" | "sub_sub_num">>,
+  rawTexts: string[]
+): {
+  sharedPrefix: string;
+  remainders: string[];
+} {
+  const texts = rawTexts.map((t) => String(t || "").replace(/\s*\[서브번호표시\]\s*/g, " ").trim());
+  if (members.length === 0) {
+    return { sharedPrefix: "", remainders: [] };
+  }
+  if (members.length === 1) {
+    const p = members[0];
+    const sNum = Number(p?.sub_num) || 0;
+    const ssNum = Number(p?.sub_sub_num) || 0;
+    const txt = texts[0] || "";
+    if (txt) {
+      if (ssNum >= 1 && ssNum <= 20) {
+        const reCircled = new RegExp(`(?:^|\\n|\\s)(${CIRCLED_NUMS[ssNum - 1]})`);
+        const mCircled = reCircled.exec(txt);
+        if (mCircled) {
+          const off = mCircled.index + (mCircled[0].length - mCircled[1].length);
+          const pref = txt.slice(0, off).trim();
+          if (isHoistableCommonQuestion2Prefix(pref)) {
+            return { sharedPrefix: pref, remainders: [txt.slice(off).trim()] };
+          }
+        }
+      }
+      if (sNum > 0) {
+        const circledAlt = ssNum === 0 && sNum >= 1 && sNum <= 20 ? `|${CIRCLED_NUMS[sNum - 1]}` : "";
+        const reSingle = new RegExp(
+          `(?:^|\\n|\\s)(\\(\\s*${sNum}\\s*\\)|\\[\\s*(?:방법|규칙|단계|조건)\\s*${sNum}\\s*\\]${circledAlt})`
+        );
+        const mSingle = reSingle.exec(txt);
+        if (mSingle) {
+          const off = mSingle.index + (mSingle[0].length - mSingle[1].length);
+          const pref = txt.slice(0, off).trim();
+          if (isHoistableCommonQuestion2Prefix(pref)) {
+            return { sharedPrefix: pref, remainders: [txt.slice(off).trim()] };
+          }
+        }
+      }
+    }
+    return { sharedPrefix: "", remainders: [txt] };
+  }
+
+  if (!texts.every((t) => t.length > 0)) {
+    return { sharedPrefix: "", remainders: texts };
+  }
+
+  const normWs = normalizeStemForComparison;
+  const answerGuideLineRe =
+    /\r?\n\s*(?:\[\s*(?:풀이|식|답|예|설명|이유)\s*\]|_{3,}|(?:풀이|식|답|이유|설명)\s*:)/;
+
+  // (A) 모든 항목의 텍스트가 동일한 경우 (뒤에 [식]/[답]/___ 필기 가이드 줄이 붙어 있으면 지시문만 끌어올리고 필기칸은 각 항목에 유지)
+  const firstNorm = normWs(texts[0] || "");
+  if (firstNorm.length > 0 && texts.every((t) => normWs(t) === firstNorm)) {
+    const guideSplit = answerGuideLineRe.exec(texts[0]);
+    if (guideSplit && guideSplit.index > 0) {
+      const head = texts[0].slice(0, guideSplit.index).trim();
+      if (isHoistableCommonQuestion2Prefix(head)) {
+        const heads = texts.map((t) => {
+          const gs = answerGuideLineRe.exec(t);
+          return gs ? t.slice(0, gs.index).trim() : head;
+        });
+        const tails = texts.map((t) => {
+          const gs = answerGuideLineRe.exec(t);
+          return gs ? t.slice(gs.index).trim() : "";
+        });
+        return {
+          sharedPrefix: pickRichestStemCandidate(heads),
+          remainders: tails,
+        };
+      }
+    }
+    if (isHoistableCommonQuestion2Prefix(texts[0])) {
+      return {
+        sharedPrefix: pickRichestStemCandidate(texts),
+        remainders: members.map(() => ""),
+      };
+    }
+    return { sharedPrefix: "", remainders: texts };
+  }
+
+  // (B-1) 원문자 소소문항(①, ②, ③...) 마커가 있고 그 앞 문장('(2) 같은 방법으로 다음 식을 계산하세요.' 등)이 일치하는 경우
+  const circledIndices: number[] = [];
+  for (let idx = 0; idx < members.length; idx++) {
+    const ssNum = Number(members[idx].sub_sub_num) || 0;
+    const cChar = ssNum >= 1 && ssNum <= 20 ? CIRCLED_NUMS[ssNum - 1] : idx < 20 ? CIRCLED_NUMS[idx] : "";
+    if (!cChar) {
+      circledIndices.push(-1);
+      continue;
+    }
+    const reC = new RegExp(`(?:^|\\n|\\s)(${cChar})`);
+    const mC = reC.exec(texts[idx]);
+    if (!mC) circledIndices.push(-1);
+    else circledIndices.push(mC.index + (mC[0].length - mC[1].length));
+  }
+  if (circledIndices.every((idx) => idx > 0)) {
+    const prefix0 = texts[0].slice(0, circledIndices[0]).trim();
+    const prefix0Norm = normWs(prefix0);
+    if (
+      isHoistableCommonQuestion2Prefix(prefix0) &&
+      texts.every((t, i) => normWs(t.slice(0, circledIndices[i])) === prefix0Norm)
+    ) {
+      const prefixes = texts.map((t, i) => t.slice(0, circledIndices[i]).trim());
+      return {
+        sharedPrefix: pickRichestStemCandidate(prefixes),
+        remainders: texts.map((t, i) => t.slice(circledIndices[i]).trim()),
+      };
+    }
+  }
+
+  // (B-2) 각 소문항 안에 서로 다른 '(1)', '(2)', '(3)' (또는 [방법 1]) 마커가 있고 그 앞 공통 문장이 일치하는 경우
+  const distinctSubNums = new Set(members.map((m) => Number(m.sub_num) || 0));
+  if (distinctSubNums.size === members.length && !distinctSubNums.has(0)) {
+    const subMarkerIndices: number[] = [];
+    for (let idx = 0; idx < members.length; idx++) {
+      const sNum = Number(members[idx].sub_num) || 0;
+      const circled = sNum >= 1 && sNum <= 20 ? `|${CIRCLED_NUMS[sNum - 1]}` : "";
+      const re = new RegExp(
+        `(?:^|\\n|\\s)(\\(\\s*${sNum}\\s*\\)|\\[\\s*(?:방법|규칙|단계|조건)\\s*${sNum}\\s*\\]${circled})`
+      );
+      const match = re.exec(texts[idx]);
+      if (!match) subMarkerIndices.push(-1);
+      else subMarkerIndices.push(match.index + (match[0].length - match[1].length));
+    }
+    if (subMarkerIndices.every((idx) => idx > 0)) {
+      const prefix0 = texts[0].slice(0, subMarkerIndices[0]).trim();
+      const prefix0Norm = normWs(prefix0);
+      if (
+        isHoistableCommonQuestion2Prefix(prefix0) &&
+        texts.every((t, i) => normWs(t.slice(0, subMarkerIndices[i])) === prefix0Norm)
+      ) {
+        const prefixes = texts.map((t, i) => t.slice(0, subMarkerIndices[i]).trim());
+        return {
+          sharedPrefix: pickRichestStemCandidate(prefixes),
+          remainders: texts.map((t, i) => t.slice(subMarkerIndices[i]).trim()),
+        };
+      }
+    }
+  }
+
+  // (C) 소문항 번호 없이 줄바꿈/마침표 뒤에 개별 식·문장이 이어지는 어절 단위 공통 접두어 병합
+  const tokenized = texts.map((t) => {
+    const list: Array<{ tok: string; start: number; end: number }> = [];
+    const reTok = /\S+/g;
+    let m: RegExpExecArray | null;
+    while ((m = reTok.exec(t)) !== null) {
+      list.push({ tok: m[0], start: m.index, end: m.index + m[0].length });
+    }
+    return list;
+  });
+  const minToks = Math.min(...tokenized.map((arr) => arr.length));
+  let commonTokCnt = 0;
+  while (
+    commonTokCnt < minToks &&
+    tokenized.every((arr) => normWs(arr[commonTokCnt].tok) === normWs(tokenized[0][commonTokCnt].tok))
+  ) {
+    const tok0 = tokenized[0][commonTokCnt].tok;
+    if (/^(?:_{3,}|\[\s*(?:풀이|식|답|예|설명|이유)\s*\])$/.test(tok0)) break;
+    commonTokCnt++;
+  }
+
+  if (commonTokCnt > 0) {
+    let safeTokCnt = 0;
+    for (let k = commonTokCnt - 1; k >= 0; k--) {
+      const endPos0 = tokenized[0][k].end;
+      const followedByNewlineAll = texts.every((t, idx) =>
+        /^[^\S\r\n]*\r?\n/.test(t.slice(tokenized[idx][k].end))
+      );
+      if (/[.?!…:]$/.test(tokenized[0][k].tok) || followedByNewlineAll) {
+        safeTokCnt = k + 1;
+        break;
+      }
+      if (k === commonTokCnt - 1 && tokenized.some((arr) => arr.length === commonTokCnt) && endPos0 >= 8) {
+        safeTokCnt = commonTokCnt;
+        break;
+      }
+    }
+    if (safeTokCnt > 0) {
+      const stemCandidates = texts.map((t, idx) => t.slice(0, tokenized[idx][safeTokCnt - 1].end).trim());
+      const stemText = pickRichestStemCandidate(stemCandidates);
+      if (isHoistableCommonQuestion2Prefix(stemText)) {
+        return {
+          sharedPrefix: stemText,
+          remainders: texts.map((t, idx) => t.slice(tokenized[idx][safeTokCnt - 1].end).trim()),
+        };
+      }
+    }
+  }
+
+  return { sharedPrefix: "", remainders: texts };
+}
+
+/** 다중 소문항의 하단 추가 발문(question_2)에서 공통 하단 발문과 소문항별 하단 본문을 분리 */
+function splitCommonQuestion2AndSubPrompts(members: PreviewProblem[]): {
+  commonQuestion2: string;
+  subQuestion2s: string[];
+} {
+  const { sharedPrefix, remainders } = splitSharedInstructionFromTexts(
+    members,
+    members.map((m) => m?.question_2 || "")
+  );
+  return { commonQuestion2: sharedPrefix, subQuestion2s: remainders };
+}
+
+/**
+ * 한 슬라이드 구간(PROB_GROUP)에 실제로 묶인 소문항/소소문항 묶음(예: p.8 구간 2의 (2) ①, ②, ③) 기준으로
+ * 하단 추가 발문(question_2) 또는 소소문항 발문(subPrompt)의 공통 지시문을 추출합니다.
+ */
+function refineSlideUnitSubPrompts(
+  entries: Array<{ prob: PreviewProblem; baseSubPrompt: string; ownImages: string[] }>,
+  hasSubCards: boolean
+): {
+  commonQuestion2: string;
+  members: Array<{
+    prob: PreviewProblem;
+    subPrompt: string;
+    subQuestion2: string;
+    subGroupIntro: string | null;
+    ownImages: string[];
+  }>;
+} {
+  if (!hasSubCards || entries.length === 0) {
+    return {
+      commonQuestion2: "",
+      members: entries.map((e) => ({
+        prob: e.prob,
+        subPrompt: "",
+        subQuestion2: e.prob.question_2 || "",
+        subGroupIntro: null,
+        ownImages: e.ownImages,
+      })),
+    };
+  }
+
+  const unitProbs = entries.map((e) => e.prob);
+  const q2Split = splitSharedInstructionFromTexts(
+    unitProbs,
+    unitProbs.map((p) => p.question_2 || "")
+  );
+  let unitCommonQ2 = q2Split.sharedPrefix;
+  const subQ2s = [...q2Split.remainders];
+  const subPrompts = entries.map((e) => e.baseSubPrompt);
+  const subGroupIntros: Array<string | null> = entries.map(() => null);
+
+  // question_2가 비어 있고 본문 subPrompt 안에 '(2) 같은 방법으로 다음 식을 계산하세요. ① ...' 처럼 공통 소문항 발문이 반복되는 경우(예: PRO 3-1 1단원 p.8)
+  if (!unitCommonQ2 && entries.length >= 2 && subQ2s.every((t) => !t)) {
+    const spSplit = splitSharedInstructionFromTexts(unitProbs, subPrompts);
+    if (spSplit.sharedPrefix && spSplit.remainders.every((r) => r.length > 0)) {
+      unitCommonQ2 = spSplit.sharedPrefix;
+      for (let i = 0; i < subPrompts.length; i++) {
+        subPrompts[i] = spSplit.remainders[i];
+      }
+    }
+  }
+
+  // 한 슬라이드에 (1)과 (2) ①②③ 이 함께 병합된 경우: 연속된 동일 sub_num 묶음(2개 이상)의 공통 발문을 첫 항목 바로 위에 1회만 출력
+  if (!unitCommonQ2 && entries.length >= 3) {
+    let start = 0;
+    while (start < entries.length) {
+      const grpSubNum = Number(unitProbs[start].sub_num) || 0;
+      let end = start + 1;
+      while (end < entries.length && grpSubNum > 0 && (Number(unitProbs[end].sub_num) || 0) === grpSubNum) {
+        end++;
+      }
+      if (grpSubNum > 0 && end - start >= 2 && (start > 0 || end < entries.length)) {
+        const subSliceProbs = unitProbs.slice(start, end);
+        const subSliceQ2 = splitSharedInstructionFromTexts(
+          subSliceProbs,
+          subQ2s.slice(start, end)
+        );
+        if (subSliceQ2.sharedPrefix) {
+          subGroupIntros[start] = subSliceQ2.sharedPrefix;
+          for (let k = start; k < end; k++) {
+            subQ2s[k] = subSliceQ2.remainders[k - start];
+          }
+        } else if (subQ2s.slice(start, end).every((t) => !t)) {
+          const subSliceSp = splitSharedInstructionFromTexts(
+            subSliceProbs,
+            subPrompts.slice(start, end)
+          );
+          if (subSliceSp.sharedPrefix && subSliceSp.remainders.every((r) => r.length > 0)) {
+            subGroupIntros[start] = subSliceSp.sharedPrefix;
+            for (let k = start; k < end; k++) {
+              subPrompts[k] = subSliceSp.remainders[k - start];
+            }
+          }
+        }
+      }
+      start = end;
+    }
+  }
+
+  return {
+    commonQuestion2: unitCommonQ2,
+    members: entries.map((e, i) => ({
+      prob: e.prob,
+      subPrompt: subPrompts[i],
+      subQuestion2: subQ2s[i],
+      subGroupIntro: subGroupIntros[i],
+      ownImages: e.ownImages,
+    })),
+  };
+}
+
 /** 다중 소문항(예: 1(1),(2) 또는 22(1)~(3))에서 공통 발문과 소문항별 발문을 분리 */
 function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
   extractedSubTopic: string | null;
   commonStem: string;
   subPrompts: string[];
+  commonQuestion2: string;
+  subQuestion2s: string[];
   sharedImages: string[];
   ownImagesList: string[][];
 } {
+  const { commonQuestion2, subQuestion2s } = splitCommonQuestion2AndSubPrompts(members);
   const cleanedQuestions = members.map((m) =>
     extractLeadingSubTopicHeader(String(m?.question || "").replace(/\s*\[서브번호표시\]\s*/g, " ").trim())
   );
@@ -2914,15 +3315,19 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
           extractedSubTopic,
           commonStem: qText.slice(0, off).trim(),
           subPrompts: [qText.slice(off).trim()],
+          commonQuestion2,
+          subQuestion2s,
           sharedImages: singleShared,
           ownImagesList: [imgs],
         };
       }
-      if (imgs.length > 0 || singleShared.length > 0) {
+      if (imgs.length > 0 || singleShared.length > 0 || Boolean(commonQuestion2)) {
         return {
           extractedSubTopic,
           commonStem: qText,
           subPrompts: [`(${sNum})`],
+          commonQuestion2,
+          subQuestion2s,
           sharedImages: singleShared,
           ownImagesList: [imgs],
         };
@@ -2932,6 +3337,8 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
       extractedSubTopic,
       commonStem: qText,
       subPrompts: [""],
+      commonQuestion2: "",
+      subQuestion2s,
       sharedImages: [],
       ownImagesList: [[p?.image_url, p?.image_2_url].filter(Boolean) as string[]],
     };
@@ -2993,6 +3400,8 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
       extractedSubTopic,
       commonStem: pickRichestStemCandidate(texts),
       subPrompts: members.map((m, idx) => `(${m.sub_num || idx + 1})`),
+      commonQuestion2,
+      subQuestion2s,
       sharedImages,
       ownImagesList,
     };
@@ -3030,6 +3439,8 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
         extractedSubTopic,
         commonStem: pickRichestStemCandidate(prefixes),
         subPrompts: texts.map((qText, i) => qText.slice(markerIndices[i]).trim()),
+        commonQuestion2,
+        subQuestion2s,
         sharedImages,
         ownImagesList,
       };
@@ -3088,6 +3499,8 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
             if (rest) return rest;
             return ownImagesList[idx].length > 0 ? "" : `(${members[idx].sub_num || idx + 1})`;
           }),
+          commonQuestion2,
+          subQuestion2s,
           sharedImages,
           ownImagesList,
         };
@@ -3099,6 +3512,8 @@ function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
     extractedSubTopic,
     commonStem: "",
     subPrompts: texts,
+    commonQuestion2,
+    subQuestion2s,
     sharedImages,
     ownImagesList,
   };
@@ -3149,6 +3564,40 @@ function isNumberedSubTopicText(txt: string): boolean {
   return /^\s*\d{1,2}\)\s+\S/.test(String(txt || ""));
 }
 
+/**
+ * '(1) 본문...', '(2) 같은 방법으로...', '① 910 + ...' 처럼 선두 번호 마커가 있는 문장을
+ * [고정폭 번호 열 + 본문 열]로 분리하여 여러 줄 줄바꿈 시에도 본문 시작선이 정확히 맞는 내어쓰기(hanging indent)를 적용합니다.
+ */
+function splitLeadingHangMarker(
+  rawText: string
+): { kind: "paren" | "circled"; marker: string; rest: string } | null {
+  const src = String(rawText || "").trim();
+  if (!src) return null;
+  const mParen = src.match(/^(\(\s*\d{1,2}\s*\))(?:\s+|(?=[0-9$+\-×÷\\\[가-힣]))([\s\S]+)$/);
+  if (mParen) {
+    const rest = mParen[2].trimStart();
+    if (rest && !/^(?:과|와|에서|의|처럼|을|를|은|는|이|가|이나)(?:\s|,|\.|$)/.test(rest)) {
+      return {
+        kind: "paren",
+        marker: mParen[1].replace(/\s+/g, ""),
+        rest,
+      };
+    }
+  }
+  const mCircled = src.match(/^([①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳])\s*([\s\S]+)$/);
+  if (mCircled) {
+    const rest = mCircled[2].trimStart();
+    if (rest) {
+      return {
+        kind: "circled",
+        marker: mCircled[1],
+        rest,
+      };
+    }
+  }
+  return null;
+}
+
 function unitToItemKeys(u: LogicalUnit): string[] {
   if (u.kind === "NON_PROB_BLOCK") {
     return [`np:${u.np.non_problem_id}`];
@@ -3187,9 +3636,11 @@ function buildLandscapeSlidesForPage(
         subTopicRibbon: string | null;
         inquiryLead: string | null;
         cleanCommonStem: string;
+        commonQuestion2: string;
         sharedImages: string[];
         prob: PreviewProblem;
         subPrompt: string;
+        subQuestion2: string;
         ownImages: string[];
       };
 
@@ -3324,8 +3775,15 @@ function buildLandscapeSlidesForPage(
 
     const curProbGroupIdx = probGroupCounter++;
     const allMems = item.members;
-    const { extractedSubTopic, commonStem: rawCommonStem, subPrompts, sharedImages, ownImagesList } =
-      splitCommonStemAndSubPrompts(allMems);
+    const {
+      extractedSubTopic,
+      commonStem: rawCommonStem,
+      subPrompts,
+      commonQuestion2,
+      subQuestion2s,
+      sharedImages,
+      ownImagesList,
+    } = splitCommonStemAndSubPrompts(allMems);
     const pendingRelQ = String(pendingGoalNp?.related_question_number || "").trim();
     const matchingPendingGoal = !pendingRelQ || pendingRelQ === item.qnum ? pendingGoal : null;
     const groupPendingGoal = goalsByRelQ.get(item.qnum) || matchingPendingGoal || null;
@@ -3353,16 +3811,19 @@ function buildLandscapeSlidesForPage(
           subTopicRibbon,
           inquiryLead,
           cleanCommonStem,
+          commonQuestion2: groupHasSubCards ? commonQuestion2 : "",
           sharedImages: groupHasSubCards ? sharedImages : [],
           prob,
           subPrompt: groupHasSubCards ? subPrompts[mIdx] || "" : "",
+          subQuestion2: groupHasSubCards ? subQuestion2s[mIdx] ?? (prob.question_2 || "") : prob.question_2 || "",
           ownImages: ownImagesList[mIdx] || [],
         });
         orderedAtomicKeys.push(pKey);
       }
     });
 
-    // 소문항마다 그림+문장이 함께 있으면(예: p.6 1(1), 1(2) 또는 p.12 확인3(1), (2)) 스크롤이 생기지 않도록 1~2개씩 여유 있게 분리
+    // 소문항마다 그림+문장이 함께 있으면 스크롤이 생기지 않도록 1~2개씩 분리하되,
+    // (1)과 (2) ①②③ 처럼 서로 다른 sub_num 아래에 소소문항(①②③) 묶음이 있을 때는 sub_num 경계를 먼저 지켜 ①②③이 반으로 쪼개지지 않게 함
     const subImgCount = ownImagesList.filter((arr) => arr.length > 0).length;
     const hasLongSubPrompts = subPrompts.some((sp) => sp.replace(/^\(\s*\d+\s*\)\s*/, "").trim().length >= 22);
     const maxSubsPerSlide =
@@ -3374,13 +3835,52 @@ function buildLandscapeSlidesForPage(
             ? 2
             : 3;
 
-    for (let s = 0; s < allMems.length; s += maxSubsPerSlide) {
-      const sliceMems = allMems.slice(s, s + maxSubsPerSlide);
-      const slicePrompts = subPrompts.slice(s, s + maxSubsPerSlide);
-      const sliceImgs = ownImagesList.slice(s, s + maxSubsPerSlide);
+    const subNumRuns: Array<{ start: number; end: number }> = [];
+    {
+      let rStart = 0;
+      while (rStart < allMems.length) {
+        const sVal = Number(allMems[rStart].sub_num) || 0;
+        let rEnd = rStart + 1;
+        while (rEnd < allMems.length && sVal > 0 && (Number(allMems[rEnd].sub_num) || 0) === sVal) {
+          rEnd++;
+        }
+        subNumRuns.push({ start: rStart, end: rEnd });
+        rStart = rEnd;
+      }
+    }
+    const hasNestedSubSubRun = subNumRuns.length >= 2 && subNumRuns.some((r) => r.end - r.start >= 2);
+    const sliceRanges: Array<{ start: number; end: number }> = [];
+    if (hasNestedSubSubRun) {
+      for (const r of subNumRuns) {
+        const runLen = r.end - r.start;
+        const runImgCnt = ownImagesList.slice(r.start, r.end).filter((arr) => arr.length > 0).length;
+        const maxInRun = runImgCnt >= 2 ? maxSubsPerSlide : Math.max(3, maxSubsPerSlide);
+        for (let pos = r.start; pos < r.end; pos += maxInRun) {
+          sliceRanges.push({ start: pos, end: Math.min(r.end, pos + maxInRun) });
+        }
+        if (runLen === 0) break;
+      }
+    } else {
+      for (let s = 0; s < allMems.length; s += maxSubsPerSlide) {
+        sliceRanges.push({ start: s, end: Math.min(allMems.length, s + maxSubsPerSlide) });
+      }
+    }
+
+    for (const { start: s, end: sEnd } of sliceRanges) {
+      const sliceMems = allMems.slice(s, sEnd);
+      const slicePrompts = subPrompts.slice(s, sEnd);
+      const sliceImgs = ownImagesList.slice(s, sEnd);
       const hasAnyImg = sharedImages.length > 0 || sliceImgs.some((arr) => arr.length > 0);
       const weight = sliceMems.length >= 2 ? 1.85 : hasAnyImg ? 1.55 : 0.85;
       const hasSliceSubCards = allMems.length >= 2 || Boolean(slicePrompts[0]);
+      const refinedSlice = refineSlideUnitSubPrompts(
+        sliceMems.map((prob, mIdx) => ({
+          prob,
+          baseSubPrompt: hasSliceSubCards ? slicePrompts[mIdx] || "" : "",
+          ownImages: sliceImgs[mIdx] || [],
+        })),
+        hasSliceSubCards
+      );
 
       units.push({
         kind: "PROB_GROUP",
@@ -3391,12 +3891,9 @@ function buildLandscapeSlidesForPage(
         subTopicRibbon,
         inquiryLead,
         commonStem: cleanCommonStem,
+        commonQuestion2: refinedSlice.commonQuestion2,
         sharedImages: hasSliceSubCards ? sharedImages : [],
-        members: sliceMems.map((prob, mIdx) => ({
-          prob,
-          subPrompt: hasSliceSubCards ? slicePrompts[mIdx] : "",
-          ownImages: sliceImgs[mIdx] || [],
-        })),
+        members: refinedSlice.members,
         hasAnyImage: hasAnyImg,
         weight,
       });
@@ -3497,6 +3994,15 @@ function buildLandscapeSlidesForPage(
           }
           const hasAnyImg = atom.sharedImages.length > 0 || run.some((r) => r.ownImages.length > 0);
           const weight = run.length >= 2 ? 1.85 : hasAnyImg ? 1.55 : 0.85;
+          const hasRunSubCards = run.length >= 2 || Boolean(run[0]?.subPrompt);
+          const refinedRun = refineSlideUnitSubPrompts(
+            run.map((r) => ({
+              prob: r.prob,
+              baseSubPrompt: r.subPrompt,
+              ownImages: r.ownImages,
+            })),
+            hasRunSubCards
+          );
           slideUnits.push({
             kind: "PROB_GROUP",
             id: `pg-custom-${pageNumber}-${sIdx}-${atom.qnum}-${run[0].prob.question_id}`,
@@ -3506,12 +4012,9 @@ function buildLandscapeSlidesForPage(
             subTopicRibbon: atom.subTopicRibbon,
             inquiryLead: atom.inquiryLead,
             commonStem: atom.cleanCommonStem,
+            commonQuestion2: refinedRun.commonQuestion2,
             sharedImages: atom.sharedImages,
-            members: run.map((r) => ({
-              prob: r.prob,
-              subPrompt: r.subPrompt,
-              ownImages: r.ownImages,
-            })),
+            members: refinedRun.members,
             hasAnyImage: hasAnyImg,
             weight,
           });
@@ -3743,7 +4246,14 @@ function BoardPreviewInner() {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (parsed && typeof parsed === "object") {
-          setNpVisibility((prev) => ({ ...prev, ...parsed }));
+          // 핵심 수업 카드인 개념 노트(CONCEPT_NOTE)와 도전 힌트(CHALLENGE_HINT)는 이전 세션 테스트로 꺼둔 값이 남아
+          // 새 교재에서 개념 노트가 누락된 것처럼 보이는 현상을 막기 위해 진입 시 항상 기본 ON으로 복원
+          setNpVisibility((prev) => ({
+            ...prev,
+            ...parsed,
+            CONCEPT_NOTE: true,
+            CHALLENGE_HINT: true,
+          }));
         }
       }
     } catch {
@@ -3853,6 +4363,15 @@ function BoardPreviewInner() {
   useEffect(() => {
     if (selectedSourceKey) loadSourceData(selectedSourceKey);
   }, [selectedSourceKey, loadSourceData]);
+
+  // 초안 교재 반영(PROCESSING) 진행 중에 열었을 경우 2.5초 간격으로 완료될 때까지 현재 쪽을 유지하며 자동 갱신
+  useEffect(() => {
+    if (!sourceMeta?.apply_in_progress || !selectedSourceKey || loading) return;
+    const timer = window.setTimeout(() => {
+      void loadSourceData(selectedSourceKey, true);
+    }, 2500);
+    return () => window.clearTimeout(timer);
+  }, [sourceMeta?.apply_in_progress, selectedSourceKey, loading, loadSourceData]);
 
   const toggleNpCategory = useCallback((key: NpCategoryKey) => {
     setNpVisibility((prev) => {
@@ -3993,6 +4512,16 @@ function BoardPreviewInner() {
   const pageNonProblems = useMemo(
     () => visibleNonProblems.filter((n) => n.page_number === selectedPage),
     [visibleNonProblems, selectedPage]
+  );
+  const pageToggleMutedCoreNps = useMemo(
+    () =>
+      nonProblems.filter((n) => {
+        if (n.is_hidden || n.page_number !== selectedPage) return false;
+        const cat = classifyNonProblemCategory(n);
+        if (cat !== "CONCEPT_NOTE" && cat !== "CHALLENGE_HINT") return false;
+        return !npVisibility[cat];
+      }),
+    [nonProblems, selectedPage, npVisibility]
   );
 
   const currentPageCustomPlan = useMemo(
@@ -5051,18 +5580,28 @@ function BoardPreviewInner() {
   };
 
   const ANY_BLANK_IN_SELECTION_RE =
-    /\$\s*\\boxed\{\\phantom\{[^{}]*\}\}\s*\$|\$\s*\\square\s*\$|\\boxed\{\\phantom\{[^{}]*\}\}|\\square\b|□|▢|\[(?:큰\s*빈칸|둥근\s*큰?\s*빈칸|넓은\s*큰?\s*빈칸|큰\s*네모|필기\s*빈칸|필기칸)(?:\s*:\s*[0-9.]+)?\]/g;
+    /\$\s*\\boxed\{\\phantom\{[^{}]*\}\}\s*\$|\$\s*\\square\s*\$|\\boxed\{\\phantom\{[^{}]*\}\}|\\square\b|□|▢|[▫◽]|\[(?:빈\s*네모|흰\s*네모|작은\s*네모|네모\s*기호|큰\s*빈칸|둥근\s*큰?\s*빈칸|넓은\s*큰?\s*빈칸|큰\s*네모|필기\s*빈칸|필기칸)(?:\s*:\s*[0-9.]+)?\]/g;
 
   /**
-   * 작은 빈칸(□), 필기용 둥근 큰 빈칸(▢), 가로로 넓은 둥근 큰 빈칸([큰빈칸:2])을 삽입하거나 선택 영역 내 기존 빈칸을 일괄 변환합니다.
+   * 작은 빈칸(□), 필기용 둥근 큰 빈칸(▢), 가로로 넓은 둥근 큰 빈칸([큰빈칸:2]), 또는 ■와 크기가 같은 도형 기호 네모(▫ / ■)를 삽입하거나 선택 영역 내 기존 빈칸을 변환합니다.
    */
   const insertOrConvertBlankInField = (
     field: "question" | "question_2",
-    targetToken: "□" | "▢" | "[큰빈칸:2]"
+    targetToken: "□" | "▢" | "[큰빈칸:2]" | "▫" | "■",
+    convertAllSmallToSymbol = false
   ) => {
     const el = field === "question" ? questionTextareaRef.current : question2TextareaRef.current;
     const val = probForm[field];
     const wasFocused = typeof document !== "undefined" && Boolean(el && document.activeElement === el);
+
+    if (convertAllSmallToSymbol && targetToken === "▫") {
+      const convertedAll = val.replace(/\$\s*\\square\s*\$|\\square\b|□/g, "▫");
+      if (convertedAll !== val) {
+        setProbForm((prev) => ({ ...prev, [field]: convertedAll }));
+        setTimeout(() => el?.focus(), 10);
+        return;
+      }
+    }
 
     if (el && wasFocused) {
       const start = el.selectionStart ?? val.length;
@@ -5708,6 +6247,7 @@ function BoardPreviewInner() {
         {
           nextQid?: string;
           question?: string;
+          question_2?: string | null;
           learning_goal?: string | null;
           image_url?: string | null;
           image_box?: Record<string, any> | null;
@@ -5753,7 +6293,31 @@ function BoardPreviewInner() {
         const newPrefix = newCut >= 0 ? probForm.question.slice(0, newCut).trim() : "";
         const prefixChanged = oldPrefix.length >= 4 && newPrefix.length >= 4 && oldPrefix !== newPrefix;
 
-        if (prefixChanged || sharedImg1Changed || sharedImg2Changed || probLeadChanged) {
+        const oldOrigQ2 = String(editingProb.question_2 || "").trim();
+        const nextFormQ2 = String(probForm.question_2 || "").trim();
+        const curSubSub = Number(editingProb.sub_sub_num) || 0;
+        const q2SelfMarkerRe =
+          curSubSub >= 1 && curSubSub <= 20
+            ? new RegExp(`(?:^|\\n|\\s)(${CIRCLED_NUMS[curSubSub - 1]})`)
+            : oldMarkerRe;
+        const q2NewMarkerRe =
+          curSubSub >= 1 && curSubSub <= 20
+            ? new RegExp(`(?:^|\\n|\\s)(${CIRCLED_NUMS[curSubSub - 1]})`)
+            : newMarkerRe;
+        const oldQ2M = appliedSubNum > 0 ? q2SelfMarkerRe.exec(oldOrigQ2) : null;
+        const newQ2M = appliedSubNum > 0 ? q2NewMarkerRe.exec(nextFormQ2) : null;
+        const oldQ2Cut = oldQ2M ? oldQ2M.index + (oldQ2M[0].length - oldQ2M[1].length) : -1;
+        const newQ2Cut = newQ2M ? newQ2M.index + (newQ2M[0].length - newQ2M[1].length) : -1;
+        const oldQ2Prefix = oldQ2Cut >= 0 ? oldOrigQ2.slice(0, oldQ2Cut).trim() : "";
+        const newQ2Prefix = newQ2Cut >= 0 ? nextFormQ2.slice(0, newQ2Cut).trim() : "";
+        const q2PrefixChanged =
+          appliedSubNum > 0 &&
+          isHoistableCommonQuestion2Prefix(oldQ2Prefix) &&
+          newQ2Cut >= 0 &&
+          (newQ2Prefix.length === 0 || isHoistableCommonQuestion2Prefix(newQ2Prefix)) &&
+          oldQ2Prefix !== newQ2Prefix;
+
+        if (prefixChanged || q2PrefixChanged || sharedImg1Changed || sharedImg2Changed || probLeadChanged) {
           const siblings = problems.filter(
             (p) =>
               p.question_id !== editingProb.question_id &&
@@ -5763,9 +6327,14 @@ function BoardPreviewInner() {
           );
           for (const sib of siblings) {
             let nextSibQ = sib.question;
-            if (prefixChanged) {
-              const sibSub = Number(sib.sub_num) || 0;
-              const sibRe = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${sibSub}\\s*\\)|\\[\\s*(?:방법|규칙|단계|조건)\\s*${sibSub}\\s*\\])`);
+            let nextSibQ2 = sib.question_2 || null;
+            let didChangeSibQ2 = false;
+            const sibSub = Number(sib.sub_num) || 0;
+            const sibCircled = sibSub >= 1 && sibSub <= 20 ? `|${CIRCLED_NUMS[sibSub - 1]}` : "";
+            const sibRe = new RegExp(
+              `(?:^|\\n|\\s)(\\(\\s*${sibSub}\\s*\\)|\\[\\s*(?:방법|규칙|단계|조건)\\s*${sibSub}\\s*\\]${sibCircled})`
+            );
+            if (prefixChanged && sibSub > 0) {
               const { subTopic: sibTop, restText: sibRest } = extractLeadingSubTopicHeader(sib.question || "");
               const sibM = sibRe.exec(sibRest);
               if (sibM) {
@@ -5778,11 +6347,43 @@ function BoardPreviewInner() {
                 }
               }
             }
+            if (q2PrefixChanged && sibSub > 0 && sib.question_2) {
+              const sibSubSub = Number(sib.sub_sub_num) || 0;
+              if (curSubSub > 0 ? sibSub === appliedSubNum && sibSubSub >= 1 && sibSubSub <= 20 : true) {
+                const sibQ2Raw = String(sib.question_2).trim();
+                const sibQ2Re =
+                  curSubSub > 0 && sibSubSub >= 1 && sibSubSub <= 20
+                    ? new RegExp(`(?:^|\\n|\\s)(${CIRCLED_NUMS[sibSubSub - 1]})`)
+                    : sibRe;
+                const sibQ2M = sibQ2Re.exec(sibQ2Raw);
+                if (sibQ2M) {
+                  const sibQ2Cut = sibQ2M.index + (sibQ2M[0].length - sibQ2M[1].length);
+                  const sibQ2Prefix = sibQ2Raw.slice(0, sibQ2Cut).trim();
+                  if (normalizeStemForComparison(sibQ2Prefix) === normalizeStemForComparison(oldQ2Prefix)) {
+                    const rebuiltQ2 = newQ2Prefix
+                      ? `${newQ2Prefix}${newQ2Prefix.includes("\n") ? "\n" : sibQ2Raw.slice(sibQ2Prefix.length, sibQ2Cut) || " "}${sibQ2Raw.slice(sibQ2Cut)}`
+                      : sibQ2Raw.slice(sibQ2Cut).trim();
+                    if (rebuiltQ2 !== sibQ2Raw) {
+                      nextSibQ2 = rebuiltQ2 || null;
+                      didChangeSibQ2 = true;
+                    }
+                  }
+                }
+              }
+            }
             const syncSibSharedImg1 =
               sharedImg1Changed && (wantPromoteShared1 || sib.image_url === editingProb.image_url);
             const syncSibSharedImg2 =
               sharedImg2Changed && (wantPromoteShared2 || sib.image_2_url === editingProb.image_2_url);
-            if (nextSibQ === sib.question && !syncSibSharedImg1 && !syncSibSharedImg2 && !probLeadChanged) continue;
+            if (
+              nextSibQ === sib.question &&
+              !didChangeSibQ2 &&
+              !syncSibSharedImg1 &&
+              !syncSibSharedImg2 &&
+              !probLeadChanged
+            ) {
+              continue;
+            }
             try {
               const syncedBox1 = nextImg1Trim
                 ? { ...(probForm.image_box || {}), is_shared_stem: true, user_detached_shared: false }
@@ -5801,6 +6402,9 @@ function BoardPreviewInner() {
                 sub_num: sib.sub_num || 0,
                 question: nextSibQ,
               };
+              if (didChangeSibQ2) {
+                sibBody.question_2 = nextSibQ2;
+              }
               if (probLeadChanged) {
                 sibBody.learning_goal = nextLeadTrim || null;
               }
@@ -5822,6 +6426,7 @@ function BoardPreviewInner() {
                 siblingUpdates.set(sib.question_id, {
                   nextQid: sibJson.question_id ? String(sibJson.question_id) : undefined,
                   question: nextSibQ,
+                  ...(didChangeSibQ2 ? { question_2: nextSibQ2 } : {}),
                   ...(probLeadChanged ? { learning_goal: nextLeadTrim || null } : {}),
                   ...(syncSibSharedImg1
                     ? {
@@ -5897,6 +6502,7 @@ function BoardPreviewInner() {
                   ? {
                       question_id: sibUpd.nextQid || p.question_id,
                       question: sibUpd.question ?? p.question,
+                      ...(sibUpd.question_2 !== undefined ? { question_2: sibUpd.question_2 } : {}),
                       ...(sibUpd.learning_goal !== undefined ? { learning_goal: sibUpd.learning_goal } : {}),
                       ...(sibUpd.image_url !== undefined ? { image_url: sibUpd.image_url } : {}),
                       ...(sibUpd.image_box !== undefined ? { image_box: sibUpd.image_box } : {}),
@@ -7272,7 +7878,7 @@ function BoardPreviewInner() {
     <div className="flex-1 h-full min-h-0 w-full overflow-y-auto custom-scroll bg-slate-900 text-slate-100">
       <div className="max-w-[1680px] mx-auto px-4 py-3 space-y-3">
         {/* 상단 컨트롤 바 */}
-        <div className="rounded-xl bg-slate-800/95 border border-slate-700 px-3.5 py-2.5 flex flex-wrap items-center gap-2.5">
+        <div className="relative z-[60] rounded-xl bg-slate-800/95 border border-slate-700 px-3.5 py-2.5 flex flex-wrap items-center gap-2.5">
           <div className="flex items-center gap-2">
             <span className="text-base font-black text-white">🖥️ 전자칠판 상하분할 가로 프리뷰</span>
             <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-bold border border-amber-400/30">
@@ -7280,40 +7886,12 @@ function BoardPreviewInner() {
             </span>
           </div>
 
-          <select
-            className="bg-slate-900 border border-slate-600 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-100 max-w-[320px]"
-            value={selectedSourceKey}
-            onChange={(e) => setSelectedSourceKey(e.target.value)}
-          >
-            {books.length > 0 && (
-              <optgroup label="📚 DB 적재 교재 (question_db + question_db_n)">
-                {books.map((b) => {
-                  const k = b.book_id ? `book:${b.book_id}` : `name:${b.title}`;
-                  const tag =
-                    b.edition_status === "DRAFT"
-                      ? "[초안] "
-                      : b.edition_status === "PUBLISHED"
-                        ? "[출간] "
-                        : "";
-                  return (
-                    <option key={k} value={k}>
-                      {tag}
-                      {b.title}
-                    </option>
-                  );
-                })}
-              </optgroup>
-            )}
-            {batches.length > 0 && (
-              <optgroup label="📥 원고 검수 대기실 배치 (반영 전 미리보기)">
-                {batches.map((bt) => (
-                  <option key={`batch:${bt.batch_id}`} value={`batch:${bt.batch_id}`}>
-                    [{bt.status === "APPLIED" ? "초안" : "검수대기"}] {bt.label} · 문항 {bt.problems_total} / 비문항 {bt.non_problems_total}
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
+          <BoardPreviewBookSelector
+            books={books}
+            batches={batches}
+            selectedSourceKey={selectedSourceKey}
+            onSelectSourceKey={(nextKey) => setSelectedSourceKey(nextKey)}
+          />
 
           <button
             type="button"
@@ -7668,6 +8246,40 @@ function BoardPreviewInner() {
             </div>
           )}
         </div>
+
+        {sourceMeta?.apply_in_progress && (
+          <div className="rounded-xl bg-amber-950/75 border border-amber-600/80 px-4 py-2.5 text-xs font-extrabold text-amber-200 flex items-center justify-between gap-2">
+            <span>⏳ 현재 이 초안 교재에 원고 반영(문항·비문항 DB 적재)이 진행 중입니다. 반영이 끝나는 대로 자동 새로고침됩니다.</span>
+            <button
+              type="button"
+              onClick={() => void loadSourceData(selectedSourceKey, true)}
+              className="px-2.5 py-1 rounded-lg bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/50 text-amber-100 font-black cursor-pointer"
+            >
+              지금 새로고침
+            </button>
+          </div>
+        )}
+
+        {pageToggleMutedCoreNps.length > 0 && (
+          <div className="rounded-xl bg-sky-950/75 border border-sky-600/70 px-4 py-2 text-xs font-extrabold text-sky-200 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              💡 현재 {selectedPage}쪽에 개념 노트/도전 힌트 {pageToggleMutedCoreNps.length}건이 적재되어 있으나 상단 [📘 비문항 표시 ON/OFF] 스위치에서 숨김(○) 상태입니다.
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                setNpVisibility((prev) => ({
+                  ...prev,
+                  CONCEPT_NOTE: true,
+                  CHALLENGE_HINT: true,
+                }))
+              }
+              className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-black cursor-pointer"
+            >
+              ● 즉시 표시하기
+            </button>
+          </div>
+        )}
 
         {errorMsg && (
           <div className="rounded-xl bg-rose-950/70 border border-rose-700 px-4 py-3 text-sm font-bold text-rose-200">
@@ -8623,7 +9235,45 @@ function BoardPreviewInner() {
                           !movingImgState?.fromSharedArea &&
                           renderImageTransferBar(firstProb, false)}
 
-                        {/* 소문항 배치((1), (2), (3)) — 풀폭 상하 배치로 가로로 긴 그림도 축소 없이 큼직하게 표시 (단일 슬라이스 소문항도 공통발문 + 소문항 구분 유지) */}
+                        {/* 하단 공통 추가 발문(commonQuestion2): '(2) ...' 소문항 번호 시작이면 소문항 기준선(29px)에 내어쓰기, 일반 지시문이면 상단 본문 기준선(3.35rem)에 정렬 */}
+                        {(isMultiSub || Boolean(unit.members[0]?.subPrompt)) &&
+                          unit.commonQuestion2 &&
+                          (() => {
+                            const cq2Hang = splitLeadingHangMarker(unit.commonQuestion2);
+                            const isParenCq2 = cq2Hang?.kind === "paren";
+                            return (
+                              <div
+                                className={`w-full max-w-[75%] pt-1 ${
+                                  isParenCq2 ? "pl-[1.8125rem]" : "pl-[3.35rem]"
+                                }`}
+                              >
+                                {cq2Hang ? (
+                                  <div
+                                    className={`flex items-baseline text-[24px] leading-[1.72] font-bold tracking-tight ${theme.bodyText}`}
+                                  >
+                                    <span
+                                      className={`shrink-0 select-none ${
+                                        cq2Hang.kind === "paren" ? "w-[2.25rem]" : "w-[1.75rem]"
+                                      }`}
+                                    >
+                                      {cq2Hang.marker}
+                                    </span>
+                                    <PreviewMathHtml
+                                      className="min-w-0 flex-1 whitespace-pre-line break-keep"
+                                      html={renderBoardMathHtml(cq2Hang.rest, isDark)}
+                                    />
+                                  </div>
+                                ) : (
+                                  <PreviewMathHtml
+                                    className={`text-[24px] leading-[1.72] font-bold tracking-tight whitespace-pre-line break-keep ${theme.bodyText}`}
+                                    html={renderBoardMathHtml(unit.commonQuestion2, isDark)}
+                                  />
+                                )}
+                              </div>
+                            );
+                          })()}
+
+                        {/* 소문항 배치((1), (2), (3) 및 소소문항 ①, ②, ③ 들여쓰기·내어쓰기 계층 정렬) */}
                         {(isMultiSub || Boolean(unit.members[0]?.subPrompt)) && (
                           <div
                             className={
@@ -8632,45 +9282,169 @@ function BoardPreviewInner() {
                                 : "space-y-4 pt-2 pl-2"
                             }
                           >
-                            {unit.members.map(({ prob, subPrompt, ownImages }, subIdx) => {
-                              if (!isMultiSub && !subPrompt) return null;
-                              const onlySubMarker = /^\(\s*\d+\s*\)$/.test(subPrompt.trim());
-                              const forceShowSubMarker = /\[서브번호표시\]/.test(prob.question || "");
-                              const q2HasOwnSubMarker = /^\(\s*\d+\s*\)/.test((prob.question_2 || "").trim());
-                              const subItemKey = `prob:${prob.question_id}`;
-                              return (
-                                <div
-                                  key={prob.question_id}
-                                  className={
-                                    isEvenSlideSpacing && isMultiSub
-                                      ? "flex-1 flex flex-col justify-start space-y-3"
-                                      : "space-y-4"
-                                  }
-                                >
-                                  {subIdx > 0 &&
-                                    renderStackedDivider(
-                                      subItemKey,
-                                      prob.staging_id,
-                                      `(${prob.sub_num || subIdx + 1})번 소문항부터 다음 구간(새 화면)으로 분리합니다 (공통 발문은 자동 유지).`,
-                                      true
-                                    )}
-                                  <div
-                                    className={`relative rounded-2xl border px-5 py-4 space-y-3 ${
-                                      isDark ? "bg-slate-800/70 border-slate-700" : "bg-slate-50/70 border-slate-200/80"
-                                    }`}
-                                  >
-                                  <div className="flex items-start justify-between gap-3">
-                                    <div className="w-full max-w-[75%] min-w-0">
-                                      {(!onlySubMarker ||
-                                        (ownImages.length === 0 && !q2HasOwnSubMarker) ||
-                                        forceShowSubMarker) &&
-                                        subPrompt && (
-                                          <PreviewMathHtml
-                                            className={`text-[23px] leading-[1.68] font-bold break-keep ${theme.bodyText}`}
-                                            html={renderBoardMathHtml(subPrompt, isDark)}
-                                          />
+                            {(() => {
+                              const unitHasParenCommonQ2 =
+                                splitLeadingHangMarker(unit.commonQuestion2)?.kind === "paren";
+                              const parenIntroSubNums = new Set<number>();
+                              for (const m of unit.members) {
+                                if (
+                                  m.subGroupIntro &&
+                                  splitLeadingHangMarker(m.subGroupIntro)?.kind === "paren" &&
+                                  Number(m.prob.sub_num) > 0
+                                ) {
+                                  parenIntroSubNums.add(Number(m.prob.sub_num));
+                                }
+                              }
+                              return unit.members.map(
+                                ({ prob, subPrompt, subQuestion2, subGroupIntro, ownImages }, subIdx) => {
+                                  if (!isMultiSub && !subPrompt) return null;
+                                  const rawSubQ2 = (
+                                    subQuestion2 !== undefined ? subQuestion2 : prob.question_2 || ""
+                                  ).trim();
+                                  const onlySubMarker = /^\(\s*\d+\s*\)$/.test(subPrompt.trim());
+                                  const forceShowSubMarker =
+                                    /\[서브번호표시\]/.test(prob.question || "") ||
+                                    /\[서브번호표시\]/.test(prob.question_2 || "");
+                                  const q2HasOwnSubMarker =
+                                    /^(?:\(\s*\d+\s*\)|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳]|\[\s*(?:방법|규칙|단계|조건)\s*\d+\s*\])/.test(
+                                      rawSubQ2
+                                    );
+                                  const q2StartsWithAnswerGuide =
+                                    /^(?:_{3,}|\[\s*(?:풀이|식|답|예|설명|이유)\s*\]|(?:풀이|식|답|이유|설명)\s*:)/.test(
+                                      rawSubQ2
+                                    );
+                                  const mergeMarkerIntoQ2 =
+                                    Boolean(unit.commonQuestion2) &&
+                                    onlySubMarker &&
+                                    !forceShowSubMarker &&
+                                    ownImages.length === 0 &&
+                                    Boolean(rawSubQ2) &&
+                                    !q2HasOwnSubMarker &&
+                                    !q2StartsWithAnswerGuide;
+                                  const effectiveSubQ2 = mergeMarkerIntoQ2
+                                    ? `${subPrompt.trim()} ${rawSubQ2}`
+                                    : rawSubQ2;
+                                  const showTopSubPrompt =
+                                    Boolean(subPrompt) &&
+                                    !mergeMarkerIntoQ2 &&
+                                    (!onlySubMarker ||
+                                      (ownImages.length === 0 && !q2HasOwnSubMarker) ||
+                                      forceShowSubMarker);
+                                  const promoteSubQ2ToHeaderRow =
+                                    !showTopSubPrompt && ownImages.length === 0 && Boolean(effectiveSubQ2);
+                                  const primaryCardText = (showTopSubPrompt ? subPrompt : effectiveSubQ2).trim();
+                                  const startsWithCircled =
+                                    /^[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳]/.test(primaryCardText);
+                                  const isNestedSubSubCard =
+                                    Number(prob.sub_sub_num) > 0 ||
+                                    (startsWithCircled &&
+                                      (unitHasParenCommonQ2 || parenIntroSubNums.has(Number(prob.sub_num) || 0)));
+                                  const introHang = subGroupIntro ? splitLeadingHangMarker(subGroupIntro) : null;
+                                  const topPromptHang = showTopSubPrompt ? splitLeadingHangMarker(subPrompt) : null;
+                                  const effQ2Hang = effectiveSubQ2 ? splitLeadingHangMarker(effectiveSubQ2) : null;
+                                  const subItemKey = `prob:${prob.question_id}`;
+                                  return (
+                                    <div
+                                      key={prob.question_id}
+                                      className={
+                                        isEvenSlideSpacing && isMultiSub
+                                          ? "flex-1 flex flex-col justify-start space-y-3"
+                                          : "space-y-4"
+                                      }
+                                    >
+                                      {subIdx > 0 &&
+                                        renderStackedDivider(
+                                          subItemKey,
+                                          prob.staging_id,
+                                          `(${prob.sub_num || subIdx + 1})번 소문항부터 다음 구간(새 화면)으로 분리합니다 (공통 발문은 자동 유지).`,
+                                          true
                                         )}
-                                    </div>
+                                      {subGroupIntro && (
+                                        <div
+                                          className={`w-full max-w-[75%] pt-1 ${
+                                            introHang?.kind === "paren" ? "pl-[1.3125rem]" : "pl-[2.85rem]"
+                                          }`}
+                                        >
+                                          {introHang ? (
+                                            <div
+                                              className={`flex items-baseline text-[23.5px] leading-[1.7] font-bold tracking-tight ${theme.bodyText}`}
+                                            >
+                                              <span
+                                                className={`shrink-0 select-none ${
+                                                  introHang.kind === "paren" ? "w-[2.25rem]" : "w-[1.75rem]"
+                                                }`}
+                                              >
+                                                {introHang.marker}
+                                              </span>
+                                              <PreviewMathHtml
+                                                className="min-w-0 flex-1 whitespace-pre-line break-keep"
+                                                html={renderBoardMathHtml(introHang.rest, isDark)}
+                                              />
+                                            </div>
+                                          ) : (
+                                            <PreviewMathHtml
+                                              className={`text-[23.5px] leading-[1.7] font-bold tracking-tight whitespace-pre-line break-keep ${theme.bodyText}`}
+                                              html={renderBoardMathHtml(subGroupIntro, isDark)}
+                                            />
+                                          )}
+                                        </div>
+                                      )}
+                                      <div
+                                        className={`relative rounded-2xl border px-5 py-4 space-y-3 ${
+                                          isNestedSubSubCard ? "ml-[2.25rem]" : ""
+                                        } ${
+                                          isDark ? "bg-slate-800/70 border-slate-700" : "bg-slate-50/70 border-slate-200/80"
+                                        }`}
+                                      >
+                                      <div className="flex items-start justify-between gap-3">
+                                        <div className="w-full max-w-[75%] min-w-0">
+                                          {showTopSubPrompt &&
+                                            (topPromptHang ? (
+                                              <div
+                                                className={`flex items-baseline text-[23px] leading-[1.68] font-bold ${theme.bodyText}`}
+                                              >
+                                                <span
+                                                  className={`shrink-0 select-none ${
+                                                    topPromptHang.kind === "paren" ? "w-[2.25rem]" : "w-[1.75rem]"
+                                                  }`}
+                                                >
+                                                  {topPromptHang.marker}
+                                                </span>
+                                                <PreviewMathHtml
+                                                  className="min-w-0 flex-1 break-keep"
+                                                  html={renderBoardMathHtml(topPromptHang.rest, isDark)}
+                                                />
+                                              </div>
+                                            ) : (
+                                              <PreviewMathHtml
+                                                className={`text-[23px] leading-[1.68] font-bold break-keep ${theme.bodyText}`}
+                                                html={renderBoardMathHtml(subPrompt, isDark)}
+                                              />
+                                            ))}
+                                          {promoteSubQ2ToHeaderRow &&
+                                            (effQ2Hang ? (
+                                              <div
+                                                className={`flex items-baseline text-[23px] leading-[1.68] font-bold ${theme.bodyText}`}
+                                              >
+                                                <span
+                                                  className={`shrink-0 select-none ${
+                                                    effQ2Hang.kind === "paren" ? "w-[2.25rem]" : "w-[1.75rem]"
+                                                  }`}
+                                                >
+                                                  {effQ2Hang.marker}
+                                                </span>
+                                                <PreviewMathHtml
+                                                  className="min-w-0 flex-1 whitespace-pre-line break-keep"
+                                                  html={renderBoardMathHtml(effQ2Hang.rest, isDark)}
+                                                />
+                                              </div>
+                                            ) : (
+                                              <PreviewMathHtml
+                                                className={`text-[23px] leading-[1.68] font-bold whitespace-pre-line break-keep ${theme.bodyText}`}
+                                                html={renderBoardMathHtml(effectiveSubQ2, isDark)}
+                                              />
+                                            ))}
+                                        </div>
                                     <div className="shrink-0 flex items-center gap-1.5">
                                       {ownImages.length > 0 && problems.length > 1 && (
                                         <button
@@ -8753,12 +9527,30 @@ function BoardPreviewInner() {
                                       ))}
                                     </div>
                                   )}
-                                  {prob.question_2 && (
+                                  {effectiveSubQ2 && !promoteSubQ2ToHeaderRow && (
                                     <div className="w-full max-w-[75%]">
-                                      <PreviewMathHtml
-                                        className={`text-[22px] leading-[1.68] font-bold whitespace-pre-line break-keep ${theme.bodyText}`}
-                                        html={renderBoardMathHtml(prob.question_2, isDark)}
-                                      />
+                                      {effQ2Hang ? (
+                                        <div
+                                          className={`flex items-baseline text-[22px] leading-[1.68] font-bold ${theme.bodyText}`}
+                                        >
+                                          <span
+                                            className={`shrink-0 select-none ${
+                                              effQ2Hang.kind === "paren" ? "w-[2.25rem]" : "w-[1.75rem]"
+                                            }`}
+                                          >
+                                            {effQ2Hang.marker}
+                                          </span>
+                                          <PreviewMathHtml
+                                            className="min-w-0 flex-1 whitespace-pre-line break-keep"
+                                            html={renderBoardMathHtml(effQ2Hang.rest, isDark)}
+                                          />
+                                        </div>
+                                      ) : (
+                                        <PreviewMathHtml
+                                          className={`text-[22px] leading-[1.68] font-bold whitespace-pre-line break-keep ${theme.bodyText}`}
+                                          html={renderBoardMathHtml(effectiveSubQ2, isDark)}
+                                        />
+                                      )}
                                     </div>
                                   )}
                                   {!movingImgState?.fromSharedArea && renderImageTransferBar(prob, false)}
@@ -8777,7 +9569,9 @@ function BoardPreviewInner() {
                                   </div>
                                 </div>
                               );
-                            })}
+                                }
+                              );
+                            })()}
                           </div>
                         )}
 
@@ -9739,6 +10533,24 @@ function BoardPreviewInner() {
                       <button
                         type="button"
                         onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => insertOrConvertBlankInField("question", "▫", e.shiftKey)}
+                        className="px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-400 text-xs font-black"
+                        title="검은 네모(■)와 1:1로 크기가 같은 정사각형 빈 네모 기호(▫ / [빈네모]) 삽입 (기존 □ 드래그 후 클릭 시 기호로 변환, Shift+클릭 시 문장 내 □ 전체를 ▫로 변환)"
+                      >
+                        ▫ 빈네모 기호
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertOrConvertBlankInField("question", "■")}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white border border-slate-900 text-xs font-black"
+                        title="빈 네모 기호(▫)와 1:1로 크기가 같은 정사각형 검은 네모 기호(■) 삽입"
+                      >
+                        ▪ 검은네모(■)
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={() => insertOrConvertBlankInField("question", "□")}
                         className="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 text-xs font-black"
                         title="문장 안내용 작은 네모 빈칸(□) 삽입 (선택 영역에 큰 빈칸 ▢가 있으면 작은 □로 변환)"
@@ -10257,6 +11069,11 @@ function BoardPreviewInner() {
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <label className="text-xs font-black text-slate-700">
                       3. 하단 추가 발문 (question_2, 선택 — 그림 아래에 이어지는 발문이나 풀이·답 필기선을 입력)
+                      {parsedFormSubNum > 0 && (
+                        <span className="ml-2 font-bold text-indigo-600">
+                          · 모든 소문항 앞부분 문장이 같으면 그림 아래 공통 발문으로 1회 묶여 출력됩니다
+                        </span>
+                      )}
                     </label>
                     <div className="flex flex-wrap items-center gap-1">
                       <button
@@ -10359,6 +11176,24 @@ function BoardPreviewInner() {
                         title="[답] 배지 + 점선 언더라인 줄 추가"
                       >
                         [답]
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={(e) => insertOrConvertBlankInField("question_2", "▫", e.shiftKey)}
+                        className="px-2 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-800 border border-slate-400 text-xs font-black"
+                        title="검은 네모(■)와 1:1로 크기가 같은 정사각형 빈 네모 기호(▫ / [빈네모]) 삽입 (기존 □ 선택 후 클릭 시 기호로 변환, Shift+클릭 시 전체 변환)"
+                      >
+                        ▫ 빈네모 기호
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => insertOrConvertBlankInField("question_2", "■")}
+                        className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white border border-slate-900 text-xs font-black"
+                        title="빈 네모 기호(▫)와 1:1로 크기가 같은 정사각형 검은 네모 기호(■) 삽입"
+                      >
+                        ▪ 검은네모(■)
                       </button>
                       <button
                         type="button"
