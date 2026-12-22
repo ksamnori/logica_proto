@@ -28,6 +28,7 @@ import {
   NP_VISIBILITY_STORAGE_KEY,
   classifyNonProblemCategory,
   SERIES_THEMES,
+  detectSeriesTheme,
   NP_TYPE_LABEL,
   DEMO_STUDENTS,
   MARK_CYCLE,
@@ -317,9 +318,11 @@ function BoardPreviewInner() {
       setImageScales(json.image_scales && typeof json.image_scales === "object" ? json.image_scales : {});
       setItemGaps(json.item_gaps && typeof json.item_gaps === "object" ? json.item_gaps : {});
 
-      const titleHint = `${json.source_meta?.title || ""} ${json.source_meta?.canonical_key || ""}`.toUpperCase();
-      if (titleHint.includes("MAX")) setThemeKey("MAX");
-      else if (titleHint.includes("PRO")) setThemeKey("PRO");
+      setThemeKey((prev) =>
+        prev === "CHALK_DARK"
+          ? prev
+          : detectSeriesTheme(json.source_meta?.title, json.source_meta?.canonical_key)
+      );
 
       const visibleNps = nps.filter((n) => !n.is_hidden);
       const allPages = Array.from(

@@ -61,8 +61,8 @@ function chipButtonClasses(item: CatalogSourceItem, isSelected: boolean): string
 }
 
 function seriesDotColor(seriesKey: string): string {
-  if (seriesKey === "elem_pro") return "bg-sky-400";
-  if (seriesKey === "elem_max") return "bg-violet-400";
+  if (seriesKey === "elem_pro") return "bg-[#0072BC]";
+  if (seriesKey === "elem_max") return "bg-[#645FAA]";
   if (seriesKey === "mid_logica") return "bg-indigo-400";
   if (seriesKey === "pullup") return "bg-amber-400";
   if (seriesKey === "eval_bank") return "bg-rose-400";
@@ -70,8 +70,8 @@ function seriesDotColor(seriesKey: string): string {
 }
 
 function seriesCardBorderAccent(seriesKey: string): string {
-  if (seriesKey === "elem_pro") return "border-l-sky-400";
-  if (seriesKey === "elem_max") return "border-l-violet-400";
+  if (seriesKey === "elem_pro") return "border-l-[#0072BC]";
+  if (seriesKey === "elem_max") return "border-l-[#645FAA]";
   if (seriesKey === "mid_logica") return "border-l-indigo-400";
   if (seriesKey === "pullup") return "border-l-amber-400";
   if (seriesKey === "eval_bank") return "border-l-rose-400";

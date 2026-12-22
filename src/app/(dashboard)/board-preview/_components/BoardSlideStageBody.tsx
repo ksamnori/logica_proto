@@ -259,9 +259,7 @@ export function BoardSlideStageBody({
                               </span>
                             )}
                             <PreviewMathHtml
-                              className={`flex-1 min-w-0 text-[24px] leading-[1.7] font-extrabold tracking-tight break-keep ${
-                                isDark ? "text-sky-300" : "text-[#1a56db]"
-                              }`}
+                              className={`flex-1 min-w-0 text-[24px] leading-[1.7] font-extrabold tracking-tight break-keep ${theme.inquiryText}`}
                               html={renderBoardMathHtml(unit.goalRibbon, isDark)}
                             />
                           </div>
@@ -522,9 +520,7 @@ export function BoardSlideStageBody({
                           <div className="flex-1 min-w-0 space-y-2.5">
                             {unit.inquiryLead && (
                               <PreviewMathHtml
-                                className={`text-[24px] leading-[1.7] font-extrabold tracking-tight break-keep ${
-                                  isDark ? "text-sky-300" : "text-[#1a56db]"
-                                }`}
+                                className={`text-[24px] leading-[1.7] font-extrabold tracking-tight break-keep ${theme.inquiryText}`}
                                 html={renderBoardMathHtml(unit.inquiryLead, isDark)}
                               />
                             )}

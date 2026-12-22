@@ -734,33 +734,32 @@ export async function queryTwinAndSimilarCandidates(
 
   const queries: Array<PromiseLike<{ data: any[] | null; error?: any }>> = [];
   if (scope.exactTaxId.startsWith("THK-")) {
-    const thkOr = scope.sqlPrefixes.map((pf) => `thk_taxonomy_id.ilike.${pf}%`).join(",");
-    if (thkOr) queries.push(db.from("question_db").select(selectCols).or(thkOr).limit(350));
+    for (const pf of scope.sqlPrefixes) {
+      const upperPf = pf.trim().toUpperCase();
+      if (upperPf) {
+        queries.push(db.from("question_db").select(selectCols).like("thk_taxonomy_id", `${upperPf}%`).limit(350));
+      }
+    }
   } else {
-    const twinCodes = Array.from(scope.twinCodeSet).slice(0, 40);
-    if (twinCodes.length > 0) {
+    const allTargetCodes = Array.from(
+      new Set([...scope.twinCodeSet, ...scope.allD6Codes].map((c) => c.trim().toUpperCase()).filter(Boolean)),
+    ).slice(0, 300);
+
+    // taxonomy_id 와 item_id 를 .or(...) 로 묶지 않고 개별 B-Tree IN 쿼리로 분리하여 Seq Scan 방지
+    for (let i = 0; i < allTargetCodes.length; i += 150) {
+      const chunk = allTargetCodes.slice(i, i + 150);
       queries.push(
-        db
-          .from("question_db")
-          .select(selectCols)
-          .or(`taxonomy_id.in.(${twinCodes.join(",")}),item_id.in.(${twinCodes.join(",")})`)
-          .limit(350),
+        db.from("question_db").select(selectCols).in("taxonomy_id", chunk).limit(750),
+        db.from("question_db").select(selectCols).in("item_id", chunk).limit(750),
       );
     }
-    const codes = scope.allD6Codes.slice(0, 300);
-    for (let i = 0; i < codes.length; i += 60) {
-      const chunk = codes.slice(i, i + 60);
-      queries.push(
-        db
-          .from("question_db")
-          .select(selectCols)
-          .or(`taxonomy_id.in.(${chunk.join(",")}),item_id.in.(${chunk.join(",")})`)
-          .limit(scope.isGrade1Or2 ? 450 : 650),
-      );
-    }
-    if (scope.sqlPrefixes.length > 0) {
-      const pfClauses = scope.sqlPrefixes.flatMap((pf) => [`taxonomy_id.ilike.${pf}%`, `item_id.ilike.${pf}%`]);
-      queries.push(db.from("question_db").select(selectCols).or(pfClauses.join(",")).limit(400));
+    if (scope.sqlPrefixes.length > 0 && allTargetCodes.length <= 12) {
+      for (const pf of scope.sqlPrefixes.slice(0, 4)) {
+        const upperPf = pf.trim().toUpperCase();
+        if (upperPf) {
+          queries.push(db.from("question_db").select(selectCols).like("taxonomy_id", `${upperPf}%`).limit(450));
+        }
+      }
     }
   }
 

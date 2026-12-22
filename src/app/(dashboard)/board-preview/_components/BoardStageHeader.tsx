@@ -311,7 +311,7 @@ export function BoardStageHeader({
                   <button
                     type="button"
                     onClick={() => setPagePickerOpen((cur) => (cur === "header" ? null : "header"))}
-                    className="flex h-8 items-center justify-center rounded-full bg-slate-900 px-4 text-[16px] leading-none font-black text-white tabular-nums transition hover:bg-slate-800"
+                    className={`flex h-8 items-center justify-center rounded-full px-4 text-[16px] leading-none font-black tabular-nums transition ${theme.pagePillBg}`}
                     title="클릭하여 원하는 쪽으로 바로 이동합니다"
                   >
                     <span>p.{selectedPage}</span>
@@ -414,7 +414,7 @@ export function BoardStageHeader({
                           onClick={() => setSlideCursor(idx)}
                           className={`flex h-8 w-8 items-center justify-center rounded-full text-[15px] leading-none font-black tabular-nums transition ${
                             idx === safeSlideIdx
-                              ? "bg-indigo-600 text-white shadow-2xs"
+                              ? `${theme.activeBubbleBg} shadow-2xs`
                               : "text-slate-600 hover:bg-white hover:text-slate-900"
                           }`}
                           title={`${sl.slideIndex}번 구간 (${sl.slideIndex}/${sl.totalInPage})`}

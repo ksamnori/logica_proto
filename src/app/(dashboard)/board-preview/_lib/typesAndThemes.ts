@@ -5,7 +5,7 @@ import { supabase } from "@/lib/supabase";
 import { getCleanUrl } from "@/utils/examRenderUtils";
 
 export type SplitMode = "auto_band" | "band_2" | "band_3" | "focus_1";
-export type SeriesThemeKey = "PRO" | "MAX" | "CHALK_DARK";
+export type SeriesThemeKey = "PRO" | "PRO_WB" | "MAX" | "MAX_WB" | "CHALK_DARK";
 export type ConceptViewMode = "card_image" | "reflow_text";
 export type InkTool = "pointer" | "pen" | "highlighter" | "eraser";
 export type MarkState = "" | "O" | "△" | "X";
@@ -179,6 +179,9 @@ export const SERIES_THEMES: Record<
     bodyText: string;
     badgeBg: string;
     badgeText: string;
+    activeBubbleBg: string;
+    pagePillBg: string;
+    inquiryText: string;
     checkBadgeBg: string;
     conceptBg: string;
     conceptBorder: string;
@@ -186,34 +189,76 @@ export const SERIES_THEMES: Record<
   }
 > = {
   PRO: {
-    name: "초등 로지카 PRO 테마",
-    stageBg: "bg-[#f4f7fb]",
-    headerBg: "bg-gradient-to-r from-[#172554] via-[#1e3a8a] to-[#1d4ed8]",
+    name: "초등 로지카 PRO 본책 테마",
+    stageBg: "bg-[#f2f8fc]",
+    headerBg: "bg-gradient-to-r from-[#005f9e] via-[#0072BC] to-[#0a82cf]",
     headerText: "text-white",
     cardBg: "bg-white",
-    cardBorder: "border-indigo-100",
+    cardBorder: "border-[#cfe5f6]",
     bodyText: "text-slate-800",
-    badgeBg: "bg-[#1e3a8a]",
+    badgeBg: "bg-[#0072BC]",
     badgeText: "text-white",
+    activeBubbleBg: "bg-[#0072BC] text-white",
+    pagePillBg: "bg-[#010341] text-white hover:bg-[#131645]",
+    inquiryText: "text-[#0072BC]",
     checkBadgeBg: "bg-amber-500 text-white",
-    conceptBg: "bg-[#e8f5fe]",
-    conceptBorder: "border-sky-300",
-    conceptTagBg: "bg-[#0284c7] text-white",
+    conceptBg: "bg-[#eaf5fc]",
+    conceptBorder: "border-[#7cc2e8]",
+    conceptTagBg: "bg-[#0072BC] text-white",
+  },
+  PRO_WB: {
+    name: "초등 로지카 PRO 워크북 테마",
+    stageBg: "bg-[#eef3f9]",
+    headerBg: "bg-gradient-to-r from-[#010341] via-[#073b82] to-[#0072BC]",
+    headerText: "text-white",
+    cardBg: "bg-white",
+    cardBorder: "border-[#c7dbf0]",
+    bodyText: "text-slate-800",
+    badgeBg: "bg-[#0066ab]",
+    badgeText: "text-white",
+    activeBubbleBg: "bg-[#0072BC] text-white",
+    pagePillBg: "bg-[#010341] text-white hover:bg-[#131645]",
+    inquiryText: "text-[#0068ad]",
+    checkBadgeBg: "bg-amber-500 text-white",
+    conceptBg: "bg-[#e9f4fc]",
+    conceptBorder: "border-[#73bbe4]",
+    conceptTagBg: "bg-[#0072BC] text-white",
   },
   MAX: {
-    name: "초등 로지카 MAX 테마",
-    stageBg: "bg-[#f3faf7]",
-    headerBg: "bg-gradient-to-r from-[#064e3b] via-[#047857] to-[#0d9488]",
+    name: "초등 로지카 MAX 본책 테마",
+    stageBg: "bg-[#f5f4fb]",
+    headerBg: "bg-gradient-to-r from-[#524d96] via-[#645FAA] to-[#7772be]",
     headerText: "text-white",
     cardBg: "bg-white",
-    cardBorder: "border-emerald-100",
+    cardBorder: "border-[#dcdaf2]",
     bodyText: "text-slate-800",
-    badgeBg: "bg-[#047857]",
+    badgeBg: "bg-[#645FAA]",
     badgeText: "text-white",
-    checkBadgeBg: "bg-orange-500 text-white",
-    conceptBg: "bg-[#ecfdf5]",
-    conceptBorder: "border-emerald-300",
-    conceptTagBg: "bg-[#059669] text-white",
+    activeBubbleBg: "bg-[#645FAA] text-white",
+    pagePillBg: "bg-[#010341] text-white hover:bg-[#131645]",
+    inquiryText: "text-[#544f9b]",
+    checkBadgeBg: "bg-amber-500 text-white",
+    conceptBg: "bg-[#f1f0fb]",
+    conceptBorder: "border-[#b5b1e2]",
+    conceptTagBg: "bg-[#645FAA] text-white",
+  },
+  MAX_WB: {
+    name: "초등 로지카 MAX 워크북 테마",
+    stageBg: "bg-[#f1f1f9]",
+    headerBg: "bg-gradient-to-r from-[#010341] via-[#2e2b73] to-[#645FAA]",
+    headerText: "text-white",
+    cardBg: "bg-white",
+    cardBorder: "border-[#d2d0ec]",
+    bodyText: "text-slate-800",
+    badgeBg: "bg-[#55509c]",
+    badgeText: "text-white",
+    activeBubbleBg: "bg-[#645FAA] text-white",
+    pagePillBg: "bg-[#010341] text-white hover:bg-[#131645]",
+    inquiryText: "text-[#504b96]",
+    checkBadgeBg: "bg-amber-500 text-white",
+    conceptBg: "bg-[#efeffa]",
+    conceptBorder: "border-[#aeaadf]",
+    conceptTagBg: "bg-[#645FAA] text-white",
   },
   CHALK_DARK: {
     name: "전자칠판 다크 칠판 테마",
@@ -225,12 +270,22 @@ export const SERIES_THEMES: Record<
     bodyText: "text-slate-100",
     badgeBg: "bg-sky-500",
     badgeText: "text-slate-950",
+    activeBubbleBg: "bg-sky-500 text-slate-950",
+    pagePillBg: "bg-slate-900 text-white hover:bg-slate-800",
+    inquiryText: "text-sky-300",
     checkBadgeBg: "bg-amber-400 text-slate-950",
     conceptBg: "bg-sky-950/60",
     conceptBorder: "border-sky-700",
     conceptTagBg: "bg-sky-500 text-slate-950",
   },
 };
+
+export function detectSeriesTheme(title?: string | null, canonicalKey?: string | null): SeriesThemeKey {
+  const hint = `${title || ""} ${canonicalKey || ""}`.toUpperCase();
+  const isWorkbook = hint.includes("워크북") || hint.includes("WORKBOOK") || /\bWB\b/.test(hint);
+  if (hint.includes("MAX")) return isWorkbook ? "MAX_WB" : "MAX";
+  return isWorkbook ? "PRO_WB" : "PRO";
+}
 
 export const NP_TYPE_LABEL: Record<string, string> = {
   CONCEPT_NOTE: "개념 노트",
