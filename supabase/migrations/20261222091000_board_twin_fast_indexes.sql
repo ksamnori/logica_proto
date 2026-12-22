@@ -29,6 +29,12 @@ create index if not exists idx_question_db_item_twin_cover
   include (question_id, taxonomy_id, difficulty, derivation_type, book_name)
   where item_id is not null and is_hidden is not true;
 
+-- 3-2) question_db.thk_taxonomy_id 사고력 분류 최우선 타겟팅용 커버링 색인
+create index if not exists idx_question_db_thk_twin_cover
+  on public.question_db (thk_taxonomy_id)
+  include (question_id, taxonomy_id, item_id, difficulty, derivation_type, book_name)
+  where thk_taxonomy_id is not null and is_hidden is not true;
+
 -- 4) UTF-8 환경 접두어(Prefix LIKE 'E321%') B-Tree 색인 (교과·아이템·사고력 코드)
 create index if not exists idx_question_db_taxonomy_pattern
   on public.question_db (taxonomy_id text_pattern_ops)

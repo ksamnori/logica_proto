@@ -56,6 +56,7 @@ export interface TaxonomyTwinScope {
   leafTitle: string;
   depth6Title: string;
   thkTaxId: string | null;
+  baseGrade?: number | null;
 }
 
 const INDEX_TTL_MS = 15 * 60 * 1000;
@@ -473,11 +474,74 @@ export function isMainTextbookRow(q: any, idx: TaxonomyTwinIndex): boolean {
   return false;
 }
 
+function inferGradeNumFromRow(row: Record<string, any> | null | undefined): number | null {
+  if (!row) return null;
+  for (const raw of [row.taxonomy_id, row.item_id, row.sub_taxonomy_id]) {
+    const c = sanitizeTaxCode(raw);
+    if (!c || c.startsWith("THK-")) continue;
+    const em = c.match(/^E([1-6])\d/i);
+    if (em) return Number(em[1]);
+    const mm = c.match(/^M([1-3])\d/i);
+    if (mm) return 6 + Number(mm[1]);
+    const hm = c.match(/^H([1-3])\d/i);
+    if (hm) return 9 + Number(hm[1]);
+    if (/^H[0A-Z]/i.test(c)) return 10;
+  }
+  const tg = String(row.target_grade_code || "").trim().toUpperCase();
+  if (tg) {
+    const eTg = tg.match(/^E([1-6])$/) || tg.match(/초\s*([1-6])/);
+    if (eTg) return Number(eTg[1]);
+    const mTg = tg.match(/^M([1-3])$/) || tg.match(/중\s*([1-3])/);
+    if (mTg) return 6 + Number(mTg[1]);
+    const hTg = tg.match(/^H([1-3])$/) || tg.match(/고\s*([1-3])/);
+    if (hTg) return 9 + Number(hTg[1]);
+  }
+  const text = `${row.book_name || ""} ${row.source_book_name || ""} ${row.pdf_source || ""}`.normalize("NFC");
+  const highM = text.match(/고(?:등|교)\s*([1-3])/);
+  if (highM) return 9 + Number(highM[1]);
+  const midLvM = text.match(/(?:중등|중학|MAKE\s*UP)\s*.*?([789])\s*-\s*[1-4]/i);
+  if (midLvM) return Number(midLvM[1]);
+  const midM = text.match(/(?:중등|중학|중)\s*([1-3])(?:\s*-\s*[1-4]|학년|\s|$)/);
+  if (midM) return 6 + Number(midM[1]);
+  const elemM = text.match(/(?:초등|초)\s*([1-6])(?:\s*-\s*[1-4]|학년|\s|$)/);
+  if (elemM) return Number(elemM[1]);
+  const logicaElemM = text.match(/(?:로지카|LOGICA)\s*(?:PRO|MAX|코어|CORE)?\s*([1-6])\s*-\s*[1-4]/i);
+  if (logicaElemM) return Number(logicaElemM[1]);
+  return null;
+}
+
+function isThkGradeCompatible(baseGrade: number | null | undefined, candRow: Record<string, any>): boolean {
+  if (baseGrade === null || baseGrade === undefined) return true;
+  const candGrade = inferGradeNumFromRow(candRow);
+  const bookText = `${candRow.book_name || ""} ${candRow.source_book_name || ""} ${candRow.pdf_source || ""}`.normalize("NFC");
+  if (baseGrade <= 6) {
+    if (candGrade !== null && candGrade >= 7) return false;
+    if (/(?:중등|중학|고등|고교)/.test(bookText)) return false;
+  } else if (baseGrade <= 9) {
+    if (candGrade !== null && (candGrade >= 10 || candGrade <= 4)) return false;
+    if (/(?:고등|고교)/.test(bookText)) return false;
+  } else if (candGrade !== null && candGrade <= 6) {
+    return false;
+  }
+  if (candGrade === null) return true;
+  return Math.abs(candGrade - baseGrade) <= 1;
+}
+
+function getThkD2Prefix(thkCode: string | null | undefined): string | null {
+  if (!thkCode) return null;
+  const parts = thkCode.split("-");
+  if (parts.length >= 3) return parts.slice(0, 3).join("-");
+  if (parts.length >= 2) return parts.slice(0, 2).join("-");
+  return thkCode;
+}
+
 export function resolveTaxonomyTwinScope(
   q: Record<string, any>,
   idx: TaxonomyTwinIndex,
 ): TaxonomyTwinScope | null {
   const thkTaxId = sanitizeTaxCode(q?.thk_taxonomy_id) || null;
+  const baseGrade = inferGradeNumFromRow(q);
+  const withBaseGrade = (sc: TaxonomyTwinScope): TaxonomyTwinScope => ({ ...sc, baseGrade });
   const rawCodes = [q?.taxonomy_id, q?.item_id, q?.sub_taxonomy_id]
     .map(sanitizeTaxCode)
     .filter((c) => c && !c.startsWith("THK-"));
@@ -505,7 +569,7 @@ export function resolveTaxonomyTwinScope(
         const simCodes = sibItems.filter((sid) => !twinCodeSet.has(sid));
         if (!twinCodeSet.has(cat.category_id)) simCodes.push(cat.category_id);
 
-        return {
+        return withBaseGrade({
           exactTaxId: code,
           catId: cat.category_id,
           twinCodeSet,
@@ -518,7 +582,7 @@ export function resolveTaxonomyTwinScope(
           leafTitle: matchedItem?.depth6 || cat.depth5 || code,
           depth6Title: cat.depth5 || matchedItem?.depth6 || cat.category_id,
           thkTaxId,
-        };
+        });
       }
 
       const twinCodes = Array.from(new Set([cat.category_id, ...sibItems]));
@@ -537,7 +601,7 @@ export function resolveTaxonomyTwinScope(
         }
       }
       const simCodes = sameD4Cats.length > 0 ? [...sameD4Cats, ...sameD4Items] : twinCodes;
-      return {
+      return withBaseGrade({
         exactTaxId: code,
         catId: cat.category_id,
         twinCodeSet: new Set(twinCodes),
@@ -550,7 +614,7 @@ export function resolveTaxonomyTwinScope(
         leafTitle: cat.depth5 || cat.category_id,
         depth6Title: cat.depth4 || cat.depth5 || cat.category_id,
         thkTaxId,
-      };
+      });
     }
 
     const gk = makeD6GroupKey(cat);
@@ -586,7 +650,7 @@ export function resolveTaxonomyTwinScope(
     const simCodes = allD6Codes.filter((c) => !twinCodeSet.has(c));
     const otherGroupCats = groupCatIds.filter((cid) => hasExactLeaf || cid !== cat.category_id);
 
-    return {
+    return withBaseGrade({
       exactTaxId: code,
       catId: cat.category_id,
       twinCodeSet,
@@ -599,7 +663,7 @@ export function resolveTaxonomyTwinScope(
       leafTitle: matchedItem?.depth8 || cat.depth7 || cat.depth6 || cat.category_id,
       depth6Title: cat.depth6 || matchedItem?.depth6 || cat.depth5 || cat.category_id,
       thkTaxId,
-    };
+    });
   }
 
   if (rawCodes.length > 0) {
@@ -608,7 +672,7 @@ export function resolveTaxonomyTwinScope(
     const parts = catId.split("-");
     const prefix = parts.length >= 3 ? parts.slice(0, 3).join("-") : catId;
     const allD6Codes = Array.from(new Set([exactTaxId, catId, prefix]));
-    return {
+    return withBaseGrade({
       exactTaxId,
       catId,
       twinCodeSet: new Set([exactTaxId]),
@@ -621,13 +685,13 @@ export function resolveTaxonomyTwinScope(
       leafTitle: exactTaxId,
       depth6Title: prefix,
       thkTaxId,
-    };
+    });
   }
 
   if (thkTaxId) {
     const parts = thkTaxId.split("-");
-    const prefix = parts.length >= 2 ? parts.slice(0, 2).join("-") : thkTaxId;
-    return {
+    const prefix = parts.length >= 3 ? parts.slice(0, 3).join("-") : parts.slice(0, 2).join("-");
+    return withBaseGrade({
       exactTaxId: thkTaxId,
       catId: prefix,
       twinCodeSet: new Set([thkTaxId]),
@@ -636,26 +700,24 @@ export function resolveTaxonomyTwinScope(
       allD6Codes: Array.from(new Set([thkTaxId, prefix])),
       sqlPrefixes: [prefix],
       isGrade1Or2: false,
-      hasExactLeaf: parts.length >= 3,
+      hasExactLeaf: parts.length >= 4,
       leafTitle: thkTaxId,
       depth6Title: prefix,
       thkTaxId,
-    };
+    });
   }
 
   return null;
 }
 
-export function classifyCandidateByTaxonomy(
+function classifyCurriculumOnly(
   row: Record<string, any>,
   scope: TaxonomyTwinScope,
   idx: TaxonomyTwinIndex,
 ): TaxonomyRelationKind | null {
-  const isThkOnly = scope.exactTaxId.startsWith("THK-");
-  const candPrimary = isThkOnly
-    ? sanitizeTaxCode(row?.thk_taxonomy_id)
-    : sanitizeTaxCode(row?.taxonomy_id) || sanitizeTaxCode(row?.item_id);
-  const candItem = isThkOnly ? "" : sanitizeTaxCode(row?.item_id);
+  if (scope.exactTaxId.startsWith("THK-")) return null;
+  const candPrimary = sanitizeTaxCode(row?.taxonomy_id) || sanitizeTaxCode(row?.item_id);
+  const candItem = sanitizeTaxCode(row?.item_id);
   if (!candPrimary && !candItem) return null;
 
   if ((candPrimary && scope.twinCodeSet.has(candPrimary)) || (candItem && scope.twinCodeSet.has(candItem))) {
@@ -663,7 +725,7 @@ export function classifyCandidateByTaxonomy(
   }
 
   const codeToCheck = candPrimary || candItem;
-  const rCat = isThkOnly ? "" : resolveCategoryIdForTax(codeToCheck, idx);
+  const rCat = resolveCategoryIdForTax(codeToCheck, idx);
   const matchesPrefix = (code: string, pf: string) =>
     code === pf || code.startsWith(`${pf}-`) || code.startsWith(`${pf}_`);
 
@@ -676,6 +738,31 @@ export function classifyCandidateByTaxonomy(
   }
 
   return null;
+}
+
+export function classifyCandidateByTaxonomy(
+  row: Record<string, any>,
+  scope: TaxonomyTwinScope,
+  idx: TaxonomyTwinIndex,
+): TaxonomyRelationKind | null {
+  const currKind = classifyCurriculumOnly(row, scope, idx);
+  if (scope.thkTaxId) {
+    const candThk = sanitizeTaxCode(row?.thk_taxonomy_id);
+    if (candThk) {
+      const matchesPrefix = (code: string, pf: string) =>
+        code === pf || code.startsWith(`${pf}-`) || code.startsWith(`${pf}_`);
+      const isExactThk =
+        candThk === scope.thkTaxId ||
+        (scope.thkTaxId.split("-").length < 4 && matchesPrefix(candThk, scope.thkTaxId));
+      const d2Prefix = getThkD2Prefix(scope.thkTaxId);
+      const isSiblingD2 = Boolean(!isExactThk && d2Prefix && matchesPrefix(candThk, d2Prefix));
+      const gradeOk = currKind !== null || isThkGradeCompatible(scope.baseGrade, row);
+
+      if (isExactThk && gradeOk) return "TWIN";
+      if (isSiblingD2 && currKind !== "TWIN" && gradeOk) return "SIMILAR";
+    }
+  }
+  return currKind;
 }
 
 function diffToRank(diffRaw: unknown, solvingProb?: unknown): number {
@@ -733,14 +820,18 @@ export async function queryTwinAndSimilarCandidates(
   const excludeWorkbook = options?.excludeWorkbook ?? true;
 
   const queries: Array<PromiseLike<{ data: any[] | null; error?: any }>> = [];
-  if (scope.exactTaxId.startsWith("THK-")) {
-    for (const pf of scope.sqlPrefixes) {
-      const upperPf = pf.trim().toUpperCase();
-      if (upperPf) {
-        queries.push(db.from("question_db").select(selectCols).like("thk_taxonomy_id", `${upperPf}%`).limit(350));
-      }
+  if (scope.thkTaxId) {
+    queries.push(
+      db.from("question_db").select(selectCols).eq("thk_taxonomy_id", scope.thkTaxId).limit(500),
+    );
+    const thkD2 = getThkD2Prefix(scope.thkTaxId);
+    if (thkD2) {
+      queries.push(
+        db.from("question_db").select(selectCols).like("thk_taxonomy_id", `${thkD2}%`).limit(450),
+      );
     }
-  } else {
+  }
+  if (!scope.exactTaxId.startsWith("THK-")) {
     const allTargetCodes = Array.from(
       new Set([...scope.twinCodeSet, ...scope.allD6Codes].map((c) => c.trim().toUpperCase()).filter(Boolean)),
     ).slice(0, 300);
@@ -785,12 +876,53 @@ export async function queryTwinAndSimilarCandidates(
     return true;
   });
 
+  const thkD2 = getThkD2Prefix(scope.thkTaxId);
+  const scoreTwinPriority = (r: Record<string, any>): number => {
+    if (!scope.thkTaxId) return 0;
+    const ct = sanitizeTaxCode(r?.thk_taxonomy_id);
+    const curr = classifyCurriculumOnly(r, scope, idx);
+    if (ct && ct === scope.thkTaxId) {
+      if (curr === "TWIN") return 0;
+      if (curr === "SIMILAR") return 1;
+      return 2;
+    }
+    if (ct && thkD2 && ct.startsWith(thkD2)) return 5;
+    return 100;
+  };
+  const scoreSimPriority = (r: Record<string, any>): number => {
+    if (!scope.thkTaxId) return 0;
+    const ct = sanitizeTaxCode(r?.thk_taxonomy_id);
+    const curr = classifyCurriculumOnly(r, scope, idx);
+    if (ct && thkD2 && ct !== scope.thkTaxId && ct.startsWith(thkD2)) {
+      return curr === "SIMILAR" ? 0 : 1;
+    }
+    if (ct && ct === scope.thkTaxId) return 3;
+    return 100;
+  };
+
   const twins: Record<string, any>[] = [];
   const similars: Record<string, any>[] = [];
   for (const r of filtered) {
     const kind = classifyCandidateByTaxonomy(r, scope, idx);
-    if (kind === "TWIN") twins.push(r);
-    else if (kind === "SIMILAR") similars.push(r);
+    if (kind === "TWIN") {
+      twins.push(r);
+      // 교과 말단(TWIN)이 아니면서 동일 THK인 변형 문항은 유사(SIMILAR) 풀에도 우선 후보로 포함
+      if (
+        scope.thkTaxId &&
+        !scope.exactTaxId.startsWith("THK-") &&
+        sanitizeTaxCode(r?.thk_taxonomy_id) === scope.thkTaxId &&
+        classifyCurriculumOnly(r, scope, idx) !== "TWIN"
+      ) {
+        similars.push(r);
+      }
+    } else if (kind === "SIMILAR") {
+      similars.push(r);
+    }
+  }
+
+  if (scope.thkTaxId) {
+    twins.sort((a, b) => scoreTwinPriority(a) - scoreTwinPriority(b));
+    similars.sort((a, b) => scoreSimPriority(a) - scoreSimPriority(b));
   }
 
   return { twins, similars, scope };
@@ -873,6 +1005,7 @@ export async function matchClinicQuestionsByTaxonomy(params: {
   const scopesByTarget = new Map<string, TaxonomyTwinScope>();
   const allTwinCodes = new Set<string>();
   const allD6Codes = new Set<string>();
+  const allThkExactCodes = new Set<string>();
   const allThkPrefixes = new Set<string>();
 
   for (const id of cleanTargetIds) {
@@ -881,6 +1014,11 @@ export async function matchClinicQuestionsByTaxonomy(params: {
     const sc = resolveTaxonomyTwinScope(row, idx);
     if (!sc) continue;
     scopesByTarget.set(id, sc);
+    if (sc.thkTaxId) {
+      if (twinCount > 0 || simCount > 0) allThkExactCodes.add(sc.thkTaxId);
+      const d2 = getThkD2Prefix(sc.thkTaxId);
+      if (simCount > 0 && d2) allThkPrefixes.add(d2);
+    }
     if (sc.exactTaxId.startsWith("THK-")) {
       sc.sqlPrefixes.forEach((p) => allThkPrefixes.add(p));
     } else {
@@ -894,35 +1032,38 @@ export async function matchClinicQuestionsByTaxonomy(params: {
 
   const poolQueries: Array<PromiseLike<{ data: any[] | null; error?: any }>> = [];
   const twinArr = Array.from(allTwinCodes);
-  for (let i = 0; i < twinArr.length; i += 60) {
-    const chunk = twinArr.slice(i, i + 60);
+  for (let i = 0; i < twinArr.length; i += 150) {
+    const chunk = twinArr.slice(i, i + 150);
     poolQueries.push(
-      supabase
-        .from("question_db")
-        .select(lightCols)
-        .or(`taxonomy_id.in.(${chunk.join(",")}),item_id.in.(${chunk.join(",")})`)
-        .limit(600),
+      supabase.from("question_db").select(lightCols).in("taxonomy_id", chunk).limit(700),
+      supabase.from("question_db").select(lightCols).in("item_id", chunk).limit(700),
     );
   }
 
   const d6OnlyArr = Array.from(allD6Codes).filter((c) => !allTwinCodes.has(c));
-  for (let i = 0; i < d6OnlyArr.length; i += 60) {
-    const chunk = d6OnlyArr.slice(i, i + 60);
+  for (let i = 0; i < d6OnlyArr.length; i += 150) {
+    const chunk = d6OnlyArr.slice(i, i + 150);
     poolQueries.push(
-      supabase
-        .from("question_db")
-        .select(lightCols)
-        .or(`taxonomy_id.in.(${chunk.join(",")}),item_id.in.(${chunk.join(",")})`)
-        .limit(800),
+      supabase.from("question_db").select(lightCols).in("taxonomy_id", chunk).limit(800),
+      supabase.from("question_db").select(lightCols).in("item_id", chunk).limit(800),
     );
   }
 
-  if (allThkPrefixes.size > 0) {
-    const thkOr = Array.from(allThkPrefixes)
-      .slice(0, 12)
-      .map((pf) => `thk_taxonomy_id.ilike.${pf}%`)
-      .join(",");
-    if (thkOr) poolQueries.push(supabase.from("question_db").select(lightCols).or(thkOr).limit(400));
+  const thkExactArr = Array.from(allThkExactCodes);
+  for (let i = 0; i < thkExactArr.length; i += 150) {
+    const chunk = thkExactArr.slice(i, i + 150);
+    poolQueries.push(
+      supabase.from("question_db").select(lightCols).in("thk_taxonomy_id", chunk).limit(700),
+    );
+  }
+
+  for (const pf of Array.from(allThkPrefixes).slice(0, 12)) {
+    const upperPf = pf.trim().toUpperCase();
+    if (upperPf) {
+      poolQueries.push(
+        supabase.from("question_db").select(lightCols).like("thk_taxonomy_id", `${upperPf}%`).limit(450),
+      );
+    }
   }
 
   const poolResults = await Promise.all(poolQueries);
@@ -944,11 +1085,26 @@ export async function matchClinicQuestionsByTaxonomy(params: {
     return true;
   });
 
-  // 코드별 빠른 후보 버킷 인덱싱
+  // 코드별 빠른 후보 버킷 인덱싱 (교과 코드 + 사고력 thk_taxonomy_id 코드)
   const byPrimaryCode = new Map<string, Record<string, any>[]>();
   const byCatCode = new Map<string, Record<string, any>[]>();
+  const byThkCode = new Map<string, Record<string, any>[]>();
+  const byThkD2Code = new Map<string, Record<string, any>[]>();
   for (const r of latestPool) {
-    const pCode = sanitizeTaxCode(r.taxonomy_id) || sanitizeTaxCode(r.item_id) || sanitizeTaxCode(r.thk_taxonomy_id);
+    const thkCode = sanitizeTaxCode(r.thk_taxonomy_id);
+    if (thkCode) {
+      const tList = byThkCode.get(thkCode) || [];
+      tList.push(r);
+      byThkCode.set(thkCode, tList);
+      const d2 = getThkD2Prefix(thkCode);
+      if (d2) {
+        const d2List = byThkD2Code.get(d2) || [];
+        d2List.push(r);
+        byThkD2Code.set(d2, d2List);
+      }
+    }
+
+    const pCode = sanitizeTaxCode(r.taxonomy_id) || sanitizeTaxCode(r.item_id) || thkCode;
     if (!pCode) continue;
     const list1 = byPrimaryCode.get(pCode) || [];
     list1.push(r);
@@ -1008,9 +1164,17 @@ export async function matchClinicQuestionsByTaxonomy(params: {
     if (!sc) continue;
     const baseRank = diffToRank(baseRow.difficulty, baseRow.solving_probability);
 
-    // 1) 쌍둥이 추출 (동일 depth8 / 초1·2 동일 depth6)
+    // 1) 쌍둥이 추출 (thk_taxonomy_id 일치 최우선 -> 동일 depth8 / 초1·2 동일 depth6)
     if (twinCount > 0) {
       const twinSet = new Map<string, Record<string, any>>();
+      if (sc.thkTaxId) {
+        for (const r of byThkCode.get(sc.thkTaxId) || []) {
+          const qid = String(r.question_id || "").trim();
+          if (qid && !usedQids.has(qid) && classifyCandidateByTaxonomy(r, sc, idx) === "TWIN") {
+            twinSet.set(qid, r);
+          }
+        }
+      }
       for (const tc of sc.twinCodeSet) {
         for (const r of byPrimaryCode.get(tc) || []) {
           const qid = String(r.question_id || "").trim();
@@ -1019,10 +1183,12 @@ export async function matchClinicQuestionsByTaxonomy(params: {
           }
         }
       }
+      const twinScore = (r: Record<string, any>) => {
+        const isThk = Boolean(sc.thkTaxId && sanitizeTaxCode(r.thk_taxonomy_id) === sc.thkTaxId);
+        return (isThk ? 0 : 100) + scoreDiff(baseRank, diffToRank(r.difficulty, r.solving_probability));
+      };
       const twinCands = shuffleInPlace(Array.from(twinSet.values())).sort(
-        (a, b) =>
-          scoreDiff(baseRank, diffToRank(a.difficulty, a.solving_probability)) -
-          scoreDiff(baseRank, diffToRank(b.difficulty, b.solving_probability)),
+        (a, b) => twinScore(a) - twinScore(b),
       );
       let picked = 0;
       for (const c of twinCands) {
@@ -1033,9 +1199,24 @@ export async function matchClinicQuestionsByTaxonomy(params: {
       }
     }
 
-    // 2) 유사 추출 (depth8 다르고 depth6 동일 / 초1·2 depth6 다르고 depth5 동일)
+    // 2) 유사 추출 (사고력 중분류 THK-XX-YY 일치 최우선 -> 교과 depth6 / 초1·2 depth5 유사)
     if (simCount > 0) {
       const simSet = new Map<string, Record<string, any>>();
+      const thkD2 = getThkD2Prefix(sc.thkTaxId);
+      if (thkD2) {
+        for (const r of byThkD2Code.get(thkD2) || []) {
+          const qid = String(r.question_id || "").trim();
+          if (!qid || usedQids.has(qid)) continue;
+          const kind = classifyCandidateByTaxonomy(r, sc, idx);
+          const isThkVariation =
+            sc.thkTaxId &&
+            sanitizeTaxCode(r.thk_taxonomy_id) === sc.thkTaxId &&
+            classifyCurriculumOnly(r, sc, idx) !== "TWIN";
+          if (kind === "SIMILAR" || isThkVariation) {
+            simSet.set(qid, r);
+          }
+        }
+      }
       for (const scCode of sc.similarCodeSet) {
         for (const r of byPrimaryCode.get(scCode) || []) {
           const qid = String(r.question_id || "").trim();
@@ -1052,10 +1233,13 @@ export async function matchClinicQuestionsByTaxonomy(params: {
           }
         }
       }
+      const simScore = (r: Record<string, any>) => {
+        const candThk = sanitizeTaxCode(r.thk_taxonomy_id);
+        const isThkSim = Boolean(thkD2 && candThk && candThk.startsWith(thkD2));
+        return (isThkSim ? 0 : 100) + scoreDiff(baseRank, diffToRank(r.difficulty, r.solving_probability));
+      };
       const simCands = shuffleInPlace(Array.from(simSet.values())).sort(
-        (a, b) =>
-          scoreDiff(baseRank, diffToRank(a.difficulty, a.solving_probability)) -
-          scoreDiff(baseRank, diffToRank(b.difficulty, b.solving_probability)),
+        (a, b) => simScore(a) - simScore(b),
       );
       let picked = 0;
       for (const c of simCands) {
