@@ -1070,7 +1070,13 @@ export function buildLandscapeSlidesForPage(
     const qn = String(pr.question_number || "").trim();
     const subKey = `${pr.sub_num || 0}:${pr.sub_sub_num || 0}`;
     const last = probGroups[probGroups.length - 1];
-    if (last && last.qnum === qn && (pr.sub_num || 0) > 0 && !last.seenSubs.has(subKey)) {
+    if (
+      last &&
+      last.qnum === qn &&
+      (last.members[0]?.sub_num || 0) > 0 &&
+      (pr.sub_num || 0) > 0 &&
+      !last.seenSubs.has(subKey)
+    ) {
       last.members.push(pr);
       last.seenSubs.add(subKey);
     } else {

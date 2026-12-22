@@ -45,6 +45,7 @@ export interface QuestionMutationActor {
 
 export interface ResolvedQuestionPerms {
   accessEditor: boolean;
+  accessTaxonomyWorkbench: boolean;
   accessTwinReview: boolean;
   accessRecentQuestions: boolean;
   add: boolean;
@@ -76,6 +77,7 @@ export const QUESTION_FIELD_LABELS: Record<string, string> = {
   image_2_box: "문제 이미지 2 배율·영역",
   answer_image_box: "정답 이미지 배율·영역",
   taxonomy_id: "분류 코드 (Taxonomy)",
+  item_id: "말단 세부유형 코드 (Item)",
   taxonomy_name: "분류 단원명",
   sub_taxonomy_id: "보조 분류 코드",
   sub_taxonomy_name: "보조 분류명",
@@ -161,6 +163,7 @@ export function resolveQuestionPerms(actor: QuestionMutationActor): ResolvedQues
   if (actor.isStrictSuperAdmin) {
     return {
       accessEditor: true,
+      accessTaxonomyWorkbench: true,
       accessTwinReview: true,
       accessRecentQuestions: true,
       add: true,
@@ -176,6 +179,7 @@ export function resolveQuestionPerms(actor: QuestionMutationActor): ResolvedQues
   if (actor.roleUpper === "GUEST") {
     return {
       accessEditor: false,
+      accessTaxonomyWorkbench: false,
       accessTwinReview: false,
       accessRecentQuestions: true,
       add: false,
@@ -196,6 +200,7 @@ export function resolveQuestionPerms(actor: QuestionMutationActor): ResolvedQues
 
   return {
     accessEditor: hasAll || menus.includes("/taxonomy-editor"),
+    accessTaxonomyWorkbench: false,
     accessTwinReview:
       hasAll || menus.includes("/twin-review") || menus.includes("/taxonomy-editor"),
     accessRecentQuestions:
@@ -535,11 +540,13 @@ const QUESTION_DB_VARCHAR_OR_TEXT_COLS = new Set([
   "final_printed_page",
   "question_number",
   "taxonomy_id",
+  "item_id",
   "taxonomy_name",
   "sub_taxonomy_id",
   "sub_taxonomy_name",
   "thk_taxonomy_id",
   "thk_taxonomy_name",
+  "target_grade_code",
   "book_name",
   "source_book_name",
   "derivation_type",
@@ -708,7 +715,7 @@ export async function applyInPlaceQuestionDbPatch(params: {
         p_patch: cleanPatch,
       });
       if (!rpcErr) {
-        // 구버전 authorized_apply_question_patch 배포본에 is_human_verified / raw_source_tags 컬럼이 없을 수 있으므로 보강 반영 (잠금 트리거 대상 아님)
+        // 구버전 authorized_apply_question_patch 배포본에 is_human_verified / raw_source_tags / item_id / target_grade_code 컬럼이 없을 수 있으므로 보강 반영 (잠금 트리거 대상 아님)
         const postRpcMetaPatch: Record<string, any> = {};
         if (Object.prototype.hasOwnProperty.call(cleanPatch, "is_human_verified")) {
           postRpcMetaPatch.is_human_verified = Boolean(cleanPatch.is_human_verified);
@@ -716,11 +723,31 @@ export async function applyInPlaceQuestionDbPatch(params: {
         if (Object.prototype.hasOwnProperty.call(cleanPatch, "raw_source_tags")) {
           postRpcMetaPatch.raw_source_tags = cleanPatch.raw_source_tags;
         }
+        if (Object.prototype.hasOwnProperty.call(cleanPatch, "item_id")) {
+          postRpcMetaPatch.item_id = cleanPatch.item_id;
+        }
+        if (Object.prototype.hasOwnProperty.call(cleanPatch, "target_grade_code")) {
+          postRpcMetaPatch.target_grade_code = cleanPatch.target_grade_code;
+        }
         if (Object.keys(postRpcMetaPatch).length > 0) {
-          const { error: metaErr } = await db
+          let { error: metaErr } = await db
             .from("question_db")
             .update({ ...postRpcMetaPatch, updated_at: new Date().toISOString() })
             .eq("question_id", questionId);
+          if (metaErr && (Object.prototype.hasOwnProperty.call(postRpcMetaPatch, "item_id") || Object.prototype.hasOwnProperty.call(postRpcMetaPatch, "target_grade_code"))) {
+            const safeFallbackPatch = { ...postRpcMetaPatch };
+            delete safeFallbackPatch.item_id;
+            delete safeFallbackPatch.target_grade_code;
+            metaErr =
+              Object.keys(safeFallbackPatch).length > 0
+                ? (
+                    await db
+                      .from("question_db")
+                      .update({ ...safeFallbackPatch, updated_at: new Date().toISOString() })
+                      .eq("question_id", questionId)
+                  ).error
+                : null;
+          }
           if (metaErr) {
             await deleteTriggerLogsAfter(db, questionId, prevLogId);
             return { ok: false, error: metaErr.message };

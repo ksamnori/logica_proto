@@ -64,7 +64,52 @@ export default function TaxonomyEditorPage() {
   const [autoFetchOnSelect, setAutoFetchOnSelect] = React.useState(true);
   const [recentBooks, setRecentBooks] = React.useState<string[]>([]);
   const [questionTextFilter, setQuestionTextFilter] = React.useState("");
+  const [isStrictSuperAdminViewer, setIsStrictSuperAdminViewer] = React.useState(false);
   const pickerRef = React.useRef<HTMLDivElement>(null);
+  const deepLinkHandledRef = React.useRef(false);
+  const pendingDeepLinkQidRef = React.useRef<string>("");
+
+  React.useEffect(() => {
+    try {
+      const role = (localStorage.getItem("logica_instructor_role") || "").trim().toUpperCase();
+      const pos = (localStorage.getItem("logica_instructor_position") || "").trim();
+      setIsStrictSuperAdminViewer(
+        role !== "TEACHER" &&
+          (role === "SUPER_ADMIN" || pos.includes("최고관리자") || pos.includes("대장"))
+      );
+    } catch {}
+  }, []);
+
+  React.useEffect(() => {
+    if (deepLinkHandledRef.current || !isAuthorized) return;
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const qBook = sp.get("book")?.trim() || "";
+      const qId = sp.get("qid")?.trim() || "";
+      deepLinkHandledRef.current = true;
+      if (qBook) {
+        pendingDeepLinkQidRef.current = qId;
+        setSelectedBook(qBook);
+        fetchQuestions(qBook);
+      }
+    } catch {}
+  }, [isAuthorized, setSelectedBook, fetchQuestions]);
+
+  React.useEffect(() => {
+    const targetQid = pendingDeepLinkQidRef.current;
+    if (!targetQid || !Array.isArray(questions) || questions.length === 0) return;
+    const hit = questions.find(
+      (q: any) => String(q?.question_id || "").trim().toLowerCase() === targetQid.toLowerCase()
+    );
+    if (hit) {
+      pendingDeepLinkQidRef.current = "";
+      handleQuestionClick(hit);
+      setTimeout(() => {
+        const el = document.getElementById(`q-list-${hit.question_id}`);
+        if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 120);
+    }
+  }, [questions, handleQuestionClick]);
 
   React.useEffect(() => {
     setOnlyDupQuestions(false);
@@ -916,6 +961,29 @@ export default function TaxonomyEditorPage() {
           <p className="text-sm font-bold text-slate-500 mt-1">AI 자동 분류가 미흡한 문제를 확인하고, 정확한 8단계 뎁스로 업데이트 하거나 문항을 직접 수정합니다.</p>
         </div>
         <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          {isStrictSuperAdminViewer && (
+            <Link
+              href={
+                selectedBook &&
+                !(
+                  /(?:로지카|LOGICA)/i.test(selectedBook) &&
+                  !/(?:추가\s*문제|추가\s*문항|_추가|추가_|쌍둥이|TWIN|유사|SIMILAR|파생|테스트|평가)/i.test(
+                    selectedBook
+                  )
+                )
+                  ? `/taxonomy-workbench?book=${encodeURIComponent(selectedBook)}${
+                      selectedQuestion?.question_id
+                        ? `&qid=${encodeURIComponent(String(selectedQuestion.question_id))}`
+                        : ""
+                    }`
+                  : "/taxonomy-workbench"
+              }
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition-colors shadow-2xs"
+            >
+              <span>🧭</span>
+              <span>분류 정밀 워크벤치 ↗</span>
+            </Link>
+          )}
           <Link
             href="/recent-questions"
             className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-bold bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 transition-colors shadow-2xs"
