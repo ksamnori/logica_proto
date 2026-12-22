@@ -512,15 +512,37 @@ export async function handleBoardPreviewGet(req: NextRequest) {
     return jsonError(403, "대외비 진단평가·입학테스트 교재는 미리보기 대상에서 제외됩니다.");
   }
 
+  // 연결된 최신 원고 배치(ingest_batch)를 textbook_question 조회보다 반드시 먼저 확인:
+  // 반영(PROCESSING) 막바지(예: 54/55번째 문항 적재 중)에 textbook_question 을 읽은 뒤 1~2초 후 ingest_batch 가 APPLIED 로 바뀌면
+  // 마지막 문항(예: p.87 도전2)이 빠진 채 apply_in_progress=false 로 내려가 자동 갱신이 멈추는 레이스 컨디션을 원천 차단합니다.
+  let linkedBatchId: string | null = null;
+  let linkedBatchApplying = false;
+  let preLinkedBatchStats: Record<string, any> = {};
+  if (resolvedBookId) {
+    const { data: linkedBatches } = await db
+      .from("ingest_batch")
+      .select("batch_id, status, stats")
+      .eq("target_book_id", resolvedBookId)
+      .in("status", ["APPLIED", "PROCESSING", "REVIEW"])
+      .order("created_at", { ascending: false })
+      .limit(1);
+    if (linkedBatches && linkedBatches[0]?.batch_id) {
+      linkedBatchId = String(linkedBatches[0].batch_id);
+      linkedBatchApplying = String(linkedBatches[0].status || "").toUpperCase() === "PROCESSING";
+      preLinkedBatchStats = asObject(linkedBatches[0].stats);
+    }
+  }
+
   // textbook_question 수록 정보 로드
   const placementsByQid = new Map<string, Record<string, any>>();
+  const placedPlacementKeys = new Set<string>();
   const tqSlidePlansByPage: Record<string, string[][]> = {};
   const tqImageScales: Record<string, number> = {};
   const tqItemGaps: Record<string, number> = {};
   if (resolvedBookId) {
     const { data: tqRows } = await db
       .from("textbook_question")
-      .select("question_id, page_number, question_number, sub_num, sub_sub_num, sort_order, corner_name, raw_metadata")
+      .select("question_id, placement_key, page_number, question_number, sub_num, sub_sub_num, sort_order, corner_name, raw_metadata")
       .eq("book_id", resolvedBookId)
       .order("page_number", { ascending: true })
       .order("sort_order", { ascending: true })
@@ -528,6 +550,9 @@ export async function handleBoardPreviewGet(req: NextRequest) {
     for (const row of tqRows || []) {
       if (row?.question_id) {
         placementsByQid.set(String(row.question_id).trim(), row);
+      }
+      if (row?.placement_key) {
+        placedPlacementKeys.add(String(row.placement_key).trim());
       }
       const pgNum = Number(row?.page_number) || 0;
       const rm = asObject(row?.raw_metadata);
@@ -556,7 +581,7 @@ export async function handleBoardPreviewGet(req: NextRequest) {
 
   // book_name / source_book_name 직접 매칭 문항 병합
   // 단, 원고 검수로 수록(textbook_question)이 관리되는 초안(DRAFT) 교재는 textbook_question 만을 단일 기준으로 삼아 고아 문항 혼입을 방지
-  const isManagedDraft = targetBook?.edition_status === "DRAFT" && placementsByQid.size > 0;
+  const isManagedDraft = targetBook?.edition_status === "DRAFT" && (placementsByQid.size > 0 || linkedBatchApplying);
   if (resolvedTitle && !isManagedDraft) {
     const [{ data: directA }, { data: directB }] = await Promise.all([
       db.from("question_db").select("*").eq("book_name", resolvedTitle).limit(1500),
@@ -581,14 +606,12 @@ export async function handleBoardPreviewGet(req: NextRequest) {
     }
   );
 
-  const problems = sortPreviewProblems(
-    latestBookQuestions
-      .filter((q) => !q.parent_question_id || placementsByQid.has(String(q.question_id).trim()))
-      .map((q, idx) => {
-        const qid = String(q.question_id).trim();
-        return normalizeProblemRecord(q, placementsByQid.get(qid) || null, idx);
-      })
-  );
+  const normalizedProblemsList = latestBookQuestions
+    .filter((q) => !q.parent_question_id || placementsByQid.has(String(q.question_id).trim()))
+    .map((q, idx) => {
+      const qid = String(q.question_id).trim();
+      return normalizeProblemRecord(q, placementsByQid.get(qid) || null, idx);
+    });
 
   // 비문항(question_db_n) 조회 — 개별 숨김(is_hidden=true) 항목도 함께 내려주어 화면에서 On/Off 및 복구 가능하게 함
   let nonProblems: Array<Record<string, any>> = [];
@@ -604,10 +627,7 @@ export async function handleBoardPreviewGet(req: NextRequest) {
       .order("sort_order", { ascending: true })
       .limit(500);
     if (!npErr && Array.isArray(npRows)) {
-      nonProblems = reconcileChallengeStrategyNonProblems(
-        npRows.map((np, idx) => normalizeNonProblemRecord(np, idx)),
-        problems
-      );
+      nonProblems = npRows.map((np, idx) => normalizeNonProblemRecord(np, idx));
       for (const np of npRows) {
         const pgNum = parsePageInt(np);
         const tags = asObject(np?.raw_source_tags);
@@ -621,43 +641,78 @@ export async function handleBoardPreviewGet(req: NextRequest) {
     }
   }
 
-  // 연결된 최신 원고 배치(ingest_batch) 및 커트(SKIP)된 문항 목록 조회 (초안 교재에서도 1클릭 복구 및 반영 중 비문항 폴백 지원)
-  let linkedBatchId: string | null = null;
-  let linkedBatchApplying = false;
+  // 연결된 원고 배치의 커트(SKIP) 문항 조회 + 반영 중(PROCESSING) 아직 적재되지 않은 뒷쪽 문항·비문항 즉시 폴백 보강
   const batchSlidePlansByPage: Record<string, string[][]> = {};
   let batchImageScales: Record<string, number> = {};
   let batchItemGaps: Record<string, number> = {};
   let cutProblems: Array<Record<string, any>> = [];
-  if (resolvedBookId) {
-    const { data: linkedBatches } = await db
-      .from("ingest_batch")
-      .select("batch_id, status, stats")
-      .eq("target_book_id", resolvedBookId)
-      .in("status", ["APPLIED", "PROCESSING", "REVIEW"])
-      .order("created_at", { ascending: false })
-      .limit(1);
-    if (linkedBatches && linkedBatches[0]?.batch_id) {
-      linkedBatchId = String(linkedBatches[0].batch_id);
-      linkedBatchApplying = String(linkedBatches[0].status || "").toUpperCase() === "PROCESSING";
-      const lbStats = asObject(linkedBatches[0].stats);
-      // 초안 반영(PROCESSING) 도중에는 문항(150+건)이 먼저 적재되고 question_db_n 이 마지막에 적재되므로,
-      // 아직 question_db_n 이 비어 있으면 배치 stats.non_problems 를 즉시 폴백으로 내려주어 개념 노트 누락을 원천 차단
-      if (nonProblems.length === 0 && Array.isArray(lbStats.non_problems) && lbStats.non_problems.length > 0) {
-        nonProblems = reconcileChallengeStrategyNonProblems(
-          lbStats.non_problems
-            .filter((np: any) => np && String(np.content || "").trim())
-            .map((np: any, idx: number) => normalizeNonProblemRecord(np, idx))
-            .sort((a: any, b: any) => a.page_number - b.page_number || a.sort_order - b.sort_order),
-          problems
+  if (linkedBatchId) {
+    const lbStats = preLinkedBatchStats;
+    const rawBp = asObject(lbStats.board_slide_plans);
+    for (const [pgKey, rawMat] of Object.entries(rawBp)) {
+      const cleanPlan = sanitizeSlideGroupMatrix(rawMat);
+      if (cleanPlan) batchSlidePlansByPage[String(pgKey)] = cleanPlan;
+    }
+    batchImageScales = sanitizeImageScalesMap(lbStats.board_image_scales);
+    batchItemGaps = sanitizeItemGapsMap(lbStats.board_item_gaps);
+
+    if (linkedBatchApplying) {
+      // 반영 진행 중에는 대기실(question_ingest_staging) 전체를 읽어 아직 textbook_question 에 들어오지 않은 뒷쪽 문항(예: 도전2)도 누락 없이 즉시 표시
+      const { data: allStRows } = await db
+        .from("question_ingest_staging")
+        .select("staging_id, placement_key, matched_question_id, decision, payload")
+        .eq("batch_id", linkedBatchId)
+        .order("staging_id", { ascending: true });
+      const skippedRows: any[] = [];
+      const existingQidsInList = new Set(normalizedProblemsList.map((p) => String(p.question_id || "").trim()));
+      for (let sIdx = 0; sIdx < (allStRows || []).length; sIdx++) {
+        const sr: any = allStRows![sIdx];
+        if (String(sr.decision || "").toUpperCase() === "SKIP") {
+          skippedRows.push(sr);
+          continue;
+        }
+        const pk = String(sr.placement_key || "").trim();
+        const mId = String(sr.matched_question_id || "").trim();
+        if ((pk && placedPlacementKeys.has(pk)) || (mId && existingQidsInList.has(mId))) {
+          continue;
+        }
+        const pl = asObject(sr.payload);
+        const fallbackProb = normalizeProblemRecord(
+          {
+            ...pl,
+            pipeline_question_id: pl.question_id || null,
+            question_id: mId || `staging-${sr.staging_id}`,
+            staging_id: sr.staging_id,
+          },
+          null,
+          normalizedProblemsList.length + sIdx
+        );
+        if (!isConfidentialQuestionObj(fallbackProb)) {
+          normalizedProblemsList.push(fallbackProb);
+          existingQidsInList.add(String(fallbackProb.question_id));
+        }
+      }
+      if (skippedRows.length > 0) {
+        cutProblems = sortPreviewProblems(
+          skippedRows
+            .map((sr: any, idx: number) => {
+              const pl = asObject(sr.payload);
+              const mId = String(sr.matched_question_id || "").trim();
+              return normalizeProblemRecord(
+                {
+                  ...pl,
+                  pipeline_question_id: pl.question_id || null,
+                  question_id: mId || `staging-${sr.staging_id}`,
+                  staging_id: sr.staging_id,
+                },
+                null,
+                idx
+              );
+            })
+            .filter((p) => !isConfidentialQuestionObj(p))
         );
       }
-      const rawBp = asObject(lbStats.board_slide_plans);
-      for (const [pgKey, rawMat] of Object.entries(rawBp)) {
-        const cleanPlan = sanitizeSlideGroupMatrix(rawMat);
-        if (cleanPlan) batchSlidePlansByPage[String(pgKey)] = cleanPlan;
-      }
-      batchImageScales = sanitizeImageScalesMap(lbStats.board_image_scales);
-      batchItemGaps = sanitizeItemGapsMap(lbStats.board_item_gaps);
+    } else {
       const { data: skippedRows } = await db
         .from("question_ingest_staging")
         .select("staging_id, matched_question_id, payload")
@@ -685,7 +740,30 @@ export async function handleBoardPreviewGet(req: NextRequest) {
         );
       }
     }
+
+    // 초안 반영(PROCESSING) 도중 아직 question_db_n 적재가 완료되지 않았으면 배치 stats.non_problems 를 폴백 병합
+    if (Array.isArray(lbStats.non_problems) && lbStats.non_problems.length > 0) {
+      const includedBatchNps = lbStats.non_problems.filter(
+        (np: any) => np && String(np.content || "").trim() && String(np.decision || "INCLUDE").toUpperCase() !== "SKIP"
+      );
+      if (nonProblems.length === 0 || (linkedBatchApplying && nonProblems.length < includedBatchNps.length)) {
+        const seenNpPks = new Set(nonProblems.map((n) => String(n.placement_key || "").trim()).filter(Boolean));
+        const extraNps = lbStats.non_problems
+          .filter((np: any) => {
+            if (!np || !String(np.content || "").trim()) return false;
+            const pk = String(np.placement_key || "").trim();
+            return !pk || !seenNpPks.has(pk);
+          })
+          .map((np: any, idx: number) => normalizeNonProblemRecord(np, nonProblems.length + idx));
+        nonProblems = [...nonProblems, ...extraNps].sort(
+          (a: any, b: any) => a.page_number - b.page_number || a.sort_order - b.sort_order
+        );
+      }
+    }
   }
+
+  const problems = sortPreviewProblems(normalizedProblemsList);
+  nonProblems = reconcileChallengeStrategyNonProblems(nonProblems, problems);
 
   // 해당 문항들의 말단 분류(E3+ depth8=쌍둥이 / depth6=유사, E1·2 depth6=쌍둥이 / depth5=유사) 기반 쌍둥이·유사 문항 조회 (본교재·워크북 제외)
   const twinsByParent: Record<string, Array<Record<string, any>>> = {};
