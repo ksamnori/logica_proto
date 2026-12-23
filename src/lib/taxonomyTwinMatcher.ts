@@ -66,6 +66,12 @@ const INDEX_TTL_MS = 15 * 60 * 1000;
 const NON_MAIN_BOOK_KEYWORDS_RE =
   /(?:추가\s*문제|추가\s*문항|_추가|추가_|추가|쌍둥이|TWIN|유사|SIMILAR|워크북|WORKBOOK|부교재|연산|주간\s*테스트|중간\s*테스트|분기\s*테스트|단원\s*테스트|단원\s*평가|입학\s*테스트|진단\s*평가|테스트|평가|보충|클리닉|프린트|모의고사|기출)/i;
 const DERIVATIVE_OR_EXTRA_KEYWORDS_RE = /(?:추가\s*문제|추가\s*문항|_추가|추가_|추가|쌍둥이|TWIN|유사|SIMILAR)/i;
+const ASSESSMENT_BOOK_OR_PDF_RE =
+  /(?:입학\s*테스트|진단\s*평가|주간\s*테스트|주간\s*평가|중간\s*평가|중간\s*테스트|분기\s*평가|분기\s*테스트|단원\s*평가|단원\s*테스트|월간\s*평가|월간\s*테스트|기말\s*평가|기말\s*테스트|총괄\s*평가|성취도\s*평가|학력\s*평가|형성\s*평가|수행\s*평가|경시\s*대회|초등\s*경시|중등\s*경시|(?:^|[\s_.\-\[(])경시(?:[\s_.\-\])\d]|$)|모의고사|테스트지)/i;
+const EXTRA_BOOK_RE = /(?:추가\s*문제|추가\s*문항|_추가|추가_)/i;
+const COMPANION_TWIN_BUNDLE_RE = /\s+(?:쌍둥이|유사|TWIN|SIMILAR)$/i;
+const MANUAL_BUCKET_RE = /(?:^|[\s(])(?:수동\s*입력|수동\s*추가|직접\s*입력|문제은행\s*\(수동\))/i;
+const DERIVED_BANK_RE = /^문제은행\s*\((?:파생|AI)\)/i;
 
 const BOGUS_EMPTY_CATEGORY_IDS = new Set<string>([
   "E222-03-04",
@@ -425,45 +431,147 @@ export function resolveCategoryIdForTax(rawTax: unknown, idx: TaxonomyTwinIndex)
 
 const DERIVED_TAGS = new Set(["DERIVED", "AI_GENERATED", "파생", "TWIN", "쌍둥이", "유사", "SIMILAR"]);
 
-export function isWorkbookRow(q: any, idx: TaxonomyTwinIndex): boolean {
-  if (!q) return false;
-  const deriv = String(q.derivation_type || q.problem_type || "").trim().toUpperCase();
-  if (DERIVED_TAGS.has(deriv)) return false;
-  if (/-[TS]\d+$/i.test(String(q.question_number || "").trim())) return false;
+function parseTagsObject(raw: unknown): Record<string, any> {
+  if (!raw) return {};
+  if (typeof raw === "object" && !Array.isArray(raw)) return raw as Record<string, any>;
+  if (typeof raw === "string") {
+    const t = raw.trim();
+    if (t.startsWith("{") && t.endsWith("}")) {
+      try {
+        const p = JSON.parse(t);
+        return p && typeof p === "object" && !Array.isArray(p) ? p : {};
+      } catch {
+        return {};
+      }
+    }
+  }
+  return {};
+}
 
+export function isAssessmentRow(q: any): boolean {
+  if (!q) return false;
+  if (isConfidentialQuestionObj(q)) return true;
   const bn = String(q.book_name || "").normalize("NFC").trim();
   const sbn = String(q.source_book_name || "").normalize("NFC").trim();
   const pdf = String(q.pdf_source || "").normalize("NFC").trim();
-  const combined = `${bn} ${sbn} ${pdf}`.trim();
-  if (DERIVATIVE_OR_EXTRA_KEYWORDS_RE.test(combined)) return false;
+  if (ASSESSMENT_BOOK_OR_PDF_RE.test(`${bn} ${sbn} ${pdf}`)) return true;
+  const tags = parseTagsObject(q.raw_source_tags);
+  const gfBook = String(tags?.generated_from?.book_name || "").normalize("NFC").trim();
+  if (gfBook && ASSESSMENT_BOOK_OR_PDF_RE.test(gfBook)) return true;
+  return false;
+}
 
+export function isWorkbookRow(q: any, idx: TaxonomyTwinIndex): boolean {
+  if (!q) return false;
   const realQid = String(q.question_id || "").trim().replace(/_added_\d+$/, "");
-  if (idx.workbookQuestionIds.has(realQid)) return true;
-  if (bn && idx.workbookBookTitles.has(bn)) return true;
-  if (sbn && idx.workbookBookTitles.has(sbn)) return true;
-  if (/(?:워크북|WORKBOOK)/i.test(combined)) return true;
+  if (realQid && idx.workbookQuestionIds.has(realQid)) return true;
+
+  const bn = String(q.book_name || "").normalize("NFC").trim();
+  const sbn = String(q.source_book_name || "").normalize("NFC").trim();
+  const effBook = bn || sbn;
+  if (EXTRA_BOOK_RE.test(effBook) || COMPANION_TWIN_BUNDLE_RE.test(effBook) || DERIVED_BANK_RE.test(effBook)) {
+    return false;
+  }
+  if (effBook && idx.workbookBookTitles.has(effBook)) return true;
+  if (/(?:워크북|WORKBOOK)/i.test(`${bn} ${sbn}`)) return true;
   return false;
 }
 
 export function isMainTextbookRow(q: any, idx: TaxonomyTwinIndex): boolean {
   if (!q) return false;
-  if (isWorkbookRow(q, idx)) return false;
-  const deriv = String(q.derivation_type || q.problem_type || "").trim().toUpperCase();
-  if (DERIVED_TAGS.has(deriv)) return false;
-  if (/-[TS]\d+$/i.test(String(q.question_number || "").trim())) return false;
+  if (isWorkbookRow(q, idx) || isAssessmentRow(q)) return false;
+
+  const realQid = String(q.question_id || "").trim().replace(/_added_\d+$/, "");
+  if (realQid && idx.mainQuestionIds.has(realQid)) return true;
 
   const bn = String(q.book_name || "").normalize("NFC").trim();
   const sbn = String(q.source_book_name || "").normalize("NFC").trim();
   const pdf = String(q.pdf_source || "").normalize("NFC").trim();
+  const effBook = bn || sbn;
+  if (EXTRA_BOOK_RE.test(effBook) || COMPANION_TWIN_BUNDLE_RE.test(effBook) || DERIVED_BANK_RE.test(effBook)) {
+    return false;
+  }
+  if (effBook && idx.mainBookTitles.has(effBook)) return true;
+
   const combined = `${bn} ${sbn} ${pdf}`.trim();
   if (NON_MAIN_BOOK_KEYWORDS_RE.test(combined)) return false;
-
-  const realQid = String(q.question_id || "").trim().replace(/_added_\d+$/, "");
-  if (idx.mainQuestionIds.has(realQid)) return true;
-  if (bn && idx.mainBookTitles.has(bn)) return true;
-  if (sbn && idx.mainBookTitles.has(sbn)) return true;
-  if (/(?:로지카|LOGICA|본교재|주교재)/i.test(combined)) return true;
+  if (/(?:로지카|LOGICA|본교재|주교재|문제해결사|풀업|pull\s*up|블랙라벨|최상위|원리셈|교과셈)/i.test(combined)) return true;
   return false;
+}
+
+/**
+ * 본교재·워크북·평가문제를 전면 차단하고,
+ * [추가문제 + 최근 6배수 문제 + 학원 AI생성 문제 + 수동 입력 문제] 4대 출처만 허용하는 엄격 필터
+ */
+export function isAllowedTwinCandidatePoolRow(q: any, idx: TaxonomyTwinIndex): boolean {
+  if (!q) return false;
+  if (isAssessmentRow(q) || isWorkbookRow(q, idx) || isMainTextbookRow(q, idx)) return false;
+
+  const bn = String(q.book_name || "").normalize("NFC").trim();
+  const sbn = String(q.source_book_name || "").normalize("NFC").trim();
+  const pdf = String(q.pdf_source || "").normalize("NFC").trim();
+  const effBook = bn || sbn;
+  const dt = String(q.derivation_type || "").trim().toUpperCase();
+  const qnum = String(q.question_number || "").trim();
+  const tags = parseTagsObject(q.raw_source_tags);
+  const genBy = String(tags.generated_by || tags.origin_method || "").trim().toUpperCase();
+  const genVia = String(tags.generated_via || "").trim().toUpperCase();
+
+  if (genVia === "ANTIGRAVITY_AGENT_QUOTA" || (typeof tags.variant_slot === "number" && Boolean(tags.difficulty_shift))) {
+    return true;
+  }
+  if (
+    genBy === "MANUAL_ADD" ||
+    genBy === "MANUAL_CROP" ||
+    genBy === "HUMAN_CROP" ||
+    genBy === "MANUAL" ||
+    genBy === "HUMAN" ||
+    Boolean(tags.added_from_screen) ||
+    MANUAL_BUCKET_RE.test(effBook) ||
+    (!effBook && !pdf && qnum.toUpperCase() === "NEW")
+  ) {
+    return true;
+  }
+  if (genBy === "AI" || dt === "AI_GENERATED" || DERIVED_BANK_RE.test(effBook)) {
+    return true;
+  }
+  if (EXTRA_BOOK_RE.test(effBook)) {
+    return true;
+  }
+  if (
+    COMPANION_TWIN_BUNDLE_RE.test(effBook) &&
+    (DERIVED_TAGS.has(dt) || /-(?:TWIN|SIMILAR|T|S)\d+$/i.test(qnum))
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isDirectSourceOfTarget(cand: Record<string, any>, sourceIdSetLower: Set<string>): boolean {
+  if (sourceIdSetLower.size === 0) return false;
+  const srcCol = String(cand?.source_question_id || "").trim().replace(/_added_\d+$/i, "").toLowerCase();
+  if (srcCol && sourceIdSetLower.has(srcCol)) return true;
+  const parCol = String(cand?.parent_question_id || "").trim().replace(/_added_\d+$/i, "").toLowerCase();
+  if (parCol && sourceIdSetLower.has(parCol)) return true;
+  const tags = parseTagsObject(cand?.raw_source_tags);
+  const gfId = String(tags?.generated_from?.question_id || "").trim().replace(/_added_\d+$/i, "").toLowerCase();
+  if (gfId && sourceIdSetLower.has(gfId)) return true;
+  return false;
+}
+
+function inferDirectSourceVariantKind(cand: Record<string, any>): TaxonomyRelationKind {
+  const tags = parseTagsObject(cand?.raw_source_tags);
+  const rawTwinType = String(tags.twin_type || "").trim().toUpperCase();
+  if (rawTwinType === "유사" || rawTwinType === "SIMILAR") return "SIMILAR";
+  if (rawTwinType === "쌍둥이" || rawTwinType === "TWIN") return "TWIN";
+  const slot = Number(tags.variant_slot);
+  if (Number.isFinite(slot) && slot >= 4) return "SIMILAR";
+  if (Number.isFinite(slot) && slot >= 1 && slot <= 3) return "TWIN";
+  const dt = String(cand?.derivation_type || "").trim().toUpperCase();
+  if (dt === "유사" || dt === "SIMILAR") return "SIMILAR";
+  const qnum = String(cand?.question_number || "").trim();
+  if (/-(?:SIMILAR|S)\d+$/i.test(qnum)) return "SIMILAR";
+  return "TWIN";
 }
 
 function inferGradeNumFromRow(row: Record<string, any> | null | undefined): number | null {
@@ -803,16 +911,32 @@ export async function queryTwinAndSimilarCandidates(
 }> {
   const idx = options?.index || (await getTaxonomyTwinIndex(db));
   const scope = resolveTaxonomyTwinScope(targetRow, idx);
-  if (!scope) return { twins: [], similars: [], scope: null };
+  const baseQid = String(targetRow?.question_id || "").trim().replace(/_added_\d+$/, "");
+  const baseOriginId = String(targetRow?.origin_question_id || "").trim().replace(/_added_\d+$/, "");
+  const sourceLookupIds = [baseQid, baseOriginId].filter(
+    (id) => id && !["null", "undefined", "fallback"].includes(id.toLowerCase()),
+  );
+  const sourceIdSetLower = new Set(sourceLookupIds.map((id) => id.toLowerCase()));
+
+  if (!scope && sourceLookupIds.length === 0) return { twins: [], similars: [], scope: null };
 
   const selectCols = options?.selectCols || "*";
-  const baseQid = String(targetRow?.question_id || "").trim().replace(/_added_\d+$/, "");
   const excludeIds = options?.excludeIds || new Set<string>();
   const excludeMain = options?.excludeMain ?? true;
   const excludeWorkbook = options?.excludeWorkbook ?? true;
 
   const queries: Array<PromiseLike<{ data: any[] | null; error?: any }>> = [];
-  if (scope.thkTaxId) {
+  if (sourceLookupIds.length > 0) {
+    queries.push(
+      Promise.resolve(
+        db.from("question_db").select(selectCols).in("source_question_id", sourceLookupIds).limit(200),
+      ).catch(() => ({ data: null, error: true })),
+      Promise.resolve(
+        db.from("question_db").select(selectCols).in("parent_question_id", sourceLookupIds).limit(200),
+      ).catch(() => ({ data: null, error: true })),
+    );
+  }
+  if (scope?.thkTaxId) {
     queries.push(
       db.from("question_db").select(selectCols).eq("thk_taxonomy_id", scope.thkTaxId).limit(500),
     );
@@ -823,7 +947,7 @@ export async function queryTwinAndSimilarCandidates(
       );
     }
   }
-  if (!scope.exactTaxId.startsWith("THK-")) {
+  if (scope && !scope.exactTaxId.startsWith("THK-")) {
     const allTargetCodes = Array.from(
       new Set([...scope.twinCodeSet, ...scope.allD6Codes].map((c) => c.trim().toUpperCase()).filter(Boolean)),
     ).slice(0, 300);
@@ -854,7 +978,7 @@ export async function queryTwinAndSimilarCandidates(
       const qid = String(r?.question_id || "").trim().replace(/_added_\d+$/, "");
       if (!qid || qid === baseQid || excludeIds.has(qid)) continue;
       if (r.is_hidden === true || r.is_hidden === "Y" || r.is_hidden === "true") continue;
-      if (isConfidentialQuestionObj(r)) continue;
+      if (isAssessmentRow(r)) continue;
       if (!rawMap.has(qid)) rawMap.set(qid, r);
     }
   }
@@ -862,15 +986,18 @@ export async function queryTwinAndSimilarCandidates(
   const lineage = options?.lineage || (await fetchSupersededLineageInfo(db));
   const latestPool = filterLatestQuestionsAcrossPool(Array.from(rawMap.values()), { lineage });
 
-  let filtered = latestPool.filter((r) => {
+  const filtered = latestPool.filter((r) => {
+    if (isAssessmentRow(r)) return false;
+    if (excludeMain && excludeWorkbook) return isAllowedTwinCandidatePoolRow(r, idx);
     if (excludeMain && isMainTextbookRow(r, idx)) return false;
     if (excludeWorkbook && isWorkbookRow(r, idx)) return false;
     return true;
   });
 
-  const thkD2 = getThkD2Prefix(scope.thkTaxId);
+  const thkD2 = getThkD2Prefix(scope?.thkTaxId);
   const scoreTwinPriority = (r: Record<string, any>): number => {
-    if (!scope.thkTaxId) return 0;
+    if (isDirectSourceOfTarget(r, sourceIdSetLower)) return -30;
+    if (!scope?.thkTaxId) return 0;
     const ct = sanitizeTaxCode(r?.thk_taxonomy_id);
     const curr = classifyCurriculumOnly(r, scope, idx);
     if (ct && ct === scope.thkTaxId) {
@@ -882,7 +1009,8 @@ export async function queryTwinAndSimilarCandidates(
     return 100;
   };
   const scoreSimPriority = (r: Record<string, any>): number => {
-    if (!scope.thkTaxId) return 0;
+    if (isDirectSourceOfTarget(r, sourceIdSetLower)) return -30;
+    if (!scope?.thkTaxId) return 0;
     const ct = sanitizeTaxCode(r?.thk_taxonomy_id);
     const curr = classifyCurriculumOnly(r, scope, idx);
     if (ct && thkD2 && ct !== scope.thkTaxId && ct.startsWith(thkD2)) {
@@ -895,10 +1023,16 @@ export async function queryTwinAndSimilarCandidates(
   const twins: Record<string, any>[] = [];
   const similars: Record<string, any>[] = [];
   for (const r of filtered) {
+    if (isDirectSourceOfTarget(r, sourceIdSetLower)) {
+      const dKind = inferDirectSourceVariantKind(r);
+      if (dKind === "SIMILAR") similars.push(r);
+      else twins.push(r);
+      continue;
+    }
+    if (!scope) continue;
     const kind = classifyCandidateByTaxonomy(r, scope, idx);
     if (kind === "TWIN") {
       twins.push(r);
-      // 교과 말단(TWIN)이 아니면서 동일 THK인 변형 문항은 유사(SIMILAR) 풀에도 우선 후보로 포함
       if (
         scope.thkTaxId &&
         !scope.exactTaxId.startsWith("THK-") &&
@@ -912,10 +1046,8 @@ export async function queryTwinAndSimilarCandidates(
     }
   }
 
-  if (scope.thkTaxId) {
-    twins.sort((a, b) => scoreTwinPriority(a) - scoreTwinPriority(b));
-    similars.sort((a, b) => scoreSimPriority(a) - scoreSimPriority(b));
-  }
+  twins.sort((a, b) => scoreTwinPriority(a) - scoreTwinPriority(b));
+  similars.sort((a, b) => scoreSimPriority(a) - scoreSimPriority(b));
 
   return { twins, similars, scope };
 }
@@ -1020,9 +1152,17 @@ export async function matchClinicQuestionsByTaxonomy(params: {
   }
 
   const lightCols =
-    "question_id, origin_question_id, item_id, taxonomy_id, sub_taxonomy_id, thk_taxonomy_id, difficulty, solving_probability, derivation_type, problem_type, question_number, book_name, source_book_name, pdf_source, is_hidden";
+    "question_id, origin_question_id, source_question_id, parent_question_id, item_id, taxonomy_id, sub_taxonomy_id, thk_taxonomy_id, difficulty, solving_probability, derivation_type, problem_type, question_number, book_name, source_book_name, pdf_source, raw_source_tags, is_hidden";
 
   const poolQueries: Array<PromiseLike<{ data: any[] | null; error?: any }>> = [];
+  for (let i = 0; i < cleanTargetIds.length; i += 150) {
+    const chunk = cleanTargetIds.slice(i, i + 150);
+    poolQueries.push(
+      Promise.resolve(
+        supabase.from("question_db").select(lightCols).in("source_question_id", chunk).limit(600),
+      ).catch(() => ({ data: null, error: true })),
+    );
+  }
   const twinArr = Array.from(allTwinCodes);
   for (let i = 0; i < twinArr.length; i += 150) {
     const chunk = twinArr.slice(i, i + 150);
@@ -1072,17 +1212,33 @@ export async function matchClinicQuestionsByTaxonomy(params: {
   }
 
   const latestPool = filterLatestQuestionsAcrossPool(Array.from(candMap.values()), { lineage }).filter((r) => {
+    if (isAssessmentRow(r)) return false;
+    if (excludeMain && excludeWorkbook) return isAllowedTwinCandidatePoolRow(r, idx);
     if (excludeMain && isMainTextbookRow(r, idx)) return false;
     if (excludeWorkbook && isWorkbookRow(r, idx)) return false;
     return true;
   });
 
-  // 코드별 빠른 후보 버킷 인덱싱 (교과 코드 + 사고력 thk_taxonomy_id 코드)
+  // 코드별 빠른 후보 버킷 인덱싱 (직접 출처 ID + 교과 코드 + 사고력 thk_taxonomy_id 코드)
+  const byDirectSourceLower = new Map<string, Record<string, any>[]>();
   const byPrimaryCode = new Map<string, Record<string, any>[]>();
   const byCatCode = new Map<string, Record<string, any>[]>();
   const byThkCode = new Map<string, Record<string, any>[]>();
   const byThkD2Code = new Map<string, Record<string, any>[]>();
   for (const r of latestPool) {
+    const tags = parseTagsObject(r.raw_source_tags);
+    const directSrc = String(
+      r.source_question_id || tags?.generated_from?.question_id || r.parent_question_id || "",
+    )
+      .trim()
+      .replace(/_added_\d+$/i, "")
+      .toLowerCase();
+    if (directSrc) {
+      const dsList = byDirectSourceLower.get(directSrc) || [];
+      dsList.push(r);
+      byDirectSourceLower.set(directSrc, dsList);
+    }
+
     const thkCode = sanitizeTaxCode(r.thk_taxonomy_id);
     if (thkCode) {
       const tList = byThkCode.get(thkCode) || [];
@@ -1153,13 +1309,22 @@ export async function matchClinicQuestionsByTaxonomy(params: {
     }
 
     const sc = scopesByTarget.get(targetId);
-    if (!sc) continue;
+    const targetLower = targetId.toLowerCase();
+    const targetIdSetLower = new Set([targetLower]);
+    const directList = byDirectSourceLower.get(targetLower) || [];
+    if (!sc && directList.length === 0) continue;
     const baseRank = diffToRank(baseRow.difficulty, baseRow.solving_probability);
 
-    // 1) 쌍둥이 추출 (thk_taxonomy_id 일치 최우선 -> 동일 depth8 / 초1·2 동일 depth6)
+    // 1) 쌍둥이 추출 (현재 문항 직접 출처 최우선 -> thk_taxonomy_id 일치 -> 동일 depth8 / 초1·2 동일 depth6)
     if (twinCount > 0) {
       const twinSet = new Map<string, Record<string, any>>();
-      if (sc.thkTaxId) {
+      for (const r of directList) {
+        const qid = String(r.question_id || "").trim();
+        if (qid && !usedQids.has(qid) && inferDirectSourceVariantKind(r) === "TWIN") {
+          twinSet.set(qid, r);
+        }
+      }
+      if (sc?.thkTaxId) {
         for (const r of byThkCode.get(sc.thkTaxId) || []) {
           const qid = String(r.question_id || "").trim();
           if (qid && !usedQids.has(qid) && classifyCandidateByTaxonomy(r, sc, idx) === "TWIN") {
@@ -1167,17 +1332,21 @@ export async function matchClinicQuestionsByTaxonomy(params: {
           }
         }
       }
-      for (const tc of sc.twinCodeSet) {
-        for (const r of byPrimaryCode.get(tc) || []) {
-          const qid = String(r.question_id || "").trim();
-          if (qid && !usedQids.has(qid) && classifyCandidateByTaxonomy(r, sc, idx) === "TWIN") {
-            twinSet.set(qid, r);
+      if (sc) {
+        for (const tc of sc.twinCodeSet) {
+          for (const r of byPrimaryCode.get(tc) || []) {
+            const qid = String(r.question_id || "").trim();
+            if (qid && !usedQids.has(qid) && classifyCandidateByTaxonomy(r, sc, idx) === "TWIN") {
+              twinSet.set(qid, r);
+            }
           }
         }
       }
       const twinScore = (r: Record<string, any>) => {
-        const isThk = Boolean(sc.thkTaxId && sanitizeTaxCode(r.thk_taxonomy_id) === sc.thkTaxId);
-        return (isThk ? 0 : 100) + scoreDiff(baseRank, diffToRank(r.difficulty, r.solving_probability));
+        const diffPart = scoreDiff(baseRank, diffToRank(r.difficulty, r.solving_probability));
+        if (isDirectSourceOfTarget(r, targetIdSetLower)) return -100 + diffPart;
+        const isThk = Boolean(sc?.thkTaxId && sanitizeTaxCode(r.thk_taxonomy_id) === sc.thkTaxId);
+        return (isThk ? 0 : 100) + diffPart;
       };
       const twinCands = shuffleInPlace(Array.from(twinSet.values())).sort(
         (a, b) => twinScore(a) - twinScore(b),
@@ -1191,11 +1360,17 @@ export async function matchClinicQuestionsByTaxonomy(params: {
       }
     }
 
-    // 2) 유사 추출 (사고력 중분류 THK-XX-YY 일치 최우선 -> 교과 depth6 / 초1·2 depth5 유사)
+    // 2) 유사 추출 (현재 문항 직접 출처 최우선 -> 사고력 중분류 THK-XX-YY 일치 -> 교과 depth6 / 초1·2 depth5 유사)
     if (simCount > 0) {
       const simSet = new Map<string, Record<string, any>>();
-      const thkD2 = getThkD2Prefix(sc.thkTaxId);
-      if (thkD2) {
+      for (const r of directList) {
+        const qid = String(r.question_id || "").trim();
+        if (qid && !usedQids.has(qid) && inferDirectSourceVariantKind(r) === "SIMILAR") {
+          simSet.set(qid, r);
+        }
+      }
+      const thkD2 = getThkD2Prefix(sc?.thkTaxId);
+      if (sc && thkD2) {
         for (const r of byThkD2Code.get(thkD2) || []) {
           const qid = String(r.question_id || "").trim();
           if (!qid || usedQids.has(qid)) continue;
@@ -1209,26 +1384,30 @@ export async function matchClinicQuestionsByTaxonomy(params: {
           }
         }
       }
-      for (const scCode of sc.similarCodeSet) {
-        for (const r of byPrimaryCode.get(scCode) || []) {
-          const qid = String(r.question_id || "").trim();
-          if (qid && !usedQids.has(qid) && classifyCandidateByTaxonomy(r, sc, idx) === "SIMILAR") {
-            simSet.set(qid, r);
+      if (sc) {
+        for (const scCode of sc.similarCodeSet) {
+          for (const r of byPrimaryCode.get(scCode) || []) {
+            const qid = String(r.question_id || "").trim();
+            if (qid && !usedQids.has(qid) && classifyCandidateByTaxonomy(r, sc, idx) === "SIMILAR") {
+              simSet.set(qid, r);
+            }
           }
         }
-      }
-      for (const catCode of sc.similarCatIdSet) {
-        for (const r of byCatCode.get(catCode) || []) {
-          const qid = String(r.question_id || "").trim();
-          if (qid && !usedQids.has(qid) && classifyCandidateByTaxonomy(r, sc, idx) === "SIMILAR") {
-            simSet.set(qid, r);
+        for (const catCode of sc.similarCatIdSet) {
+          for (const r of byCatCode.get(catCode) || []) {
+            const qid = String(r.question_id || "").trim();
+            if (qid && !usedQids.has(qid) && classifyCandidateByTaxonomy(r, sc, idx) === "SIMILAR") {
+              simSet.set(qid, r);
+            }
           }
         }
       }
       const simScore = (r: Record<string, any>) => {
+        const diffPart = scoreDiff(baseRank, diffToRank(r.difficulty, r.solving_probability));
+        if (isDirectSourceOfTarget(r, targetIdSetLower)) return -100 + diffPart;
         const candThk = sanitizeTaxCode(r.thk_taxonomy_id);
         const isThkSim = Boolean(thkD2 && candThk && candThk.startsWith(thkD2));
-        return (isThkSim ? 0 : 100) + scoreDiff(baseRank, diffToRank(r.difficulty, r.solving_probability));
+        return (isThkSim ? 0 : 100) + diffPart;
       };
       const simCands = shuffleInPlace(Array.from(simSet.values())).sort(
         (a, b) => simScore(a) - simScore(b),

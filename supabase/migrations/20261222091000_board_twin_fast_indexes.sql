@@ -53,4 +53,13 @@ create index if not exists idx_textbook_question_qid_book
   on public.textbook_question (question_id, book_id)
   where question_id is not null;
 
+-- 6) 현재 문항을 직접 출처(source_question_id / parent_question_id)로 하는 6배수·파생 문항 초고속 조회 색인
+create index if not exists idx_question_db_source_question_id
+  on public.question_db (source_question_id)
+  where source_question_id is not null;
+
+create index if not exists idx_question_db_parent_question_id
+  on public.question_db (parent_question_id)
+  where parent_question_id is not null;
+
 notify pgrst, 'reload schema';
