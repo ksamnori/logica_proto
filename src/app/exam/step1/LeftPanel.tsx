@@ -1,6 +1,6 @@
 // src/app/exam/step1/LeftPanel.tsx
 import React, { useState, useMemo } from "react";
-import { TEST_DATA, TEST_GROUPS } from "./useStep1Data";
+import { BETA_D1_TABS, TEST_DATA, TEST_GROUPS } from "./useStep1Data";
 
 export const getAllIds = (node: any): string[] => {
   if (!node || typeof node !== 'object') return [];
@@ -17,7 +17,7 @@ export const getAllIds = (node: any): string[] => {
       Object.values(n.children).forEach(traverse);
     } else {
       for (const k in n) {
-        if (k !== 'itemId' && k !== 'itemIds' && k !== 'categoryId' && k !== 'sortOrder' && k !== 'defaultOpen' && k !== 'hideCheckbox' && k !== 'showBranchMark' && k !== '_allIds' && k !== '_repId' && typeof n[k] === 'object') traverse(n[k]);
+        if (k !== 'itemId' && k !== 'itemIds' && k !== 'categoryId' && k !== 'sortOrder' && k !== 'defaultOpen' && k !== 'hideCheckbox' && k !== 'showBranchMark' && k !== 'betaCount' && k !== '_allIds' && k !== '_repId' && typeof n[k] === 'object') traverse(n[k]);
       }
     }
   };
@@ -56,7 +56,7 @@ const getRepresentativeId = (n: any): string => {
     }
   } else {
     for (const k in n) {
-      if (k !== 'itemId' && k !== 'itemIds' && k !== 'categoryId' && k !== 'sortOrder' && k !== 'defaultOpen' && k !== 'hideCheckbox' && k !== 'showBranchMark' && k !== '_allIds' && k !== '_repId' && typeof n[k] === 'object') {
+      if (k !== 'itemId' && k !== 'itemIds' && k !== 'categoryId' && k !== 'sortOrder' && k !== 'defaultOpen' && k !== 'hideCheckbox' && k !== 'showBranchMark' && k !== 'betaCount' && k !== '_allIds' && k !== '_repId' && typeof n[k] === 'object') {
         const id = getRepresentativeId(n[k]);
         if (id) { resolved = id; break; }
       }
@@ -130,6 +130,11 @@ const TreeNode = React.memo(({ nodeKey, node, depth, selectedItemIds, toggleItem
             <input type="checkbox" ref={el => { if (el) el.indeterminate = isIndeterminate; }} checked={isChecked} onChange={e => toggleFolder(node, e.target.checked)} onClick={e => e.stopPropagation()} className="w-3.5 h-3.5 rounded border-slate-300 accent-brand cursor-pointer shrink-0" />
           )}
           <span className={labelClass}>{nodeKey}</span>
+          {typeof node.betaCount === "number" && (
+            <span className="ml-auto text-[10.5px] font-extrabold text-violet-700 bg-violet-100 border border-violet-200 px-1.5 py-0.5 rounded-full shrink-0">
+              {node.betaCount}
+            </span>
+          )}
         </summary>
         {isOpen && (
           <div className={depth === 4 ? "ml-1.5 mt-1 space-y-1 pl-1" : "ml-3 mt-0.5 space-y-0.5 border-l border-slate-100 pl-1.5"}>
@@ -157,6 +162,11 @@ const TreeNode = React.memo(({ nodeKey, node, depth, selectedItemIds, toggleItem
       <label className="flex items-center space-x-2 py-1 px-1.5 hover:bg-emerald-50 rounded-md transition-colors cursor-pointer">
         <input type="checkbox" checked={isLeafChecked} onChange={e => toggleItem(leafIds, e.target.checked)} className="w-3.5 h-3.5 text-emerald-600 rounded border-slate-300 accent-emerald-600 cursor-pointer shrink-0" />
         <span className="text-slate-600 text-[11px] flex-1 break-keep leading-snug">{nodeKey}</span>
+        {typeof node.betaCount === "number" && (
+          <span className="text-[10px] font-extrabold text-violet-700 bg-violet-50 border border-violet-200 px-1.5 py-0.5 rounded-full shrink-0">
+            {node.betaCount}
+          </span>
+        )}
       </label>
     );
   }
@@ -164,7 +174,9 @@ const TreeNode = React.memo(({ nodeKey, node, depth, selectedItemIds, toggleItem
 
 export default function LeftPanel({ step1Data }: { step1Data: any }) {
   const {
-    isLoading, masterData, thinkingData, testData, currentMode, currentD1, setCurrentD1, currentD2, setCurrentD2,
+    isLoading, masterData, thinkingData, testData,
+    betaMasterData, betaD2Counts, isBetaLoading, isBetaMode,
+    currentMode, currentD1, setCurrentD1, selectD1, currentD2, setCurrentD2,
     currentTestGroup, updateTestGroup, 
     selectedItemIds, setSelectedItemIds, searchKeyword, setSearchKeyword, searchResults,
     switchMainTab, toggleItem, toggleFolder
@@ -172,10 +184,15 @@ export default function LeftPanel({ step1Data }: { step1Data: any }) {
 
   const memoizedTree = useMemo(() => {
     if (isLoading) return <div className="flex-1 flex items-center justify-center font-bold text-slate-400">단원 트리를 불러오는 중...</div>;
+    if (isBetaMode && isBetaLoading) {
+      return <div className="flex-1 flex items-center justify-center font-bold text-violet-500">6배수 쌍둥이·유사 문항 트리를 불러오는 중...</div>;
+    }
     
     let targetData: any = {};
     if (currentMode === "regular") {
-      targetData = masterData[currentD1]?.[currentD2];
+      targetData = isBetaMode
+        ? betaMasterData?.[currentD1]?.[currentD2]
+        : masterData[currentD1]?.[currentD2];
     } else if (currentMode === "thinking") {
       targetData = thinkingData[currentD1];
     } else if (currentMode === "test") {
@@ -187,16 +204,32 @@ export default function LeftPanel({ step1Data }: { step1Data: any }) {
       }
     }
 
-    if (!targetData) return <div className="p-6 text-slate-400 font-bold text-center">선택된 단원이 없습니다.</div>;
+    if (!targetData || Object.keys(targetData).length === 0) {
+      return (
+        <div className="p-8 text-slate-400 font-bold text-center">
+          {isBetaMode
+            ? `현재 ${currentD1} ${currentD2 || ""}에 등록된 6배수 쌍둥이·유사 문항이 없습니다.`
+            : "선택된 단원이 없습니다."}
+        </div>
+      );
+    }
 
     return (
       <div className="flex-1 overflow-y-auto p-6 custom-scrollbar">
+        {isBetaMode && (
+          <div className="mb-3 px-3 py-2 rounded-lg bg-violet-50 border border-violet-200 text-violet-800 text-xs font-bold flex items-center justify-between gap-2">
+            <span>🧪 6배수 쌍둥이·유사 생성 문항 전용 아코디언 (Step 2 미리보기 테스트용)</span>
+            <span className="shrink-0 bg-white text-violet-700 border border-violet-200 px-2 py-0.5 rounded-full">
+              {betaD2Counts?.[currentD1]?.[currentD2] || 0}문항
+            </span>
+          </div>
+        )}
         {Object.keys(targetData).sort((a, b) => compareNodes(a, targetData[a], b, targetData[b])).map(k => (
           <TreeNode key={k} nodeKey={k} node={targetData[k]} depth={4} selectedItemIds={selectedItemIds} toggleItem={toggleItem} toggleFolder={toggleFolder} />
         ))}
       </div>
     );
-  }, [isLoading, masterData, thinkingData, testData, currentMode, currentD1, currentD2, currentTestGroup, selectedItemIds]);
+  }, [isLoading, isBetaLoading, isBetaMode, masterData, betaMasterData, betaD2Counts, thinkingData, testData, currentMode, currentD1, currentD2, currentTestGroup, selectedItemIds]);
 
   return (
     <section className="w-[50%] bg-white border-r border-slate-200 flex flex-col shadow-sm z-10 min-h-0">
@@ -262,8 +295,37 @@ export default function LeftPanel({ step1Data }: { step1Data: any }) {
           <div className="shrink-0 border-b border-slate-200 bg-white">
             <div className="flex px-4 pt-4 space-x-5 border-b border-slate-100 overflow-x-auto whitespace-nowrap no-scrollbar">
               {currentMode === 'regular' && Object.keys(masterData).sort(sortD1).map(d1 => (
-                <button key={d1} onClick={() => setCurrentD1(d1)} className={`pb-3 px-2 text-base font-bold border-b-4 transition-colors ${currentD1 === d1 ? 'border-brand text-brand' : 'border-transparent text-slate-400 hover:text-slate-600'}`}>{d1}</button>
+                <button key={d1} onClick={() => selectD1(d1)} className={`pb-3 px-2 text-base font-bold border-b-4 transition-colors ${currentD1 === d1 ? 'border-brand text-brand' : 'border-transparent text-slate-400 hover:text-slate-600'}`}>{d1}</button>
               ))}
+              {currentMode === 'regular' && BETA_D1_TABS.map(({ key }) => {
+                const tabCount = Object.values(betaD2Counts?.[key] || {}).reduce(
+                  (acc: number, n: any) => acc + (Number(n) || 0),
+                  0
+                );
+                const isActive = currentD1 === key;
+                return (
+                  <button
+                    key={key}
+                    onClick={() => selectD1(key)}
+                    className={`pb-3 px-2 text-base font-bold border-b-4 transition-colors flex items-center gap-1.5 ${
+                      isActive
+                        ? 'border-violet-600 text-violet-700'
+                        : 'border-transparent text-slate-400 hover:text-violet-600'
+                    }`}
+                  >
+                    <span>{key}</span>
+                    {!isBetaLoading && tabCount > 0 && (
+                      <span
+                        className={`text-[11px] px-1.5 py-0.5 rounded-full font-extrabold leading-none ${
+                          isActive ? 'bg-violet-100 text-violet-700' : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        {tabCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
               {currentMode === 'thinking' && Object.keys(thinkingData).sort(sortD1).map(d1 => (
                 <button key={d1} onClick={() => setCurrentD1(d1)} className={`pb-3 px-2 text-base font-bold border-b-4 transition-colors ${currentD1 === d1 ? 'border-brand text-brand' : 'border-transparent text-slate-400 hover:text-slate-600'}`}>{d1}</button>
               ))}
@@ -274,9 +336,36 @@ export default function LeftPanel({ step1Data }: { step1Data: any }) {
 
             {currentMode === 'regular' && (
               <div className="flex px-4 py-3 gap-2 flex-wrap">
-                {Object.keys(masterData[currentD1] || {}).sort(sortNumeric).map(d2 => (
-                  <button key={d2} onClick={() => setCurrentD2(d2)} className={`w-[110px] flex justify-center items-center py-2 rounded-full text-[14px] font-bold transition-colors shrink-0 ${currentD2 === d2 ? 'bg-slate-800 text-white shadow-md' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>{d2}</button>
-                ))}
+                {Object.keys((isBetaMode ? betaMasterData?.[currentD1] : masterData[currentD1]) || {}).sort(sortNumeric).map(d2 => {
+                  const betaCnt = isBetaMode ? (betaD2Counts?.[currentD1]?.[d2] || 0) : 0;
+                  const isActiveD2 = currentD2 === d2;
+                  return (
+                    <button
+                      key={d2}
+                      onClick={() => setCurrentD2(d2)}
+                      className={`min-w-[110px] px-3 flex justify-center items-center gap-1.5 py-2 rounded-full text-[14px] font-bold transition-colors shrink-0 ${
+                        isActiveD2
+                          ? isBetaMode
+                            ? 'bg-violet-700 text-white shadow-md'
+                            : 'bg-slate-800 text-white shadow-md'
+                          : isBetaMode && betaCnt === 0
+                            ? 'bg-slate-50 text-slate-400 border border-slate-200/80 hover:bg-slate-100'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      <span>{d2}</span>
+                      {isBetaMode && !isBetaLoading && betaCnt > 0 && (
+                        <span
+                          className={`text-[10.5px] px-1.5 py-0.5 rounded-full font-extrabold leading-none ${
+                            isActiveD2 ? 'bg-violet-500 text-white' : 'bg-violet-100 text-violet-700'
+                          }`}
+                        >
+                          {betaCnt}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             )}
 

@@ -2,7 +2,7 @@
 import { useState, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../../../lib/supabase";
-import { getDiffLabelByRate, smartSplitTaxonomy, getDepth5Name, getDepth6Name, extractParentIds, parseQuestionNumberParts, compareSubQuestions, compareQuestionsBySource, buildMergedQuestionGroups, fetchMainTextbookExclusionSet, isMainTextbookQuestion, isWorkbookQuestion, hydrateMissingQuestionImages, matchesSourceCategoryFilter, ensureCompleteSubQuestionBundles } from "./examUtils";
+import { getDiffLabelByRate, smartSplitTaxonomy, getDepth5Name, getDepth6Name, extractParentIds, parseQuestionNumberParts, compareSubQuestions, compareQuestionsBySource, buildMergedQuestionGroups, fetchMainTextbookExclusionSet, isMainTextbookQuestion, isWorkbookQuestion, hydrateMissingQuestionImages, matchesSourceCategoryFilter, ensureCompleteSubQuestionBundles, isSixTimesBetaTwinQuestion, getSixTimesVariantSlot, parseRawSourceTagsObj } from "./examUtils";
 import { DIAGNOSTIC_SEMESTERS, QUARTERLY_SEMESTERS, getDiagnosticQuarterInfo, matchDiagnosticSemester, filterQuarterlyQuestionsByLevel } from "../step1/useStep1Data";
 import { normalizeMasterCategoryRow } from "../../../lib/normalize";
 import { isConfidentialQuestionObj } from "../../../lib/confidentialExamGuard";
@@ -29,6 +29,7 @@ export function useExamData() {
   const [isLoading, setIsLoading] = useState(true);
   const [showAnswer, setShowAnswer] = useState(false);
   const [isClinicMode, setIsClinicMode] = useState(false);
+  const [isBetaSixTwinMode, setIsBetaSixTwinMode] = useState(false);
   
   const [isRestoredMode, setIsRestoredMode] = useState(false);
 
@@ -87,6 +88,13 @@ export function useExamData() {
   useEffect(() => {
     const clinicFlag = sessionStorage.getItem('isClinicMode') === 'true' || searchParams.get('source') === 'clinic_incorrect';
     setIsClinicMode(clinicFlag);
+    const hasDirectExamParam = Boolean(searchParams.get('exam_id') || searchParams.get('duplicate_exam_id'));
+    if (clinicFlag || hasDirectExamParam) {
+      sessionStorage.removeItem('isBetaSixTwinMode');
+      setIsBetaSixTwinMode(false);
+    } else {
+      setIsBetaSixTwinMode(sessionStorage.getItem('isBetaSixTwinMode') === 'true');
+    }
 
     fetchAndFilterQuestions();
     loadAddTaxonomyTree();
@@ -327,6 +335,8 @@ export function useExamData() {
         sessionStorage.removeItem('testSourceFilter');
         sessionStorage.removeItem('diagnosticQuestionIds');
         sessionStorage.removeItem('quarterlyQuestionIds');
+        sessionStorage.removeItem('isBetaSixTwinMode');
+        setIsBetaSixTwinMode(false);
         if (examData) {
             if (examData.title) {
                 const isDuplicate = !!(duplicateUrlId || duplicateSessionId);
@@ -447,6 +457,8 @@ export function useExamData() {
     const qCountReq = parseInt(sessionStorage.getItem("qCount") || "20");
     const examMode = sessionStorage.getItem("examMode");
     const testCategory = sessionStorage.getItem("testCategory");
+    const isBetaSixTwin = sessionStorage.getItem("isBetaSixTwinMode") === "true";
+    setIsBetaSixTwinMode(isBetaSixTwin);
     const selectedItemIdsArray = JSON.parse(itemIdsStr);
 
     const bookName1 = sessionStorage.getItem("bookName1") || "";
@@ -588,9 +600,33 @@ export function useExamData() {
       }
 
       // 🌟 2) 일반/사고력/기타 테스트 검색 (sub_taxonomy_id 포함하여 단원 검색 범위 확장)
+      // 베타(6배수 쌍둥이) 모드에서는 6배수 파생 문항만 페이지네이션으로 누락 없이 조회
       const chunk = Array.from(searchIds);
       for (let i = 0; i < chunk.length; i += 50) {
         const currentChunk = chunk.slice(i, i + 50);
+
+        if (isBetaSixTwin) {
+          const betaOrQueryStr = `item_id.in.(${currentChunk.join(',')}),taxonomy_id.in.(${currentChunk.join(',')}),sub_taxonomy_id.in.(${currentChunk.join(',')})`;
+          let from = 0;
+          const pageStep = 1000;
+          while (true) {
+            const { data, error } = await supabase
+              .from("question_db")
+              .select("*")
+              .eq("derivation_type", "DERIVED")
+              .not("raw_source_tags->>variant_slot", "is", null)
+              .or(betaOrQueryStr)
+              .order("question_id", { ascending: true })
+              .range(from, from + pageStep - 1);
+            if (error) throw error;
+            if (!data || data.length === 0) break;
+            allData = allData.concat(data);
+            if (data.length < pageStep) break;
+            from += pageStep;
+          }
+          continue;
+        }
+
         let orQueryStr = `item_id.in.(${currentChunk.join(',')}),taxonomy_id.in.(${currentChunk.join(',')}),sub_taxonomy_id.in.(${currentChunk.join(',')}),thk_taxonomy_id.in.(${currentChunk.join(',')})`;
 
         if (examMode === "test") {
@@ -622,8 +658,8 @@ export function useExamData() {
       allData = Array.from(uniqueDataMap.values());
 
       const [mainExclusion, lineageInfo] = await Promise.all([
-        !isFixedPresetExamMode ? fetchMainTextbookExclusionSet(supabase) : Promise.resolve(null),
-        fetchSupersededLineageInfo(supabase),
+        !isFixedPresetExamMode && !isBetaSixTwin ? fetchMainTextbookExclusionSet(supabase) : Promise.resolve(null),
+        !isBetaSixTwin ? fetchSupersededLineageInfo(supabase) : Promise.resolve(null),
       ]);
       const isPageFilterActive = !isFixedPresetExamMode && (pageStart !== "" || pageEnd !== "");
       const minPage = pageStart ? parseInt(pageStart, 10) : 0;
@@ -650,20 +686,32 @@ export function useExamData() {
       const isRateFilterActive = (rateMax < 100 || rateMin > 0) && examMode !== "test";
       const filteredData = allData.filter(q => {
         if (q.is_hidden === true || q.is_hidden === 'Y' || q.is_hidden === 'true') return false;
-        // 🛡️ 새 원고 파이프라인 개정 초안(DRAFT) 문항은 정식 출간 전까지 출제에서 제외
-        if (isDraftEditionQuestionRow(q, lineageInfo)) return false;
-        // 🛡️ 진단평가 전용 모드가 아닐 때는 '진단평가'·'입학테스트' 대외비 문항 누출을 원천 차단
-        if (!isDiagnosticMode && isConfidentialQuestionObj(q)) return false;
-        // 🌟 주교재 제외 / 워크북 제외 / 추가문제 / 쌍둥이·유사 필터 적용
-        if (!isFixedPresetExamMode) {
-          if ((sourceCategories.excludeMain ?? true) && isMainTextbookQuestion(q, mainExclusion)) return false;
-          if ((sourceCategories.excludeWorkbook ?? true) && isWorkbookQuestion(q, mainExclusion)) return false;
-          if (examMode !== "test" && !matchesSourceCategoryFilter(q, sourceCategories, mainExclusion)) return false;
-
+        if (isBetaSixTwin) {
+          // 베타(6배수 쌍둥이) 모드: 오직 6배수 쌍둥이·유사 문항만 허용하고 초안/주교재/워크북/추가문제 필터 장애물을 우회
+          if (!isSixTimesBetaTwinQuestion(q)) return false;
           if (kwBook1 || kwBook2) {
-            const combinedBookName = `${q.book_name || ""} ${q.source_book_name || ""}`.toLowerCase();
+            const tags = parseRawSourceTagsObj(q.raw_source_tags);
+            const originBook = String(tags?.generated_from?.book_name || "");
+            const combinedBookName = `${q.book_name || ""} ${q.source_book_name || ""} ${originBook}`.toLowerCase();
             if (kwBook1 && !combinedBookName.includes(kwBook1)) return false;
             if (kwBook2 && !combinedBookName.includes(kwBook2)) return false;
+          }
+        } else {
+          // 🛡️ 새 원고 파이프라인 개정 초안(DRAFT) 문항은 정식 출간 전까지 출제에서 제외
+          if (isDraftEditionQuestionRow(q, lineageInfo)) return false;
+          // 🛡️ 진단평가 전용 모드가 아닐 때는 '진단평가'·'입학테스트' 대외비 문항 누출을 원천 차단
+          if (!isDiagnosticMode && isConfidentialQuestionObj(q)) return false;
+          // 🌟 주교재 제외 / 워크북 제외 / 추가문제 / 쌍둥이·유사 필터 적용
+          if (!isFixedPresetExamMode) {
+            if ((sourceCategories.excludeMain ?? true) && isMainTextbookQuestion(q, mainExclusion)) return false;
+            if ((sourceCategories.excludeWorkbook ?? true) && isWorkbookQuestion(q, mainExclusion)) return false;
+            if (examMode !== "test" && !matchesSourceCategoryFilter(q, sourceCategories, mainExclusion)) return false;
+
+            if (kwBook1 || kwBook2) {
+              const combinedBookName = `${q.book_name || ""} ${q.source_book_name || ""}`.toLowerCase();
+              if (kwBook1 && !combinedBookName.includes(kwBook1)) return false;
+              if (kwBook2 && !combinedBookName.includes(kwBook2)) return false;
+            }
           }
         }
 
@@ -709,7 +757,8 @@ export function useExamData() {
       }
 
       // 🌟 최신 버전 문항만 남기고 구판·초안 고아·재업로드 구버전 중복 문항을 자동 배제
-      const latestFilteredData = isFixedPresetExamMode
+      // (베타 6배수 모드에서는 초안 기반 6배수 파생 문항의 슬롯 중복 오병합을 방지하기 위해 그대로 통과)
+      const latestFilteredData = isFixedPresetExamMode || isBetaSixTwin
         ? filteredData
         : filterLatestQuestionsAcrossPool(filteredData, {
             allowOldEdition: kwBook1.includes("구판") || kwBook2.includes("구판"),
@@ -722,9 +771,8 @@ export function useExamData() {
       }
 
       // 🌟 1) 서브문항이 있는 문항이 불려왔을 때 같은 묶음의 모든 서브문항((1), (2) 등)을 빠짐없이 함께 확보
-      // 진단평가·분기평가 고정 시험지 모드에서는 이미 해당 학기·레벨·버전의 전체 문항이 filteredData에 모두 포함되어 있으므로,
-      // 폴백 조회 시 allData에 담긴 타 학기·타 레벨 문항이 섞여 들어오지 않도록 filteredData로 엄격히 제한합니다.
-      const completeFilteredData = isFixedPresetExamMode
+      // 진단평가·분기평가 고정 시험지 모드 및 베타 6배수 모드에서는 외부 문항 혼입·오병합을 차단
+      const completeFilteredData = isFixedPresetExamMode || isBetaSixTwin
         ? latestFilteredData
         : await ensureCompleteSubQuestionBundles(
             supabase,
@@ -737,7 +785,16 @@ export function useExamData() {
           );
 
       // 🌟 2) 서브문항 자동 병합: 동일 묶음의 서브문항들은 하나의 그룹(g.items)으로 함께 유지
-      let allGroups = buildMergedQuestionGroups(completeFilteredData, isFixedPresetExamMode);
+      // 베타 6배수 모드는 각 변형 문항(variant_slot 1~6)이 독립 문항이므로 병합 없이 개별 카드로 구성
+      let allGroups = isBetaSixTwin
+        ? completeFilteredData.map((q: any, idx: number) => ({
+            id: `single_${q.question_id}_${idx}_${Math.random()}`,
+            is_group: false,
+            is_merged_text: false,
+            items: [q],
+            sort_order: idx + 1,
+          }))
+        : buildMergedQuestionGroups(completeFilteredData, isFixedPresetExamMode);
 
       let selectedGroups: any[] = [];
       if (isFixedPresetExamMode) {
@@ -824,7 +881,23 @@ export function useExamData() {
       await fetchDepthMappings(allItems);
       await fetchParentSources(allItems);
 
-      selectedGroups.sort((a, b) => compareQuestionsBySource(a.items[0], b.items[0]));
+      selectedGroups.sort((a, b) => {
+        if (isBetaSixTwin) {
+          const qa = a.items[0];
+          const qb = b.items[0];
+          const ta = parseRawSourceTagsObj(qa?.raw_source_tags);
+          const tb = parseRawSourceTagsObj(qb?.raw_source_tags);
+          const ba = String(ta?.generated_from?.book_name || qa?.book_name || "");
+          const bb = String(tb?.generated_from?.book_name || qb?.book_name || "");
+          if (ba !== bb) return ba.localeCompare(bb, "ko", { numeric: true });
+          const cmp = compareQuestionsBySource(qa, qb);
+          if (cmp !== 0) return cmp;
+          const sa = getSixTimesVariantSlot(qa) ?? 99;
+          const sb = getSixTimesVariantSlot(qb) ?? 99;
+          return sa - sb;
+        }
+        return compareQuestionsBySource(a.items[0], b.items[0]);
+      });
       setQuestions(selectedGroups);
     } catch (e) { console.error(e); } finally { setIsLoading(false); }
   };
@@ -977,6 +1050,10 @@ export function useExamData() {
 
   // 🌟 [핵심 변경] Step 3로 이동할 때 현재 화면의 1~6번 '모든' 문제를 빠짐없이 세션에 저장합니다!
   const goToStep3 = () => {
+    if (isBetaSixTwinMode || sessionStorage.getItem("isBetaSixTwinMode") === "true") {
+      alert("베타(6배수 쌍둥이) 미리보기 모드에서는 Step 3(시험지 뷰어/배포)로 이동할 수 없습니다.\nStep 2에서 문항 확인만 가능합니다.");
+      return;
+    }
     if (questions.length === 0) return alert("출제할 문항이 없습니다.");
     
     // 💡 질문 리스트(questions) 안에 있는 모든 문항 ID들을 중복 없이 추출하여 세션에 구워줍니다.
@@ -1112,6 +1189,6 @@ export function useExamData() {
     editingId, setEditingId, editForm, setEditForm,
     fetchDepthMappings, fetchParentSources, loadAddTaxonomyTree, goToStep3,
     handleDragStart, handleDragOver, handleDrop, openTwinSearch,
-    isClinicMode, isRestoredMode
+    isClinicMode, isRestoredMode, isBetaSixTwinMode
   };
 }

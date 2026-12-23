@@ -4,6 +4,15 @@ import { useRouter } from "next/navigation";
 import { supabase } from "../../../lib/supabase";
 import { fetchSupersededLineageInfo, isDraftEditionQuestionRow } from "@/lib/questionLatestVersionFilter";
 import { fetchUnifiedTaxonomyMaster } from "@/lib/taxonomyMasterClient";
+import { isSixTimesBetaTwinQuestion } from "../step2/examUtils";
+
+export const BETA_D1_TABS = [
+  { key: "초등학교(베타)", baseD1: "초등학교" },
+  { key: "중학교(베타)", baseD1: "중학교" },
+] as const;
+
+export const isBetaD1Tab = (d1: string): boolean =>
+  d1 === "초등학교(베타)" || d1 === "중학교(베타)";
 
 export const DIAGNOSTIC_SEMESTERS: {
   group: string;
@@ -249,6 +258,128 @@ let cachedStep1Diag: {
   timestamp: number;
 } | null = null;
 
+let cachedStep1BetaTwins: {
+  countsByCode: Record<string, number>;
+  totalCount: number;
+  timestamp: number;
+} | null = null;
+
+let inflightStep1BetaTwinsPromise: Promise<{
+  countsByCode: Record<string, number>;
+  totalCount: number;
+  timestamp: number;
+} | null> | null = null;
+
+const ensureStep1BetaTwinsData = async () => {
+  if (cachedStep1BetaTwins && Date.now() - cachedStep1BetaTwins.timestamp < 3 * 60 * 1000) {
+    return cachedStep1BetaTwins;
+  }
+  if (inflightStep1BetaTwinsPromise) {
+    return inflightStep1BetaTwinsPromise;
+  }
+
+  inflightStep1BetaTwinsPromise = (async () => {
+    try {
+      const countsByCode: Record<string, number> = {};
+      const seenQIds = new Set<string>();
+      let from = 0;
+      const step = 1000;
+
+      while (true) {
+        const { data, error } = await supabase
+          .from("question_db")
+          .select("question_id, item_id, taxonomy_id, is_hidden, raw_source_tags")
+          .eq("derivation_type", "DERIVED")
+          .not("raw_source_tags->>variant_slot", "is", null)
+          .order("question_id", { ascending: true })
+          .range(from, from + step - 1);
+
+        if (error || !data || data.length === 0) break;
+
+        for (const row of data) {
+          if (!row?.question_id || !isSixTimesBetaTwinQuestion(row)) continue;
+          const qid = String(row.question_id).trim();
+          if (!qid || seenQIds.has(qid)) continue;
+          seenQIds.add(qid);
+
+          const primaryCode = String(row.item_id || row.taxonomy_id || "").trim().toUpperCase();
+          if (primaryCode && primaryCode !== "NULL" && primaryCode !== "UNDEFINED") {
+            countsByCode[primaryCode] = (countsByCode[primaryCode] || 0) + 1;
+          }
+        }
+
+        if (data.length < step) break;
+        from += step;
+      }
+
+      cachedStep1BetaTwins = {
+        countsByCode,
+        totalCount: seenQIds.size,
+        timestamp: Date.now(),
+      };
+      return cachedStep1BetaTwins;
+    } catch (e) {
+      console.error("6배수 쌍둥이 베타 인덱스 조회 실패:", e);
+      return null;
+    } finally {
+      inflightStep1BetaTwinsPromise = null;
+    }
+  })();
+
+  return inflightStep1BetaTwinsPromise;
+};
+
+const pruneBetaTreeNode = (
+  node: any,
+  countsByCode: Record<string, number>
+): any | null => {
+  if (!node || typeof node !== "object") return null;
+
+  if (node.children && typeof node.children === "object") {
+    const nextChildren: Record<string, any> = {};
+    let totalCount = 0;
+    for (const [k, child] of Object.entries(node.children)) {
+      const prunedChild = pruneBetaTreeNode(child, countsByCode);
+      if (prunedChild) {
+        nextChildren[k] = prunedChild;
+        totalCount += Number(prunedChild.betaCount) || 0;
+      }
+    }
+    if (Object.keys(nextChildren).length === 0) return null;
+    return {
+      ...node,
+      children: nextChildren,
+      betaCount: totalCount,
+      _allIds: undefined,
+      _repId: undefined,
+    };
+  }
+
+  const rawIds: string[] =
+    Array.isArray(node.itemIds) && node.itemIds.length > 0
+      ? node.itemIds
+      : node.itemId
+        ? [node.itemId]
+        : [];
+  const matchedIds = rawIds.filter(
+    (id) => (countsByCode[String(id || "").trim().toUpperCase()] || 0) > 0
+  );
+  if (matchedIds.length === 0) return null;
+
+  const betaCount = matchedIds.reduce(
+    (sum, id) => sum + (countsByCode[String(id || "").trim().toUpperCase()] || 0),
+    0
+  );
+  return {
+    ...node,
+    itemId: matchedIds[0],
+    itemIds: matchedIds,
+    betaCount,
+    _allIds: undefined,
+    _repId: undefined,
+  };
+};
+
 let inflightStep1DiagPromise: Promise<{
   diagTree: Record<string, any>;
   qIdsByItemId: Record<string, string[]>;
@@ -382,6 +513,13 @@ export function useStep1Data() {
   const [diagQuestionIdsMap, setDiagQuestionIdsMap] = useState<Record<string, string[]>>(
     cachedStep1Diag?.qIdsByItemId || {}
   );
+  const [betaCountsByCode, setBetaCountsByCode] = useState<Record<string, number>>(
+    cachedStep1BetaTwins?.countsByCode || {}
+  );
+  const [betaTotalCount, setBetaTotalCount] = useState<number>(
+    cachedStep1BetaTwins?.totalCount || 0
+  );
+  const [isBetaLoading, setIsBetaLoading] = useState<boolean>(!cachedStep1BetaTwins);
   
   const [currentMode, setCurrentMode] = useState("regular");
   const [currentTestGroup, setCurrentTestGroup] = useState("주간테스트"); 
@@ -411,8 +549,15 @@ export function useStep1Data() {
   });
 
   useEffect(() => {
-    // 마운트 즉시 진단평가·분기평가 문항 매핑 프리페치 시작 (단원 JSON 로딩과 병렬 실행)
+    // 마운트 즉시 진단평가·분기평가 문항 매핑 및 6배수 쌍둥이 베타 인덱스 프리페치 시작
     const preloadedDiagPromise = ensureStep1DiagData();
+    ensureStep1BetaTwinsData().then((loadedBeta) => {
+      if (loadedBeta) {
+        setBetaCountsByCode(loadedBeta.countsByCode);
+        setBetaTotalCount(loadedBeta.totalCount);
+      }
+      setIsBetaLoading(false);
+    });
 
     const traverseAndFlatten = (obj: any, currentPath: string, mode: string, out: any[]) => {
       if (!obj) return;
@@ -438,6 +583,7 @@ export function useStep1Data() {
             k !== "defaultOpen" &&
             k !== "hideCheckbox" &&
             k !== "showBranchMark" &&
+            k !== "betaCount" &&
             k !== "_allIds" &&
             k !== "_repId" &&
             typeof obj[k] === "object"
@@ -663,12 +809,137 @@ export function useStep1Data() {
     });
   };
 
+  const isBetaMode = currentMode === "regular" && isBetaD1Tab(currentD1);
+
+  const { betaMasterData, betaD2Counts, betaFlatSearchIndex } = useMemo(() => {
+    const bMaster: Record<string, Record<string, any>> = {};
+    const bD2Counts: Record<string, Record<string, number>> = {};
+    const bFlat: any[] = [];
+
+    const flattenBeta = (obj: any, currentPath: string) => {
+      if (!obj || typeof obj !== "object") return;
+      if ((obj.itemId || obj.itemIds) && !obj.children) {
+        bFlat.push({
+          path: currentPath,
+          node: obj,
+          mode: "regular_beta",
+          title: currentPath.split(" > ").pop(),
+        });
+        return;
+      }
+      if (currentPath) {
+        bFlat.push({
+          path: currentPath,
+          node: obj,
+          mode: "regular_beta",
+          title: currentPath.split(" > ").pop(),
+        });
+      }
+      if (obj.children) {
+        for (const k in obj.children) {
+          flattenBeta(obj.children[k], currentPath ? `${currentPath} > ${k}` : k);
+        }
+      } else {
+        for (const k in obj) {
+          if (
+            k !== "itemId" &&
+            k !== "itemIds" &&
+            k !== "categoryId" &&
+            k !== "sortOrder" &&
+            k !== "defaultOpen" &&
+            k !== "hideCheckbox" &&
+            k !== "showBranchMark" &&
+            k !== "betaCount" &&
+            k !== "_allIds" &&
+            k !== "_repId" &&
+            typeof obj[k] === "object"
+          ) {
+            flattenBeta(obj[k], currentPath ? `${currentPath} > ${k}` : k);
+          }
+        }
+      }
+    };
+
+    BETA_D1_TABS.forEach(({ key, baseD1 }) => {
+      bMaster[key] = {};
+      bD2Counts[key] = {};
+      const baseGrades = masterData?.[baseD1] || {};
+      for (const [d2, unitsObj] of Object.entries(baseGrades)) {
+        const prunedUnits: Record<string, any> = {};
+        let d2Total = 0;
+        if (unitsObj && typeof unitsObj === "object") {
+          for (const [unitKey, unitNode] of Object.entries(unitsObj as Record<string, any>)) {
+            const pruned = pruneBetaTreeNode(unitNode, betaCountsByCode);
+            if (pruned) {
+              prunedUnits[unitKey] = pruned;
+              d2Total += Number(pruned.betaCount) || 0;
+            }
+          }
+        }
+        bMaster[key][d2] = prunedUnits;
+        bD2Counts[key][d2] = d2Total;
+        if (d2Total > 0) {
+          flattenBeta(prunedUnits, `${key} > ${d2}`);
+        }
+      }
+    });
+
+    return {
+      betaMasterData: bMaster,
+      betaD2Counts: bD2Counts,
+      betaFlatSearchIndex: bFlat,
+    };
+  }, [masterData, betaCountsByCode]);
+
+  const selectD1 = (nextD1: string) => {
+    const prevIsBeta = isBetaD1Tab(currentD1);
+    const nextIsBeta = isBetaD1Tab(nextD1);
+    if (prevIsBeta !== nextIsBeta || (nextIsBeta && currentD1 !== nextD1)) {
+      setSelectedItemIds(new Set());
+    }
+    setCurrentD1(nextD1);
+
+    if (nextIsBeta) {
+      const d2Keys = Object.keys(betaMasterData[nextD1] || {}).sort((a, b) =>
+        String(a).localeCompare(String(b), "ko", { numeric: true })
+      );
+      if (d2Keys.length > 0) {
+        const currentHasData = (betaD2Counts[nextD1]?.[currentD2] || 0) > 0;
+        if (!currentHasData) {
+          const firstWithData = d2Keys.find((k) => (betaD2Counts[nextD1]?.[k] || 0) > 0);
+          setCurrentD2(firstWithData || d2Keys[0]);
+        }
+      }
+    } else {
+      const d2Keys = Object.keys(masterData[nextD1] || {}).sort((a, b) =>
+        String(a).localeCompare(String(b), "ko", { numeric: true })
+      );
+      if (d2Keys.length > 0 && !d2Keys.includes(currentD2)) {
+        setCurrentD2(d2Keys.includes("2학년 1학기") ? "2학년 1학기" : d2Keys[0]);
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!isBetaLoading && isBetaMode) {
+      const d2Keys = Object.keys(betaMasterData[currentD1] || {}).sort((a, b) =>
+        String(a).localeCompare(String(b), "ko", { numeric: true })
+      );
+      const currentHasData = (betaD2Counts[currentD1]?.[currentD2] || 0) > 0;
+      if (!currentHasData && d2Keys.length > 0) {
+        const firstWithData = d2Keys.find((k) => (betaD2Counts[currentD1]?.[k] || 0) > 0);
+        if (firstWithData) setCurrentD2(firstWithData);
+      }
+    }
+  }, [isBetaLoading, isBetaMode, currentD1, currentD2, betaMasterData, betaD2Counts]);
+
   const searchResults = useMemo(() => {
     const kw = searchKeyword.trim();
     if (kw.length < 2) return [];
     const lowerKw = kw.toLowerCase();
-    return flatSearchIndex.filter(item => item.path.toLowerCase().includes(lowerKw));
-  }, [searchKeyword, flatSearchIndex]);
+    const targetIndex = isBetaMode ? betaFlatSearchIndex : flatSearchIndex;
+    return targetIndex.filter(item => item.path.toLowerCase().includes(lowerKw));
+  }, [searchKeyword, flatSearchIndex, betaFlatSearchIndex, isBetaMode]);
 
   const generateExam = async () => {
     if (isGeneratingRef.current) return;
@@ -678,7 +949,7 @@ export function useStep1Data() {
       sourceCategories.twinSimilar ||
       sourceCategories.excludeMain === false ||
       sourceCategories.excludeWorkbook === false;
-    if (!isSettingsDisabled && !hasAnySourceTarget) {
+    if (!isSettingsDisabled && !isBetaMode && !hasAnySourceTarget) {
       return alert("출처 교재 및 페이지 필터에서 '추가문제' 또는 '쌍둥이/유사'를 체크하거나, '주교재 제외'/'워크북 제외' 중 최소 1개 이상을 해제해주세요!");
     }
 
@@ -702,6 +973,13 @@ export function useStep1Data() {
       const finalRateRange = isSettingsDisabled ? [100, 0] : [rateMax, rateMin];
       
       sessionStorage.setItem("examMode", currentMode);
+      if (isBetaMode) {
+        sessionStorage.setItem("isBetaSixTwinMode", "true");
+        sessionStorage.setItem("examTitle", `${currentD1} 6배수 쌍둥이 미리보기`);
+        sessionStorage.setItem("examSubTitle", "6배수 베타 전용");
+      } else {
+        sessionStorage.removeItem("isBetaSixTwinMode");
+      }
       
       if (currentMode === 'test') {
         sessionStorage.setItem("testCategory", currentTestGroup);
@@ -832,7 +1110,8 @@ export function useStep1Data() {
 
   return {
     isLoading, masterData, thinkingData, testData,
-    currentMode, currentD1, setCurrentD1, currentD2, setCurrentD2,
+    betaMasterData, betaD2Counts, betaTotalCount, isBetaLoading, isBetaMode,
+    currentMode, currentD1, setCurrentD1, selectD1, currentD2, setCurrentD2,
     currentTestGroup, updateTestGroup,
     selectedItemIds, setSelectedItemIds,
     searchKeyword, setSearchKeyword, searchResults,

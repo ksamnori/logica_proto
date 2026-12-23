@@ -45,7 +45,12 @@ function ExamStep2Content() {
           <div className="flex items-center space-x-2 cursor-pointer hover:opacity-80" onClick={() => { sessionStorage.setItem("restoreExamQuestions", "1"); router.push('/exam/step2'); }}>
             <span className="w-6 h-6 rounded-full bg-brand text-white text-center text-sm font-bold shadow-sm">2</span><span className="font-bold text-brand">문항 뷰어 & 편집</span>
           </div>
-          <div className="flex items-center space-x-2"><span className="w-6 h-6 rounded-full bg-slate-100 text-slate-400 text-center text-sm font-bold border border-slate-200">3</span><span className="font-bold text-slate-400">시험지 배포</span></div>
+          <div className="flex items-center space-x-2">
+            <span className="w-6 h-6 rounded-full bg-slate-100 text-slate-400 text-center text-sm font-bold border border-slate-200">3</span>
+            <span className="font-bold text-slate-400">
+              {examData.isBetaSixTwinMode ? "시험지 배포 (베타 비활성)" : "시험지 배포"}
+            </span>
+          </div>
         </div>
       </header>
 

@@ -33,6 +33,7 @@ export const ALL_EXAM_SESSION_KEYS: readonly string[] = [
   "splitHomeworkIds",
   "splitCommonTqIds",
   "isClinicMode",
+  "isBetaSixTwinMode",
   "bulkPrintData",
 ];
 

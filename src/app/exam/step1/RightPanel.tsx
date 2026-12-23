@@ -4,7 +4,7 @@ import React, { useEffect, useRef } from "react";
 export default function RightPanel({ step1Data }: { step1Data: any }) {
   const {
     qCount, setQCount, diffBounds, setDiffBounds, rateMax, setRateMax, rateMin, setRateMin,
-    types, setTypes, isSettingsDisabled,
+    types, setTypes, isSettingsDisabled, isBetaMode,
     
     // 신규 필터 상태
     bookName1, setBookName1,
@@ -57,9 +57,16 @@ export default function RightPanel({ step1Data }: { step1Data: any }) {
 
   return (
     <div className="flex-1 overflow-y-auto p-8 pb-32 custom-scrollbar">
-      <h2 className="font-bold text-2xl text-slate-800 mb-6 flex items-center justify-between">
+      <h2 className="font-bold text-2xl text-slate-800 mb-6 flex items-center justify-between gap-2 flex-wrap">
         <span>🎯 출제 조건 설정</span>
-        {isSettingsDisabled && <span className="text-sm bg-rose-100 text-rose-600 px-3 py-1 rounded-lg">테스트 전용 자동 설정 모드</span>}
+        <div className="flex items-center gap-2">
+          {isBetaMode && (
+            <span className="text-xs font-extrabold bg-violet-100 text-violet-700 border border-violet-200 px-3 py-1 rounded-lg">
+              🧪 6배수 쌍둥이 베타 (Step 2 확인 전용 · Step 3 비활성)
+            </span>
+          )}
+          {isSettingsDisabled && <span className="text-sm bg-rose-100 text-rose-600 px-3 py-1 rounded-lg">테스트 전용 자동 설정 모드</span>}
+        </div>
       </h2>
 
       <div className={`transition-all duration-300 ${isSettingsDisabled ? 'opacity-40 pointer-events-none' : ''}`}>
@@ -122,7 +129,14 @@ export default function RightPanel({ step1Data }: { step1Data: any }) {
         {/* 🌟 3. 출처 교재 및 페이지 필터 추가 */}
         <div className="bg-white rounded-xl shadow-sm border border-slate-200 p-6 mb-6">
           <div className="flex flex-wrap justify-between items-center mb-4 border-b pb-2 gap-3">
-            <h3 className="font-bold text-slate-700">3. 출처 교재 및 페이지 필터 (선택)</h3>
+            <h3 className="font-bold text-slate-700">
+              3. 출처 교재 및 페이지 필터 (선택)
+              {isBetaMode && (
+                <span className="ml-2 text-xs font-bold text-violet-600">
+                  (베타 탭은 6배수 쌍둥이·유사 문항만 자동 조회)
+                </span>
+              )}
+            </h3>
             <div className="flex flex-wrap items-center gap-4 bg-slate-50 px-3.5 py-1.5 rounded-lg border border-slate-200">
               <label className="flex items-center space-x-2 cursor-pointer select-none">
                 <input

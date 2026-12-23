@@ -304,6 +304,36 @@ export const isMainTextbookQuestion = (
   return false;
 };
 
+// 🌟 6배수 쌍둥이·유사 문항(베타) 메타 파싱 및 판별 헬퍼
+export const parseRawSourceTagsObj = (raw: any): Record<string, any> | null => {
+  if (!raw || raw === 'null' || raw === 'undefined') return null;
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed === 'null' || trimmed === 'undefined') return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+    } catch {}
+  }
+  return null;
+};
+
+export const getSixTimesVariantSlot = (q: any): number | null => {
+  const tags = parseRawSourceTagsObj(q?.raw_source_tags);
+  if (!tags) return null;
+  const rawSlot = tags.variant_slot;
+  if (rawSlot === null || rawSlot === undefined || rawSlot === '') return null;
+  const slot = Number(rawSlot);
+  return Number.isFinite(slot) && slot >= 1 && slot <= 6 ? slot : null;
+};
+
+export const isSixTimesBetaTwinQuestion = (q: any): boolean => {
+  if (!q) return false;
+  if (q.is_hidden === true || q.is_hidden === 'Y' || q.is_hidden === 'true') return false;
+  return getSixTimesVariantSlot(q) !== null;
+};
+
 // 🌟 문항이 '쌍둥이/유사' 문항인지 판별하는 헬퍼
 export const isTwinOrSimilarQuestion = (q: any): boolean => {
   if (!q) return false;
@@ -1193,6 +1223,11 @@ export const shouldMergeAdjacentQuestions = (lastItem: any, nextItem: any, isDia
   const var1 = getTwinVariantSuffix(lastItem.question_number);
   const var2 = getTwinVariantSuffix(nextItem.question_number);
   if ((var1 || var2) && var1 !== var2) return false;
+
+  // 6배수 쌍둥이·유사 파생 문항(variant_slot 1~6)은 각 변형 문항이 독립 문항이므로 절대 서브문항으로 병합하지 않음
+  if (getSixTimesVariantSlot(lastItem) !== null || getSixTimesVariantSlot(nextItem) !== null) {
+    return false;
+  }
 
   const gid1 = String(lastItem.group_id || "").trim();
   const gid2 = String(nextItem.group_id || "").trim();

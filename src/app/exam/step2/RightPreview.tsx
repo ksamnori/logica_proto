@@ -6,7 +6,7 @@ import {
   renderLogicaSvgToPngData,
   type LogicaImageStyleMode,
 } from "@/lib/logicaPublisherImageStyle";
-import { getDiffLabelByRate, getTypeName, getDepth6Name, getSubDepth6Name, formatText, getCleanUrl, isThinking, processGroupText, getDiagnosticMainScore, isSubNumberOnlyText, splitTrailingSubNumberText, stripLeadingSubNumber, ensureLeadingSubNumber } from "./examUtils";
+import { getDiffLabelByRate, getTypeName, getDepth6Name, getSubDepth6Name, formatText, getCleanUrl, isThinking, processGroupText, getDiagnosticMainScore, isSubNumberOnlyText, splitTrailingSubNumberText, stripLeadingSubNumber, ensureLeadingSubNumber, parseRawSourceTagsObj, getSixTimesVariantSlot } from "./examUtils";
 
 async function buildExamAuthHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -120,7 +120,7 @@ export default function RightPreview({ examData }: { examData: any }) {
     handleDragStart, handleDragOver, handleDrop, openTwinSearch, goToStep3,
     hiddenImageIds, toggleHideImage,
     draggedIdx, setDraggedIdx,
-    isClinicMode, isRestoredMode
+    isClinicMode, isRestoredMode, isBetaSixTwinMode
   } = examData;
 
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
@@ -209,7 +209,10 @@ export default function RightPreview({ examData }: { examData: any }) {
     const storedTitle = sessionStorage.getItem("examTitle");
     const storedBadge = sessionStorage.getItem("examSubTitle");
 
-    if (isClinicMode) {
+    if (isBetaSixTwinMode) {
+      setPreviewTitle(storedTitle || "6배수 쌍둥이 미리보기");
+      setPreviewBadge("🧪 베타 · Step 2 전용");
+    } else if (isClinicMode) {
       setPreviewTitle(storedTitle || "오답 클리닉 문항");
       setPreviewBadge(storedBadge || "맞춤형 클리닉");
     } else if (isRestoredMode) {
@@ -225,7 +228,7 @@ export default function RightPreview({ examData }: { examData: any }) {
       setPreviewTitle(storedTitle || "출제 문항 미리보기");
       setPreviewBadge(storedBadge || "편집 모드");
     }
-  }, [questions, isClinicMode, isRestoredMode]);
+  }, [questions, isClinicMode, isRestoredMode, isBetaSixTwinMode]);
 
   useEffect(() => {
     if (typeof window !== "undefined" && (window as any).MathJax?.typesetPromise) {
@@ -848,9 +851,26 @@ export default function RightPreview({ examData }: { examData: any }) {
              <button onClick={() => router.push('/exam/step1')} className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-[11px] xl:text-[12px] rounded-md transition-colors border border-slate-300 whitespace-nowrap shrink-0">⟵ Step 1 가기</button>
           )}
           <button onClick={() => setShowAnswer(!showAnswer)} className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-[11px] xl:text-[12px] rounded-md transition-colors border border-blue-200 whitespace-nowrap shrink-0">정답/해설 보기</button>
-          <button onClick={goToStep3} className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11.5px] xl:text-[12px] rounded-md shadow-sm whitespace-nowrap shrink-0">Step 3. 배포 ➔</button>
+          {isBetaSixTwinMode ? (
+            <button
+              type="button"
+              disabled
+              className="px-3 py-1.5 bg-slate-200 text-slate-400 font-bold text-[11.5px] xl:text-[12px] rounded-md border border-slate-300 cursor-not-allowed whitespace-nowrap shrink-0"
+              title="베타(6배수 쌍둥이) 모드에서는 Step 2 문항 확인만 가능하며 Step 3(뷰어/배포)로 이동할 수 없습니다."
+            >
+              🔒 Step 3 이동 불가 (베타)
+            </button>
+          ) : (
+            <button onClick={goToStep3} className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11.5px] xl:text-[12px] rounded-md shadow-sm whitespace-nowrap shrink-0">Step 3. 배포 ➔</button>
+          )}
         </div>
       </div>
+
+      {isBetaSixTwinMode && (
+        <div className="bg-violet-50 border-b border-violet-200 px-6 py-2 shrink-0 flex items-center justify-between gap-2 text-xs font-bold text-violet-800">
+          <span>🧪 6배수 쌍둥이·유사 문항 베타 확인 모드 — Step 2 미리보기 전용이며 Step 3(시험지 뷰어/배포) 이동이 제한되어 있습니다.</span>
+        </div>
+      )}
 
       <div className="bg-white/95 border-b border-slate-200 px-6 py-2.5 shrink-0 flex items-center gap-3">
         <div className="relative flex-1">
@@ -986,8 +1006,14 @@ export default function RightPreview({ examData }: { examData: any }) {
                      : '';
                    let q2ToRender = rawQ2Str;
 
-                   const isTwin = q.problem_type === '쌍둥이' || q.derivation_type === 'TWIN' || q.derivation_type === '쌍둥이';
-                   const isSimilar = q.problem_type === '유사' || q.derivation_type === '유사';
+                   const rawSourceTags = parseRawSourceTagsObj(q.raw_source_tags);
+                   const variantSlot = getSixTimesVariantSlot(q);
+                   const tagTwinType = String(rawSourceTags?.twin_type || '').trim();
+                   const originBookName = String(rawSourceTags?.generated_from?.book_name || '').trim();
+                   const diffShift = String(rawSourceTags?.difficulty_shift || '').trim();
+
+                   const isTwin = q.problem_type === '쌍둥이' || q.derivation_type === 'TWIN' || q.derivation_type === '쌍둥이' || tagTwinType === '쌍둥이';
+                   const isSimilar = q.problem_type === '유사' || q.derivation_type === '유사' || tagTwinType === '유사';
                    const realQId = String(q.question_id).replace(/_added_\d+$/, '');
                    const hasImg1 = Boolean(q.image_url && String(q.image_url).trim() !== '' && String(q.image_url) !== 'null' && String(q.image_url) !== 'undefined');
                    const hasImg2 = Boolean(q.image_2_url && String(q.image_2_url).trim() !== '' && String(q.image_2_url) !== 'null' && String(q.image_2_url) !== 'undefined');
@@ -1025,10 +1051,17 @@ export default function RightPreview({ examData }: { examData: any }) {
                          <div className="flex-1 flex items-center pointer-events-none mb-2">
                            <div className="text-[11px] font-bold text-slate-500 flex items-center gap-1.5">
                              <span className="bg-slate-100 text-slate-500 px-1.5 py-[2px] rounded border border-slate-200 leading-none">출처</span>
-                             <span className="leading-none mt-0.5 flex items-center">
+                             <span className="leading-none mt-0.5 flex items-center flex-wrap gap-y-1">
                                {isTwin && <span className="text-fuchsia-600 font-black mr-1.5">[쌍둥이]</span>}
                                {isSimilar && <span className="text-amber-600 font-black mr-1.5">[유사]</span>}
-                               {q.source_book_name || q.book_name || q.pdf_source || '출처 정보 없음'}
+                               {variantSlot !== null && (
+                                 <span className="text-violet-700 bg-violet-50 border border-violet-200 px-1.5 py-[1px] rounded text-[10px] font-extrabold mr-1.5">
+                                   6배수 #{variantSlot}{diffShift ? ` · ${diffShift}` : ''}
+                                 </span>
+                               )}
+                               {variantSlot !== null && originBookName
+                                 ? originBookName
+                                 : (q.source_book_name || q.book_name || q.pdf_source || '출처 정보 없음')}
                                {q.final_printed_page || q.detected_page_num ? ` p.${String(q.final_printed_page || q.detected_page_num).replace(/p/gi, '').trim()}` : ''}
                                {q.question_number ? ` ${String(q.question_number).replace(/번/g, '').trim()}${q.sub_num && String(q.sub_num) !== '0' ? `-${q.sub_num}` : ''}번` : ''}
                              </span>

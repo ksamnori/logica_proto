@@ -626,6 +626,16 @@ export default function ExamViewerPage() {
   const [isBulkPrintMode, setIsBulkPrintMode] = useState(false);
 
   useEffect(() => {
+    const isDirectSavedViewer =
+      window.location.search.includes("exam_id=") ||
+      window.location.search.includes("bulk_print=") ||
+      Boolean(sessionStorage.getItem("bulkPrintData"));
+    if (!isDirectSavedViewer && sessionStorage.getItem("isBetaSixTwinMode") === "true") {
+      alert("베타(6배수 쌍둥이) 미리보기 모드에서는 Step 3(시험지 뷰어/배포)에 진입할 수 없습니다. Step 2로 돌아갑니다.");
+      router.replace("/exam/step2");
+      return;
+    }
+
     sessionStorage.setItem("restoreExamQuestions", "1");
 
     try {

@@ -1,7 +1,7 @@
 // src/app/exam/step2/LeftPanel.tsx
 import React, { useState, useMemo, useEffect } from "react";
 import { supabase } from "../../../lib/supabase";
-import { getDiffLabelByRate, getTypeName, getDepth5Name, getDepth6Name, getSubDepth6Name, formatText, getCleanUrl, renderParentRelations, compareSubQuestions, compareQuestionsBySource, fetchMainTextbookExclusionSet, isMainTextbookQuestion, hydrateMissingQuestionImages, ensureCompleteSubQuestionBundles, matchesSourceCategoryFilter } from "./examUtils";
+import { getDiffLabelByRate, getTypeName, getDepth5Name, getDepth6Name, getSubDepth6Name, formatText, getCleanUrl, renderParentRelations, compareSubQuestions, compareQuestionsBySource, fetchMainTextbookExclusionSet, isMainTextbookQuestion, hydrateMissingQuestionImages, ensureCompleteSubQuestionBundles, matchesSourceCategoryFilter, isSixTimesBetaTwinQuestion, parseRawSourceTagsObj } from "./examUtils";
 import { isConfidentialQuestionObj } from "../../../lib/confidentialExamGuard";
 import {
   fetchSupersededLineageInfo,
@@ -148,7 +148,7 @@ export default function LeftPanel({ examData }: { examData: any }) {
     isSearchingNew, setIsSearchingNew, showAddResults, setShowAddResults,
     twinViewOpen, setTwinViewOpen, twinTarget, twinPoolTwins, twinPoolSimilars, isSearchingTwin,
     fetchDepthMappings, fetchParentSources,
-    handleDragStart, handleDragOver, handleDrop
+    handleDragStart, handleDragOver, handleDrop, isBetaSixTwinMode
   } = examData;
 
   const [currentAddD1, setCurrentAddD1] = useState<string>('중학교');
@@ -482,6 +482,9 @@ export default function LeftPanel({ examData }: { examData: any }) {
         
         // 🌟 1. 기본 쿼리 생성 (sub_taxonomy_id 까지 포함하여 단원 검색 범위 확장)
         let query = supabase.from('question_db').select('*').or(`item_id.in.(${chunk.join(',')}),taxonomy_id.in.(${chunk.join(',')}),sub_taxonomy_id.in.(${chunk.join(',')}),thk_taxonomy_id.in.(${chunk.join(',')})`);
+        if (isBetaSixTwinMode) {
+          query = query.eq('derivation_type', 'DERIVED').not('raw_source_tags->>variant_slot', 'is', null);
+        }
         
         if (addQuestionText.trim()) query = query.ilike("question", `%${addQuestionText.trim()}%`);
 
@@ -496,7 +499,10 @@ export default function LeftPanel({ examData }: { examData: any }) {
       const kw2 = addBookName2.trim().toLowerCase();
       if (kw1 || kw2) {
         allSearched = allSearched.filter((q: any) => {
-          const combinedBook = `${q.book_name || ""} ${q.source_book_name || ""}`.toLowerCase();
+          const originBook = isBetaSixTwinMode
+            ? String(parseRawSourceTagsObj(q.raw_source_tags)?.generated_from?.book_name || "")
+            : "";
+          const combinedBook = `${q.book_name || ""} ${q.source_book_name || ""} ${originBook}`.toLowerCase();
           if (kw1 && !combinedBook.includes(kw1)) return false;
           if (kw2 && !combinedBook.includes(kw2)) return false;
           return true;
@@ -518,30 +524,34 @@ export default function LeftPanel({ examData }: { examData: any }) {
       }
 
       const [mainExclusion, lineageInfo] = await Promise.all([
-        fetchMainTextbookExclusionSet(supabase),
-        fetchSupersededLineageInfo(supabase),
+        isBetaSixTwinMode ? Promise.resolve(null) : fetchMainTextbookExclusionSet(supabase),
+        isBetaSixTwinMode ? Promise.resolve(null) : fetchSupersededLineageInfo(supabase),
       ]);
       const existingIds = new Set(questions.reduce((acc: string[], g: any) => acc.concat(g.items.map((i:any) => i.question_id)), []));
       const uniqueSearchedMap = new Map<string, any>();
       allSearched.forEach((q: any) => {
         if (q && q.question_id) uniqueSearchedMap.set(String(q.question_id), q);
       });
-      let newQs = filterLatestQuestionsAcrossPool(
-        Array.from(uniqueSearchedMap.values()).filter(
-          q =>
-            !existingIds.has(q.question_id) &&
-            !q.is_hidden &&
-            q.is_hidden !== 'Y' &&
-            q.is_hidden !== 'true' &&
-            !isConfidentialQuestionObj(q) &&
-            !isDraftEditionQuestionRow(q, lineageInfo) &&
-            matchesSourceCategoryFilter(q, addSourceCategories, mainExclusion)
-        ),
-        {
-          allowOldEdition: kw1.includes("구판") || kw2.includes("구판"),
-          lineage: lineageInfo,
-        }
-      );
+      let newQs = isBetaSixTwinMode
+        ? Array.from(uniqueSearchedMap.values()).filter(
+            (q) => !existingIds.has(q.question_id) && isSixTimesBetaTwinQuestion(q)
+          )
+        : filterLatestQuestionsAcrossPool(
+            Array.from(uniqueSearchedMap.values()).filter(
+              q =>
+                !existingIds.has(q.question_id) &&
+                !q.is_hidden &&
+                q.is_hidden !== 'Y' &&
+                q.is_hidden !== 'true' &&
+                !isConfidentialQuestionObj(q) &&
+                !isDraftEditionQuestionRow(q, lineageInfo) &&
+                matchesSourceCategoryFilter(q, addSourceCategories, mainExclusion)
+            ),
+            {
+              allowOldEdition: kw1.includes("구판") || kw2.includes("구판"),
+              lineage: lineageInfo,
+            }
+          );
       
       // 랜덤하게 50개만 보여주기
       newQs = newQs.sort(() => 0.5 - Math.random()).slice(0, 50); 
@@ -569,7 +579,9 @@ export default function LeftPanel({ examData }: { examData: any }) {
     );
 
     const cloned = JSON.parse(JSON.stringify(q));
-    let bundleItems = await ensureCompleteSubQuestionBundles(supabase, [cloned], newSearchResults, false);
+    let bundleItems = isBetaSixTwinMode
+      ? [cloned]
+      : await ensureCompleteSubQuestionBundles(supabase, [cloned], newSearchResults, false);
     bundleItems = bundleItems.filter((item: any) => !existingIdSet.has(normalizeId(item?.question_id)));
 
     if (bundleItems.length === 0) {
