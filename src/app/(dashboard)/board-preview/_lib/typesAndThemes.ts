@@ -124,6 +124,7 @@ export type LogicalUnit =
       id: string;
       qnum: string;
       hideBadge?: boolean;
+      checkboxBadge?: boolean;
       corner: string;
       sortOrder: number;
       subTopicRibbon: string | null;
@@ -186,6 +187,9 @@ export const SERIES_THEMES: Record<
     conceptBg: string;
     conceptBorder: string;
     conceptTagBg: string;
+    checkboxBoxColor: string;
+    checkboxCheckColor: string;
+    checkboxFillColor: string;
   }
 > = {
   PRO: {
@@ -205,6 +209,9 @@ export const SERIES_THEMES: Record<
     conceptBg: "bg-[#eaf5fc]",
     conceptBorder: "border-[#7cc2e8]",
     conceptTagBg: "bg-[#0072BC] text-white",
+    checkboxBoxColor: "#1e2f6d",
+    checkboxCheckColor: "#5eb3e8",
+    checkboxFillColor: "#ffffff",
   },
   PRO_WB: {
     name: "초등 로지카 PRO 워크북 테마",
@@ -223,6 +230,9 @@ export const SERIES_THEMES: Record<
     conceptBg: "bg-[#e9f4fc]",
     conceptBorder: "border-[#73bbe4]",
     conceptTagBg: "bg-[#0072BC] text-white",
+    checkboxBoxColor: "#1e2f6d",
+    checkboxCheckColor: "#5eb3e8",
+    checkboxFillColor: "#ffffff",
   },
   MAX: {
     name: "초등 로지카 MAX 본책 테마",
@@ -241,6 +251,9 @@ export const SERIES_THEMES: Record<
     conceptBg: "bg-[#f1f0fb]",
     conceptBorder: "border-[#b5b1e2]",
     conceptTagBg: "bg-[#645FAA] text-white",
+    checkboxBoxColor: "#1e295b",
+    checkboxCheckColor: "#e091b9",
+    checkboxFillColor: "#ffffff",
   },
   MAX_WB: {
     name: "초등 로지카 MAX 워크북 테마",
@@ -259,6 +272,9 @@ export const SERIES_THEMES: Record<
     conceptBg: "bg-[#efeffa]",
     conceptBorder: "border-[#aeaadf]",
     conceptTagBg: "bg-[#645FAA] text-white",
+    checkboxBoxColor: "#1e295b",
+    checkboxCheckColor: "#e091b9",
+    checkboxFillColor: "#ffffff",
   },
   CHALK_DARK: {
     name: "전자칠판 다크 칠판 테마",
@@ -277,6 +293,9 @@ export const SERIES_THEMES: Record<
     conceptBg: "bg-sky-950/60",
     conceptBorder: "border-sky-700",
     conceptTagBg: "bg-sky-500 text-slate-950",
+    checkboxBoxColor: "#cbd5e1",
+    checkboxCheckColor: "#38bdf8",
+    checkboxFillColor: "#0f172a",
   },
 };
 
@@ -338,6 +357,7 @@ export interface ProbFormState {
   question_number: string;
   sub_num: string;
   hide_badge: boolean;
+  checkbox_badge: boolean;
   hide_sub_num: boolean;
   inquiry_lead: string;
   common_stem: string;
@@ -357,27 +377,110 @@ export function hasHideBadgeTag(raw?: string | null): boolean {
   return /\[번호숨김\]/.test(String(raw || ""));
 }
 
+export function hasCheckboxBadgeTag(raw?: string | null): boolean {
+  return /\[체크박스\]/.test(String(raw || ""));
+}
+
+export function hasForceNumberBadgeTag(raw?: string | null): boolean {
+  return /\[번호표시\]/.test(String(raw || ""));
+}
+
+export function isAutoConceptCheckBadgeTarget(corner?: string | null, qnum?: string | null): boolean {
+  return /^개념\s*확인$/.test(String(corner || "").trim()) && /^(?:\d+|Q)$/i.test(String(qnum || "").trim());
+}
+
+export function resolveEffectiveCheckboxBadge(
+  raw?: string | null,
+  corner?: string | null,
+  qnum?: string | null
+): boolean {
+  const s = String(raw || "");
+  if (/\[번호숨김\]/.test(s)) return false;
+  if (/\[체크박스\]/.test(s)) return true;
+  if (/\[번호표시\]/.test(s)) return false;
+  return isAutoConceptCheckBadgeTarget(corner, qnum);
+}
+
 export function hasHideSubNumTag(raw?: string | null): boolean {
   return /\[서브번호숨김\]/.test(String(raw || ""));
 }
 
 export function stripNumberVisibilityTags(raw?: string | null): string {
   return String(raw || "")
-    .replace(/[ \t]*\[(?:번호숨김|서브번호숨김)\][ \t]*/g, " ")
+    .replace(/[ \t]*\[(?:번호숨김|서브번호숨김|체크박스|번호표시)\][ \t]*/g, " ")
     .replace(/^[ \t]+|[ \t]+$/gm, "")
     .trim();
 }
 
 export function applyNumberVisibilityTags(
   rawText: string,
-  opts: { hideBadge?: boolean; hideSubNum?: boolean }
+  opts: {
+    hideBadge?: boolean;
+    checkboxBadge?: boolean;
+    isConceptCheckAuto?: boolean;
+    hideSubNum?: boolean;
+  }
 ): string {
-  let out = stripNumberVisibilityTags(rawText);
+  const prevRaw = String(rawText || "");
+  const out = stripNumberVisibilityTags(prevRaw);
   const tags: string[] = [];
-  if (opts.hideBadge) tags.push("[번호숨김]");
+  if (opts.hideBadge) {
+    tags.push("[번호숨김]");
+  } else if (opts.checkboxBadge !== undefined) {
+    if (opts.checkboxBadge) {
+      if (!opts.isConceptCheckAuto) tags.push("[체크박스]");
+    } else if (opts.isConceptCheckAuto) {
+      tags.push("[번호표시]");
+    }
+  } else {
+    if (/\[체크박스\]/.test(prevRaw)) tags.push("[체크박스]");
+    else if (/\[번호표시\]/.test(prevRaw)) tags.push("[번호표시]");
+  }
   if (opts.hideSubNum) tags.push("[서브번호숨김]");
   if (tags.length === 0) return out;
   return out ? `${out} ${tags.join(" ")}` : tags.join(" ");
+}
+
+export function ConceptCheckboxBadgeSvg({
+  boxColor = "#1e295b",
+  checkColor = "#e091b9",
+  fillColor = "#ffffff",
+  size = 28,
+}: {
+  boxColor?: string;
+  checkColor?: string;
+  fillColor?: string;
+  size?: number;
+}): React.ReactElement {
+  return React.createElement(
+    "svg",
+    {
+      width: size,
+      height: size,
+      viewBox: "0 0 28 28",
+      fill: "none",
+      xmlns: "http://www.w3.org/2000/svg",
+      "aria-hidden": "true",
+      className: "shrink-0 overflow-visible",
+    },
+    React.createElement("rect", {
+      x: "3",
+      y: "5",
+      width: "19.5",
+      height: "19.5",
+      rx: "1.2",
+      fill: fillColor,
+      stroke: boxColor,
+      strokeWidth: "1.8",
+    }),
+    React.createElement("path", {
+      d: "M6.7 13.8L12.1 19.6L23.5 4.2",
+      stroke: checkColor,
+      strokeWidth: "3.6",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+    })
+  );
 }
 
 export interface EditingCommonStemGroup {

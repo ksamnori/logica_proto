@@ -13,6 +13,7 @@ import {
   SERIES_THEMES,
   NP_TYPE_LABEL,
   hasHideSubNumTag,
+  ConceptCheckboxBadgeSvg,
 } from "../_lib/typesAndThemes";
 import { renderBoardMathHtml } from "../_lib/boardMathHtml";
 import {
@@ -92,6 +93,7 @@ export interface BoardSlideStageBodyProps {
   ) => void;
   handleToggleQuestion2BetweenImages: (prob: PreviewProblem) => Promise<void>;
   handleToggleHideQuestionNumber: (anchorProb: PreviewProblem, target: "badge" | "sub") => Promise<void>;
+  handleToggleCheckboxBadge: (anchorProb: PreviewProblem, wholePage?: boolean) => Promise<void>;
   renderQuickNumEditorBar: (anchorProb: PreviewProblem, scope?: "header" | "sub") => React.ReactNode;
   renderImageTransferBar: (anchorProb: PreviewProblem, forModal?: boolean) => React.ReactNode;
   setProblemsExcluded: (targetProbs: PreviewProblem[], excluded: boolean, askConfirm?: boolean) => Promise<void>;
@@ -145,6 +147,7 @@ export function BoardSlideStageBody({
   openQuickNumEditor,
   handleToggleQuestion2BetweenImages,
   handleToggleHideQuestionNumber,
+  handleToggleCheckboxBadge,
   renderQuickNumEditorBar,
   renderImageTransferBar,
   setProblemsExcluded,
@@ -488,7 +491,40 @@ export function BoardSlideStageBody({
                             } gap-3.5`}
                           >
                           {!unit.hideBadge &&
-                            (sourceMeta?.edition_status !== "PUBLISHED" && firstProb ? (
+                            (unit.checkboxBadge ? (
+                              sourceMeta?.edition_status !== "PUBLISHED" && firstProb ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openQuickNumEditor(
+                                      firstProb,
+                                      "header",
+                                      unit.members.map((m) => m.prob)
+                                    )
+                                  }
+                                  title={`개념 확인 체크박스 표시 중 (내부 번호: ${unit.qnum}${
+                                    !hasSubCards && firstProb?.sub_num ? `(${firstProb.sub_num})` : ""
+                                  }) · 클릭하여 번호 수정`}
+                                  className="shrink-0 inline-flex items-center justify-center w-[2.5rem] relative top-[4px] cursor-pointer transition hover:scale-110"
+                                >
+                                  <ConceptCheckboxBadgeSvg
+                                    boxColor={theme.checkboxBoxColor}
+                                    checkColor={theme.checkboxCheckColor}
+                                    fillColor={theme.checkboxFillColor}
+                                    size={28}
+                                  />
+                                </button>
+                              ) : (
+                                <span className="shrink-0 inline-flex items-center justify-center w-[2.5rem] relative top-[4px]">
+                                  <ConceptCheckboxBadgeSvg
+                                    boxColor={theme.checkboxBoxColor}
+                                    checkColor={theme.checkboxCheckColor}
+                                    fillColor={theme.checkboxFillColor}
+                                    size={28}
+                                  />
+                                </span>
+                              )
+                            ) : sourceMeta?.edition_status !== "PUBLISHED" && firstProb ? (
                               <button
                                 type="button"
                                 onClick={() =>
@@ -542,6 +578,23 @@ export function BoardSlideStageBody({
                               <>
                                 {sourceMeta?.edition_status !== "PUBLISHED" && (
                                   <>
+                                    <button
+                                      type="button"
+                                      disabled={actionBusy}
+                                      onClick={(e) => void handleToggleCheckboxBadge(firstProb, e.shiftKey)}
+                                      className={`text-xs px-2.5 py-1 rounded-lg border font-extrabold transition disabled:opacity-50 ${
+                                        unit.checkboxBadge
+                                          ? "bg-teal-600 hover:bg-teal-700 text-white border-teal-600 shadow-2xs"
+                                          : "bg-white hover:bg-slate-100 text-slate-600 border-slate-200"
+                                      }`}
+                                      title={
+                                        unit.checkboxBadge
+                                          ? `현재 번호(${unit.qnum})가 개념 확인 체크박스로 표시 중입니다. 클릭하면 번호로 되돌립니다 (Shift+클릭: 이 쪽 전체 전환).`
+                                          : "내부 문항 번호는 유지한 채 번호 배지를 개념 확인 체크박스 모양으로 치환합니다 (Shift+클릭: 이 쪽 전체 치환)."
+                                      }
+                                    >
+                                      {unit.checkboxBadge ? `☑️ 체크박스(${unit.qnum})` : "☑️ 체크박스"}
+                                    </button>
                                     <button
                                       type="button"
                                       disabled={actionBusy}
@@ -647,6 +700,27 @@ export function BoardSlideStageBody({
                                 )}
                                   {sourceMeta?.edition_status !== "PUBLISHED" && (
                                     <>
+                                      <button
+                                        type="button"
+                                        disabled={actionBusy}
+                                        onClick={(e) => void handleToggleCheckboxBadge(firstProb, e.shiftKey)}
+                                        className={`text-xs px-2.5 py-1 rounded-lg border font-extrabold transition disabled:opacity-50 ${
+                                          unit.checkboxBadge
+                                            ? "bg-teal-600 hover:bg-teal-700 text-white border-teal-600 shadow-2xs"
+                                            : "bg-white hover:bg-slate-100 text-slate-600 border-slate-200"
+                                        }`}
+                                        title={
+                                          unit.checkboxBadge
+                                            ? `현재 번호(${unit.qnum}${
+                                                firstProb.sub_num ? `(${firstProb.sub_num})` : ""
+                                              })가 개념 확인 체크박스로 표시 중입니다. 클릭하면 번호로 되돌립니다 (Shift+클릭: 이 쪽 전체 전환).`
+                                            : "내부 문항 번호는 유지한 채 번호 배지를 개념 확인 체크박스 모양으로 치환합니다 (Shift+클릭: 이 쪽 전체 치환)."
+                                        }
+                                      >
+                                        {unit.checkboxBadge
+                                          ? `☑️ 체크박스(${unit.qnum}${firstProb.sub_num ? `(${firstProb.sub_num})` : ""})`
+                                          : "☑️ 체크박스"}
+                                      </button>
                                       <button
                                         type="button"
                                         disabled={actionBusy}

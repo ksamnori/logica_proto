@@ -6,6 +6,7 @@ import {
   type QuickNumEditState,
   hasHideBadgeTag,
   hasHideSubNumTag,
+  resolveEffectiveCheckboxBadge,
 } from "../_lib/typesAndThemes";
 import { sortClientPreviewProblems } from "../_lib/boardSlideBuilder";
 
@@ -20,6 +21,7 @@ export interface QuickNumEditorBarProps {
   handleQuickBundleOnPage: (pageNum: number, targetMainQNum: string) => Promise<void>;
   handleQuickUnbundleToSequential: (pageNum: number, memberQids: string[]) => Promise<void>;
   handleToggleHideQuestionNumber: (anchorProb: PreviewProblem, target: "badge" | "sub") => Promise<void>;
+  handleToggleCheckboxBadge: (anchorProb: PreviewProblem, wholePage?: boolean) => Promise<void>;
 }
 
 export function QuickNumEditorBar({
@@ -33,6 +35,7 @@ export function QuickNumEditorBar({
   handleQuickBundleOnPage,
   handleQuickUnbundleToSequential,
   handleToggleHideQuestionNumber,
+  handleToggleCheckboxBadge,
 }: QuickNumEditorBarProps) {
     if (
       !quickNumEditState ||
@@ -201,23 +204,60 @@ export function QuickNumEditorBar({
             const groupSameQ = pageProbs.filter(
               (p) => String(p.question_number || "").trim() === String(anchorProb.question_number || "").trim()
             );
-            const badgeHidden = (groupSameQ.length > 0 ? groupSameQ : [anchorProb]).some((p) =>
-              hasHideBadgeTag(p.question)
+            const effGroup = groupSameQ.length > 0 ? groupSameQ : [anchorProb];
+            const badgeHidden = effGroup.some((p) => hasHideBadgeTag(p.question));
+            const badgeCheckbox = effGroup.some((p) =>
+              resolveEffectiveCheckboxBadge(p.question, p.corner_name || p.sub_unit, p.question_number)
             );
+            const allPageCheckbox =
+              pageProbs.length >= 2 &&
+              pageProbs.every((p) =>
+                resolveEffectiveCheckboxBadge(p.question, p.corner_name || p.sub_unit, p.question_number)
+              );
             return (
-              <button
-                type="button"
-                disabled={actionBusy}
-                onClick={() => void handleToggleHideQuestionNumber(anchorProb, "badge")}
-                className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold transition disabled:opacity-50 ${
-                  badgeHidden
-                    ? "bg-rose-600 hover:bg-rose-700 text-white border-rose-700 shadow-2xs"
-                    : "bg-white hover:bg-slate-100 text-slate-700 border-slate-300"
-                }`}
-                title="내부 문항 번호(정렬·Q+ 매칭용)는 유지한 채 전자칠판 화면에서만 번호 배지를 숨기거나 다시 표시합니다."
-              >
-                {badgeHidden ? "👁️ 숨긴 번호 다시 표시" : "🙈 칠판에서 번호 숨기기"}
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => void handleToggleCheckboxBadge(anchorProb, false)}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold transition disabled:opacity-50 ${
+                    badgeCheckbox
+                      ? "bg-teal-600 hover:bg-teal-700 text-white border-teal-700 shadow-2xs"
+                      : "bg-white hover:bg-teal-50 text-teal-800 border-teal-300"
+                  }`}
+                  title="내부 문항 번호는 유지한 채 칠판 화면의 번호 배지를 개념 확인 체크박스 모양으로 치환하거나 원래 번호로 되돌립니다."
+                >
+                  {badgeCheckbox ? "🔢 일반 번호 배지로 복원" : "☑️ 체크박스 배지로 치환"}
+                </button>
+                {pageProbs.length >= 2 && (
+                  <button
+                    type="button"
+                    disabled={actionBusy}
+                    onClick={() => void handleToggleCheckboxBadge(anchorProb, true)}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold transition disabled:opacity-50 ${
+                      allPageCheckbox
+                        ? "bg-teal-700 hover:bg-teal-800 text-white border-teal-800 shadow-2xs"
+                        : "bg-teal-50 hover:bg-teal-100 text-teal-900 border-teal-300"
+                    }`}
+                    title={`이 페이지(p.${anchorProb.page_number})의 모든 문항 번호 배지를 한 번에 체크박스 모양으로 치환하거나 복원합니다.`}
+                  >
+                    {allPageCheckbox ? "🔢 이 쪽 전체 번호로 복원" : "☑️ 이 쪽 전체 체크박스 치환"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={actionBusy}
+                  onClick={() => void handleToggleHideQuestionNumber(anchorProb, "badge")}
+                  className={`px-2.5 py-1.5 rounded-lg border text-xs font-extrabold transition disabled:opacity-50 ${
+                    badgeHidden
+                      ? "bg-rose-600 hover:bg-rose-700 text-white border-rose-700 shadow-2xs"
+                      : "bg-white hover:bg-slate-100 text-slate-700 border-slate-300"
+                  }`}
+                  title="내부 문항 번호(정렬·Q+ 매칭용)는 유지한 채 전자칠판 화면에서만 번호 배지를 숨기거나 다시 표시합니다."
+                >
+                  {badgeHidden ? "👁️ 숨긴 번호 다시 표시" : "🙈 칠판에서 번호 숨기기"}
+                </button>
+              </>
             );
           })() : (() => {
             const subHidden = hasHideSubNumTag(anchorProb.question) || hasHideSubNumTag(anchorProb.question_2);

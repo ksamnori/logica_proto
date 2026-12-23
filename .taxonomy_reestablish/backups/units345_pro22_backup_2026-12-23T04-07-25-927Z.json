@@ -1,0 +1,4522 @@
+{
+  "createdAt": "2026-12-23T04:07:25.928Z",
+  "books": [
+    "초등로지카 PRO 2-2 3단원 개정 초안",
+    "초등로지카 PRO 2-2 4단원 개정 초안",
+    "초등로지카 PRO 2-2 5단원 개정 초안"
+  ],
+  "questionCount": 175,
+  "unitCounts": {
+    "unit3": 66,
+    "unit4": 54,
+    "unit5": 55
+  },
+  "newMasterCategories": [
+    {
+      "category_id": "E224-05-10",
+      "curriculum_version": "2022",
+      "depth1": "초등학교",
+      "depth2": "2학년 2학기",
+      "depth3": "시각과 시간",
+      "depth4": "시각과 시간",
+      "depth5": "빠르거나 느리게 가는 고장 난 시계의 시각 추론하기",
+      "depth6": null,
+      "depth7": null,
+      "full_path": "2022 > 초등학교 > 2학년 2학기 > 시각과 시간 > 시각과 시간 > 빠르거나 느리게 가는 고장 난 시계의 시각 추론하기"
+    },
+    {
+      "category_id": "E213-05-08",
+      "curriculum_version": "2022",
+      "depth1": "초등학교",
+      "depth2": "2학년 1학기",
+      "depth3": "덧셈과 뺄셈",
+      "depth4": "덧셈과 뺄셈",
+      "depth5": "합과 차를 이용하여 두 수나 세 수로 나누기",
+      "depth6": null,
+      "depth7": null,
+      "full_path": "2022 > 초등학교 > 2학년 1학기 > 덧셈과 뺄셈 > 덧셈과 뺄셈 > 합과 차를 이용하여 두 수나 세 수로 나누기"
+    },
+    {
+      "category_id": "E213-05-09",
+      "curriculum_version": "2022",
+      "depth1": "초등학교",
+      "depth2": "2학년 1학기",
+      "depth3": "덧셈과 뺄셈",
+      "depth4": "덧셈과 뺄셈",
+      "depth5": "순서와 위치 조건을 이용하여 전체 수량 구하기",
+      "depth6": null,
+      "depth7": null,
+      "full_path": "2022 > 초등학교 > 2학년 1학기 > 덧셈과 뺄셈 > 덧셈과 뺄셈 > 순서와 위치 조건을 이용하여 전체 수량 구하기"
+    },
+    {
+      "category_id": "E216-08-08",
+      "curriculum_version": "2022",
+      "depth1": "초등학교",
+      "depth2": "2학년 1학기",
+      "depth3": "곱셈",
+      "depth4": "곱셈",
+      "depth5": "몇 배 관계와 합·차를 이용하여 수 구하기",
+      "depth6": null,
+      "depth7": null,
+      "full_path": "2022 > 초등학교 > 2학년 1학기 > 곱셈 > 곱셈 > 몇 배 관계와 합·차를 이용하여 수 구하기"
+    },
+    {
+      "category_id": "E213-05-10",
+      "curriculum_version": "2022",
+      "depth1": "초등학교",
+      "depth2": "2학년 1학기",
+      "depth3": "덧셈과 뺄셈",
+      "depth4": "덧셈과 뺄셈",
+      "depth5": "나이의 합과 차가 변하지 않는 성질을 이용한 문제 해결하기",
+      "depth6": null,
+      "depth7": null,
+      "full_path": "2022 > 초등학교 > 2학년 1학기 > 덧셈과 뺄셈 > 덧셈과 뺄셈 > 나이의 합과 차가 변하지 않는 성질을 이용한 문제 해결하기"
+    },
+    {
+      "category_id": "E226-07-09",
+      "curriculum_version": "2022",
+      "depth1": "초등학교",
+      "depth2": "2학년 2학기",
+      "depth3": "규칙 찾기",
+      "depth4": "덧셈표와 곱셈표, 생활에서 규칙 찾기",
+      "depth5": "수의 배열과 계산식에서 규칙 찾기",
+      "depth6": null,
+      "depth7": null,
+      "full_path": "2022 > 초등학교 > 2학년 2학기 > 규칙 찾기 > 덧셈표와 곱셈표, 생활에서 규칙 찾기 > 수의 배열과 계산식에서 규칙 찾기"
+    }
+  ],
+  "newMasterItems": [
+    {
+      "item_id": "E224-05-08-005",
+      "category_id": "E224-05-08",
+      "depth6": "1일이 24시간임을 이용하여 일과 시간 단위 변환하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E224-05-08-006",
+      "category_id": "E224-05-08",
+      "depth6": "정오나 자정을 지나 일정 시간이 흐른 후의 오전·오후 시각 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E224-05-06-003",
+      "category_id": "E224-05-06",
+      "depth6": "거울에 비친 디지털 숫자를 읽고 계산하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E224-05-06-004",
+      "category_id": "E224-05-06",
+      "depth6": "거울에 비친 시계의 실제 시각으로부터 일정 시간 전·후의 시각 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E224-05-06-005",
+      "category_id": "E224-05-06",
+      "depth6": "거울에 비친 시작 시각과 끝난 시각을 보고 걸린 시간 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E224-05-06-006",
+      "category_id": "E224-05-06",
+      "depth6": "비뚤게 걸린 시계에서 바늘의 위치를 보고 기준 눈금과 실제 시각 추론하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E224-05-09-008",
+      "category_id": "E224-05-09",
+      "depth6": "시작일과 진행 기간을 이용하여 다음 달로 넘어가는 마지막 날짜 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E224-05-09-009",
+      "category_id": "E224-05-09",
+      "depth6": "찢어진 달력에서 각 달의 날수와 요일 규칙을 이용하여 다음 달의 요일 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E224-05-05-005",
+      "category_id": "E224-05-05",
+      "depth6": "일정한 활동 시간과 쉬는 시간이 반복될 때 특정 회차의 시작 시각 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E224-05-10-001",
+      "category_id": "E224-05-10",
+      "depth6": "일정하게 빨라지거나 느려지는 시계가 일정 시간 후 가리키는 시각 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E224-05-10-002",
+      "category_id": "E224-05-10",
+      "depth6": "고장 난 시계가 가리키는 시각을 보고 1시간 동안 빨라지거나 느려진 시간 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-08-001",
+      "category_id": "E213-05-08",
+      "depth6": "두 수의 합과 차의 반을 이용하여 같은 수가 되도록 옮기는 양 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-08-002",
+      "category_id": "E213-05-08",
+      "depth6": "전체 합과 두 수의 차가 주어졌을 때 조건에 맞게 두 수로 나누어 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-08-003",
+      "category_id": "E213-05-08",
+      "depth6": "전체 합과 세 수 사이의 차가 주어졌을 때 조건에 맞게 세 수로 나누어 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-08-004",
+      "category_id": "E213-05-08",
+      "depth6": "처음 수의 반과 남은 양의 관계를 그림으로 나타내어 처음 수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-09-001",
+      "category_id": "E213-05-09",
+      "depth6": "한 줄로 선 순서나 사이의 수 조건을 이용하여 전체 또는 부분 인원수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-09-002",
+      "category_id": "E213-05-09",
+      "depth6": "앞뒤와 좌우의 순서를 이용하여 여러 줄로 배열된 전체 개수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E216-08-08-001",
+      "category_id": "E216-08-08",
+      "depth6": "두 수의 몇 배 관계와 차를 이용하여 각각의 수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E216-08-08-002",
+      "category_id": "E216-08-08",
+      "depth6": "여러 수 사이의 몇 배 관계와 전체 합을 이용하여 각각의 수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-10-001",
+      "category_id": "E213-05-10",
+      "depth6": "시간이 지남에 따른 두 사람의 나이의 합과 차의 변화 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-10-002",
+      "category_id": "E213-05-10",
+      "depth6": "나이의 차가 일정함을 이용하여 나이가 몇 배가 되는 시점 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E211-01-07-004",
+      "category_id": "E211-01-07",
+      "depth6": "각 자리 숫자의 합·차와 크기 조건을 모두 만족하는 수와 개수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E211-01-07-005",
+      "category_id": "E211-01-07",
+      "depth6": "주어진 숫자를 한 번씩 사용하여 조건에 맞게 만들 수 있는 수의 개수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E211-01-07-006",
+      "category_id": "E211-01-07",
+      "depth6": "여러 장의 수 카드 중 조건에 맞게 일부 카드를 고르는 방법의 수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E226-07-09-001",
+      "category_id": "E226-07-09",
+      "depth6": "수의 차이가 변하는 수 배열에서 규칙을 찾아 알맞은 수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E226-07-09-002",
+      "category_id": "E226-07-09",
+      "depth6": "곱셈구구 범위의 두 수의 곱으로 이루어진 수 배열의 규칙 찾아 수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E226-07-09-003",
+      "category_id": "E226-07-09",
+      "depth6": "수 모형과 계산식의 규칙을 이용하여 연속하는 수들의 합을 곱셈식으로 계산하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E226-07-09-004",
+      "category_id": "E226-07-09",
+      "depth6": "이웃한 두 수의 합 규칙으로 쌓은 수 피라미드나 배열에서 빈칸의 수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-03-04-007",
+      "category_id": "E213-03-04",
+      "depth6": "받아올림 유무에 따라 경우를 나누어 세로 덧셈식의 각 자리 숫자의 합 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-04-04-007",
+      "category_id": "E213-04-04",
+      "depth6": "받아내림 유무에 따라 경우를 나누어 세로 뺄셈식의 각 자리 숫자의 합과 차 구하기",
+      "depth8": null,
+      "type": null
+    }
+  ],
+  "newThinkingCategories": [
+    {
+      "category_id": "THK-04-01-05",
+      "depth1": "측정과 변화",
+      "depth2": "시간과 시계",
+      "depth3": "거울에 비친 시계와 회전된 시계",
+      "full_path": "측정과 변화 > 시간과 시계 > 거울에 비친 시계와 회전된 시계",
+      "sort_order": 981,
+      "is_active": true
+    },
+    {
+      "category_id": "THK-01-09-06",
+      "depth1": "수와 연산 감각",
+      "depth2": "방정식적 사고",
+      "depth3": "배수와 합·차를 이용한 문제 (합배산·차배산)",
+      "full_path": "수와 연산 감각 > 방정식적 사고 > 배수와 합·차를 이용한 문제 (합배산·차배산)",
+      "sort_order": 441,
+      "is_active": true
+    }
+  ],
+  "assignments": [
+    {
+      "unit": 3,
+      "seq": 1,
+      "question_id": "a00d2c45-c2c2-45e7-b19c-5c052b33e835",
+      "locator": "p.46 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-001",
+        "item_id": "E224-05-08-001",
+        "taxonomy_name": "하루 24시간의 구성과 흐름 알아보기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-005",
+        "item_id": "E224-05-08-005",
+        "taxonomy_name": "1일이 24시간임을 이용하여 일과 시간 단위 변환하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 2,
+      "question_id": "5a4e0cd8-c4bd-4267-b982-77ee2310c673",
+      "locator": "p.46 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-001",
+        "item_id": "E224-05-08-001",
+        "taxonomy_name": "하루 24시간의 구성과 흐름 알아보기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-005",
+        "item_id": "E224-05-08-005",
+        "taxonomy_name": "1일이 24시간임을 이용하여 일과 시간 단위 변환하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 3,
+      "question_id": "78001621-580c-4161-af5e-a25c0eeaf9ae",
+      "locator": "p.46 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-001",
+        "item_id": "E224-05-08-001",
+        "taxonomy_name": "하루 24시간의 구성과 흐름 알아보기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-005",
+        "item_id": "E224-05-08-005",
+        "taxonomy_name": "1일이 24시간임을 이용하여 일과 시간 단위 변환하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 4,
+      "question_id": "85523a78-e546-44ac-b463-6be23dc4555b",
+      "locator": "p.46 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-001",
+        "item_id": "E224-05-08-001",
+        "taxonomy_name": "하루 24시간의 구성과 흐름 알아보기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-005",
+        "item_id": "E224-05-08-005",
+        "taxonomy_name": "1일이 24시간임을 이용하여 일과 시간 단위 변환하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 5,
+      "question_id": "2ac1fc87-5d18-4da2-a6d1-415b28477c07",
+      "locator": "p.46 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-05-003",
+        "item_id": "E224-05-05-003",
+        "taxonomy_name": "기준 시각으로부터 일정 시간 후의 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-01",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 시계 각도",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-05-003",
+        "item_id": "E224-05-05-003",
+        "taxonomy_name": "기준 시각으로부터 일정 시간 후의 시각 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 6,
+      "question_id": "5cf16530-a8aa-45bd-ad53-586520a38fb3",
+      "locator": "p.46 #3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-003",
+        "item_id": "E224-05-06-003",
+        "taxonomy_name": "거울에 비친 디지털 숫자를 읽고 계산하기",
+        "thk_taxonomy_id": "THK-02-03-02",
+        "thk_taxonomy_name": "거울과 대칭",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 7,
+      "question_id": "b04cf9b8-0f05-46a4-b896-2e5f6612b377",
+      "locator": "p.47 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-004",
+        "item_id": "E224-05-06-004",
+        "taxonomy_name": "거울에 비친 시계의 실제 시각으로부터 일정 시간 전·후의 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 8,
+      "question_id": "8934f584-8985-4482-a4b0-f08b4d736c93",
+      "locator": "p.48 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-004",
+        "item_id": "E224-05-06-004",
+        "taxonomy_name": "거울에 비친 시계의 실제 시각으로부터 일정 시간 전·후의 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 9,
+      "question_id": "3d79b848-fa4e-40d6-91bb-7e5c428ab155",
+      "locator": "p.48 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-004",
+        "item_id": "E224-05-06-004",
+        "taxonomy_name": "거울에 비친 시계의 실제 시각으로부터 일정 시간 전·후의 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 10,
+      "question_id": "e8f8a656-d1c7-4bd9-8508-29f05535f42a",
+      "locator": "p.48 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-004",
+        "item_id": "E224-05-06-004",
+        "taxonomy_name": "거울에 비친 시계의 실제 시각으로부터 일정 시간 전·후의 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 11,
+      "question_id": "b409e1cf-861b-408e-9f9d-cf6da250064f",
+      "locator": "p.48 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 12,
+      "question_id": "d8987fa0-db52-443e-89a9-4c2a4772200b",
+      "locator": "p.49 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 13,
+      "question_id": "96781b66-2908-4ec9-bfaf-c86501d13c41",
+      "locator": "p.49 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 14,
+      "question_id": "dbcfcd07-d420-4213-87f3-7d06f0dff134",
+      "locator": "p.49 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-004",
+        "item_id": "E224-05-06-004",
+        "taxonomy_name": "거울에 비친 시계의 실제 시각으로부터 일정 시간 전·후의 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 15,
+      "question_id": "3238f74b-84b5-4e65-afda-9841e6fbe15d",
+      "locator": "p.50 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-005",
+        "item_id": "E224-05-06-005",
+        "taxonomy_name": "거울에 비친 시작 시각과 끝난 시각을 보고 걸린 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 16,
+      "question_id": "dc9d45b2-faee-49a6-ae45-2db4b98f4eb5",
+      "locator": "p.50 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-005",
+        "item_id": "E224-05-06-005",
+        "taxonomy_name": "거울에 비친 시작 시각과 끝난 시각을 보고 걸린 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 17,
+      "question_id": "5fa87073-f9c1-4231-ab13-a778018cabd7",
+      "locator": "p.50 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-005",
+        "item_id": "E224-05-06-005",
+        "taxonomy_name": "거울에 비친 시작 시각과 끝난 시각을 보고 걸린 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 18,
+      "question_id": "9a2c5ca3-cfe7-48a9-b199-b9cd0a711251",
+      "locator": "p.51 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-005",
+        "item_id": "E224-05-06-005",
+        "taxonomy_name": "거울에 비친 시작 시각과 끝난 시각을 보고 걸린 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 19,
+      "question_id": "921432e7-3456-4708-9d77-5294210a4640",
+      "locator": "p.51 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-06-002",
+        "item_id": "E224-05-06-002",
+        "taxonomy_name": "거울에 비친 시계 모양을 보고 원래 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-005",
+        "item_id": "E224-05-06-005",
+        "taxonomy_name": "거울에 비친 시작 시각과 끝난 시각을 보고 걸린 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 20,
+      "question_id": "6328a4b1-a11e-40e7-97fd-cc8380fae598",
+      "locator": "p.52 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-006",
+        "item_id": "E224-05-08-006",
+        "taxonomy_name": "정오나 자정을 지나 일정 시간이 흐른 후의 오전·오후 시각 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 21,
+      "question_id": "ac6d3640-cab3-4271-89dc-1cebd027a687",
+      "locator": "p.53 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-006",
+        "item_id": "E224-05-08-006",
+        "taxonomy_name": "정오나 자정을 지나 일정 시간이 흐른 후의 오전·오후 시각 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 22,
+      "question_id": "0d85d166-212f-4b47-ba9f-5e6151ea035e",
+      "locator": "p.53 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-006",
+        "item_id": "E224-05-08-006",
+        "taxonomy_name": "정오나 자정을 지나 일정 시간이 흐른 후의 오전·오후 시각 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 23,
+      "question_id": "8b4a110a-8dd5-4d37-9bd2-1dd2e20cbf4e",
+      "locator": "p.53 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-006",
+        "item_id": "E224-05-08-006",
+        "taxonomy_name": "정오나 자정을 지나 일정 시간이 흐른 후의 오전·오후 시각 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 24,
+      "question_id": "37a5cd13-8e64-470c-82f2-a93c1164529d",
+      "locator": "p.54 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-006",
+        "item_id": "E224-05-08-006",
+        "taxonomy_name": "정오나 자정을 지나 일정 시간이 흐른 후의 오전·오후 시각 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 25,
+      "question_id": "461218a5-0b32-4bbb-8023-6fa2b6afef65",
+      "locator": "p.54 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-006",
+        "item_id": "E224-05-08-006",
+        "taxonomy_name": "정오나 자정을 지나 일정 시간이 흐른 후의 오전·오후 시각 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 26,
+      "question_id": "7ec37d24-31b9-4e4f-9831-9412d2c8a856",
+      "locator": "p.54 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 27,
+      "question_id": "9333c39d-6711-45b3-a351-2b4b8bc11c5d",
+      "locator": "p.54 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 28,
+      "question_id": "944d96c0-a8d6-41af-ae0f-0d40e5620e9d",
+      "locator": "p.55 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 29,
+      "question_id": "50cecb5d-94f9-4bcd-aac0-4cdcf773dc9d",
+      "locator": "p.55 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 30,
+      "question_id": "e6f0845e-a45a-4cbc-8b40-1970efe4bb18",
+      "locator": "p.55 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-08-004",
+        "item_id": "E224-05-08-004",
+        "taxonomy_name": "정오를 지나 오전과 오후에 걸친 시간 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 31,
+      "question_id": "c0b2a379-d03d-42ad-9ee2-eefabe5f7568",
+      "locator": "p.56 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-004",
+        "item_id": "E224-05-09-004",
+        "taxonomy_name": "각 달의 마지막 날수 구별하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-004",
+        "item_id": "E224-05-09-004",
+        "taxonomy_name": "각 달의 마지막 날수 구별하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 32,
+      "question_id": "bab51b3e-e8a8-45e1-afeb-d9b5fe6a53eb",
+      "locator": "p.57 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-006",
+        "item_id": "E224-05-09-006",
+        "taxonomy_name": "시작일과 마감일 사이의 기간 및 날수 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-006",
+        "item_id": "E224-05-09-006",
+        "taxonomy_name": "시작일과 마감일 사이의 기간 및 날수 계산하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 33,
+      "question_id": "f5f2eca9-e59c-4bea-a853-dadd25d972eb",
+      "locator": "p.57 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-006",
+        "item_id": "E224-05-09-006",
+        "taxonomy_name": "시작일과 마감일 사이의 기간 및 날수 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-006",
+        "item_id": "E224-05-09-006",
+        "taxonomy_name": "시작일과 마감일 사이의 기간 및 날수 계산하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 34,
+      "question_id": "f64552da-af2f-495b-bb8e-d4e7c3c3a948",
+      "locator": "p.57 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-006",
+        "item_id": "E224-05-09-006",
+        "taxonomy_name": "시작일과 마감일 사이의 기간 및 날수 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-006",
+        "item_id": "E224-05-09-006",
+        "taxonomy_name": "시작일과 마감일 사이의 기간 및 날수 계산하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 35,
+      "question_id": "ee2360b3-ac72-42d2-b4ec-bbd1af658ccb",
+      "locator": "p.57 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-006",
+        "item_id": "E224-05-09-006",
+        "taxonomy_name": "시작일과 마감일 사이의 기간 및 날수 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-006",
+        "item_id": "E224-05-09-006",
+        "taxonomy_name": "시작일과 마감일 사이의 기간 및 날수 계산하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 36,
+      "question_id": "af0ef524-2fb2-48b1-962a-405d7e9e4fb9",
+      "locator": "p.58 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-006",
+        "item_id": "E224-05-09-006",
+        "taxonomy_name": "시작일과 마감일 사이의 기간 및 날수 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-008",
+        "item_id": "E224-05-09-008",
+        "taxonomy_name": "시작일과 진행 기간을 이용하여 다음 달로 넘어가는 마지막 날짜 구하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 37,
+      "question_id": "d9396c97-1e61-4a86-a4f8-8a56975e2aa3",
+      "locator": "p.58 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-006",
+        "item_id": "E224-05-09-006",
+        "taxonomy_name": "시작일과 마감일 사이의 기간 및 날수 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-008",
+        "item_id": "E224-05-09-008",
+        "taxonomy_name": "시작일과 진행 기간을 이용하여 다음 달로 넘어가는 마지막 날짜 구하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 38,
+      "question_id": "ceb628e7-7682-4bf3-be65-8e0111ef4d45",
+      "locator": "p.58 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-006",
+        "item_id": "E224-05-09-006",
+        "taxonomy_name": "시작일과 마감일 사이의 기간 및 날수 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-008",
+        "item_id": "E224-05-09-008",
+        "taxonomy_name": "시작일과 진행 기간을 이용하여 다음 달로 넘어가는 마지막 날짜 구하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 39,
+      "question_id": "6661a37b-870a-4d32-852a-88813c5a3a79",
+      "locator": "p.58 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-006",
+        "item_id": "E224-05-09-006",
+        "taxonomy_name": "시작일과 마감일 사이의 기간 및 날수 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-008",
+        "item_id": "E224-05-09-008",
+        "taxonomy_name": "시작일과 진행 기간을 이용하여 다음 달로 넘어가는 마지막 날짜 구하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 40,
+      "question_id": "c4c44a4f-473c-48f3-ac78-7d559317ec06",
+      "locator": "p.59 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-05-001",
+        "item_id": "E224-05-05-001",
+        "taxonomy_name": "시작 시각과 끝난 시각 사이의 걸린 시간 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-05-005",
+        "item_id": "E224-05-05-005",
+        "taxonomy_name": "일정한 활동 시간과 쉬는 시간이 반복될 때 특정 회차의 시작 시각 구하기",
+        "thk_taxonomy_id": "THK-01-07-04",
+        "thk_taxonomy_name": "간격과 개수 (식목산과 통나무)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 41,
+      "question_id": "57ab797b-c7b1-4f70-9047-8bcf5d94856f",
+      "locator": "p.59 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-05-003",
+        "item_id": "E224-05-05-003",
+        "taxonomy_name": "기준 시각으로부터 일정 시간 후의 시각 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-05-005",
+        "item_id": "E224-05-05-005",
+        "taxonomy_name": "일정한 활동 시간과 쉬는 시간이 반복될 때 특정 회차의 시작 시각 구하기",
+        "thk_taxonomy_id": "THK-01-07-04",
+        "thk_taxonomy_name": "간격과 개수 (식목산과 통나무)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 42,
+      "question_id": "4dad2dd7-b0c6-44bb-b508-57614e38effa",
+      "locator": "p.59 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-05-003",
+        "item_id": "E224-05-05-003",
+        "taxonomy_name": "기준 시각으로부터 일정 시간 후의 시각 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-05-005",
+        "item_id": "E224-05-05-005",
+        "taxonomy_name": "일정한 활동 시간과 쉬는 시간이 반복될 때 특정 회차의 시작 시각 구하기",
+        "thk_taxonomy_id": "THK-01-07-04",
+        "thk_taxonomy_name": "간격과 개수 (식목산과 통나무)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 43,
+      "question_id": "918342e9-b45d-42fd-ba03-c970c4246331",
+      "locator": "p.59 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-05-003",
+        "item_id": "E224-05-05-003",
+        "taxonomy_name": "기준 시각으로부터 일정 시간 후의 시각 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-05-005",
+        "item_id": "E224-05-05-005",
+        "taxonomy_name": "일정한 활동 시간과 쉬는 시간이 반복될 때 특정 회차의 시작 시각 구하기",
+        "thk_taxonomy_id": "THK-01-07-04",
+        "thk_taxonomy_name": "간격과 개수 (식목산과 통나무)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 44,
+      "question_id": "92f2983c-0467-4260-8048-b04da1b95fd2",
+      "locator": "p.59 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-05-003",
+        "item_id": "E224-05-05-003",
+        "taxonomy_name": "기준 시각으로부터 일정 시간 후의 시각 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-05-005",
+        "item_id": "E224-05-05-005",
+        "taxonomy_name": "일정한 활동 시간과 쉬는 시간이 반복될 때 특정 회차의 시작 시각 구하기",
+        "thk_taxonomy_id": "THK-01-07-04",
+        "thk_taxonomy_name": "간격과 개수 (식목산과 통나무)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 45,
+      "question_id": "859dcce1-e432-4dd2-b9f4-86b8d39e4404",
+      "locator": "p.60 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-05-001",
+        "item_id": "E224-05-05-001",
+        "taxonomy_name": "시작 시각과 끝난 시각 사이의 걸린 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-10-001",
+        "item_id": "E224-05-10-001",
+        "taxonomy_name": "일정하게 빨라지거나 느려지는 시계가 일정 시간 후 가리키는 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "고장 난 시계와 달력",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 46,
+      "question_id": "55f1081e-0368-4069-88cc-cba8737ca152",
+      "locator": "p.60 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E315-02-03-146-01-001",
+        "item_id": "E315-02-03-146-01-001",
+        "taxonomy_name": "받아내림이 없는 두 시간의 차로 시간의 간격 및 소요 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-10-001",
+        "item_id": "E224-05-10-001",
+        "taxonomy_name": "일정하게 빨라지거나 느려지는 시계가 일정 시간 후 가리키는 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "고장 난 시계와 달력",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 47,
+      "question_id": "b2368ebf-77b8-4962-963a-a6fe21e14b2c",
+      "locator": "p.60 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E315-02-02-144-01-001",
+        "item_id": "E315-02-02-144-01-001",
+        "taxonomy_name": "받아올림이 없는 두 시간의 합으로 걸린 시간 및 끝난 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-10-001",
+        "item_id": "E224-05-10-001",
+        "taxonomy_name": "일정하게 빨라지거나 느려지는 시계가 일정 시간 후 가리키는 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "고장 난 시계와 달력",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 48,
+      "question_id": "e308ea78-98a2-4e53-a437-4a63c90fdf94",
+      "locator": "p.60 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E315-02-02-143-03-001",
+        "item_id": "E315-02-02-143-03-001",
+        "taxonomy_name": "시간의 덧셈식에서 빈칸에 들어갈 수 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-10-001",
+        "item_id": "E224-05-10-001",
+        "taxonomy_name": "일정하게 빨라지거나 느려지는 시계가 일정 시간 후 가리키는 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "고장 난 시계와 달력",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 49,
+      "question_id": "cc4ee4ee-b176-4630-b634-312743067f78",
+      "locator": "p.60 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E315-02-03-145-03-001",
+        "item_id": "E315-02-03-145-03-001",
+        "taxonomy_name": "시간의 뺄셈식에서 빈칸에 들어갈 수 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-10-001",
+        "item_id": "E224-05-10-001",
+        "taxonomy_name": "일정하게 빨라지거나 느려지는 시계가 일정 시간 후 가리키는 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "고장 난 시계와 달력",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 50,
+      "question_id": "93e66bce-9330-4bac-8c83-956fa8635364",
+      "locator": "p.61 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E315-02-03-145-03-001",
+        "item_id": "E315-02-03-145-03-001",
+        "taxonomy_name": "시간의 뺄셈식에서 빈칸에 들어갈 수 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-10-001",
+        "item_id": "E224-05-10-001",
+        "taxonomy_name": "일정하게 빨라지거나 느려지는 시계가 일정 시간 후 가리키는 시각 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "고장 난 시계와 달력",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 51,
+      "question_id": "3e65a047-4f60-49d6-a211-2455b184225c",
+      "locator": "p.61 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-05-001",
+        "item_id": "E224-05-05-001",
+        "taxonomy_name": "시작 시각과 끝난 시각 사이의 걸린 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-10-002",
+        "item_id": "E224-05-10-002",
+        "taxonomy_name": "고장 난 시계가 가리키는 시각을 보고 1시간 동안 빨라지거나 느려진 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "고장 난 시계와 달력",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 52,
+      "question_id": "4d218c98-6a5e-4d78-b5ab-faa246199ee4",
+      "locator": "p.61 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E315-02-03-146-01-001",
+        "item_id": "E315-02-03-146-01-001",
+        "taxonomy_name": "받아내림이 없는 두 시간의 차로 시간의 간격 및 소요 시간 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-10-002",
+        "item_id": "E224-05-10-002",
+        "taxonomy_name": "고장 난 시계가 가리키는 시각을 보고 1시간 동안 빨라지거나 느려진 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "고장 난 시계와 달력",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 53,
+      "question_id": "ac891374-9064-4893-9935-ec2d1bcc79b7",
+      "locator": "p.61 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E315-02-03-146-01-001",
+        "item_id": "E315-02-03-146-01-001",
+        "taxonomy_name": "받아내림이 없는 두 시간의 차로 시간의 간격 및 소요 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-10-002",
+        "item_id": "E224-05-10-002",
+        "taxonomy_name": "고장 난 시계가 가리키는 시각을 보고 1시간 동안 빨라지거나 느려진 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "고장 난 시계와 달력",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 54,
+      "question_id": "910b830f-5190-4688-b91f-ed3855000f70",
+      "locator": "p.62 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E315-02-02-143-03-001",
+        "item_id": "E315-02-02-143-03-001",
+        "taxonomy_name": "시간의 덧셈식에서 빈칸에 들어갈 수 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-10-002",
+        "item_id": "E224-05-10-002",
+        "taxonomy_name": "고장 난 시계가 가리키는 시각을 보고 1시간 동안 빨라지거나 느려진 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "고장 난 시계와 달력",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 55,
+      "question_id": "9e3edfb7-96f1-4f6c-b376-2948473e1607",
+      "locator": "p.62 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E315-02-03-145-03-001",
+        "item_id": "E315-02-03-145-03-001",
+        "taxonomy_name": "시간의 뺄셈식에서 빈칸에 들어갈 수 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-10-002",
+        "item_id": "E224-05-10-002",
+        "taxonomy_name": "고장 난 시계가 가리키는 시각을 보고 1시간 동안 빨라지거나 느려진 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "고장 난 시계와 달력",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 56,
+      "question_id": "fd560a08-6505-4ff9-9e3f-f5d6387f4441",
+      "locator": "p.62 #확인4",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E315-02-03-146-01-001",
+        "item_id": "E315-02-03-146-01-001",
+        "taxonomy_name": "받아내림이 없는 두 시간의 차로 시간의 간격 및 소요 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-10-002",
+        "item_id": "E224-05-10-002",
+        "taxonomy_name": "고장 난 시계가 가리키는 시각을 보고 1시간 동안 빨라지거나 느려진 시간 구하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "고장 난 시계와 달력",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 57,
+      "question_id": "871be512-03d7-4305-8b7c-b8605e2c825a",
+      "locator": "p.63 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-01-001",
+        "item_id": "E224-05-01-001",
+        "taxonomy_name": "5분 단위의 모형 시계 시각 읽기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-006",
+        "item_id": "E224-05-06-006",
+        "taxonomy_name": "비뚤게 걸린 시계에서 바늘의 위치를 보고 기준 눈금과 실제 시각 추론하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 58,
+      "question_id": "d29897ae-b06f-4b66-b43f-3171b5074047",
+      "locator": "p.63 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-01-001",
+        "item_id": "E224-05-01-001",
+        "taxonomy_name": "5분 단위의 모형 시계 시각 읽기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-006",
+        "item_id": "E224-05-06-006",
+        "taxonomy_name": "비뚤게 걸린 시계에서 바늘의 위치를 보고 기준 눈금과 실제 시각 추론하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 59,
+      "question_id": "5b760d73-99fe-416f-8a57-cba86382d601",
+      "locator": "p.63 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-01-001",
+        "item_id": "E224-05-01-001",
+        "taxonomy_name": "5분 단위의 모형 시계 시각 읽기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-006",
+        "item_id": "E224-05-06-006",
+        "taxonomy_name": "비뚤게 걸린 시계에서 바늘의 위치를 보고 기준 눈금과 실제 시각 추론하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 60,
+      "question_id": "f875bec0-0f7e-4987-b35d-dbf9e8151a68",
+      "locator": "p.63 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-01-001",
+        "item_id": "E224-05-01-001",
+        "taxonomy_name": "5분 단위의 모형 시계 시각 읽기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-06-006",
+        "item_id": "E224-05-06-006",
+        "taxonomy_name": "비뚤게 걸린 시계에서 바늘의 위치를 보고 기준 눈금과 실제 시각 추론하기",
+        "thk_taxonomy_id": "THK-04-01-05",
+        "thk_taxonomy_name": "거울에 비친 시계와 회전된 시계",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 61,
+      "question_id": "42fc0c25-2cff-480a-bf9c-6b46e718b192",
+      "locator": "p.64 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-001",
+        "item_id": "E224-05-09-001",
+        "taxonomy_name": "1주일의 구성과 요일의 순환 관계 이해하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-009",
+        "item_id": "E224-05-09-009",
+        "taxonomy_name": "찢어진 달력에서 각 달의 날수와 요일 규칙을 이용하여 다음 달의 요일 구하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 62,
+      "question_id": "60ff933a-3e7d-4dcd-bd96-edd92d591ae4",
+      "locator": "p.64 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-005",
+        "item_id": "E224-05-09-005",
+        "taxonomy_name": "찢어지거나 가려진 달력에서 날짜와 요일 추론하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-009",
+        "item_id": "E224-05-09-009",
+        "taxonomy_name": "찢어진 달력에서 각 달의 날수와 요일 규칙을 이용하여 다음 달의 요일 구하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 63,
+      "question_id": "3c2e7c17-25a7-4b88-b473-895508b9dbdd",
+      "locator": "p.64 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-005",
+        "item_id": "E224-05-09-005",
+        "taxonomy_name": "찢어지거나 가려진 달력에서 날짜와 요일 추론하기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-009",
+        "item_id": "E224-05-09-009",
+        "taxonomy_name": "찢어진 달력에서 각 달의 날수와 요일 규칙을 이용하여 다음 달의 요일 구하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 64,
+      "question_id": "ceda7c23-2a26-4cdb-8ef7-d85638cf3957",
+      "locator": "p.64 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-005",
+        "item_id": "E224-05-09-005",
+        "taxonomy_name": "찢어지거나 가려진 달력에서 날짜와 요일 추론하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 날짜와 요일 계산",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-005",
+        "item_id": "E224-05-09-005",
+        "taxonomy_name": "찢어지거나 가려진 달력에서 날짜와 요일 추론하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 65,
+      "question_id": "7f82f7bf-c56a-42f0-af58-e97228936898",
+      "locator": "p.65 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-005",
+        "item_id": "E224-05-09-005",
+        "taxonomy_name": "찢어지거나 가려진 달력에서 날짜와 요일 추론하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-005",
+        "item_id": "E224-05-09-005",
+        "taxonomy_name": "찢어지거나 가려진 달력에서 날짜와 요일 추론하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 3,
+      "seq": 66,
+      "question_id": "34d03557-5b52-4d07-b6a0-5cd772cd6e11",
+      "locator": "p.65 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E224-05-09-005",
+        "item_id": "E224-05-09-005",
+        "taxonomy_name": "찢어지거나 가려진 달력에서 날짜와 요일 추론하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 날짜와 요일 계산",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E224-05-09-009",
+        "item_id": "E224-05-09-009",
+        "taxonomy_name": "찢어진 달력에서 각 달의 날수와 요일 규칙을 이용하여 다음 달의 요일 구하기",
+        "thk_taxonomy_id": "THK-04-01-03",
+        "thk_taxonomy_name": "날짜와 요일 계산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 1,
+      "question_id": "2a8d2136-794e-4b4c-b70e-39448609893c",
+      "locator": "p.68 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E113-03-01-001",
+        "item_id": "E113-03-01-001",
+        "taxonomy_name": "구체물을 활용한 수 모으기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-001",
+        "item_id": "E213-05-08-001",
+        "taxonomy_name": "두 수의 합과 차의 반을 이용하여 같은 수가 되도록 옮기는 양 구하기",
+        "thk_taxonomy_id": "THK-01-06-04",
+        "thk_taxonomy_name": "주고받기와 전체 합 보존",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 2,
+      "question_id": "06523123-b7fc-4da1-acb5-e5c5b7636616",
+      "locator": "p.68 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-02-001",
+        "item_id": "E213-03-02-001",
+        "taxonomy_name": "일의 자리에서 받아올림이 있는 (두 자리 수)+(두 자리 수)의 계산",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-001",
+        "item_id": "E213-05-08-001",
+        "taxonomy_name": "두 수의 합과 차의 반을 이용하여 같은 수가 되도록 옮기는 양 구하기",
+        "thk_taxonomy_id": "THK-01-06-04",
+        "thk_taxonomy_name": "주고받기와 전체 합 보존",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 3,
+      "question_id": "8286861b-ecc9-403f-a454-76e44c81ba58",
+      "locator": "p.68 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-04-01-001",
+        "item_id": "E213-04-01-001",
+        "taxonomy_name": "십의 자리에서 받아내림이 있는 (두 자리 수)-(한 자리 수)의 뺄셈",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-001",
+        "item_id": "E213-05-08-001",
+        "taxonomy_name": "두 수의 합과 차의 반을 이용하여 같은 수가 되도록 옮기는 양 구하기",
+        "thk_taxonomy_id": "THK-01-06-04",
+        "thk_taxonomy_name": "주고받기와 전체 합 보존",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 4,
+      "question_id": "79e04fea-f185-467a-9b70-8060a568eee9",
+      "locator": "p.68 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-04-01-001",
+        "item_id": "E213-04-01-001",
+        "taxonomy_name": "십의 자리에서 받아내림이 있는 (두 자리 수)-(한 자리 수)의 뺄셈",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-001",
+        "item_id": "E213-05-08-001",
+        "taxonomy_name": "두 수의 합과 차의 반을 이용하여 같은 수가 되도록 옮기는 양 구하기",
+        "thk_taxonomy_id": "THK-01-06-04",
+        "thk_taxonomy_name": "주고받기와 전체 합 보존",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 5,
+      "question_id": "00727c2b-dd4c-4c1e-8948-1e9f9b0b0054",
+      "locator": "p.68 #3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-04-01-002",
+        "item_id": "E213-04-01-002",
+        "taxonomy_name": "(두 자리 수)-(한 자리 수)의 받아내림 뺄셈 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-001",
+        "item_id": "E213-05-08-001",
+        "taxonomy_name": "두 수의 합과 차의 반을 이용하여 같은 수가 되도록 옮기는 양 구하기",
+        "thk_taxonomy_id": "THK-01-06-04",
+        "thk_taxonomy_name": "주고받기와 전체 합 보존",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 6,
+      "question_id": "74801a33-0f67-4ec4-ba99-eb823269caeb",
+      "locator": "p.69 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E121-01-04-005",
+        "item_id": "E121-01-04-005",
+        "taxonomy_name": "수의 순서 관계를 활용한 실생활 문제 해결하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-09-001",
+        "item_id": "E213-05-09-001",
+        "taxonomy_name": "한 줄로 선 순서나 사이의 수 조건을 이용하여 전체 또는 부분 인원수 구하기",
+        "thk_taxonomy_id": "THK-03-02-01",
+        "thk_taxonomy_name": "순서 및 자리 배치",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 7,
+      "question_id": "67f60f72-3c22-45c1-8abc-7041fc99d914",
+      "locator": "p.70 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E221-02-01-007",
+        "item_id": "E221-02-01-007",
+        "taxonomy_name": "뛰어 세기 규칙을 적용한 실생활 속 계산 문제 해결",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-09-001",
+        "item_id": "E213-05-09-001",
+        "taxonomy_name": "한 줄로 선 순서나 사이의 수 조건을 이용하여 전체 또는 부분 인원수 구하기",
+        "thk_taxonomy_id": "THK-03-02-01",
+        "thk_taxonomy_name": "순서 및 자리 배치",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 8,
+      "question_id": "ccc9f4eb-56bf-4c5c-b9a3-30847d5d08de",
+      "locator": "p.70 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E221-02-01-007",
+        "item_id": "E221-02-01-007",
+        "taxonomy_name": "뛰어 세기 규칙을 적용한 실생활 속 계산 문제 해결",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-09-001",
+        "item_id": "E213-05-09-001",
+        "taxonomy_name": "한 줄로 선 순서나 사이의 수 조건을 이용하여 전체 또는 부분 인원수 구하기",
+        "thk_taxonomy_id": "THK-03-02-01",
+        "thk_taxonomy_name": "순서 및 자리 배치",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 9,
+      "question_id": "5d155342-cb73-4150-ab66-7561c5bab7a1",
+      "locator": "p.70 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-04-03-002",
+        "item_id": "E213-04-03-002",
+        "taxonomy_name": "받아내림이 있는 두 자리 수 뺄셈 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-07-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 실생활 연산 활용 > 복합 연산 문장제",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-09-001",
+        "item_id": "E213-05-09-001",
+        "taxonomy_name": "한 줄로 선 순서나 사이의 수 조건을 이용하여 전체 또는 부분 인원수 구하기",
+        "thk_taxonomy_id": "THK-03-02-01",
+        "thk_taxonomy_name": "순서 및 자리 배치",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 10,
+      "question_id": "d692aaac-0ae7-417d-9538-58921c8cceb6",
+      "locator": "p.71 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-02-002",
+        "item_id": "E213-03-02-002",
+        "taxonomy_name": "일의 자리에서 받아올림이 한 번 있는 두 자리 수 덧셈 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-07-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 실생활 연산 활용 > 복합 연산 문장제",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-09-001",
+        "item_id": "E213-05-09-001",
+        "taxonomy_name": "한 줄로 선 순서나 사이의 수 조건을 이용하여 전체 또는 부분 인원수 구하기",
+        "thk_taxonomy_id": "THK-03-02-01",
+        "thk_taxonomy_name": "순서 및 자리 배치",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 11,
+      "question_id": "c91dae81-019d-487c-9569-c1ea5c6ab9c5",
+      "locator": "p.71 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-04-03-002",
+        "item_id": "E213-04-03-002",
+        "taxonomy_name": "받아내림이 있는 두 자리 수 뺄셈 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-07-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 실생활 연산 활용 > 복합 연산 문장제",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-09-001",
+        "item_id": "E213-05-09-001",
+        "taxonomy_name": "한 줄로 선 순서나 사이의 수 조건을 이용하여 전체 또는 부분 인원수 구하기",
+        "thk_taxonomy_id": "THK-03-02-01",
+        "thk_taxonomy_name": "순서 및 자리 배치",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 12,
+      "question_id": "1ecca79c-fa5b-4acb-9610-1a475bba4ef5",
+      "locator": "p.72 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-03-001",
+        "item_id": "E213-03-03-001",
+        "taxonomy_name": "십의 자리에서 받아올림하여 세 자리 수가 되는 덧셈",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-09-001",
+        "item_id": "E213-05-09-001",
+        "taxonomy_name": "한 줄로 선 순서나 사이의 수 조건을 이용하여 전체 또는 부분 인원수 구하기",
+        "thk_taxonomy_id": "THK-03-02-01",
+        "thk_taxonomy_name": "순서 및 자리 배치",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 13,
+      "question_id": "4a63c52c-42f8-4317-8e93-0ca8757ef4f2",
+      "locator": "p.72 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-02-002",
+        "item_id": "E216-08-02-002",
+        "taxonomy_name": "실생활 속 상황을 몇씩 몇 묶음으로 나타내어 해결하기",
+        "thk_taxonomy_id": "THK-03-02-03",
+        "thk_taxonomy_name": "논리와 추론 > 조건부 배치 > 제한 조건에 따른 공간 배치",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-09-002",
+        "item_id": "E213-05-09-002",
+        "taxonomy_name": "앞뒤와 좌우의 순서를 이용하여 여러 줄로 배열된 전체 개수 구하기",
+        "thk_taxonomy_id": "THK-03-02-01",
+        "thk_taxonomy_name": "순서 및 자리 배치",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 14,
+      "question_id": "56d72aaa-8049-4bc8-8e83-3f790f9a62f8",
+      "locator": "p.72 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E222-03-12-001",
+        "item_id": "E222-03-12-001",
+        "taxonomy_name": "곱셈구구를 활용한 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-09-002",
+        "item_id": "E213-05-09-002",
+        "taxonomy_name": "앞뒤와 좌우의 순서를 이용하여 여러 줄로 배열된 전체 개수 구하기",
+        "thk_taxonomy_id": "THK-03-02-01",
+        "thk_taxonomy_name": "순서 및 자리 배치",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 15,
+      "question_id": "cd079e5d-f733-4d3c-a97d-e6f189f90216",
+      "locator": "p.73 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E222-03-12-001",
+        "item_id": "E222-03-12-001",
+        "taxonomy_name": "곱셈구구를 활용한 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-09-002",
+        "item_id": "E213-05-09-002",
+        "taxonomy_name": "앞뒤와 좌우의 순서를 이용하여 여러 줄로 배열된 전체 개수 구하기",
+        "thk_taxonomy_id": "THK-03-02-01",
+        "thk_taxonomy_name": "순서 및 자리 배치",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 16,
+      "question_id": "daf1c7b7-11f5-4657-989f-4c4d9c634a6d",
+      "locator": "p.73 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E222-03-12-001",
+        "item_id": "E222-03-12-001",
+        "taxonomy_name": "곱셈구구를 활용한 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-09-002",
+        "item_id": "E213-05-09-002",
+        "taxonomy_name": "앞뒤와 좌우의 순서를 이용하여 여러 줄로 배열된 전체 개수 구하기",
+        "thk_taxonomy_id": "THK-03-02-01",
+        "thk_taxonomy_name": "순서 및 자리 배치",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 17,
+      "question_id": "dc0d83ae-4b8f-4253-b313-c66c5b6c00b7",
+      "locator": "p.74 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-002",
+        "item_id": "E213-05-08-002",
+        "taxonomy_name": "전체 합과 두 수의 차가 주어졌을 때 조건에 맞게 두 수로 나누어 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 18,
+      "question_id": "d5f6f4b6-8710-4d0f-a632-902cb135d9bd",
+      "locator": "p.75 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-002",
+        "item_id": "E213-05-08-002",
+        "taxonomy_name": "전체 합과 두 수의 차가 주어졌을 때 조건에 맞게 두 수로 나누어 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 19,
+      "question_id": "4715fdcd-3662-4928-82e5-eec15dca0c0b",
+      "locator": "p.75 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-002",
+        "item_id": "E213-05-08-002",
+        "taxonomy_name": "전체 합과 두 수의 차가 주어졌을 때 조건에 맞게 두 수로 나누어 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 20,
+      "question_id": "974de20e-5e4f-4e44-a5ca-c27ca64b1f66",
+      "locator": "p.75 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-002",
+        "item_id": "E213-05-08-002",
+        "taxonomy_name": "전체 합과 두 수의 차가 주어졌을 때 조건에 맞게 두 수로 나누어 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 21,
+      "question_id": "a88d0afc-2d92-44f6-9e7c-6c8ea1be5bac",
+      "locator": "p.75 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-002",
+        "item_id": "E213-05-08-002",
+        "taxonomy_name": "전체 합과 두 수의 차가 주어졌을 때 조건에 맞게 두 수로 나누어 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 22,
+      "question_id": "b5e99264-77c1-4cc3-bdd4-8bb7939b303d",
+      "locator": "p.76 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-002",
+        "item_id": "E213-05-08-002",
+        "taxonomy_name": "전체 합과 두 수의 차가 주어졌을 때 조건에 맞게 두 수로 나누어 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 23,
+      "question_id": "0d1dd54f-c127-4244-aa0f-a129b9547a86",
+      "locator": "p.76 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-002",
+        "item_id": "E213-05-08-002",
+        "taxonomy_name": "전체 합과 두 수의 차가 주어졌을 때 조건에 맞게 두 수로 나누어 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 24,
+      "question_id": "3b340cc0-efca-45fb-8829-46da105f5294",
+      "locator": "p.77 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 묶음과 대입 연산 (대입산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-003",
+        "item_id": "E213-05-08-003",
+        "taxonomy_name": "전체 합과 세 수 사이의 차가 주어졌을 때 조건에 맞게 세 수로 나누어 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 25,
+      "question_id": "f119a860-1f04-41fc-abe9-82e6463c7036",
+      "locator": "p.77 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-004",
+        "item_id": "E213-05-01-004",
+        "taxonomy_name": "세 수의 연산이 포함된 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-09-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 묶음과 대입 연산 (대입산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-003",
+        "item_id": "E213-05-08-003",
+        "taxonomy_name": "전체 합과 세 수 사이의 차가 주어졌을 때 조건에 맞게 세 수로 나누어 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 26,
+      "question_id": "dcfbbcf2-12f1-4686-b8bf-8bb9fba3c5f0",
+      "locator": "p.77 #확인4",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E113-03-01-002",
+        "item_id": "E113-03-01-002",
+        "taxonomy_name": "구체물을 활용한 수 가르기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-003",
+        "item_id": "E213-05-08-003",
+        "taxonomy_name": "전체 합과 세 수 사이의 차가 주어졌을 때 조건에 맞게 세 수로 나누어 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 27,
+      "question_id": "1f747c0d-4729-4bc3-bd35-032785c8dd07",
+      "locator": "p.77 #확인4",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E113-03-01-002",
+        "item_id": "E113-03-01-002",
+        "taxonomy_name": "구체물을 활용한 수 가르기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-003",
+        "item_id": "E213-05-08-003",
+        "taxonomy_name": "전체 합과 세 수 사이의 차가 주어졌을 때 조건에 맞게 세 수로 나누어 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 28,
+      "question_id": "ba9a663c-f386-42ff-966c-95d75b514b7c",
+      "locator": "p.78 #확인5",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-004",
+        "item_id": "E213-05-01-004",
+        "taxonomy_name": "세 수의 연산이 포함된 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-09-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 묶음과 대입 연산 (대입산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-003",
+        "item_id": "E213-05-08-003",
+        "taxonomy_name": "전체 합과 세 수 사이의 차가 주어졌을 때 조건에 맞게 세 수로 나누어 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 29,
+      "question_id": "2eb15afc-a25b-410a-a0dd-b826865c2dbb",
+      "locator": "p.78 #확인6",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-004",
+        "item_id": "E213-05-01-004",
+        "taxonomy_name": "세 수의 연산이 포함된 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-09-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 묶음과 대입 연산 (대입산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-003",
+        "item_id": "E213-05-08-003",
+        "taxonomy_name": "전체 합과 세 수 사이의 차가 주어졌을 때 조건에 맞게 세 수로 나누어 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 30,
+      "question_id": "a674f426-af05-4857-afb4-37261ad15ba1",
+      "locator": "p.79 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-03-001",
+        "item_id": "E216-08-03-001",
+        "taxonomy_name": "몇씩 몇 묶음과 몇의 몇 배 사이의 관계 파악하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E216-08-08-001",
+        "item_id": "E216-08-08-001",
+        "taxonomy_name": "두 수의 몇 배 관계와 차를 이용하여 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-06",
+        "thk_taxonomy_name": "배수와 합·차를 이용한 문제 (합배산·차배산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 31,
+      "question_id": "bc039e66-1613-4256-8773-880222f94ec0",
+      "locator": "p.80 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-04-002",
+        "item_id": "E216-08-04-002",
+        "taxonomy_name": "기준 길이에 대한 색 막대의 길이를 몇의 몇 배로 나타내기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E216-08-08-001",
+        "item_id": "E216-08-08-001",
+        "taxonomy_name": "두 수의 몇 배 관계와 차를 이용하여 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-06",
+        "thk_taxonomy_name": "배수와 합·차를 이용한 문제 (합배산·차배산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 32,
+      "question_id": "38dee3d8-2d78-42b9-a7be-5367ff643f6e",
+      "locator": "p.80 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-06-005",
+        "item_id": "E216-08-06-005",
+        "taxonomy_name": "실생활 맥락에서 곱셈 관계를 파악하여 문제 해결하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E216-08-08-001",
+        "item_id": "E216-08-08-001",
+        "taxonomy_name": "두 수의 몇 배 관계와 차를 이용하여 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-06",
+        "thk_taxonomy_name": "배수와 합·차를 이용한 문제 (합배산·차배산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 33,
+      "question_id": "cd62be88-3da6-43fd-b172-38c12ae25de5",
+      "locator": "p.80 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-04-002",
+        "item_id": "E216-08-04-002",
+        "taxonomy_name": "기준 길이에 대한 색 막대의 길이를 몇의 몇 배로 나타내기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E216-08-08-001",
+        "item_id": "E216-08-08-001",
+        "taxonomy_name": "두 수의 몇 배 관계와 차를 이용하여 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-06",
+        "thk_taxonomy_name": "배수와 합·차를 이용한 문제 (합배산·차배산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 34,
+      "question_id": "00ae3382-d86d-4cc4-a903-dcec6e1a2974",
+      "locator": "p.81 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-03-001",
+        "item_id": "E216-08-03-001",
+        "taxonomy_name": "몇씩 몇 묶음과 몇의 몇 배 사이의 관계 파악하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E216-08-08-001",
+        "item_id": "E216-08-08-001",
+        "taxonomy_name": "두 수의 몇 배 관계와 차를 이용하여 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-06",
+        "thk_taxonomy_name": "배수와 합·차를 이용한 문제 (합배산·차배산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 35,
+      "question_id": "4ef88a03-50cb-4804-9b67-e0e928e8f918",
+      "locator": "p.81 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-03-001",
+        "item_id": "E216-08-03-001",
+        "taxonomy_name": "몇씩 몇 묶음과 몇의 몇 배 사이의 관계 파악하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E216-08-08-001",
+        "item_id": "E216-08-08-001",
+        "taxonomy_name": "두 수의 몇 배 관계와 차를 이용하여 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-06",
+        "thk_taxonomy_name": "배수와 합·차를 이용한 문제 (합배산·차배산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 36,
+      "question_id": "6e73c4a0-f020-4ad4-a7ec-37d942c2b26c",
+      "locator": "p.82 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-03-001",
+        "item_id": "E216-08-03-001",
+        "taxonomy_name": "몇씩 몇 묶음과 몇의 몇 배 사이의 관계 파악하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E216-08-08-002",
+        "item_id": "E216-08-08-002",
+        "taxonomy_name": "여러 수 사이의 몇 배 관계와 전체 합을 이용하여 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-06",
+        "thk_taxonomy_name": "배수와 합·차를 이용한 문제 (합배산·차배산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 37,
+      "question_id": "850ff415-fca5-4607-8644-394d4b9abd88",
+      "locator": "p.82 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-03-001",
+        "item_id": "E216-08-03-001",
+        "taxonomy_name": "몇씩 몇 묶음과 몇의 몇 배 사이의 관계 파악하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E216-08-08-002",
+        "item_id": "E216-08-08-002",
+        "taxonomy_name": "여러 수 사이의 몇 배 관계와 전체 합을 이용하여 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-06",
+        "thk_taxonomy_name": "배수와 합·차를 이용한 문제 (합배산·차배산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 38,
+      "question_id": "f32d300e-cccb-42c5-be53-63198f639d5d",
+      "locator": "p.82 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-03-001",
+        "item_id": "E216-08-03-001",
+        "taxonomy_name": "몇씩 몇 묶음과 몇의 몇 배 사이의 관계 파악하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E216-08-08-002",
+        "item_id": "E216-08-08-002",
+        "taxonomy_name": "여러 수 사이의 몇 배 관계와 전체 합을 이용하여 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-06",
+        "thk_taxonomy_name": "배수와 합·차를 이용한 문제 (합배산·차배산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 39,
+      "question_id": "7ae97485-dd23-4630-90a0-247ddfd65d0b",
+      "locator": "p.82 #확인4",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-03-001",
+        "item_id": "E216-08-03-001",
+        "taxonomy_name": "몇씩 몇 묶음과 몇의 몇 배 사이의 관계 파악하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E216-08-08-002",
+        "item_id": "E216-08-08-002",
+        "taxonomy_name": "여러 수 사이의 몇 배 관계와 전체 합을 이용하여 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-06",
+        "thk_taxonomy_name": "배수와 합·차를 이용한 문제 (합배산·차배산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 40,
+      "question_id": "17b53a11-e9ea-4201-b0e3-505a0614d52a",
+      "locator": "p.83 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-003",
+        "item_id": "E213-05-03-003",
+        "taxonomy_name": "문장의 미지수를 □를 사용한 식으로 나타내기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 연산의 구조와 역연산 > 어떤 수 구하기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-004",
+        "item_id": "E213-05-08-004",
+        "taxonomy_name": "처음 수의 반과 남은 양의 관계를 그림으로 나타내어 처음 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-03",
+        "thk_taxonomy_name": "거꾸로 계산하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 41,
+      "question_id": "a37dbae3-3a72-4c41-8ed9-665f9722e146",
+      "locator": "p.83 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 연산의 구조와 역연산 > 어떤 수 구하기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-004",
+        "item_id": "E213-05-08-004",
+        "taxonomy_name": "처음 수의 반과 남은 양의 관계를 그림으로 나타내어 처음 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-03",
+        "thk_taxonomy_name": "거꾸로 계산하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 42,
+      "question_id": "512e03d5-9c92-4454-943b-50e2b669e5f3",
+      "locator": "p.83 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 연산의 구조와 역연산 > 어떤 수 구하기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-004",
+        "item_id": "E213-05-08-004",
+        "taxonomy_name": "처음 수의 반과 남은 양의 관계를 그림으로 나타내어 처음 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-03",
+        "thk_taxonomy_name": "거꾸로 계산하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 43,
+      "question_id": "d8ede2e3-276d-4a72-9388-23715cfe982a",
+      "locator": "p.83 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-03",
+        "thk_taxonomy_name": "수와 연산 감각 > 연산의 구조와 역연산 > 거꾸로 계산하기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-08-004",
+        "item_id": "E213-05-08-004",
+        "taxonomy_name": "처음 수의 반과 남은 양의 관계를 그림으로 나타내어 처음 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-03",
+        "thk_taxonomy_name": "거꾸로 계산하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 44,
+      "question_id": "c8cb93ad-cbde-4bae-bf0b-618dca5f7d54",
+      "locator": "p.84 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-001",
+        "item_id": "E213-03-04-001",
+        "taxonomy_name": "두 덧셈식의 계산 결과 비교하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 나이 계산과 연도 추론",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-10-001",
+        "item_id": "E213-05-10-001",
+        "taxonomy_name": "시간이 지남에 따른 두 사람의 나이의 합과 차의 변화 구하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "나이 계산과 연도 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 45,
+      "question_id": "5eeea3e7-d455-4b47-af57-9da074451145",
+      "locator": "p.84 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-04-03-002",
+        "item_id": "E213-04-03-002",
+        "taxonomy_name": "받아내림이 있는 두 자리 수 뺄셈 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 나이 계산과 연도 추론",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-10-001",
+        "item_id": "E213-05-10-001",
+        "taxonomy_name": "시간이 지남에 따른 두 사람의 나이의 합과 차의 변화 구하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "나이 계산과 연도 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 46,
+      "question_id": "1980a4a1-2e1e-4058-afb3-95fd0d43b81e",
+      "locator": "p.85 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-001",
+        "item_id": "E213-03-04-001",
+        "taxonomy_name": "두 덧셈식의 계산 결과 비교하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-10-001",
+        "item_id": "E213-05-10-001",
+        "taxonomy_name": "시간이 지남에 따른 두 사람의 나이의 합과 차의 변화 구하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "나이 계산과 연도 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 47,
+      "question_id": "85d3e21f-1eea-4db7-9509-0379d47a234d",
+      "locator": "p.85 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-001",
+        "item_id": "E213-03-04-001",
+        "taxonomy_name": "두 덧셈식의 계산 결과 비교하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-10-001",
+        "item_id": "E213-05-10-001",
+        "taxonomy_name": "시간이 지남에 따른 두 사람의 나이의 합과 차의 변화 구하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "나이 계산과 연도 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 48,
+      "question_id": "0f12bf1f-050c-4363-ba8e-f976ba923677",
+      "locator": "p.85 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-001",
+        "item_id": "E213-03-04-001",
+        "taxonomy_name": "두 덧셈식의 계산 결과 비교하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 나이 계산과 연도 추론",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-10-001",
+        "item_id": "E213-05-10-001",
+        "taxonomy_name": "시간이 지남에 따른 두 사람의 나이의 합과 차의 변화 구하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "나이 계산과 연도 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 49,
+      "question_id": "ff4f4fbf-01b2-46db-bbf0-bd5e6628293e",
+      "locator": "p.86 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-04-03-002",
+        "item_id": "E213-04-03-002",
+        "taxonomy_name": "받아내림이 있는 두 자리 수 뺄셈 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-10-002",
+        "item_id": "E213-05-10-002",
+        "taxonomy_name": "나이의 차가 일정함을 이용하여 나이가 몇 배가 되는 시점 구하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "나이 계산과 연도 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 50,
+      "question_id": "5710adc8-d750-4272-ae16-c0b3a007d740",
+      "locator": "p.86 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-04-03-002",
+        "item_id": "E213-04-03-002",
+        "taxonomy_name": "받아내림이 있는 두 자리 수 뺄셈 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-10-002",
+        "item_id": "E213-05-10-002",
+        "taxonomy_name": "나이의 차가 일정함을 이용하여 나이가 몇 배가 되는 시점 구하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "나이 계산과 연도 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 51,
+      "question_id": "797846db-3943-4768-a516-088f818a3280",
+      "locator": "p.86 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-04-001",
+        "item_id": "E216-08-04-001",
+        "taxonomy_name": "물건의 수량 관계를 몇의 몇 배로 표현하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-10-002",
+        "item_id": "E213-05-10-002",
+        "taxonomy_name": "나이의 차가 일정함을 이용하여 나이가 몇 배가 되는 시점 구하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "나이 계산과 연도 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 52,
+      "question_id": "7d60b44a-5bc6-44eb-a877-9a39b5ec0685",
+      "locator": "p.87 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-04-001",
+        "item_id": "E216-08-04-001",
+        "taxonomy_name": "물건의 수량 관계를 몇의 몇 배로 표현하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 나이 계산과 연도 추론",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-10-002",
+        "item_id": "E213-05-10-002",
+        "taxonomy_name": "나이의 차가 일정함을 이용하여 나이가 몇 배가 되는 시점 구하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "나이 계산과 연도 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 53,
+      "question_id": "bb08bc85-4255-4e01-9981-f373c4799620",
+      "locator": "p.87 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-04-001",
+        "item_id": "E216-08-04-001",
+        "taxonomy_name": "물건의 수량 관계를 몇의 몇 배로 표현하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-10-002",
+        "item_id": "E213-05-10-002",
+        "taxonomy_name": "나이의 차가 일정함을 이용하여 나이가 몇 배가 되는 시점 구하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "나이 계산과 연도 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 4,
+      "seq": 54,
+      "question_id": "d8d247d2-cc4a-4d62-a6fd-5e429f0bc651",
+      "locator": "p.87 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E216-08-06-005",
+        "item_id": "E216-08-06-005",
+        "taxonomy_name": "실생활 맥락에서 곱셈 관계를 파악하여 문제 해결하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-10-002",
+        "item_id": "E213-05-10-002",
+        "taxonomy_name": "나이의 차가 일정함을 이용하여 나이가 몇 배가 되는 시점 구하기",
+        "thk_taxonomy_id": "THK-01-09-05",
+        "thk_taxonomy_name": "나이 계산과 연도 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 1,
+      "question_id": "be6a34d4-9d56-414d-9eba-c7f9004f2ff9",
+      "locator": "p.90 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-003",
+        "item_id": "E213-03-04-003",
+        "taxonomy_name": "덧셈 부등식을 만족하는 □ 안의 자연수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수의 체계와 크기 > 자릿수와 대소 비교",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-04-003",
+        "item_id": "E213-03-04-003",
+        "taxonomy_name": "덧셈 부등식을 만족하는 □ 안의 자연수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "자릿수와 대소 비교",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 2,
+      "question_id": "cf361184-0b0d-4e0d-8547-bce67d5bd42c",
+      "locator": "p.90 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-04-04-003",
+        "item_id": "E213-04-04-003",
+        "taxonomy_name": "뺄셈 부등식을 만족하는 □ 안의 자연수 구하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-04-04-003",
+        "item_id": "E213-04-04-003",
+        "taxonomy_name": "뺄셈 부등식을 만족하는 □ 안의 자연수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "자릿수와 대소 비교",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 3,
+      "question_id": "abb9ceb1-294f-4f72-a737-644d1653ae3c",
+      "locator": "p.91 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E221-02-02-008",
+        "item_id": "E221-02-02-008",
+        "taxonomy_name": "주어진 여러 가지 조건을 만족하는 네 자리 수 찾아내기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수의 체계와 크기 > 자릿수와 대소 비교",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E221-02-02-008",
+        "item_id": "E221-02-02-008",
+        "taxonomy_name": "주어진 여러 가지 조건을 만족하는 네 자리 수 찾아내기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "자릿수와 대소 비교",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 4,
+      "question_id": "78438526-2e41-4cf0-90e0-25cd235587f0",
+      "locator": "p.92 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-003",
+        "item_id": "E211-01-07-003",
+        "taxonomy_name": "크기 조건이 주어진 세 자리 수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수의 체계와 크기 > 자릿수와 대소 비교",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-004",
+        "item_id": "E211-01-07-004",
+        "taxonomy_name": "각 자리 숫자의 합·차와 크기 조건을 모두 만족하는 수와 개수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "자릿수와 대소 비교",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 5,
+      "question_id": "efb6d440-11e8-4541-a438-b342dcab96b1",
+      "locator": "p.92 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-003",
+        "item_id": "E211-01-07-003",
+        "taxonomy_name": "크기 조건이 주어진 세 자리 수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수의 체계와 크기 > 자릿수와 대소 비교",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-004",
+        "item_id": "E211-01-07-004",
+        "taxonomy_name": "각 자리 숫자의 합·차와 크기 조건을 모두 만족하는 수와 개수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "자릿수와 대소 비교",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 6,
+      "question_id": "c56a010f-8aa9-4d0e-a560-e68126e81575",
+      "locator": "p.92 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-003",
+        "item_id": "E211-01-07-003",
+        "taxonomy_name": "크기 조건이 주어진 세 자리 수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수의 체계와 크기 > 자릿수와 대소 비교",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-004",
+        "item_id": "E211-01-07-004",
+        "taxonomy_name": "각 자리 숫자의 합·차와 크기 조건을 모두 만족하는 수와 개수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "자릿수와 대소 비교",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 7,
+      "question_id": "9d3b94d6-4b6c-4b3c-90a2-12693f91dc31",
+      "locator": "p.93 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-003",
+        "item_id": "E211-01-07-003",
+        "taxonomy_name": "크기 조건이 주어진 세 자리 수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수의 체계와 크기 > 자릿수와 대소 비교",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-004",
+        "item_id": "E211-01-07-004",
+        "taxonomy_name": "각 자리 숫자의 합·차와 크기 조건을 모두 만족하는 수와 개수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "자릿수와 대소 비교",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 8,
+      "question_id": "cc41a387-f1de-48c0-aaf6-08832738961c",
+      "locator": "p.93 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-003",
+        "item_id": "E211-01-07-003",
+        "taxonomy_name": "크기 조건이 주어진 세 자리 수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수의 체계와 크기 > 자릿수와 대소 비교",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-004",
+        "item_id": "E211-01-07-004",
+        "taxonomy_name": "각 자리 숫자의 합·차와 크기 조건을 모두 만족하는 수와 개수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "자릿수와 대소 비교",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 9,
+      "question_id": "d61bba63-f1c5-460e-97b3-b02392b2946f",
+      "locator": "p.94 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-001",
+        "item_id": "E211-01-07-001",
+        "taxonomy_name": "수 카드를 사용하여 조건에 맞는 가장 큰 수나 작은 수 만들기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "조합과 경우의 수 > 경우 세기 > 대표 및 순서 뽑기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-005",
+        "item_id": "E211-01-07-005",
+        "taxonomy_name": "주어진 숫자를 한 번씩 사용하여 조건에 맞게 만들 수 있는 수의 개수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "대표 및 순서 뽑기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 10,
+      "question_id": "0f0ae98f-4867-4709-9a82-f94547ff4aeb",
+      "locator": "p.94 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-001",
+        "item_id": "E211-01-07-001",
+        "taxonomy_name": "수 카드를 사용하여 조건에 맞는 가장 큰 수나 작은 수 만들기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "조합과 경우의 수 > 경우 세기 > 대표 및 순서 뽑기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-005",
+        "item_id": "E211-01-07-005",
+        "taxonomy_name": "주어진 숫자를 한 번씩 사용하여 조건에 맞게 만들 수 있는 수의 개수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "대표 및 순서 뽑기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 11,
+      "question_id": "a5213322-b0a2-4015-906b-93072cdf5a42",
+      "locator": "p.94 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-001",
+        "item_id": "E211-01-07-001",
+        "taxonomy_name": "수 카드를 사용하여 조건에 맞는 가장 큰 수나 작은 수 만들기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "조합과 경우의 수 > 경우 세기 > 대표 및 순서 뽑기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-005",
+        "item_id": "E211-01-07-005",
+        "taxonomy_name": "주어진 숫자를 한 번씩 사용하여 조건에 맞게 만들 수 있는 수의 개수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "대표 및 순서 뽑기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 12,
+      "question_id": "8e525ac7-1165-44c9-b40e-6f63aeafbb71",
+      "locator": "p.94 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-001",
+        "item_id": "E211-01-07-001",
+        "taxonomy_name": "수 카드를 사용하여 조건에 맞는 가장 큰 수나 작은 수 만들기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "조합과 경우의 수 > 경우 세기 > 대표 및 순서 뽑기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-005",
+        "item_id": "E211-01-07-005",
+        "taxonomy_name": "주어진 숫자를 한 번씩 사용하여 조건에 맞게 만들 수 있는 수의 개수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "대표 및 순서 뽑기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 13,
+      "question_id": "25f19c3b-1c24-4a9c-97c3-1b4def4c0a1c",
+      "locator": "p.94 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-003",
+        "item_id": "E211-01-07-003",
+        "taxonomy_name": "크기 조건이 주어진 세 자리 수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수의 체계와 크기 > 자릿수와 대소 비교",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-004",
+        "item_id": "E211-01-07-004",
+        "taxonomy_name": "각 자리 숫자의 합·차와 크기 조건을 모두 만족하는 수와 개수 구하기",
+        "thk_taxonomy_id": "THK-01-05-01",
+        "thk_taxonomy_name": "자릿수와 대소 비교",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 14,
+      "question_id": "8601ccee-73b4-4728-b15b-24b1e5ed5478",
+      "locator": "p.95 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-03-001",
+        "item_id": "E211-01-03-001",
+        "taxonomy_name": "세 자리 수의 구성 알아보기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "조합과 경우의 수 > 경우 세기 > 대표 및 순서 뽑기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-005",
+        "item_id": "E211-01-07-005",
+        "taxonomy_name": "주어진 숫자를 한 번씩 사용하여 조건에 맞게 만들 수 있는 수의 개수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "대표 및 순서 뽑기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 15,
+      "question_id": "e496ae0f-3c07-4c7c-884b-b90376af7a4d",
+      "locator": "p.95 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-003",
+        "item_id": "E211-01-07-003",
+        "taxonomy_name": "크기 조건이 주어진 세 자리 수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "조합과 경우의 수 > 경우 세기 > 대표 및 순서 뽑기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-006",
+        "item_id": "E211-01-07-006",
+        "taxonomy_name": "여러 장의 수 카드 중 조건에 맞게 일부 카드를 고르는 방법의 수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "대표 및 순서 뽑기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 16,
+      "question_id": "b0565ba9-121a-4280-b722-991f53e2489b",
+      "locator": "p.95 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-003",
+        "item_id": "E211-01-07-003",
+        "taxonomy_name": "크기 조건이 주어진 세 자리 수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "조합과 경우의 수 > 경우 세기 > 대표 및 순서 뽑기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-006",
+        "item_id": "E211-01-07-006",
+        "taxonomy_name": "여러 장의 수 카드 중 조건에 맞게 일부 카드를 고르는 방법의 수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "대표 및 순서 뽑기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 17,
+      "question_id": "3c94f85e-a643-4ec4-8154-0a32884ee32f",
+      "locator": "p.95 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-003",
+        "item_id": "E211-01-07-003",
+        "taxonomy_name": "크기 조건이 주어진 세 자리 수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "조합과 경우의 수 > 경우 세기 > 대표 및 순서 뽑기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-006",
+        "item_id": "E211-01-07-006",
+        "taxonomy_name": "여러 장의 수 카드 중 조건에 맞게 일부 카드를 고르는 방법의 수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "대표 및 순서 뽑기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 18,
+      "question_id": "7c37f87c-7e37-4dea-91ba-abef2cf049e1",
+      "locator": "p.96 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-001",
+        "item_id": "E211-01-07-001",
+        "taxonomy_name": "수 카드를 사용하여 조건에 맞는 가장 큰 수나 작은 수 만들기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "조합과 경우의 수 > 경우 세기 > 대표 및 순서 뽑기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-005",
+        "item_id": "E211-01-07-005",
+        "taxonomy_name": "주어진 숫자를 한 번씩 사용하여 조건에 맞게 만들 수 있는 수의 개수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "대표 및 순서 뽑기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 19,
+      "question_id": "875ac266-6258-4539-b27c-f61f6758a9fe",
+      "locator": "p.96 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-001",
+        "item_id": "E211-01-07-001",
+        "taxonomy_name": "수 카드를 사용하여 조건에 맞는 가장 큰 수나 작은 수 만들기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "조합과 경우의 수 > 경우 세기 > 대표 및 순서 뽑기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-006",
+        "item_id": "E211-01-07-006",
+        "taxonomy_name": "여러 장의 수 카드 중 조건에 맞게 일부 카드를 고르는 방법의 수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "대표 및 순서 뽑기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 20,
+      "question_id": "54f2348d-0873-4023-8797-03ac3ca447ba",
+      "locator": "p.96 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E211-01-07-001",
+        "item_id": "E211-01-07-001",
+        "taxonomy_name": "수 카드를 사용하여 조건에 맞는 가장 큰 수나 작은 수 만들기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "조합과 경우의 수 > 경우 세기 > 대표 및 순서 뽑기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E211-01-07-006",
+        "item_id": "E211-01-07-006",
+        "taxonomy_name": "여러 장의 수 카드 중 조건에 맞게 일부 카드를 고르는 방법의 수 구하기",
+        "thk_taxonomy_id": "THK-06-02-02",
+        "thk_taxonomy_name": "대표 및 순서 뽑기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 21,
+      "question_id": "7ca011f3-3b59-4a25-99c3-2f338452cf40",
+      "locator": "p.97 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E221-02-01-003",
+        "item_id": "E221-02-01-003",
+        "taxonomy_name": "수의 증가 규칙을 분석하여 뛰어 세기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-001",
+        "item_id": "E226-07-09-001",
+        "taxonomy_name": "수의 차이가 변하는 수 배열에서 규칙을 찾아 알맞은 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "단순 수열",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 22,
+      "question_id": "5eca7888-7aba-4c2c-85d4-bf3dc743e125",
+      "locator": "p.98 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E221-02-01-003",
+        "item_id": "E221-02-01-003",
+        "taxonomy_name": "수의 증가 규칙을 분석하여 뛰어 세기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-001",
+        "item_id": "E226-07-09-001",
+        "taxonomy_name": "수의 차이가 변하는 수 배열에서 규칙을 찾아 알맞은 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "단순 수열",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 23,
+      "question_id": "b1aa8715-3e94-4437-88ba-48de5c1c74b8",
+      "locator": "p.98 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E221-02-01-003",
+        "item_id": "E221-02-01-003",
+        "taxonomy_name": "수의 증가 규칙을 분석하여 뛰어 세기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-001",
+        "item_id": "E226-07-09-001",
+        "taxonomy_name": "수의 차이가 변하는 수 배열에서 규칙을 찾아 알맞은 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "단순 수열",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 24,
+      "question_id": "57769fd2-fc65-4889-bbaf-506e4a2bdb91",
+      "locator": "p.98 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E221-02-01-003",
+        "item_id": "E221-02-01-003",
+        "taxonomy_name": "수의 증가 규칙을 분석하여 뛰어 세기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-001",
+        "item_id": "E226-07-09-001",
+        "taxonomy_name": "수의 차이가 변하는 수 배열에서 규칙을 찾아 알맞은 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "단순 수열",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 25,
+      "question_id": "30462176-0b3e-4f64-b866-4cea7bdd507b",
+      "locator": "p.98 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E221-02-01-003",
+        "item_id": "E221-02-01-003",
+        "taxonomy_name": "수의 증가 규칙을 분석하여 뛰어 세기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-001",
+        "item_id": "E226-07-09-001",
+        "taxonomy_name": "수의 차이가 변하는 수 배열에서 규칙을 찾아 알맞은 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "단순 수열",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 26,
+      "question_id": "f8a07bd9-4733-422d-b61c-97feb65fd094",
+      "locator": "p.99 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E222-03-12-003",
+        "item_id": "E222-03-12-003",
+        "taxonomy_name": "하나의 수를 여러 가지 곱셈식으로 나타내기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-002",
+        "item_id": "E226-07-09-002",
+        "taxonomy_name": "곱셈구구 범위의 두 수의 곱으로 이루어진 수 배열의 규칙 찾아 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "단순 수열",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 27,
+      "question_id": "faf6f3eb-4037-42f7-9f82-c4366aa5e382",
+      "locator": "p.99 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E222-03-12-003",
+        "item_id": "E222-03-12-003",
+        "taxonomy_name": "하나의 수를 여러 가지 곱셈식으로 나타내기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-002",
+        "item_id": "E226-07-09-002",
+        "taxonomy_name": "곱셈구구 범위의 두 수의 곱으로 이루어진 수 배열의 규칙 찾아 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "단순 수열",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 28,
+      "question_id": "fadd715d-0d8f-4668-81f3-1fd4ba64cb3a",
+      "locator": "p.99 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E222-03-12-003",
+        "item_id": "E222-03-12-003",
+        "taxonomy_name": "하나의 수를 여러 가지 곱셈식으로 나타내기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-002",
+        "item_id": "E226-07-09-002",
+        "taxonomy_name": "곱셈구구 범위의 두 수의 곱으로 이루어진 수 배열의 규칙 찾아 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "단순 수열",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 29,
+      "question_id": "908c6203-abad-4682-81c3-ac1ffe2aa896",
+      "locator": "p.99 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E222-03-12-003",
+        "item_id": "E222-03-12-003",
+        "taxonomy_name": "하나의 수를 여러 가지 곱셈식으로 나타내기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-002",
+        "item_id": "E226-07-09-002",
+        "taxonomy_name": "곱셈구구 범위의 두 수의 곱으로 이루어진 수 배열의 규칙 찾아 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "단순 수열",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 30,
+      "question_id": "360d6fab-0622-477f-b71a-0d81f534b216",
+      "locator": "p.100 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-02-001",
+        "item_id": "E226-07-02-001",
+        "taxonomy_name": "도형이 일정한 방향으로 돌려진 무늬의 규칙 찾기",
+        "thk_taxonomy_id": "THK-02-03-01",
+        "thk_taxonomy_name": "공간과 도형 감각 > 도형의 이동 > 도형 변환 (밀기, 뒤집기, 돌리기)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-02-001",
+        "item_id": "E226-07-02-001",
+        "taxonomy_name": "도형이 일정한 방향으로 돌려진 무늬의 규칙 찾기",
+        "thk_taxonomy_id": "THK-02-03-01",
+        "thk_taxonomy_name": "도형 변환 (밀기, 뒤집기, 돌리기)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 31,
+      "question_id": "a7f7a068-6e09-423b-b53f-94304cde70c3",
+      "locator": "p.100 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-02-001",
+        "item_id": "E226-07-02-001",
+        "taxonomy_name": "도형이 일정한 방향으로 돌려진 무늬의 규칙 찾기",
+        "thk_taxonomy_id": "THK-02-03-01",
+        "thk_taxonomy_name": "공간과 도형 감각 > 도형의 이동 > 도형 변환 (밀기, 뒤집기, 돌리기)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-02-001",
+        "item_id": "E226-07-02-001",
+        "taxonomy_name": "도형이 일정한 방향으로 돌려진 무늬의 규칙 찾기",
+        "thk_taxonomy_id": "THK-02-03-01",
+        "thk_taxonomy_name": "도형 변환 (밀기, 뒤집기, 돌리기)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 32,
+      "question_id": "dc5b30f9-6224-48b6-9cde-895e110a7f52",
+      "locator": "p.100 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-08-004",
+        "item_id": "E226-07-08-004",
+        "taxonomy_name": "시각과 시간의 변화에서 규칙 찾기",
+        "thk_taxonomy_id": "THK-04-01-02",
+        "thk_taxonomy_name": "측정과 변화 > 시간과 시계 > 고장 난 시계와 달력",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-08-004",
+        "item_id": "E226-07-08-004",
+        "taxonomy_name": "시각과 시간의 변화에서 규칙 찾기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "단순 수열",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 33,
+      "question_id": "edb1963c-634f-470a-baed-1748e2215e9d",
+      "locator": "p.101 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-02-002",
+        "item_id": "E226-07-02-002",
+        "taxonomy_name": "도형의 개수가 일정하게 늘어나는 패턴 찾기",
+        "thk_taxonomy_id": "THK-01-04-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 도형의 배열 규칙 (형상수)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-02-002",
+        "item_id": "E226-07-02-002",
+        "taxonomy_name": "도형의 개수가 일정하게 늘어나는 패턴 찾기",
+        "thk_taxonomy_id": "THK-01-04-04",
+        "thk_taxonomy_name": "도형의 배열 규칙 (형상수)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 34,
+      "question_id": "06a0894d-156e-4a60-a78e-194547f6c420",
+      "locator": "p.101 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-02-002",
+        "item_id": "E226-07-02-002",
+        "taxonomy_name": "도형의 개수가 일정하게 늘어나는 패턴 찾기",
+        "thk_taxonomy_id": "THK-01-04-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 도형의 배열 규칙 (형상수)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-02-002",
+        "item_id": "E226-07-02-002",
+        "taxonomy_name": "도형의 개수가 일정하게 늘어나는 패턴 찾기",
+        "thk_taxonomy_id": "THK-01-04-04",
+        "thk_taxonomy_name": "도형의 배열 규칙 (형상수)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 35,
+      "question_id": "678a163d-581f-483b-a510-1e50f74f1daf",
+      "locator": "p.101 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-03-002",
+        "item_id": "E226-07-03-002",
+        "taxonomy_name": "규칙에 따라 쌓은 단계별 쌓기나무의 개수 구하기",
+        "thk_taxonomy_id": "THK-01-04-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 도형의 배열 규칙 (형상수)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-03-002",
+        "item_id": "E226-07-03-002",
+        "taxonomy_name": "규칙에 따라 쌓은 단계별 쌓기나무의 개수 구하기",
+        "thk_taxonomy_id": "THK-01-04-04",
+        "thk_taxonomy_name": "도형의 배열 규칙 (형상수)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 36,
+      "question_id": "1591ee27-13d4-4aa2-91b8-d60e2a8b1e56",
+      "locator": "p.102 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-02-002",
+        "item_id": "E226-07-02-002",
+        "taxonomy_name": "도형의 개수가 일정하게 늘어나는 패턴 찾기",
+        "thk_taxonomy_id": "THK-01-04-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 도형의 배열 규칙 (형상수)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-02-002",
+        "item_id": "E226-07-02-002",
+        "taxonomy_name": "도형의 개수가 일정하게 늘어나는 패턴 찾기",
+        "thk_taxonomy_id": "THK-01-04-04",
+        "thk_taxonomy_name": "도형의 배열 규칙 (형상수)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 37,
+      "question_id": "184fb112-7327-40c9-99bf-297616e45f71",
+      "locator": "p.102 #확인4",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-02-002",
+        "item_id": "E226-07-02-002",
+        "taxonomy_name": "도형의 개수가 일정하게 늘어나는 패턴 찾기",
+        "thk_taxonomy_id": "THK-01-04-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 도형의 배열 규칙 (형상수)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-02-002",
+        "item_id": "E226-07-02-002",
+        "taxonomy_name": "도형의 개수가 일정하게 늘어나는 패턴 찾기",
+        "thk_taxonomy_id": "THK-01-04-04",
+        "thk_taxonomy_name": "도형의 배열 규칙 (형상수)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 38,
+      "question_id": "51267992-7315-4eeb-ba41-dfad901d4214",
+      "locator": "p.103 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-03-01-158-01-002",
+        "item_id": "E416-03-01-158-01-002",
+        "taxonomy_name": "덧셈식과 뺄셈식의 나열에서 발견되는 규칙 설명하기",
+        "thk_taxonomy_id": "THK-01-04-03",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 식의 배열과 규칙",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-003",
+        "item_id": "E226-07-09-003",
+        "taxonomy_name": "수 모형과 계산식의 규칙을 이용하여 연속하는 수들의 합을 곱셈식으로 계산하기",
+        "thk_taxonomy_id": "THK-01-04-03",
+        "thk_taxonomy_name": "식의 배열과 규칙",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 39,
+      "question_id": "83f3d2bf-df4e-4b62-a224-69a4a83edeb3",
+      "locator": "p.103 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-03-01-158-02-004",
+        "item_id": "E416-03-01-158-02-004",
+        "taxonomy_name": "덧셈식과 뺄셈식의 전개 규칙으로부터 특정 순서의 계산 결과 구하기",
+        "thk_taxonomy_id": "THK-01-04-03",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 식의 배열과 규칙",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-003",
+        "item_id": "E226-07-09-003",
+        "taxonomy_name": "수 모형과 계산식의 규칙을 이용하여 연속하는 수들의 합을 곱셈식으로 계산하기",
+        "thk_taxonomy_id": "THK-01-04-03",
+        "thk_taxonomy_name": "식의 배열과 규칙",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 40,
+      "question_id": "7c92a6aa-08cd-4c5e-8671-e27adf146e50",
+      "locator": "p.103 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-03-01-158-02-004",
+        "item_id": "E416-03-01-158-02-004",
+        "taxonomy_name": "덧셈식과 뺄셈식의 전개 규칙으로부터 특정 순서의 계산 결과 구하기",
+        "thk_taxonomy_id": "THK-01-04-03",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 식의 배열과 규칙",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-003",
+        "item_id": "E226-07-09-003",
+        "taxonomy_name": "수 모형과 계산식의 규칙을 이용하여 연속하는 수들의 합을 곱셈식으로 계산하기",
+        "thk_taxonomy_id": "THK-01-04-03",
+        "thk_taxonomy_name": "식의 배열과 규칙",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 41,
+      "question_id": "ab1a9dcc-cc28-43e6-b7cb-2247e52c9e0d",
+      "locator": "p.103 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-03-01-158-02-004",
+        "item_id": "E416-03-01-158-02-004",
+        "taxonomy_name": "덧셈식과 뺄셈식의 전개 규칙으로부터 특정 순서의 계산 결과 구하기",
+        "thk_taxonomy_id": "THK-01-04-03",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 식의 배열과 규칙",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-003",
+        "item_id": "E226-07-09-003",
+        "taxonomy_name": "수 모형과 계산식의 규칙을 이용하여 연속하는 수들의 합을 곱셈식으로 계산하기",
+        "thk_taxonomy_id": "THK-01-04-03",
+        "thk_taxonomy_name": "식의 배열과 규칙",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 42,
+      "question_id": "60541e59-4020-474f-9af1-6c4a8f7893e3",
+      "locator": "p.104 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-002",
+        "item_id": "E213-03-04-002",
+        "taxonomy_name": "덧셈 과정의 빈칸을 채워 식 완성하기",
+        "thk_taxonomy_id": "THK-01-01-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 숨겨진 수 찾기 > 벌레먹은 셈",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-04-007",
+        "item_id": "E213-03-04-007",
+        "taxonomy_name": "받아올림 유무에 따라 경우를 나누어 세로 덧셈식의 각 자리 숫자의 합 구하기",
+        "thk_taxonomy_id": "THK-01-01-01",
+        "thk_taxonomy_name": "복면산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 43,
+      "question_id": "458ad28a-85a8-4972-a33b-8bd1b11eef96",
+      "locator": "p.104 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-002",
+        "item_id": "E213-03-04-002",
+        "taxonomy_name": "덧셈 과정의 빈칸을 채워 식 완성하기",
+        "thk_taxonomy_id": "THK-01-01-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 숨겨진 수 찾기 > 벌레먹은 셈",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-04-007",
+        "item_id": "E213-03-04-007",
+        "taxonomy_name": "받아올림 유무에 따라 경우를 나누어 세로 덧셈식의 각 자리 숫자의 합 구하기",
+        "thk_taxonomy_id": "THK-01-01-01",
+        "thk_taxonomy_name": "복면산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 44,
+      "question_id": "1784e0f6-2067-45fd-9b70-12f80b1737d0",
+      "locator": "p.104 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-002",
+        "item_id": "E213-03-04-002",
+        "taxonomy_name": "덧셈 과정의 빈칸을 채워 식 완성하기",
+        "thk_taxonomy_id": "THK-01-01-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 숨겨진 수 찾기 > 벌레먹은 셈",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-04-007",
+        "item_id": "E213-03-04-007",
+        "taxonomy_name": "받아올림 유무에 따라 경우를 나누어 세로 덧셈식의 각 자리 숫자의 합 구하기",
+        "thk_taxonomy_id": "THK-01-01-01",
+        "thk_taxonomy_name": "복면산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 45,
+      "question_id": "3f5f582b-7831-4bd7-90e3-20b738aa8b99",
+      "locator": "p.104 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-002",
+        "item_id": "E213-03-04-002",
+        "taxonomy_name": "덧셈 과정의 빈칸을 채워 식 완성하기",
+        "thk_taxonomy_id": "THK-01-01-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 숨겨진 수 찾기 > 벌레먹은 셈",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-04-007",
+        "item_id": "E213-03-04-007",
+        "taxonomy_name": "받아올림 유무에 따라 경우를 나누어 세로 덧셈식의 각 자리 숫자의 합 구하기",
+        "thk_taxonomy_id": "THK-01-01-01",
+        "thk_taxonomy_name": "복면산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 46,
+      "question_id": "4e12abb1-54f9-4aca-9d68-5c3016c45782",
+      "locator": "p.105 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-04-04-002",
+        "item_id": "E213-04-04-002",
+        "taxonomy_name": "계산 원리를 활용하여 빈칸이 있는 뺄셈식 완성하기",
+        "thk_taxonomy_id": "THK-01-01-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 숨겨진 수 찾기 > 벌레먹은 셈",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-04-04-007",
+        "item_id": "E213-04-04-007",
+        "taxonomy_name": "받아내림 유무에 따라 경우를 나누어 세로 뺄셈식의 각 자리 숫자의 합과 차 구하기",
+        "thk_taxonomy_id": "THK-01-01-01",
+        "thk_taxonomy_name": "복면산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 47,
+      "question_id": "fc62f209-4f36-4298-b582-2218dc2ad8ee",
+      "locator": "p.105 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-04-04-002",
+        "item_id": "E213-04-04-002",
+        "taxonomy_name": "계산 원리를 활용하여 빈칸이 있는 뺄셈식 완성하기",
+        "thk_taxonomy_id": "THK-01-01-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 숨겨진 수 찾기 > 벌레먹은 셈",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-04-04-007",
+        "item_id": "E213-04-04-007",
+        "taxonomy_name": "받아내림 유무에 따라 경우를 나누어 세로 뺄셈식의 각 자리 숫자의 합과 차 구하기",
+        "thk_taxonomy_id": "THK-01-01-01",
+        "thk_taxonomy_name": "복면산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 48,
+      "question_id": "af556123-307d-4ac1-a3ac-082f22ab9df1",
+      "locator": "p.105 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-04-04-002",
+        "item_id": "E213-04-04-002",
+        "taxonomy_name": "계산 원리를 활용하여 빈칸이 있는 뺄셈식 완성하기",
+        "thk_taxonomy_id": "THK-01-01-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 숨겨진 수 찾기 > 벌레먹은 셈",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-04-04-007",
+        "item_id": "E213-04-04-007",
+        "taxonomy_name": "받아내림 유무에 따라 경우를 나누어 세로 뺄셈식의 각 자리 숫자의 합과 차 구하기",
+        "thk_taxonomy_id": "THK-01-01-01",
+        "thk_taxonomy_name": "복면산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 49,
+      "question_id": "261822f2-9c57-4703-8402-718430c5514b",
+      "locator": "p.105 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-04-04-002",
+        "item_id": "E213-04-04-002",
+        "taxonomy_name": "계산 원리를 활용하여 빈칸이 있는 뺄셈식 완성하기",
+        "thk_taxonomy_id": "THK-01-01-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 숨겨진 수 찾기 > 벌레먹은 셈",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-04-04-007",
+        "item_id": "E213-04-04-007",
+        "taxonomy_name": "받아내림 유무에 따라 경우를 나누어 세로 뺄셈식의 각 자리 숫자의 합과 차 구하기",
+        "thk_taxonomy_id": "THK-01-01-01",
+        "thk_taxonomy_name": "복면산",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 50,
+      "question_id": "7cc3f94e-97e5-440a-94f5-4c8d2070a964",
+      "locator": "p.106 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-05-001",
+        "item_id": "E226-07-05-001",
+        "taxonomy_name": "덧셈표의 가로, 세로 및 대각선 규칙 탐색하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-004",
+        "item_id": "E226-07-09-004",
+        "taxonomy_name": "이웃한 두 수의 합 규칙으로 쌓은 수 피라미드나 배열에서 빈칸의 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-02",
+        "thk_taxonomy_name": "군수열 및 배열표",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 51,
+      "question_id": "80ec060e-ce16-4730-818a-df0f26c9ddae",
+      "locator": "p.106 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-05-001",
+        "item_id": "E226-07-05-001",
+        "taxonomy_name": "덧셈표의 가로, 세로 및 대각선 규칙 탐색하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-004",
+        "item_id": "E226-07-09-004",
+        "taxonomy_name": "이웃한 두 수의 합 규칙으로 쌓은 수 피라미드나 배열에서 빈칸의 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-02",
+        "thk_taxonomy_name": "군수열 및 배열표",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 52,
+      "question_id": "7d6dbdd5-a972-4cdb-a157-8d90731d72ca",
+      "locator": "p.106 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-07-001",
+        "item_id": "E226-07-07-001",
+        "taxonomy_name": "덧셈표의 규칙을 활용하여 가려진 수 추론하기",
+        "thk_taxonomy_id": "THK-01-04-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 군수열 및 배열표",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-004",
+        "item_id": "E226-07-09-004",
+        "taxonomy_name": "이웃한 두 수의 합 규칙으로 쌓은 수 피라미드나 배열에서 빈칸의 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-02",
+        "thk_taxonomy_name": "군수열 및 배열표",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 53,
+      "question_id": "f63634f7-1195-495d-8665-dc0daa91ae04",
+      "locator": "p.107 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-05-002",
+        "item_id": "E226-07-05-002",
+        "taxonomy_name": "발견한 규칙을 적용하여 덧셈표의 빈칸 채우기",
+        "thk_taxonomy_id": "THK-01-04-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 군수열 및 배열표",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-004",
+        "item_id": "E226-07-09-004",
+        "taxonomy_name": "이웃한 두 수의 합 규칙으로 쌓은 수 피라미드나 배열에서 빈칸의 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-02",
+        "thk_taxonomy_name": "군수열 및 배열표",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 54,
+      "question_id": "e2cd3e6e-94e0-4fec-8b10-ed2ee1a60a0b",
+      "locator": "p.107 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-05-002",
+        "item_id": "E226-07-05-002",
+        "taxonomy_name": "발견한 규칙을 적용하여 덧셈표의 빈칸 채우기",
+        "thk_taxonomy_id": "THK-01-04-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 군수열 및 배열표",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-004",
+        "item_id": "E226-07-09-004",
+        "taxonomy_name": "이웃한 두 수의 합 규칙으로 쌓은 수 피라미드나 배열에서 빈칸의 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-02",
+        "thk_taxonomy_name": "군수열 및 배열표",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "unit": 5,
+      "seq": 55,
+      "question_id": "b87543f1-128a-4ea2-b94b-81134b55ab03",
+      "locator": "p.107 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E226-07-07-001",
+        "item_id": "E226-07-07-001",
+        "taxonomy_name": "덧셈표의 규칙을 활용하여 가려진 수 추론하기",
+        "thk_taxonomy_id": "THK-01-04-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 군수열 및 배열표",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E226-07-09-004",
+        "item_id": "E226-07-09-004",
+        "taxonomy_name": "이웃한 두 수의 합 규칙으로 쌓은 수 피라미드나 배열에서 빈칸의 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-02",
+        "thk_taxonomy_name": "군수열 및 배열표",
+        "target_grade_code": "E2"
+      }
+    }
+  ]
+}

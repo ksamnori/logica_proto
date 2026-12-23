@@ -7,6 +7,7 @@ import {
   type LandscapeSlide,
   DEFAULT_NP_VISIBILITY,
   classifyNonProblemCategory,
+  isAutoConceptCheckBadgeTarget,
 } from "./typesAndThemes";
 import { CIRCLED_NUMS } from "./boardMathHtml";
 
@@ -59,10 +60,51 @@ export function splitInquiryLeadFromCommonStem(
  * 구버전 잠금 문항(Vision OCR)과 신규 IDML 문항 간 수식 감싸기 차이('$17$개' vs '17개', '$\square$' vs '□', '$\bigcirc$' vs '○')가 있어도
  * 동일한 공통 발문으로 정확히 인식·병합하기 위한 비교용 정규화 함수
  */
+function unwrapBalancedImageAlignTags(raw: string): string {
+  const openRe = /\[(?:가운데|중앙|이미지\s*정렬|식\s*정렬):/;
+  if (!openRe.test(raw)) return raw;
+  let cur = raw;
+  for (let pass = 0; pass < 4; pass++) {
+    const m = openRe.exec(cur);
+    if (!m) break;
+    let out = "";
+    let pos = 0;
+    while (pos < cur.length) {
+      const mOpen = openRe.exec(cur.slice(pos));
+      if (!mOpen) {
+        out += cur.slice(pos);
+        break;
+      }
+      const openIdx = pos + mOpen.index;
+      const bodyStart = openIdx + mOpen[0].length;
+      let depth = 1;
+      let closeIdx = -1;
+      for (let k = bodyStart; k < cur.length; k++) {
+        if (cur[k] === "[") depth++;
+        else if (cur[k] === "]") {
+          depth--;
+          if (depth === 0) {
+            closeIdx = k;
+            break;
+          }
+        }
+      }
+      if (closeIdx < 0) {
+        out += cur.slice(pos);
+        break;
+      }
+      out += `${cur.slice(pos, openIdx)} ${cur.slice(bodyStart, closeIdx)} `;
+      pos = closeIdx + 1;
+    }
+    cur = out;
+  }
+  return cur;
+}
+
 export function normalizeStemForComparison(raw: string): string {
-  return String(raw || "")
+  return unwrapBalancedImageAlignTags(String(raw || ""))
     .replace(
-      /\[(?:오른쪽\s*(?:도형|그림)|우측\s*(?:도형|그림)|도형|그림)\s*:\s*[^\]]+\]|\[(?:서브번호표시|번호숨김|서브번호숨김)\]/g,
+      /\[(?:오른쪽\s*(?:도형|그림)|우측\s*(?:도형|그림)|도형|그림)\s*:\s*[^\]]+\]|\[(?:서브번호표시|번호숨김|서브번호숨김|체크박스|번호표시)\]/g,
       " "
     )
     .replace(/\[(?:검은\s*네모|색칠\s*네모)\]|[▪◾]/g, "■")
@@ -83,6 +125,8 @@ export function scoreRichInlineStemTags(s: string): number {
   let score = 0;
   const figRe = /\[(?:오른쪽\s*(?:도형|그림)|우측\s*(?:도형|그림)|도형|그림):[^\]]+\]/g;
   while (figRe.exec(s) !== null) score += 2;
+  const alignRe = /\[(?:가운데|중앙|이미지\s*정렬|식\s*정렬):/g;
+  while (alignRe.exec(s) !== null) score++;
   const re =
     /\[(?:각도2?|미니\s*그림|인라인\s*그림|작은\s*그림|기호\s*그림|굵게|볼드|색칠|주황글자|주황색|주황|노랑|빨강|파랑|초록|보라|분홍|(?:색상:)?#[0-9a-fA-F]{3,6}|큰\s*빈칸|둥근\s*빈칸|넓은\s*빈칸)(?::[^\]]*)?\]|▢|==[^=\n]+==|\*\*[^\*\n]+?\*\*/g;
   while (re.exec(s) !== null) score++;
@@ -130,7 +174,7 @@ export function splitSharedInstructionFromTexts(
   remainders: string[];
 } {
   const texts = rawTexts.map((t) =>
-    String(t || "").replace(/\s*\[(?:서브번호표시|번호숨김|서브번호숨김)\]\s*/g, " ").trim()
+    String(t || "").replace(/\s*\[(?:서브번호표시|번호숨김|서브번호숨김|체크박스|번호표시)\]\s*/g, " ").trim()
   );
   if (members.length === 0) {
     return { sharedPrefix: "", remainders: [] };
@@ -437,7 +481,7 @@ export function extractMemberOwnTextAfterCommonStem(
 ): { subTopic: string | null; ownText: string } {
   const rawStr = String(rawQuestion || "");
   const hadForceMarker = /\[서브번호표시\]/.test(rawStr);
-  const cleaned = rawStr.replace(/\s*\[(?:서브번호표시|번호숨김|서브번호숨김)\]\s*/g, " ").trim();
+  const cleaned = rawStr.replace(/\s*\[(?:서브번호표시|번호숨김|서브번호숨김|체크박스|번호표시)\]\s*/g, " ").trim();
   const { subTopic, restText } = extractLeadingSubTopicHeader(cleaned);
   const rest = restText.trim();
   const stem = commonStem.trim();
@@ -489,7 +533,7 @@ export function buildCombinedMemberQuestion(
   const ownTrim = ownSubText.trim();
   let body = "";
   if (stemTrim && ownTrim) {
-    const cleanOwnForCheck = ownTrim.replace(/^\s*(?:\[(?:서브번호표시|번호숨김|서브번호숨김)\]\s*)+/, "");
+    const cleanOwnForCheck = ownTrim.replace(/^\s*(?:\[(?:서브번호표시|번호숨김|서브번호숨김|체크박스|번호표시)\]\s*)+/, "");
     const hasLeadingMarker =
       /^(?:\(\s*\d{1,2}\s*\)|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳]|\[\s*(?:방법|규칙|단계|조건)\s*\d+\s*\])/.test(
         cleanOwnForCheck
@@ -518,7 +562,7 @@ export function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
   const { commonQuestion2, subQuestion2s } = splitCommonQuestion2AndSubPrompts(members);
   const cleanedQuestions = members.map((m) =>
     extractLeadingSubTopicHeader(
-      String(m?.question || "").replace(/\s*\[(?:서브번호표시|번호숨김|서브번호숨김)\]\s*/g, " ").trim()
+      String(m?.question || "").replace(/\s*\[(?:서브번호표시|번호숨김|서브번호숨김|체크박스|번호표시)\]\s*/g, " ").trim()
     )
   );
   const extractedSubTopic = cleanedQuestions.find((c) => Boolean(c.subTopic))?.subTopic || null;
@@ -1052,6 +1096,7 @@ export function buildLandscapeSlidesForPage(
         probGroupIdx: number;
         qnum: string;
         hideBadge: boolean;
+        checkboxBadge: boolean;
         corner: string;
         sortOrder: number;
         subTopicRibbon: string | null;
@@ -1238,7 +1283,13 @@ export function buildLandscapeSlidesForPage(
     );
 
     const groupHasSubCards = allMems.length >= 2 || Boolean(subPrompts[0]);
+    const groupCorner = allMems[0]?.corner_name || allMems[0]?.sub_unit || "";
     const hideBadge = allMems.some((m) => /\[번호숨김\]/.test(m.question || ""));
+    const hasExplicitCheckbox = allMems.some((m) => /\[체크박스\]/.test(m.question || ""));
+    const hasExplicitNumber = allMems.some((m) => /\[번호표시\]/.test(m.question || ""));
+    const checkboxBadge =
+      !hideBadge &&
+      (hasExplicitCheckbox || (!hasExplicitNumber && isAutoConceptCheckBadgeTarget(groupCorner, item.qnum)));
     allMems.forEach((prob, mIdx) => {
       const pKey = `prob:${prob.question_id}`;
       if (!atomicByKey.has(pKey)) {
@@ -1248,7 +1299,8 @@ export function buildLandscapeSlidesForPage(
           probGroupIdx: curProbGroupIdx,
           qnum: item.qnum,
           hideBadge,
-          corner: allMems[0]?.corner_name || allMems[0]?.sub_unit || "",
+          checkboxBadge,
+          corner: groupCorner,
           sortOrder: item.sortOrder + mIdx,
           subTopicRibbon,
           inquiryLead,
@@ -1329,6 +1381,7 @@ export function buildLandscapeSlidesForPage(
         id: `pg-${pageNumber}-${item.qnum}-${s}-${sliceMems[0]?.question_id}`,
         qnum: item.qnum,
         hideBadge,
+        checkboxBadge,
         corner: sliceMems[0]?.corner_name || sliceMems[0]?.sub_unit || "",
         sortOrder: item.sortOrder + s,
         subTopicRibbon,
@@ -1394,7 +1447,9 @@ export function buildLandscapeSlidesForPage(
       }
     }
 
-    // 비문항 토글 ON 또는 커트 복구 등으로 새로 노출된 항목은 읽기 순서 직전 항목이 속한 구간 바로 뒤에 안전 삽입
+    // 비문항 토글 ON 또는 서브문항 분리·추가 등으로 새로 노출된 항목은 읽기 순서를 깨지 않도록 배치:
+    // - 앞뒤 항목이 같은 구간에 묶여 있거나, 같은 대문항 소문항들이 이미 한 구간에 병합되어 있으면 해당 구간 내부 직전 항목 바로 뒤에 삽입
+    // - 그 외에는 직전 항목이 속한 구간 바로 다음 구간으로 삽입
     orderedAtomicKeys.forEach((key, ordIdx) => {
       if (seen.has(key)) return;
       let prevSeenKey: string | null = null;
@@ -1404,12 +1459,38 @@ export function buildLandscapeSlidesForPage(
           break;
         }
       }
+      let nextSeenKey: string | null = null;
+      for (let n = ordIdx + 1; n < orderedAtomicKeys.length; n++) {
+        if (seen.has(orderedAtomicKeys[n])) {
+          nextSeenKey = orderedAtomicKeys[n];
+          break;
+        }
+      }
       if (!prevSeenKey) {
         reconciledGroups.unshift([key]);
       } else {
         const gIdx = reconciledGroups.findIndex((g) => g.includes(prevSeenKey!));
-        if (gIdx >= 0) reconciledGroups.splice(gIdx + 1, 0, [key]);
-        else reconciledGroups.push([key]);
+        if (gIdx >= 0) {
+          const grp = reconciledGroups[gIdx];
+          const curAtom = atomicByKey.get(key);
+          const prevAtom = atomicByKey.get(prevSeenKey);
+          const sameMergedProbGroup =
+            curAtom?.kind === "PROB_MEMBER" &&
+            prevAtom?.kind === "PROB_MEMBER" &&
+            curAtom.probGroupIdx === prevAtom.probGroupIdx &&
+            grp.filter((k) => {
+              const a = atomicByKey.get(k);
+              return a?.kind === "PROB_MEMBER" && a.probGroupIdx === curAtom.probGroupIdx;
+            }).length >= 2;
+          if ((nextSeenKey && grp.includes(nextSeenKey)) || sameMergedProbGroup) {
+            const pos = grp.indexOf(prevSeenKey);
+            grp.splice(pos + 1, 0, key);
+          } else {
+            reconciledGroups.splice(gIdx + 1, 0, [key]);
+          }
+        } else {
+          reconciledGroups.push([key]);
+        }
       }
       seen.add(key);
     });
@@ -1451,6 +1532,7 @@ export function buildLandscapeSlidesForPage(
             id: `pg-custom-${pageNumber}-${sIdx}-${atom.qnum}-${run[0].prob.question_id}`,
             qnum: atom.qnum,
             hideBadge: atom.hideBadge,
+            checkboxBadge: atom.checkboxBadge,
             corner: atom.corner,
             sortOrder: run[0].sortOrder,
             subTopicRibbon: atom.subTopicRibbon,

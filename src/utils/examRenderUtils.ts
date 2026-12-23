@@ -133,7 +133,10 @@ export const normalizeExamPairedShapeSquares = (raw: string): string => {
 };
 
 export const formatQText = (str: string) => {
-  if (!str) return ''; str = normalizeExamPairedShapeSquares(String(str));
+  if (!str) return '';
+  str = normalizeExamPairedShapeSquares(
+    String(str).replace(/[ \t]*\[(?:번호숨김|서브번호숨김|서브번호표시|체크박스|번호표시)\][ \t]*/g, ' ').trim()
+  );
   str = str.replace(/</g, ' &lt; ').replace(/>/g, ' &gt; ').replace(/\n/g, '<br>');
   str = str.replace(/<br>\s*,\s*<br>/g, ', ').replace(/<br>\s*,/g, ', ').replace(/,\s*<br>/g, ', ');
   while (/\\text\s*\{\s*\\text\s*\{/.test(str)) { str = str.replace(/\\text\s*\{\s*\\text\s*\{([^{}]+)\}\s*\}/g, '\\text{$1}'); }
@@ -161,6 +164,57 @@ export const formatQText = (str: string) => {
     .slice(lastIdx)
     .replace(/[▫◽]/g, wSqHtml)
     .replace(/[■▪◾]/g, bSqHtml);
+
+  const alignOpenRe = /\[(?:가운데|중앙|이미지\s*정렬|식\s*정렬):/;
+  if (alignOpenRe.test(outStr)) {
+    let cur = outStr;
+    for (let pass = 0; pass < 3; pass++) {
+      if (!alignOpenRe.test(cur)) break;
+      let built = '';
+      let pos = 0;
+      while (pos < cur.length) {
+        const mOpen = alignOpenRe.exec(cur.slice(pos));
+        if (!mOpen) {
+          built += cur.slice(pos);
+          break;
+        }
+        const openIdx = pos + mOpen.index;
+        const bodyStart = openIdx + mOpen[0].length;
+        let depth = 1;
+        let closeIdx = -1;
+        for (let k = bodyStart; k < cur.length; k++) {
+          if (cur[k] === '[') depth++;
+          else if (cur[k] === ']') {
+            depth--;
+            if (depth === 0) {
+              closeIdx = k;
+              break;
+            }
+          }
+        }
+        if (closeIdx < 0) {
+          built += cur.slice(pos);
+          break;
+        }
+        const before = cur.slice(pos, openIdx).replace(/(?:<br>\s*)$/, '');
+        const inner = cur
+          .slice(bodyStart, closeIdx)
+          .replace(/^(?:<br>\s*)+|(?:\s*<br>)+$/g, '')
+          .trim();
+        let nextPos = closeIdx + 1;
+        const trailBr = /^\s*<br>/.exec(cur.slice(nextPos));
+        if (trailBr) nextPos += trailBr[0].length;
+        built +=
+          before +
+          (inner
+            ? `<div style="text-align:center;margin:4px 0;"><span style="display:inline-block;text-align:left;">${inner}</span></div>`
+            : '');
+        pos = nextPos;
+      }
+      cur = built;
+    }
+    outStr = cur;
+  }
   return outStr;
 };
 

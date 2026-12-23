@@ -62,6 +62,75 @@ function replaceBalancedTableBlocks(input: string, dark: boolean): string {
   return out;
 }
 
+const IMAGE_ALIGN_OPEN_RE = /\[(?:가운데|중앙|이미지\s*정렬|식\s*정렬):/;
+
+/**
+ * 중첩 대괄호('[가운데:13 - [큰빈칸:2] = ▢ (개)]' 등)를 안전하게 파싱하여
+ * 전자칠판 이미지 정렬과 동일한 좌측 70% 영역 중앙(35% 중심축, 폭 초과 시 좌측 시작) 블록으로 변환합니다.
+ */
+function replaceImageAlignedTextBlocks(input: string): string {
+  if (!IMAGE_ALIGN_OPEN_RE.test(input)) return input;
+  let out = "";
+  let pos = 0;
+  const n = input.length;
+
+  while (pos < n) {
+    const rest = input.slice(pos);
+    const mOpen = IMAGE_ALIGN_OPEN_RE.exec(rest);
+    if (!mOpen) {
+      out += rest;
+      break;
+    }
+    const openIdx = pos + mOpen.index;
+    const contentStart = openIdx + mOpen[0].length;
+    let depth = 1;
+    let closeIdx = -1;
+    for (let k = contentStart; k < n; k++) {
+      if (input[k] === "[") depth++;
+      else if (input[k] === "]") {
+        depth--;
+        if (depth === 0) {
+          closeIdx = k;
+          break;
+        }
+      }
+    }
+    if (closeIdx < 0) {
+      out += input.slice(pos);
+      break;
+    }
+
+    let beforeChunk = input.slice(pos, openIdx);
+    beforeChunk = beforeChunk.replace(/(?:<br\/>)?[ \t]*$/, (trail) =>
+      trail.includes("<br/>") ? "" : trail
+    );
+    out += beforeChunk;
+
+    const rawInner = replaceImageAlignedTextBlocks(input.slice(contentStart, closeIdx));
+    const trimmedInner = rawInner.replace(/^(?:<br\/>\s*)+|(?:\s*<br\/>)+$/g, "").trim();
+
+    let nextPos = closeIdx + 1;
+    const afterSlice = input.slice(nextPos);
+    const trailBrMatch = /^[ \t]*<br\/>(?!<div)/.exec(afterSlice);
+    if (trailBrMatch) {
+      nextPos += trailBrMatch[0].length;
+    }
+
+    if (trimmedInner) {
+      const isFirstBlock = out.replace(/<br\/>|\s+/g, "").length === 0;
+      const topMargin = isFirstBlock ? "margin-top:0px;" : "margin-top:8px;";
+      out +=
+        `<div data-board-img-align="1" style="display:flex;width:100%;justify-content:flex-start;${topMargin}margin-bottom:4px;">` +
+        `<div style="display:flex;width:fit-content;max-width:100%;min-width:min(100%,calc(93.33% - 72px));justify-content:center;">` +
+        `<div style="display:inline-block;max-width:100%;text-align:left;">${trimmedInner}</div>` +
+        `</div>` +
+        `</div>`;
+    }
+    pos = nextPos;
+  }
+  return out;
+}
+
 export const CIRCLED_NUMS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳";
 const CIRCLED_JAMO_KEYS = "ㄱㄴㄷㄹㅁㅂㅅㅇㅈㅊㅋㅌㅍㅎ";
 const CIRCLED_JAMO_VALS = "㉠㉡㉢㉣㉤㉥㉦㉧㉨㉩㉪㉫㉬㉭";
@@ -374,14 +443,17 @@ export function normalizePairedShapeSquares(raw: string): string {
 
 export function replaceConvertibleSmallBlanksWithBig(raw: string): string {
   if (!raw) return raw;
+  const toBigBlankByPhantom = (ph?: string) =>
+    (ph || "").trim().length >= 3 || (ph || "").length >= 3 ? "[큰빈칸:2]" : "▢";
+
   // 0) 검은 네모(■)와 짝을 이루는 도형 기호용 빈 네모(▫)는 답안 빈칸이 아니므로 먼저 보호
   let s = normalizePairedShapeSquares(raw);
-  // 1) 단독 수식 빈칸($\square$, $\boxed{\phantom{...}}$) 우선 변환
+  // 1) 단독 수식 빈칸($\square$, $\boxed{\phantom{...}}$) 우선 변환 (000 이상 넓이는 [큰빈칸:2])
   s = s.replace(
-    /\$\s*(?:\\square|\\boxed\{\\phantom\{([^{}]*)\}\})\s*\$/g,
+    /\$\s*(?:\\+square|\\+boxed\{\s*\\+phantom\{([^{}]*)\}(?:\s*\}|(?=\s*\$)))\s*\$/g,
     (m, ph: string | undefined, offset: number, full: string) => {
       if (SMALL_BLANK_PROMPT_TAIL_RE.test(full.slice(offset + m.length))) return m;
-      return (ph || "").length >= 4 ? "[큰빈칸:2]" : "▢";
+      return toBigBlankByPhantom(ph);
     }
   );
 
@@ -392,28 +464,37 @@ export function replaceConvertibleSmallBlanksWithBig(raw: string): string {
   let match: RegExpExecArray | null;
 
   const replaceOutside = (chunk: string, baseOffset: number, fullStr: string) =>
-    chunk.replace(/\\square\b|□/g, (m, localOff: number) => {
-      const after = fullStr.slice(baseOffset + localOff + m.length);
-      if (SMALL_BLANK_PROMPT_TAIL_RE.test(after)) return m;
-      return "▢";
-    });
+    chunk.replace(
+      /\\+boxed\{\s*\\+phantom\{([^{}]*)\}(?:\s*\}|(?=\s|$))|\\+square\b|□/g,
+      (m, ph: string | undefined, localOff: number) => {
+        const after = fullStr.slice(baseOffset + localOff + m.length);
+        if (SMALL_BLANK_PROMPT_TAIL_RE.test(after)) return m;
+        return toBigBlankByPhantom(ph);
+      }
+    );
 
   while ((match = MATH_SPAN_TOKEN_RE.exec(s)) !== null) {
     out += replaceOutside(s.slice(last, match.index), last, s);
     const span = match[0];
+    const afterSpan = s.slice(match.index + span.length);
+    const isProtectedPromptBlankSpan =
+      /^\$\s*(?:\\+square|□|\\+boxed\{\s*\\+phantom\{[^{}]*\}(?:\s*\})?)\s*\$$/.test(span) &&
+      SMALL_BLANK_PROMPT_TAIL_RE.test(afterSpan);
     if (
+      !isProtectedPromptBlankSpan &&
       span.startsWith("$") &&
       !span.startsWith("$$") &&
       !/\\begin\s*\{/.test(span) &&
       !span.includes("\n") &&
-      (span.includes("\\square") || span.includes("□") || span.includes("\\boxed{\\phantom{"))
+      (span.includes("\\square") || span.includes("□") || span.includes("boxed"))
     ) {
       const inner = span
         .slice(1, -1)
-        .replace(/\\boxed\{\\phantom\{([^{}]*)\}\}/g, (_bm, ph: string) =>
-          (ph || "").length >= 4 ? "[큰빈칸:2]" : "▢"
+        .replace(
+          /\\+boxed\{\s*\\+phantom\{([^{}]*)\}(?:\s*\}|(?=\s|$))/g,
+          (_bm, ph: string) => toBigBlankByPhantom(ph)
         )
-        .replace(/\\square(?![A-Za-z])/g, "▢")
+        .replace(/\\+square(?![A-Za-z])/g, "▢")
         .replace(/□/g, "▢");
       out += `$${inner}$`;
     } else {
@@ -751,10 +832,14 @@ function tokenizeProseMathOperators(escaped: string): string {
     "$1$2 − $3"
   );
 
-  // 1-e) 소문항 단독 가로셈 줄 ('(1) 452-178', '② 100-37-15')
+  // 1-e) 소문항 단독 가로셈 줄 ('(1) 452-178', '② 100-37-15') 및 이미지위치 정렬 태그 내부 단독 가로셈 ('[가운데:452-178]')
   t = t.replace(
     /(^|\n)([ \t]*(?:\(\d+\)|[①-⑳])[ \t]*)(\d+(?:[ \t]*[+\-×÷−][ \t]*\d+)+)(?=[ \t]*(?:\n|$))/g,
     (_m, bol: string, subPre: string, expr: string) => `${bol}${subPre}${expr.replace(/-/g, "−")}`
+  );
+  t = t.replace(
+    /(\[(?:가운데|중앙|이미지\s*정렬|식\s*정렬):[ \t]*)(\d+(?:[ \t]*[+\-×÷−][ \t]*\d+)+)(?=[ \t]*\])/g,
+    (_m, openPre: string, expr: string) => `${openPre}${expr.replace(/-/g, "−")}`
   );
 
   // 1-f) 발문 내 기호 나열 ('+, - 기호', '+와 -를')
@@ -807,7 +892,7 @@ export function renderBoardMathHtml(raw: string | null | undefined, dark = false
   s = s
     .replace(/\s*\$\s*\$\s*$/g, "")
     .replace(/⟨[^⟩]*⟩/g, " ")
-    .replace(/\[(?:도형|서브번호표시|번호숨김|서브번호숨김)\]/g, " ")
+    .replace(/\[(?:도형|서브번호표시|번호숨김|서브번호숨김|체크박스|번호표시)\]/g, " ")
     .replace(/[◀◁]\s*\|?\s*[▶▷]/g, "□")
     .replace(/^[\r\n]+|\s+$/g, "");
 
@@ -1152,6 +1237,10 @@ export function renderBoardMathHtml(raw: string | null | undefined, dark = false
       return `${needBr ? "<br/>" : ""}<span style="display:inline-block;margin-top:8px;margin-right:6px;">${makeArrowBadgeSpan(lbl)}</span> `;
     }
   );
+
+  // (6-c) 선택한 텍스트·식('[가운데:...]', '[중앙:...]', '[이미지정렬:...]', '[식정렬:...]')을
+  //       전자칠판 이미지와 동일한 기준(좌측 70% 영역의 정중앙 = 35% 중심축, 70% 초과 시 좌측 끝부터 최대 100% 확장)으로 배치
+  s = replaceImageAlignedTextBlocks(s);
 
   // 7) [[BLANK_N]] 및 필기용 둥근 큰 빈칸(@@BIG_BLANK_N@@ / ▢) 치환
   // - 줄 맨 앞(또는 <br/> 직후)에 빈칸 정렬용으로 입력한 연속 공백(2칸 이상)을 보존하고, 연속된 큰 빈칸 사이에는 여유 간격을 자동 부여

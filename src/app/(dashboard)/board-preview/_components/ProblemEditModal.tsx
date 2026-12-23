@@ -10,6 +10,9 @@ import {
   type MovingImgState,
   type LastImgTransferNotice,
   type EditUploadingSlot,
+  SERIES_THEMES,
+  detectSeriesTheme,
+  ConceptCheckboxBadgeSvg,
   authHeaders,
 } from "../_lib/typesAndThemes";
 import {
@@ -298,6 +301,167 @@ export function ProblemEditModal({
   };
 
   /**
+   * 선택한 텍스트·수식(또는 커서가 놓인 현재 줄 / 마지막 식 줄)을 전자칠판 이미지와 동일한 기준
+   * (좌측 70% 영역 중앙 = 35% 중심축, 폭 70% 초과 시 좌측 시작)으로 정렬하는 '[가운데:...]' 태그를 적용하거나 해제(토글)합니다.
+   */
+  const toggleImageAlignInField = (
+    field: "question" | "question_2" | "inquiry_lead" | "common_stem" = "question"
+  ) => {
+    const el = getFieldTextareaEl(field);
+    const val = probForm[field] || "";
+    const alignOpenRe = /\[(?:가운데|중앙|이미지\s*정렬|식\s*정렬):/;
+
+    const findSpans = (src: string) => {
+      const list: Array<{ openStart: number; bodyStart: number; closeIdx: number }> = [];
+      let pos = 0;
+      while (pos < src.length) {
+        const m = alignOpenRe.exec(src.slice(pos));
+        if (!m) break;
+        const openStart = pos + m.index;
+        const bodyStart = openStart + m[0].length;
+        let depth = 1;
+        let closeIdx = -1;
+        for (let k = bodyStart; k < src.length; k++) {
+          if (src[k] === "[") depth++;
+          else if (src[k] === "]") {
+            depth--;
+            if (depth === 0) {
+              closeIdx = k;
+              break;
+            }
+          }
+        }
+        if (closeIdx < 0) break;
+        list.push({ openStart, bodyStart, closeIdx });
+        pos = closeIdx + 1;
+      }
+      return list;
+    };
+
+    const stripInnerAlign = (src: string): string => {
+      let cur = src;
+      for (let pass = 0; pass < 3; pass++) {
+        const spans = findSpans(cur);
+        if (spans.length === 0) break;
+        let built = "";
+        let last = 0;
+        for (const sp of spans) {
+          built += cur.slice(last, sp.openStart) + cur.slice(sp.bodyStart, sp.closeIdx);
+          last = sp.closeIdx + 1;
+        }
+        built += cur.slice(last);
+        cur = built;
+      }
+      return cur;
+    };
+
+    if (!el) {
+      setProbForm((prev) => ({ ...prev, [field]: `${prev[field]}${prev[field] ? "\n" : ""}[가운데:식 입력]` }));
+      return;
+    }
+
+    const isFocused = typeof document !== "undefined" && document.activeElement === el;
+    const start = isFocused ? (el.selectionStart ?? val.length) : val.length;
+    const end = isFocused ? (el.selectionEnd ?? val.length) : val.length;
+    const spans = findSpans(val);
+
+    // 1) 커서 또는 드래그 선택 영역이 기존 '[가운데:...]' 내부(또는 전체)에 걸쳐 있으면 즉시 해제(토글 Off)
+    if (isFocused || start < end) {
+      const hitSpan = spans.find((sp) => start >= sp.openStart && end <= sp.closeIdx + 1);
+      if (hitSpan) {
+        const inner = val.slice(hitSpan.bodyStart, hitSpan.closeIdx);
+        const nextVal = `${val.slice(0, hitSpan.openStart)}${inner}${val.slice(hitSpan.closeIdx + 1)}`;
+        setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+        setTimeout(() => {
+          el.focus();
+          el.setSelectionRange(hitSpan.openStart, hitSpan.openStart + inner.length);
+        }, 10);
+        return;
+      }
+    }
+
+    // 2) 일부 구간을 직접 드래그 선택한 경우 해당 선택 구간만 '[가운데:...]'로 감싸기
+    if (start < end) {
+      const rawSel = val.slice(start, end);
+      const leadWs = /^\s*/.exec(rawSel)?.[0] || "";
+      const trailWs = /\s*$/.exec(rawSel.slice(leadWs.length))?.[0] || "";
+      const coreSel = stripInnerAlign(rawSel.trim()) || "식 입력";
+      const nextVal = `${val.slice(0, start)}${leadWs}[가운데:${coreSel}]${trailWs}${val.slice(end)}`;
+      const selFrom = start + leadWs.length + 5;
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+      setTimeout(() => {
+        el.focus();
+        el.setSelectionRange(selFrom, selFrom + coreSel.length);
+      }, 10);
+      return;
+    }
+
+    // 3) 드래그 선택 없이 원클릭한 경우: 포커스된 줄(포커스가 없으면 마지막 비어 있지 않은 줄)을 대상으로 토글
+    let lineStart = 0;
+    let lineEnd = val.length;
+    if (isFocused) {
+      const prevNl = val.lastIndexOf("\n", Math.max(0, start - 1));
+      lineStart = prevNl === -1 ? 0 : prevNl + 1;
+      const nextNl = val.indexOf("\n", start);
+      lineEnd = nextNl === -1 ? val.length : nextNl;
+    } else if (val.includes("\n")) {
+      const lines = val.split("\n");
+      let targetIdx = lines.length - 1;
+      while (targetIdx > 0 && !lines[targetIdx].trim()) targetIdx--;
+      let acc = 0;
+      for (let i = 0; i < targetIdx; i++) acc += lines[i].length + 1;
+      lineStart = acc;
+      lineEnd = acc + lines[targetIdx].length;
+    }
+
+    const lineSpan = spans.find(
+      (sp) =>
+        sp.openStart >= lineStart &&
+        sp.closeIdx + 1 <= lineEnd &&
+        /^\s*(?:(?:\(\s*\d{1,2}\s*\)|[①-⑳])\s*)?$/.test(val.slice(lineStart, sp.openStart)) &&
+        /^(?:\s*\[(?:번호숨김|서브번호숨김|서브번호표시|체크박스|번호표시)\]\s*)*$/.test(val.slice(sp.closeIdx + 1, lineEnd))
+    );
+    if (lineSpan) {
+      const inner = val.slice(lineSpan.bodyStart, lineSpan.closeIdx);
+      const nextVal = `${val.slice(0, lineSpan.openStart)}${inner}${val.slice(lineSpan.closeIdx + 1)}`;
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+      setTimeout(() => {
+        el.focus();
+        el.setSelectionRange(lineSpan.openStart, lineSpan.openStart + inner.length);
+      }, 10);
+      return;
+    }
+
+    const lineText = val.slice(lineStart, lineEnd);
+    if (!lineText.trim()) {
+      const placeholder = "식 입력";
+      const nextVal = `${val.slice(0, lineStart)}[가운데:${placeholder}]${val.slice(lineEnd)}`;
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+      setTimeout(() => {
+        el.focus();
+        el.setSelectionRange(lineStart + 5, lineStart + 5 + placeholder.length);
+      }, 10);
+      return;
+    }
+
+    const mParts = /^(\s*(?:(?:\(\s*\d{1,2}\s*\)|[①-⑳])\s+)?)([\s\S]+?)((?:\s*\[(?:번호숨김|서브번호숨김|서브번호표시|체크박스|번호표시)\]\s*)*)$/.exec(
+      lineText
+    );
+    const leadKeep = mParts ? mParts[1] : "";
+    const rawBody = mParts ? mParts[2] : lineText;
+    const trailKeep = mParts ? mParts[3] : "";
+    const cleanBody = stripInnerAlign(rawBody.trim());
+    const nextLine = `${leadKeep}[가운데:${cleanBody}]${trailKeep}`;
+    const nextVal = `${val.slice(0, lineStart)}${nextLine}${val.slice(lineEnd)}`;
+    const selFrom = lineStart + leadKeep.length + 5;
+    setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+    setTimeout(() => {
+      el.focus();
+      el.setSelectionRange(selFrom, selFrom + cleanBody.length);
+    }, 10);
+  };
+
+  /**
    * '___' (배지 없는 점선 언더라인 전용 줄) 또는 '[풀이]', '[식]', '[답]' 가이드 줄을 원클릭으로 삽입합니다.
    * - 입력창에 커서가 놓여 있으면 현재 줄이 빈 줄일 때 그 자리에 채우고, 글자가 있으면 현재 줄 바로 아래 줄에 삽입합니다.
    * - 커서가 없을 때 '[답]' 줄이 맨 끝에 있으면 '[답]' 바로 윗줄(풀이 영역)에 자동 삽입하여 연속 클릭만으로 2줄·3줄 언더라인을 만들 수 있습니다.
@@ -424,8 +588,8 @@ export function ProblemEditModal({
     }, 10);
   };
 
-  /** 발문 안내용('□ 안에', '□표')을 제외한 답안 기입용 작은 □ / \square 를 필기용 둥근 큰 빈칸(▢)으로 한 번에 변환합니다. */
-  const convertAnswerSmallBlanksToBig = (field: "question" | "question_2") => {
+  /** 발문 안내용('□ 안에', '□표')을 제외한 답안 기입용 □ / \square 는 둥근 큰 빈칸(▢)으로, \boxed{\phantom{000...}}(000 이상)는 넓은 큰 빈칸([큰빈칸:2])으로 한 번에 변환합니다. */
+  const convertAnswerSmallBlanksToBig = (field: "question" | "question_2" | "common_stem") => {
     setProbForm((prev) => ({
       ...prev,
       [field]: replaceConvertibleSmallBlanksWithBig(prev[field]),
@@ -877,9 +1041,27 @@ export function ProblemEditModal({
                     <button
                       type="button"
                       onClick={() =>
-                        setProbForm((prev) => ({ ...prev, hide_badge: !prev.hide_badge }))
+                        setProbForm((prev) => ({
+                          ...prev,
+                          checkbox_badge: !prev.checkbox_badge,
+                          hide_badge: !prev.checkbox_badge ? false : prev.hide_badge,
+                        }))
                       }
                       className={`ml-1 px-2 py-0.5 rounded-md text-[11px] font-black border transition ${
+                        !probForm.hide_badge && probForm.checkbox_badge
+                          ? "bg-teal-500 text-white border-teal-300 shadow-2xs"
+                          : "bg-slate-900 hover:bg-slate-700 text-teal-200 border-slate-600"
+                      }`}
+                      title="내부 문항 번호(정렬·Q+ 매칭용)는 유지하면서 전자칠판 화면의 메인 번호 배지를 개념 확인 체크박스 모양으로 표시합니다."
+                    >
+                      {!probForm.hide_badge && probForm.checkbox_badge ? "☑️ 체크박스 표시중" : "☑️ 체크박스"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setProbForm((prev) => ({ ...prev, hide_badge: !prev.hide_badge }))
+                      }
+                      className={`px-2 py-0.5 rounded-md text-[11px] font-black border transition ${
                         probForm.hide_badge
                           ? "bg-rose-500 text-white border-rose-300 shadow-2xs"
                           : "bg-slate-900 hover:bg-slate-700 text-slate-200 border-slate-600"
@@ -1061,28 +1243,52 @@ export function ProblemEditModal({
                         html={renderBoardMathHtml(probForm.inquiry_lead, false)}
                       />
                     )}
-                    {probForm.common_stem.trim() && (
-                      <div className="flex items-baseline gap-2.5">
+                    {probForm.common_stem.trim() && (() => {
+                      const modalTheme =
+                        SERIES_THEMES[
+                          detectSeriesTheme(
+                            sourceMeta?.title || editingProb?.book_name,
+                            sourceMeta?.canonical_key
+                          )
+                        ];
+                      return (
+                        <div className="flex items-baseline gap-2.5">
+                          {probForm.hide_badge ? (
+                            <span className="shrink-0 inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 border border-rose-300 text-[11px] font-black">
+                              🚫 번호 숨김
+                            </span>
+                          ) : probForm.checkbox_badge ? (
+                            <span className="shrink-0 inline-flex items-center justify-center relative top-[3px]">
+                              <ConceptCheckboxBadgeSvg
+                                boxColor={modalTheme.checkboxBoxColor}
+                                checkColor={modalTheme.checkboxCheckColor}
+                                fillColor={modalTheme.checkboxFillColor}
+                                size={24}
+                              />
+                            </span>
+                          ) : (
+                            <span className="shrink-0 inline-flex items-center justify-center min-w-[2.1rem] px-2.5 py-0.5 rounded-lg bg-slate-800 text-white text-[15px] font-extrabold">
+                              {probForm.question_number.trim() || "Q"}
+                            </span>
+                          )}
+                          <PreviewMathHtml
+                            className="text-[21px] leading-[1.6] font-bold text-slate-900"
+                            html={renderBoardMathHtml(probForm.common_stem, false)}
+                          />
+                        </div>
+                      );
+                    })()}
+                    {!probForm.common_stem.trim() && (probForm.hide_badge || probForm.checkbox_badge) && (
+                      <div>
                         {probForm.hide_badge ? (
-                          <span className="shrink-0 inline-flex items-center justify-center px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 border border-rose-300 text-[11px] font-black">
-                            🚫 번호 숨김
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 border border-rose-300 text-[11px] font-black">
+                            🚫 칠판에서 메인 문항번호({probForm.question_number.trim() || "Q"}) 숨김 적용됨
                           </span>
                         ) : (
-                          <span className="shrink-0 inline-flex items-center justify-center min-w-[2.1rem] px-2.5 py-0.5 rounded-lg bg-slate-800 text-white text-[15px] font-extrabold">
-                            {probForm.question_number.trim() || "Q"}
+                          <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-teal-50 text-teal-800 border border-teal-300 text-[11px] font-black">
+                            ☑️ 칠판에서 메인 문항번호({probForm.question_number.trim() || "Q"}) → 개념 확인 체크박스 표시
                           </span>
                         )}
-                        <PreviewMathHtml
-                          className="text-[21px] leading-[1.6] font-bold text-slate-900"
-                          html={renderBoardMathHtml(probForm.common_stem, false)}
-                        />
-                      </div>
-                    )}
-                    {!probForm.common_stem.trim() && probForm.hide_badge && (
-                      <div>
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-100 text-rose-700 border border-rose-300 text-[11px] font-black">
-                          🚫 칠판에서 메인 문항번호({probForm.question_number.trim() || "Q"}) 숨김 적용됨
-                        </span>
                       </div>
                     )}
                     {(!editingCommonStemGroup || Boolean(probForm.question.trim())) && (
@@ -1130,6 +1336,15 @@ export function ProblemEditModal({
                           title="선택한 글자·식·기호를 더 두꺼운 Extra-Bold([굵게:...])로 강조/해제합니다 (Shift+클릭 시 동일 글자 전체 적용)"
                         >
                           𝐁 굵게
+                        </button>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => toggleImageAlignInField("inquiry_lead")}
+                          className="px-2 py-0.5 rounded-md bg-cyan-50 hover:bg-cyan-100 text-cyan-900 border border-cyan-300 text-[11px] font-black"
+                          title="선택한 텍스트나 현재 줄을 이미지와 동일한 위치(좌측 70% 영역 중앙 = 35% 중심축)로 정렬하거나 해제합니다 ([가운데:...])"
+                        >
+                          ↔ 이미지위치 정렬
                         </button>
                         <button
                           type="button"
@@ -1275,6 +1490,15 @@ export function ProblemEditModal({
                         <button
                           type="button"
                           onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => toggleImageAlignInField("common_stem")}
+                          className="px-2 py-0.5 rounded-md bg-cyan-50 hover:bg-cyan-100 text-cyan-900 border border-cyan-300 text-[11px] font-black"
+                          title="선택한 텍스트나 현재 줄을 이미지와 동일한 위치(좌측 70% 영역 중앙 = 35% 중심축)로 정렬하거나 해제합니다 ([가운데:...])"
+                        >
+                          ↔ 이미지위치 정렬
+                        </button>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
                           onClick={(e) => wrapQuestionSelection("[색칠:", "]", "5", "common_stem", e.shiftKey)}
                           className="px-2 py-0.5 rounded-md bg-orange-100 hover:bg-orange-200 text-orange-900 border border-orange-300 text-[11px] font-black"
                         >
@@ -1344,6 +1568,25 @@ export function ProblemEditModal({
                         >
                           ▢ 둥근 큰빈칸
                         </button>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => insertOrConvertBlankInField("common_stem", "[큰빈칸:2]")}
+                          className="px-2 py-0.5 rounded-md bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-[11px] font-black"
+                          title="두세 자리 수·각도 등을 쓰기 편한 가로로 넓은 둥근 큰 빈칸([큰빈칸:2]) 삽입"
+                        >
+                          ▭ 넓은 큰빈칸
+                        </button>
+                        {hasConvertibleSmallBlanks(probForm.common_stem) && (
+                          <button
+                            type="button"
+                            onClick={() => convertAnswerSmallBlanksToBig("common_stem")}
+                            className="px-2 py-0.5 rounded-md bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-[11px] font-black"
+                            title="'□ 안에' 안내문은 유지하고 답안 필기용 □ / \square 는 ▢로, \boxed{\phantom{000}} 이상은 넓은 큰빈칸([큰빈칸:2])으로 일괄 변환합니다"
+                          >
+                            🔄 □→▢ 변환
+                          </button>
+                        )}
                         <button
                           type="button"
                           onMouseDown={(e) => e.preventDefault()}
@@ -1453,6 +1696,15 @@ export function ProblemEditModal({
                         title="선택한 텍스트·기호·수식을 기본 본문보다 확실히 더 두꺼운 Extra-Bold([굵게:...] 또는 **...**)로 강조하거나 해제합니다 (색상 태그와 중첩 가능, Shift+클릭 시 같은 단어·기호 전체 적용)"
                       >
                         𝐁 굵게
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => toggleImageAlignInField("question")}
+                        className="px-2.5 py-1 rounded-lg bg-cyan-50 hover:bg-cyan-100 text-cyan-900 border border-cyan-300 text-xs font-black"
+                        title="선택한 식·문장(드래그 없이 누르면 현재 줄 또는 마지막 식 줄)을 이미지와 동일한 방식(좌측 70% 영역 중앙 = 35% 중심축, 폭 초과 시 좌측 시작)으로 정렬하거나 해제합니다 ([가운데:...])"
+                      >
+                        ↔ 이미지위치 정렬
                       </button>
                       <button
                         type="button"
@@ -1610,7 +1862,7 @@ export function ProblemEditModal({
                           type="button"
                           onClick={() => convertAnswerSmallBlanksToBig("question")}
                           className="px-2 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-black"
-                          title="'□ 안에' 안내문은 유지하고 답안 필기용 □ / \square 만 둥근 큰 빈칸(▢)으로 일괄 변환합니다"
+                          title="'□ 안에' 안내문은 유지하고 답안 필기용 □ / \square 는 둥근 큰 빈칸(▢)으로, \boxed{\phantom{000}} 이상은 넓은 큰빈칸([큰빈칸:2])으로 일괄 변환합니다"
                         >
                           🔄 □→▢ 변환
                         </button>
@@ -2205,6 +2457,15 @@ export function ProblemEditModal({
                       <button
                         type="button"
                         onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => toggleImageAlignInField("question_2")}
+                        className="px-2.5 py-1 rounded-lg bg-cyan-50 hover:bg-cyan-100 text-cyan-900 border border-cyan-300 text-xs font-black"
+                        title="선택한 식·문장(드래그 없이 누르면 현재 줄 또는 마지막 식 줄)을 이미지와 동일한 방식(좌측 70% 영역 중앙 = 35% 중심축)으로 정렬하거나 해제합니다 ([가운데:...])"
+                      >
+                        ↔ 이미지위치 정렬
+                      </button>
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
                         onClick={(e) => wrapQuestionSelection("[주황글자:", "]", "★", "question_2", e.shiftKey)}
                         className="px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-[#ea580c] border border-orange-300 text-xs font-black"
                         title="글자·기호 색을 주황색([주황글자:★])으로 변경 (Shift+클릭 시 동일 기호 전체 변경)"
@@ -2344,7 +2605,7 @@ export function ProblemEditModal({
                           type="button"
                           onClick={() => convertAnswerSmallBlanksToBig("question_2")}
                           className="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-black"
-                          title="현재 하단 발문에 있는 작은 □ / \square 빈칸들을 모두 필기용 둥근 큰 빈칸(▢)으로 한 번에 바꿉니다"
+                          title="현재 하단 발문의 □ / \square 는 둥근 큰 빈칸(▢)으로, \boxed{\phantom{000}} 이상은 넓은 큰빈칸([큰빈칸:2])으로 한 번에 바꿉니다"
                         >
                           🔄 □→▢ 큰빈칸 일괄변환
                         </button>
@@ -2414,7 +2675,7 @@ export function ProblemEditModal({
                     </div>
                   </div>
                   <div className="text-[11px] font-semibold text-slate-500">
-                    💡 필기용 큰 빈칸: <code className="px-1 py-0.5 rounded bg-violet-50 text-violet-800 font-bold">▢</code> / 넓은 칸 <code className="px-1 py-0.5 rounded bg-violet-50 text-violet-800 font-bold">[큰빈칸:2]</code> · 각도 기호: <code className="px-1 py-0.5 rounded bg-[#eceaf6] text-[#4c4675] font-bold">[각도]</code> (<code className="px-1 py-0.5 rounded bg-slate-100 text-slate-600">[각도:분홍]</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-600">[각도:선]</code>) · 인라인 그림 크기 조절: <code className="px-1 py-0.5 rounded bg-fuchsia-50 text-fuchsia-800 font-bold">[미니그림:1.5:URL]</code> · 언더라인 줄: <code className="px-1 py-0.5 rounded bg-slate-100 text-teal-800 font-bold">___</code>
+                    💡 필기용 큰 빈칸: <code className="px-1 py-0.5 rounded bg-violet-50 text-violet-800 font-bold">▢</code> / 넓은 칸 <code className="px-1 py-0.5 rounded bg-violet-50 text-violet-800 font-bold">[큰빈칸:2]</code> · 이미지위치 정렬: <code className="px-1 py-0.5 rounded bg-cyan-50 text-cyan-900 font-bold">[가운데:식]</code> · 각도 기호: <code className="px-1 py-0.5 rounded bg-[#eceaf6] text-[#4c4675] font-bold">[각도]</code> (<code className="px-1 py-0.5 rounded bg-slate-100 text-slate-600">[각도:분홍]</code>, <code className="px-1 py-0.5 rounded bg-slate-100 text-slate-600">[각도:선]</code>) · 인라인 그림 크기 조절: <code className="px-1 py-0.5 rounded bg-fuchsia-50 text-fuchsia-800 font-bold">[미니그림:1.5:URL]</code> · 언더라인 줄: <code className="px-1 py-0.5 rounded bg-slate-100 text-teal-800 font-bold">___</code>
                   </div>
                   <textarea
                     ref={question2TextareaRef}

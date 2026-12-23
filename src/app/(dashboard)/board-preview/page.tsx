@@ -39,6 +39,8 @@ import {
   BoardImageScaleContext,
   hasHideBadgeTag,
   hasHideSubNumTag,
+  isAutoConceptCheckBadgeTarget,
+  resolveEffectiveCheckboxBadge,
   stripNumberVisibilityTags,
   applyNumberVisibilityTags,
 } from "./_lib/typesAndThemes";
@@ -134,6 +136,7 @@ function BoardPreviewInner() {
     question_number: "",
     sub_num: "",
     hide_badge: false,
+    checkbox_badge: false,
     hide_sub_num: false,
     inquiry_lead: "",
     common_stem: "",
@@ -1300,6 +1303,12 @@ function BoardPreviewInner() {
       groupMembers.length >= 2
         ? groupMembers.some((gm) => hasHideBadgeTag(gm.question))
         : hasHideBadgeTag(prob.question);
+    const initialCheckboxBadge =
+      groupMembers.length >= 2
+        ? groupMembers.some((gm) =>
+            resolveEffectiveCheckboxBadge(gm.question, gm.corner_name || gm.sub_unit, gm.question_number)
+          )
+        : resolveEffectiveCheckboxBadge(prob.question, prob.corner_name || prob.sub_unit, prob.question_number);
     const initialHideSubNum = hasHideSubNumTag(prob.question) || hasHideSubNumTag(prob.question_2);
 
     setEditingLinkedGoalNps(linkedGoalNps);
@@ -1314,6 +1323,7 @@ function BoardPreviewInner() {
       question_number: String(prob.question_number || "1"),
       sub_num: prob.sub_num && Number(prob.sub_num) > 0 ? String(prob.sub_num) : "",
       hide_badge: initialHideBadge,
+      checkbox_badge: initialCheckboxBadge,
       hide_sub_num: initialHideSubNum,
       inquiry_lead: initialInquiryLead,
       common_stem: stripNumberVisibilityTags(initialCommonStem),
@@ -1494,8 +1504,12 @@ function BoardPreviewInner() {
       const rawCombinedSelfQuestion = editingCommonStemGroup
         ? buildCombinedMemberQuestion(nextCommonStemTrim, probForm.question, targetSubNum, selfSubTopic)
         : probForm.question;
+      const effectiveCorner = editingProb.corner_name || editingProb.sub_unit || "";
+      const targetQNumForAuto = probForm.question_number.trim() || editingProb.question_number || "1";
       const effectiveSelfQuestion = applyNumberVisibilityTags(rawCombinedSelfQuestion, {
         hideBadge: probForm.hide_badge,
+        checkboxBadge: probForm.checkbox_badge,
+        isConceptCheckAuto: isAutoConceptCheckBadgeTarget(effectiveCorner, targetQNumForAuto),
         hideSubNum: targetSubNum > 0 ? probForm.hide_sub_num : false,
       });
 
@@ -1652,7 +1666,14 @@ function BoardPreviewInner() {
       const probLeadChanged =
         shouldSaveLeadOnProb && (nextLeadTrim || null) !== (editingProb.learning_goal || null);
       const prevHideBadgeOnGroup = hasHideBadgeTag(editingProb.question);
-      const hideBadgeChanged = Boolean(probForm.hide_badge) !== prevHideBadgeOnGroup;
+      const prevCheckboxOnGroup = resolveEffectiveCheckboxBadge(
+        editingProb.question,
+        editingProb.corner_name || editingProb.sub_unit,
+        editingProb.question_number
+      );
+      const hideBadgeChanged =
+        Boolean(probForm.hide_badge) !== prevHideBadgeOnGroup ||
+        Boolean(probForm.checkbox_badge) !== prevCheckboxOnGroup;
       const explicitCommonStemSync = Boolean(
         activeGroupSync &&
           (nextCommonStemTrim !== activeGroupSync.initialCommonStem ||
@@ -1777,6 +1798,11 @@ function BoardPreviewInner() {
             if (activeGroupSync || hideBadgeChanged) {
               nextSibQ = applyNumberVisibilityTags(nextSibQ || "", {
                 hideBadge: probForm.hide_badge,
+                checkboxBadge: probForm.checkbox_badge,
+                isConceptCheckAuto: isAutoConceptCheckBadgeTarget(
+                  sib.corner_name || sib.sub_unit,
+                  appliedQNum
+                ),
                 hideSubNum: hasHideSubNumTag(sib.question) || hasHideSubNumTag(sib.question_2),
               });
             }
@@ -3367,6 +3393,78 @@ function BoardPreviewInner() {
     }
   };
 
+  const handleToggleCheckboxBadge = async (anchorProb: PreviewProblem, wholePage = false) => {
+    if (sourceMeta?.edition_status === "PUBLISHED") return;
+    const targets = wholePage
+      ? problems.filter((p) => p.page_number === anchorProb.page_number)
+      : problems.filter(
+          (p) =>
+            p.page_number === anchorProb.page_number &&
+            String(p.question_number || "").trim() === String(anchorProb.question_number || "").trim()
+        );
+    const effTargets = targets.length > 0 ? targets : [anchorProb];
+    const currentlyCheckbox = wholePage
+      ? effTargets.every((p) =>
+          resolveEffectiveCheckboxBadge(p.question, p.corner_name || p.sub_unit, p.question_number)
+        )
+      : effTargets.some((p) =>
+          resolveEffectiveCheckboxBadge(p.question, p.corner_name || p.sub_unit, p.question_number)
+        );
+    const nextCheckbox = !currentlyCheckbox;
+
+    setActionBusy(true);
+    try {
+      const updatedMap = new Map<string, { nextQid: string; question: string }>();
+      for (const pr of effTargets) {
+        const nextQ = applyNumberVisibilityTags(pr.question || "", {
+          hideBadge: nextCheckbox ? false : hasHideBadgeTag(pr.question),
+          checkboxBadge: nextCheckbox,
+          isConceptCheckAuto: isAutoConceptCheckBadgeTarget(
+            pr.corner_name || pr.sub_unit,
+            pr.question_number
+          ),
+          hideSubNum: hasHideSubNumTag(pr.question) || hasHideSubNumTag(pr.question_2),
+        });
+        if (nextQ === (pr.question || "")) continue;
+        const res = await fetch("/api/board-preview", {
+          method: "PATCH",
+          headers: await authHeaders(),
+          body: JSON.stringify({
+            action: "update_problem",
+            question_id: pr.question_id,
+            staging_id: pr.staging_id || null,
+            book_id: sourceMeta?.book_id || null,
+            batch_id: sourceMeta?.batch_id || null,
+            page_number: pr.page_number,
+            question_number: pr.question_number,
+            sub_num: pr.sub_num || 0,
+            question: nextQ,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json?.success) {
+          throw new Error(json?.error || "체크박스 배지 설정 저장 실패");
+        }
+        updatedMap.set(pr.question_id, {
+          nextQid: String(json.question_id || pr.question_id),
+          question: nextQ,
+        });
+      }
+      if (updatedMap.size > 0) {
+        setProblems((prev) =>
+          prev.map((p) => {
+            const upd = updatedMap.get(p.question_id);
+            return upd ? { ...p, question_id: upd.nextQid, question: upd.question } : p;
+          })
+        );
+      }
+    } catch (e: any) {
+      alert(e?.message || "체크박스 배지 상태 변경 중 오류가 발생했습니다.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const renderQuickNumEditorBar = (anchorProb: PreviewProblem, scope: "header" | "sub" = "header") => (
     <QuickNumEditorBar
       anchorProb={anchorProb}
@@ -3379,6 +3477,7 @@ function BoardPreviewInner() {
       handleQuickBundleOnPage={handleQuickBundleOnPage}
       handleQuickUnbundleToSequential={handleQuickUnbundleToSequential}
       handleToggleHideQuestionNumber={handleToggleHideQuestionNumber}
+      handleToggleCheckboxBadge={handleToggleCheckboxBadge}
     />
   );
 
@@ -3627,6 +3726,7 @@ function BoardPreviewInner() {
             openQuickNumEditor={openQuickNumEditor}
             handleToggleQuestion2BetweenImages={handleToggleQuestion2BetweenImages}
             handleToggleHideQuestionNumber={handleToggleHideQuestionNumber}
+            handleToggleCheckboxBadge={handleToggleCheckboxBadge}
             renderQuickNumEditorBar={renderQuickNumEditorBar}
             renderImageTransferBar={renderImageTransferBar}
             setProblemsExcluded={setProblemsExcluded}

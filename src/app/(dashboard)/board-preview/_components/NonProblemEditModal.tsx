@@ -1,6 +1,6 @@
 "use client";
 
-import React from "react";
+import React, { useRef } from "react";
 import { getCleanUrl } from "@/utils/examRenderUtils";
 import {
   type PreviewProblem,
@@ -45,7 +45,83 @@ export function NonProblemEditModal({
   handleModalPaste,
   saveNonProblemEdit,
 }: NonProblemEditModalProps) {
+  const contentTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+
   if (!editingNp) return null;
+
+  const toggleNpImageAlign = () => {
+    const el = contentTextareaRef.current;
+    const val = npForm.content || "";
+    const alignOpenRe = /\[(?:가운데|중앙|이미지\s*정렬|식\s*정렬):/;
+    if (!el) {
+      setNpForm((prev) => ({ ...prev, content: `${prev.content}${prev.content ? "\n" : ""}[가운데:식 입력]` }));
+      return;
+    }
+    const isFocused = typeof document !== "undefined" && document.activeElement === el;
+    const start = isFocused ? (el.selectionStart ?? val.length) : val.length;
+    const end = isFocused ? (el.selectionEnd ?? val.length) : val.length;
+
+    const spans: Array<{ openStart: number; bodyStart: number; closeIdx: number }> = [];
+    let pos = 0;
+    while (pos < val.length) {
+      const m = alignOpenRe.exec(val.slice(pos));
+      if (!m) break;
+      const openStart = pos + m.index;
+      const bodyStart = openStart + m[0].length;
+      let depth = 1;
+      let closeIdx = -1;
+      for (let k = bodyStart; k < val.length; k++) {
+        if (val[k] === "[") depth++;
+        else if (val[k] === "]") {
+          depth--;
+          if (depth === 0) {
+            closeIdx = k;
+            break;
+          }
+        }
+      }
+      if (closeIdx < 0) break;
+      spans.push({ openStart, bodyStart, closeIdx });
+      pos = closeIdx + 1;
+    }
+
+    if (isFocused || start < end) {
+      const hit = spans.find((sp) => start >= sp.openStart && end <= sp.closeIdx + 1);
+      if (hit) {
+        const inner = val.slice(hit.bodyStart, hit.closeIdx);
+        const nextVal = `${val.slice(0, hit.openStart)}${inner}${val.slice(hit.closeIdx + 1)}`;
+        setNpForm((prev) => ({ ...prev, content: nextVal }));
+        setTimeout(() => {
+          el.focus();
+          el.setSelectionRange(hit.openStart, hit.openStart + inner.length);
+        }, 10);
+        return;
+      }
+    }
+
+    if (start < end) {
+      const core = val.slice(start, end).trim() || "식 입력";
+      const nextVal = `${val.slice(0, start)}[가운데:${core}]${val.slice(end)}`;
+      setNpForm((prev) => ({ ...prev, content: nextVal }));
+      setTimeout(() => {
+        el.focus();
+        el.setSelectionRange(start + 5, start + 5 + core.length);
+      }, 10);
+      return;
+    }
+
+    const prevNl = val.lastIndexOf("\n", Math.max(0, start - 1));
+    const lineStart = prevNl === -1 ? 0 : prevNl + 1;
+    const nextNl = val.indexOf("\n", start);
+    const lineEnd = nextNl === -1 ? val.length : nextNl;
+    const curLine = val.slice(lineStart, lineEnd).trim() || "식 입력";
+    const nextVal = `${val.slice(0, lineStart)}[가운데:${curLine}]${val.slice(lineEnd)}`;
+    setNpForm((prev) => ({ ...prev, content: nextVal }));
+    setTimeout(() => {
+      el.focus();
+      el.setSelectionRange(lineStart + 5, lineStart + 5 + curLine.length);
+    }, 10);
+  };
 
   return (
     <>
@@ -239,8 +315,20 @@ export function NonProblemEditModal({
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-extrabold text-slate-600 mb-1">내용</label>
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                    <label className="block text-xs font-extrabold text-slate-600">내용</label>
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={toggleNpImageAlign}
+                      className="px-2.5 py-0.5 rounded-md bg-cyan-50 hover:bg-cyan-100 text-cyan-900 border border-cyan-300 text-[11px] font-black"
+                      title="선택한 텍스트나 현재 줄을 이미지와 동일한 위치(좌측 70% 영역 중앙 = 35% 중심축)로 정렬하거나 해제합니다 ([가운데:...])"
+                    >
+                      ↔ 이미지위치 정렬
+                    </button>
+                  </div>
                   <textarea
+                    ref={contentTextareaRef}
                     rows={5}
                     value={npForm.content}
                     onChange={(e) => setNpForm((prev) => ({ ...prev, content: e.target.value }))}

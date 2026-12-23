@@ -1,0 +1,2085 @@
+{
+  "createdAt": "2026-12-23T02:29:30.917Z",
+  "bookTitle": "초등로지카 PRO 2-2 2단원 개정 초안",
+  "questionCount": 84,
+  "newMasterCategories": [
+    {
+      "category_id": "E213-05-07",
+      "curriculum_version": "2022",
+      "depth1": "초등학교",
+      "depth2": "2학년 1학기",
+      "depth3": "덧셈과 뺄셈",
+      "depth4": "덧셈과 뺄셈",
+      "depth5": "일의 자리 숫자를 이용하여 계산 결과와 식 추론하기",
+      "depth6": null,
+      "depth7": null,
+      "full_path": "2022 > 초등학교 > 2학년 1학기 > 덧셈과 뺄셈 > 덧셈과 뺄셈 > 일의 자리 숫자를 이용하여 계산 결과와 식 추론하기"
+    },
+    {
+      "category_id": "E213-03-06",
+      "curriculum_version": "2022",
+      "depth1": "초등학교",
+      "depth2": "2학년 1학기",
+      "depth3": "덧셈과 뺄셈",
+      "depth4": "덧셈",
+      "depth5": "규칙적으로 나열된 수의 합 구하기",
+      "depth6": null,
+      "depth7": null,
+      "full_path": "2022 > 초등학교 > 2학년 1학기 > 덧셈과 뺄셈 > 덧셈 > 규칙적으로 나열된 수의 합 구하기"
+    }
+  ],
+  "newMasterItems": [
+    {
+      "item_id": "E213-03-05-007",
+      "category_id": "E213-03-05",
+      "depth6": "연속된 증감 상황에서 늘어난 양과 줄어든 양을 모아 결과 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-03-05-008",
+      "category_id": "E213-03-05",
+      "depth6": "빼는 수들을 모으거나 순서를 바꾸어 연속 뺄셈 간편하게 계산하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-03-05-009",
+      "category_id": "E213-03-05",
+      "depth6": "더하는 수와 빼는 수를 모으거나 순서를 바꾸어 혼합 계산 간편하게 하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-03-05-010",
+      "category_id": "E213-03-05",
+      "depth6": "더하여 몇십이 되는 두 수끼리 짝지어 여러 수의 합 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-03-05-011",
+      "category_id": "E213-03-05",
+      "depth6": "빼는 수 중 몇십이 되는 두 수끼리 짝지어 연속 뺄셈하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-03-007",
+      "category_id": "E213-05-03",
+      "depth6": "더하는 수와 빼는 수를 모아 식을 간단히 정리하여 기호의 값 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-03-008",
+      "category_id": "E213-05-03",
+      "depth6": "같은 기호가 여러 번 포함된 식을 정리하여 기호가 나타내는 수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-07-001",
+      "category_id": "E213-05-07",
+      "depth6": "여러 수의 덧셈식과 뺄셈식에서 계산 결과의 일의 자리 숫자 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-07-002",
+      "category_id": "E213-05-07",
+      "depth6": "일의 자리 숫자를 비교하여 주어진 합이 되는 두 수 찾기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-07-003",
+      "category_id": "E213-05-07",
+      "depth6": "일의 자리 숫자를 이용하여 여러 수 중 덧셈식에 사용된 세 수 추론하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-05-05-008",
+      "category_id": "E213-05-05",
+      "depth6": "수의 합과 크기 차이 조건을 한 기호의 식으로 바꾸어 각각의 수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E222-03-12-006",
+      "category_id": "E222-03-12",
+      "depth6": "다각형의 한 변에 놓은 바둑돌 수를 묶어 전체 개수 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-03-06-001",
+      "category_id": "E213-03-06",
+      "depth6": "규칙적인 수 배열에서 합이 같은 두 수씩 짝지어 전체 합 구하기",
+      "depth8": null,
+      "type": null
+    },
+    {
+      "item_id": "E213-03-06-002",
+      "category_id": "E213-03-06",
+      "depth6": "반복되는 수 배열에서 반복 마디의 합을 이용하여 지정된 번째까지의 합 구하기",
+      "depth8": null,
+      "type": null
+    }
+  ],
+  "newThinkingCategories": [
+    {
+      "category_id": "THK-01-06-07",
+      "depth1": "수와 연산 감각",
+      "depth2": "연산의 구조와 역연산",
+      "depth3": "묶기와 순서 바꾸기를 활용한 간편셈",
+      "full_path": "수와 연산 감각 > 연산의 구조와 역연산 > 묶기와 순서 바꾸기를 활용한 간편셈",
+      "sort_order": 293,
+      "is_active": true
+    },
+    {
+      "category_id": "THK-01-05-08",
+      "depth1": "수와 연산 감각",
+      "depth2": "수의 체계와 크기",
+      "depth3": "일의 자리 숫자와 자릿값 추론",
+      "full_path": "수와 연산 감각 > 수의 체계와 크기 > 일의 자리 숫자와 자릿값 추론",
+      "sort_order": 251,
+      "is_active": true
+    }
+  ],
+  "assignments": [
+    {
+      "seq": 1,
+      "question_id": "dddf513b-943b-4383-b5fa-fa29c76f5043",
+      "locator": "p.24 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-007",
+        "item_id": "E213-03-05-007",
+        "taxonomy_name": "연속된 증감 상황에서 늘어난 양과 줄어든 양을 모아 결과 구하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 2,
+      "question_id": "ea5bf620-ebd4-4ce5-ba56-eda266c147eb",
+      "locator": "p.24 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-004",
+        "item_id": "E213-05-01-004",
+        "taxonomy_name": "세 수의 연산이 포함된 실생활 문장제 해결하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-007",
+        "item_id": "E213-03-05-007",
+        "taxonomy_name": "연속된 증감 상황에서 늘어난 양과 줄어든 양을 모아 결과 구하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 3,
+      "question_id": "396e337b-e3f9-4cc9-9929-e74a9fcec523",
+      "locator": "p.24 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-004",
+        "item_id": "E213-05-01-004",
+        "taxonomy_name": "세 수의 연산이 포함된 실생활 문장제 해결하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-007",
+        "item_id": "E213-03-05-007",
+        "taxonomy_name": "연속된 증감 상황에서 늘어난 양과 줄어든 양을 모아 결과 구하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 4,
+      "question_id": "8c03a088-9134-49cc-9a6a-cb6049bed28b",
+      "locator": "p.24 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-007",
+        "item_id": "E213-03-05-007",
+        "taxonomy_name": "연속된 증감 상황에서 늘어난 양과 줄어든 양을 모아 결과 구하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 5,
+      "question_id": "b727ff85-c042-4690-90da-4406e5f8a49e",
+      "locator": "p.24 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-007",
+        "item_id": "E213-03-05-007",
+        "taxonomy_name": "연속된 증감 상황에서 늘어난 양과 줄어든 양을 모아 결과 구하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 6,
+      "question_id": "a843bde6-4cac-47b0-b2ce-e3f3b1beba27",
+      "locator": "p.25 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-010",
+        "item_id": "E213-03-05-010",
+        "taxonomy_name": "더하여 몇십이 되는 두 수끼리 짝지어 여러 수의 합 구하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 7,
+      "question_id": "3960b75d-d6ad-4c1e-9b52-c9d500552665",
+      "locator": "p.25 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-011",
+        "item_id": "E213-03-05-011",
+        "taxonomy_name": "빼는 수 중 몇십이 되는 두 수끼리 짝지어 연속 뺄셈하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 8,
+      "question_id": "77cb1b44-26c8-4e40-8587-9b518b5cd844",
+      "locator": "p.26 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-008",
+        "item_id": "E213-03-05-008",
+        "taxonomy_name": "빼는 수들을 모으거나 순서를 바꾸어 연속 뺄셈 간편하게 계산하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 9,
+      "question_id": "a544fa2c-6040-40ad-ab20-33981b709bec",
+      "locator": "p.26 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-008",
+        "item_id": "E213-03-05-008",
+        "taxonomy_name": "빼는 수들을 모으거나 순서를 바꾸어 연속 뺄셈 간편하게 계산하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 10,
+      "question_id": "c8ebd247-0559-4666-ba36-96a5bca83af7",
+      "locator": "p.26 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-008",
+        "item_id": "E213-03-05-008",
+        "taxonomy_name": "빼는 수들을 모으거나 순서를 바꾸어 연속 뺄셈 간편하게 계산하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 11,
+      "question_id": "86246452-794e-4271-bcd8-c61d90b485ce",
+      "locator": "p.26 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-008",
+        "item_id": "E213-03-05-008",
+        "taxonomy_name": "빼는 수들을 모으거나 순서를 바꾸어 연속 뺄셈 간편하게 계산하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 12,
+      "question_id": "38816171-bb68-4038-9c5b-b10cbccff625",
+      "locator": "p.27 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-008",
+        "item_id": "E213-03-05-008",
+        "taxonomy_name": "빼는 수들을 모으거나 순서를 바꾸어 연속 뺄셈 간편하게 계산하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 13,
+      "question_id": "fd6beb36-f3e3-4bb9-9ef5-9feed829a1f2",
+      "locator": "p.27 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-008",
+        "item_id": "E213-03-05-008",
+        "taxonomy_name": "빼는 수들을 모으거나 순서를 바꾸어 연속 뺄셈 간편하게 계산하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 14,
+      "question_id": "29649143-f0b9-4b2d-a824-d1336f81217b",
+      "locator": "p.27 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-008",
+        "item_id": "E213-03-05-008",
+        "taxonomy_name": "빼는 수들을 모으거나 순서를 바꾸어 연속 뺄셈 간편하게 계산하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 15,
+      "question_id": "e9084c00-025c-483a-8966-68842a058396",
+      "locator": "p.27 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-008",
+        "item_id": "E213-03-05-008",
+        "taxonomy_name": "빼는 수들을 모으거나 순서를 바꾸어 연속 뺄셈 간편하게 계산하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 16,
+      "question_id": "d7176962-cbc4-4849-87ad-47bde516683d",
+      "locator": "p.27 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-009",
+        "item_id": "E213-03-05-009",
+        "taxonomy_name": "더하는 수와 빼는 수를 모으거나 순서를 바꾸어 혼합 계산 간편하게 하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 17,
+      "question_id": "59e8108a-5885-4a78-8e2f-6b1a87f9d6b5",
+      "locator": "p.27 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-009",
+        "item_id": "E213-03-05-009",
+        "taxonomy_name": "더하는 수와 빼는 수를 모으거나 순서를 바꾸어 혼합 계산 간편하게 하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 18,
+      "question_id": "f40858e6-effd-45df-b3fa-c839407ae9f8",
+      "locator": "p.27 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-009",
+        "item_id": "E213-03-05-009",
+        "taxonomy_name": "더하는 수와 빼는 수를 모으거나 순서를 바꾸어 혼합 계산 간편하게 하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 19,
+      "question_id": "1fc91390-4644-4e61-acac-8ba3af013c9a",
+      "locator": "p.28 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-009",
+        "item_id": "E213-03-05-009",
+        "taxonomy_name": "더하는 수와 빼는 수를 모으거나 순서를 바꾸어 혼합 계산 간편하게 하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 20,
+      "question_id": "2679320a-dbd6-4dba-9fc9-9af33fffb6d3",
+      "locator": "p.28 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-009",
+        "item_id": "E213-03-05-009",
+        "taxonomy_name": "더하는 수와 빼는 수를 모으거나 순서를 바꾸어 혼합 계산 간편하게 하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 21,
+      "question_id": "7423efc5-cdae-4fd8-9151-fa176f90c64c",
+      "locator": "p.28 #확인4",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-009",
+        "item_id": "E213-03-05-009",
+        "taxonomy_name": "더하는 수와 빼는 수를 모으거나 순서를 바꾸어 혼합 계산 간편하게 하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 22,
+      "question_id": "2d085ab2-90bc-4b0b-8dff-ba30bb1dacab",
+      "locator": "p.28 #확인4",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-009",
+        "item_id": "E213-03-05-009",
+        "taxonomy_name": "더하는 수와 빼는 수를 모으거나 순서를 바꾸어 혼합 계산 간편하게 하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 23,
+      "question_id": "f9c62702-556a-4d45-a086-8367bf13a41d",
+      "locator": "p.28 #확인4",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-009",
+        "item_id": "E213-03-05-009",
+        "taxonomy_name": "더하는 수와 빼는 수를 모으거나 순서를 바꾸어 혼합 계산 간편하게 하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 24,
+      "question_id": "4ebb1966-b157-4758-a957-43f91daa72a9",
+      "locator": "p.28 #확인4",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-009",
+        "item_id": "E213-03-05-009",
+        "taxonomy_name": "더하는 수와 빼는 수를 모으거나 순서를 바꾸어 혼합 계산 간편하게 하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 25,
+      "question_id": "d5e3c0d8-f0a6-42bf-8176-8ab458d18d0a",
+      "locator": "p.29 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-010",
+        "item_id": "E213-03-05-010",
+        "taxonomy_name": "더하여 몇십이 되는 두 수끼리 짝지어 여러 수의 합 구하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 26,
+      "question_id": "af45e910-b9d2-4244-bd89-c46d76b5db24",
+      "locator": "p.29 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-010",
+        "item_id": "E213-03-05-010",
+        "taxonomy_name": "더하여 몇십이 되는 두 수끼리 짝지어 여러 수의 합 구하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 27,
+      "question_id": "e8195061-bafd-46c0-a6d4-de7737f32c00",
+      "locator": "p.29 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-010",
+        "item_id": "E213-03-05-010",
+        "taxonomy_name": "더하여 몇십이 되는 두 수끼리 짝지어 여러 수의 합 구하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 28,
+      "question_id": "5992d8c7-b31b-45a7-a6a3-e33ccc879f3d",
+      "locator": "p.29 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-010",
+        "item_id": "E213-03-05-010",
+        "taxonomy_name": "더하여 몇십이 되는 두 수끼리 짝지어 여러 수의 합 구하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 29,
+      "question_id": "69b15c89-7138-4996-9b0a-5959c5ab139a",
+      "locator": "p.29 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-010",
+        "item_id": "E213-03-05-010",
+        "taxonomy_name": "더하여 몇십이 되는 두 수끼리 짝지어 여러 수의 합 구하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 30,
+      "question_id": "fe294e1d-f953-497c-b7ef-3d86245c2f60",
+      "locator": "p.30 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-011",
+        "item_id": "E213-03-05-011",
+        "taxonomy_name": "빼는 수 중 몇십이 되는 두 수끼리 짝지어 연속 뺄셈하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 31,
+      "question_id": "23105930-44db-44c9-8ed4-66b61c0a8b54",
+      "locator": "p.30 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-011",
+        "item_id": "E213-03-05-011",
+        "taxonomy_name": "빼는 수 중 몇십이 되는 두 수끼리 짝지어 연속 뺄셈하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 32,
+      "question_id": "d5fa8401-d044-4900-be10-35c7da4d0362",
+      "locator": "p.30 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-011",
+        "item_id": "E213-03-05-011",
+        "taxonomy_name": "빼는 수 중 몇십이 되는 두 수끼리 짝지어 연속 뺄셈하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 33,
+      "question_id": "944260d0-a28c-43b0-a03e-85327b4b24d7",
+      "locator": "p.30 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-011",
+        "item_id": "E213-03-05-011",
+        "taxonomy_name": "빼는 수 중 몇십이 되는 두 수끼리 짝지어 연속 뺄셈하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 34,
+      "question_id": "14e77c47-f73c-4721-9c80-2676117fe236",
+      "locator": "p.30 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-05-011",
+        "item_id": "E213-03-05-011",
+        "taxonomy_name": "빼는 수 중 몇십이 되는 두 수끼리 짝지어 연속 뺄셈하기",
+        "thk_taxonomy_id": "THK-01-06-07",
+        "thk_taxonomy_name": "묶기와 순서 바꾸기를 활용한 간편셈",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 35,
+      "question_id": "4c4241fc-9365-4e73-9943-690cf0253f30",
+      "locator": "p.31 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E311-03-01-26-01-006",
+        "item_id": "E311-03-01-26-01-006",
+        "taxonomy_name": "가로셈에서 각 식의 미지의 수를 구하여 비교하거나 연산하기",
+        "thk_taxonomy_id": "THK-01-01-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 숨겨진 수 찾기 > 복면산",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-008",
+        "item_id": "E213-05-03-008",
+        "taxonomy_name": "같은 기호가 여러 번 포함된 식을 정리하여 기호가 나타내는 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 36,
+      "question_id": "12f76b2e-7d51-4537-9f31-ad5ad7ccdf8e",
+      "locator": "p.31 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E311-03-01-26-01-006",
+        "item_id": "E311-03-01-26-01-006",
+        "taxonomy_name": "가로셈에서 각 식의 미지의 수를 구하여 비교하거나 연산하기",
+        "thk_taxonomy_id": "THK-01-01-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 숨겨진 수 찾기 > 복면산",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-008",
+        "item_id": "E213-05-03-008",
+        "taxonomy_name": "같은 기호가 여러 번 포함된 식을 정리하여 기호가 나타내는 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 37,
+      "question_id": "44dc09b6-a699-40ea-9260-811fb3d530b6",
+      "locator": "p.32 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-005",
+        "item_id": "E213-05-03-005",
+        "taxonomy_name": "계산 결과가 성립하도록 연산 기호와 수 채우기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 연산의 구조와 역연산 > 어떤 수 구하기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-007",
+        "item_id": "E213-05-03-007",
+        "taxonomy_name": "더하는 수와 빼는 수를 모아 식을 간단히 정리하여 기호의 값 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 38,
+      "question_id": "6406341c-2683-4e54-86dc-38f89f2fa04b",
+      "locator": "p.32 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 연산의 구조와 역연산 > 어떤 수 구하기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-007",
+        "item_id": "E213-05-03-007",
+        "taxonomy_name": "더하는 수와 빼는 수를 모아 식을 간단히 정리하여 기호의 값 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 39,
+      "question_id": "ab8444ce-61de-45c4-907e-50a39f69516f",
+      "locator": "p.32 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-005",
+        "item_id": "E213-05-03-005",
+        "taxonomy_name": "계산 결과가 성립하도록 연산 기호와 수 채우기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 연산의 구조와 역연산 > 어떤 수 구하기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-007",
+        "item_id": "E213-05-03-007",
+        "taxonomy_name": "더하는 수와 빼는 수를 모아 식을 간단히 정리하여 기호의 값 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 40,
+      "question_id": "4a0f5cdf-26b9-4aa6-b34c-2b61417602f0",
+      "locator": "p.32 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-006",
+        "item_id": "E213-05-03-006",
+        "taxonomy_name": "세 수의 연산식에서 미지수 □ 안의 수 결정하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 연산의 구조와 역연산 > 어떤 수 구하기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-007",
+        "item_id": "E213-05-03-007",
+        "taxonomy_name": "더하는 수와 빼는 수를 모아 식을 간단히 정리하여 기호의 값 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 41,
+      "question_id": "4e5746ad-3ee0-4003-9b18-b27646f1894b",
+      "locator": "p.33 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-006",
+        "item_id": "E213-05-03-006",
+        "taxonomy_name": "세 수의 연산식에서 미지수 □ 안의 수 결정하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-007",
+        "item_id": "E213-05-03-007",
+        "taxonomy_name": "더하는 수와 빼는 수를 모아 식을 간단히 정리하여 기호의 값 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 42,
+      "question_id": "7ab60285-bb34-44a7-a16c-f77b0485c32e",
+      "locator": "p.33 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-006",
+        "item_id": "E213-05-03-006",
+        "taxonomy_name": "세 수의 연산식에서 미지수 □ 안의 수 결정하기",
+        "thk_taxonomy_id": null,
+        "thk_taxonomy_name": null,
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-007",
+        "item_id": "E213-05-03-007",
+        "taxonomy_name": "더하는 수와 빼는 수를 모아 식을 간단히 정리하여 기호의 값 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 43,
+      "question_id": "868f4a3b-68ba-491d-9d0a-766ec032ad66",
+      "locator": "p.33 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-006",
+        "item_id": "E213-05-03-006",
+        "taxonomy_name": "세 수의 연산식에서 미지수 □ 안의 수 결정하기",
+        "thk_taxonomy_id": "THK-01-09-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 묶음과 대입 연산 (대입산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-008",
+        "item_id": "E213-05-03-008",
+        "taxonomy_name": "같은 기호가 여러 번 포함된 식을 정리하여 기호가 나타내는 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 44,
+      "question_id": "2e6b5517-539e-440d-9f03-16703e35fa28",
+      "locator": "p.33 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-006",
+        "item_id": "E213-05-03-006",
+        "taxonomy_name": "세 수의 연산식에서 미지수 □ 안의 수 결정하기",
+        "thk_taxonomy_id": "THK-01-09-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 묶음과 대입 연산 (대입산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-008",
+        "item_id": "E213-05-03-008",
+        "taxonomy_name": "같은 기호가 여러 번 포함된 식을 정리하여 기호가 나타내는 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 45,
+      "question_id": "0c008317-f94a-4fe4-a7e5-03d369f1abfe",
+      "locator": "p.33 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-006",
+        "item_id": "E213-05-03-006",
+        "taxonomy_name": "세 수의 연산식에서 미지수 □ 안의 수 결정하기",
+        "thk_taxonomy_id": "THK-01-09-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 묶음과 대입 연산 (대입산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-008",
+        "item_id": "E213-05-03-008",
+        "taxonomy_name": "같은 기호가 여러 번 포함된 식을 정리하여 기호가 나타내는 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 46,
+      "question_id": "2d5300ec-d0c0-45b0-8758-aa80c8dd6dff",
+      "locator": "p.34 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-006",
+        "item_id": "E213-05-03-006",
+        "taxonomy_name": "세 수의 연산식에서 미지수 □ 안의 수 결정하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 연산의 구조와 역연산 > 어떤 수 구하기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-008",
+        "item_id": "E213-05-03-008",
+        "taxonomy_name": "같은 기호가 여러 번 포함된 식을 정리하여 기호가 나타내는 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 47,
+      "question_id": "c9eaffcc-94f2-4dfb-82a7-c87f030da4d3",
+      "locator": "p.34 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-006",
+        "item_id": "E213-05-03-006",
+        "taxonomy_name": "세 수의 연산식에서 미지수 □ 안의 수 결정하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 연산의 구조와 역연산 > 어떤 수 구하기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-008",
+        "item_id": "E213-05-03-008",
+        "taxonomy_name": "같은 기호가 여러 번 포함된 식을 정리하여 기호가 나타내는 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 48,
+      "question_id": "be5e4904-f176-4325-a82e-73d2350b34d1",
+      "locator": "p.34 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-006",
+        "item_id": "E213-05-03-006",
+        "taxonomy_name": "세 수의 연산식에서 미지수 □ 안의 수 결정하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 연산의 구조와 역연산 > 어떤 수 구하기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-008",
+        "item_id": "E213-05-03-008",
+        "taxonomy_name": "같은 기호가 여러 번 포함된 식을 정리하여 기호가 나타내는 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 49,
+      "question_id": "2545b062-3123-480f-bc4d-841d283a9c7d",
+      "locator": "p.34 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-006",
+        "item_id": "E213-05-03-006",
+        "taxonomy_name": "세 수의 연산식에서 미지수 □ 안의 수 결정하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "수와 연산 감각 > 연산의 구조와 역연산 > 어떤 수 구하기",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-03-008",
+        "item_id": "E213-05-03-008",
+        "taxonomy_name": "같은 기호가 여러 번 포함된 식을 정리하여 기호가 나타내는 수 구하기",
+        "thk_taxonomy_id": "THK-01-06-02",
+        "thk_taxonomy_name": "어떤 수 구하기",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 50,
+      "question_id": "fc7ed4ef-0e30-4826-a762-e658dd0196d8",
+      "locator": "p.35 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-004",
+        "item_id": "E213-03-04-004",
+        "taxonomy_name": "지정된 합이 나오는 두 자리 수 덧셈식 구성하기",
+        "thk_taxonomy_id": "THK-01-08-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 약수와 배수 > 나머지의 관찰과 분류",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-07-002",
+        "item_id": "E213-05-07-002",
+        "taxonomy_name": "일의 자리 숫자를 비교하여 주어진 합이 되는 두 수 찾기",
+        "thk_taxonomy_id": "THK-01-05-08",
+        "thk_taxonomy_name": "일의 자리 숫자와 자릿값 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 51,
+      "question_id": "fb9f88d5-dcd0-4698-9cd3-7b10d5459cad",
+      "locator": "p.35 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-004",
+        "item_id": "E213-03-04-004",
+        "taxonomy_name": "지정된 합이 나오는 두 자리 수 덧셈식 구성하기",
+        "thk_taxonomy_id": "THK-01-08-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 약수와 배수 > 나머지의 관찰과 분류",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-07-002",
+        "item_id": "E213-05-07-002",
+        "taxonomy_name": "일의 자리 숫자를 비교하여 주어진 합이 되는 두 수 찾기",
+        "thk_taxonomy_id": "THK-01-05-08",
+        "thk_taxonomy_name": "일의 자리 숫자와 자릿값 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 52,
+      "question_id": "7e1262e1-6ff3-4b2d-bc7c-9873c4064b70",
+      "locator": "p.35 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-005",
+        "item_id": "E213-03-04-005",
+        "taxonomy_name": "수의 배열 규칙을 파악하여 덧셈하기",
+        "thk_taxonomy_id": "THK-01-08-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 약수와 배수 > 나머지의 관찰과 분류",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-07-001",
+        "item_id": "E213-05-07-001",
+        "taxonomy_name": "여러 수의 덧셈식과 뺄셈식에서 계산 결과의 일의 자리 숫자 구하기",
+        "thk_taxonomy_id": "THK-01-05-08",
+        "thk_taxonomy_name": "일의 자리 숫자와 자릿값 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 53,
+      "question_id": "ee2aefc6-0c61-4558-b786-084efd451f4d",
+      "locator": "p.35 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-001",
+        "item_id": "E213-05-01-001",
+        "taxonomy_name": "세 수의 덧셈과 뺄셈 혼합 계산하기",
+        "thk_taxonomy_id": "THK-01-08-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 약수와 배수 > 나머지의 관찰과 분류",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-07-001",
+        "item_id": "E213-05-07-001",
+        "taxonomy_name": "여러 수의 덧셈식과 뺄셈식에서 계산 결과의 일의 자리 숫자 구하기",
+        "thk_taxonomy_id": "THK-01-05-08",
+        "thk_taxonomy_name": "일의 자리 숫자와 자릿값 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 54,
+      "question_id": "e7d539e5-f59b-496a-9bda-255974d9fab7",
+      "locator": "p.35 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-004",
+        "item_id": "E213-03-04-004",
+        "taxonomy_name": "지정된 합이 나오는 두 자리 수 덧셈식 구성하기",
+        "thk_taxonomy_id": "THK-01-08-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 약수와 배수 > 나머지의 관찰과 분류",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-07-002",
+        "item_id": "E213-05-07-002",
+        "taxonomy_name": "일의 자리 숫자를 비교하여 주어진 합이 되는 두 수 찾기",
+        "thk_taxonomy_id": "THK-01-05-08",
+        "thk_taxonomy_name": "일의 자리 숫자와 자릿값 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 55,
+      "question_id": "0c370a13-e96b-4176-a50f-3eabc9816572",
+      "locator": "p.36 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-004",
+        "item_id": "E213-03-04-004",
+        "taxonomy_name": "지정된 합이 나오는 두 자리 수 덧셈식 구성하기",
+        "thk_taxonomy_id": "THK-01-08-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 약수와 배수 > 나머지의 관찰과 분류",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-07-003",
+        "item_id": "E213-05-07-003",
+        "taxonomy_name": "일의 자리 숫자를 이용하여 여러 수 중 덧셈식에 사용된 세 수 추론하기",
+        "thk_taxonomy_id": "THK-01-05-08",
+        "thk_taxonomy_name": "일의 자리 숫자와 자릿값 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 56,
+      "question_id": "063da9f1-409c-40b9-9c46-93d12880c025",
+      "locator": "p.36 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-004",
+        "item_id": "E213-03-04-004",
+        "taxonomy_name": "지정된 합이 나오는 두 자리 수 덧셈식 구성하기",
+        "thk_taxonomy_id": "THK-01-08-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 약수와 배수 > 나머지의 관찰과 분류",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-07-003",
+        "item_id": "E213-05-07-003",
+        "taxonomy_name": "일의 자리 숫자를 이용하여 여러 수 중 덧셈식에 사용된 세 수 추론하기",
+        "thk_taxonomy_id": "THK-01-05-08",
+        "thk_taxonomy_name": "일의 자리 숫자와 자릿값 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 57,
+      "question_id": "c4c32659-25d5-4532-84a7-eb34268fdfd9",
+      "locator": "p.36 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-004",
+        "item_id": "E213-03-04-004",
+        "taxonomy_name": "지정된 합이 나오는 두 자리 수 덧셈식 구성하기",
+        "thk_taxonomy_id": "THK-01-08-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 약수와 배수 > 나머지의 관찰과 분류",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-07-003",
+        "item_id": "E213-05-07-003",
+        "taxonomy_name": "일의 자리 숫자를 이용하여 여러 수 중 덧셈식에 사용된 세 수 추론하기",
+        "thk_taxonomy_id": "THK-01-05-08",
+        "thk_taxonomy_name": "일의 자리 숫자와 자릿값 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 58,
+      "question_id": "2acc5c5d-bf30-48e9-80ca-82e146bdb55c",
+      "locator": "p.36 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-004",
+        "item_id": "E213-03-04-004",
+        "taxonomy_name": "지정된 합이 나오는 두 자리 수 덧셈식 구성하기",
+        "thk_taxonomy_id": "THK-01-08-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 약수와 배수 > 나머지의 관찰과 분류",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-07-003",
+        "item_id": "E213-05-07-003",
+        "taxonomy_name": "일의 자리 숫자를 이용하여 여러 수 중 덧셈식에 사용된 세 수 추론하기",
+        "thk_taxonomy_id": "THK-01-05-08",
+        "thk_taxonomy_name": "일의 자리 숫자와 자릿값 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 59,
+      "question_id": "fbcd90f9-f6f7-498a-9b88-84e4c4825fbb",
+      "locator": "p.36 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-03-04-004",
+        "item_id": "E213-03-04-004",
+        "taxonomy_name": "지정된 합이 나오는 두 자리 수 덧셈식 구성하기",
+        "thk_taxonomy_id": "THK-01-08-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 약수와 배수 > 나머지의 관찰과 분류",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-07-003",
+        "item_id": "E213-05-07-003",
+        "taxonomy_name": "일의 자리 숫자를 이용하여 여러 수 중 덧셈식에 사용된 세 수 추론하기",
+        "thk_taxonomy_id": "THK-01-05-08",
+        "thk_taxonomy_name": "일의 자리 숫자와 자릿값 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 60,
+      "question_id": "b087c512-02e5-4602-9c32-1f67911424f9",
+      "locator": "p.36 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-003",
+        "item_id": "E213-05-01-003",
+        "taxonomy_name": "목표 결과값이 나오는 세 수의 계산식 만들기",
+        "thk_taxonomy_id": "THK-01-08-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 약수와 배수 > 나머지의 관찰과 분류",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-07-003",
+        "item_id": "E213-05-07-003",
+        "taxonomy_name": "일의 자리 숫자를 이용하여 여러 수 중 덧셈식에 사용된 세 수 추론하기",
+        "thk_taxonomy_id": "THK-01-05-08",
+        "thk_taxonomy_name": "일의 자리 숫자와 자릿값 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 61,
+      "question_id": "e9bde469-a227-40db-927e-b44366dd2420",
+      "locator": "p.37 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-003",
+        "item_id": "E213-05-01-003",
+        "taxonomy_name": "목표 결과값이 나오는 세 수의 계산식 만들기",
+        "thk_taxonomy_id": "THK-01-08-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 약수와 배수 > 나머지의 관찰과 분류",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-07-003",
+        "item_id": "E213-05-07-003",
+        "taxonomy_name": "일의 자리 숫자를 이용하여 여러 수 중 덧셈식에 사용된 세 수 추론하기",
+        "thk_taxonomy_id": "THK-01-05-08",
+        "thk_taxonomy_name": "일의 자리 숫자와 자릿값 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 62,
+      "question_id": "2003d3de-c248-44ba-994f-7c1c2ae35048",
+      "locator": "p.37 #확인4",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-01-003",
+        "item_id": "E213-05-01-003",
+        "taxonomy_name": "목표 결과값이 나오는 세 수의 계산식 만들기",
+        "thk_taxonomy_id": "THK-01-08-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 약수와 배수 > 나머지의 관찰과 분류",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-07-003",
+        "item_id": "E213-05-07-003",
+        "taxonomy_name": "일의 자리 숫자를 이용하여 여러 수 중 덧셈식에 사용된 세 수 추론하기",
+        "thk_taxonomy_id": "THK-01-05-08",
+        "thk_taxonomy_name": "일의 자리 숫자와 자릿값 추론",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 63,
+      "question_id": "5c8c5fba-3190-44be-9574-9bf1ebf4bdf1",
+      "locator": "p.38 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-003",
+        "item_id": "E213-05-03-003",
+        "taxonomy_name": "문장의 미지수를 □를 사용한 식으로 나타내기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-05-008",
+        "item_id": "E213-05-05-008",
+        "taxonomy_name": "수의 합과 크기 차이 조건을 한 기호의 식으로 바꾸어 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 64,
+      "question_id": "c02348a4-584c-49c9-8e18-91e39d27a94c",
+      "locator": "p.38 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-003",
+        "item_id": "E213-05-03-003",
+        "taxonomy_name": "문장의 미지수를 □를 사용한 식으로 나타내기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-05-008",
+        "item_id": "E213-05-05-008",
+        "taxonomy_name": "수의 합과 크기 차이 조건을 한 기호의 식으로 바꾸어 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 65,
+      "question_id": "83e5b9d1-9564-4fbb-a3d1-0ff8b057f9fd",
+      "locator": "p.38 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-05-008",
+        "item_id": "E213-05-05-008",
+        "taxonomy_name": "수의 합과 크기 차이 조건을 한 기호의 식으로 바꾸어 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 66,
+      "question_id": "5ad51fc2-f9aa-4ecc-a793-1fd74b7d9c41",
+      "locator": "p.38 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-05-008",
+        "item_id": "E213-05-05-008",
+        "taxonomy_name": "수의 합과 크기 차이 조건을 한 기호의 식으로 바꾸어 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 67,
+      "question_id": "40f0d49b-b3b1-4ec6-9bb6-6f665f1680c0",
+      "locator": "p.38 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-05-008",
+        "item_id": "E213-05-05-008",
+        "taxonomy_name": "수의 합과 크기 차이 조건을 한 기호의 식으로 바꾸어 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 68,
+      "question_id": "0e002650-baaa-45ea-8c38-b5ffe7537163",
+      "locator": "p.39 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-006",
+        "item_id": "E213-05-03-006",
+        "taxonomy_name": "세 수의 연산식에서 미지수 □ 안의 수 결정하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-05-008",
+        "item_id": "E213-05-05-008",
+        "taxonomy_name": "수의 합과 크기 차이 조건을 한 기호의 식으로 바꾸어 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 69,
+      "question_id": "c2a37a87-243c-4d06-a810-45ed7fca364c",
+      "locator": "p.39 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-006",
+        "item_id": "E213-05-03-006",
+        "taxonomy_name": "세 수의 연산식에서 미지수 □ 안의 수 결정하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-05-008",
+        "item_id": "E213-05-05-008",
+        "taxonomy_name": "수의 합과 크기 차이 조건을 한 기호의 식으로 바꾸어 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 70,
+      "question_id": "fd1c2efa-07aa-446b-8aa4-9f7eef531223",
+      "locator": "p.39 #확인3",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E213-05-03-004",
+        "item_id": "E213-05-03-004",
+        "taxonomy_name": "조건에 알맞은 식을 세워 어떤 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 방정식적 사고 > 합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-05-05-008",
+        "item_id": "E213-05-05-008",
+        "taxonomy_name": "수의 합과 크기 차이 조건을 한 기호의 식으로 바꾸어 각각의 수 구하기",
+        "thk_taxonomy_id": "THK-01-09-01",
+        "thk_taxonomy_name": "합과 차를 이용한 문제 (합차산)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 71,
+      "question_id": "3134953d-50d4-4a76-a0db-d21ed6d7ac1a",
+      "locator": "p.40 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E222-03-12-001",
+        "item_id": "E222-03-12-001",
+        "taxonomy_name": "곱셈구구를 활용한 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-07-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 실생활 연산 활용 > 간격과 개수 (식목산과 통나무)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E222-03-12-006",
+        "item_id": "E222-03-12-006",
+        "taxonomy_name": "다각형의 한 변에 놓은 바둑돌 수를 묶어 전체 개수 구하기",
+        "thk_taxonomy_id": "THK-01-07-04",
+        "thk_taxonomy_name": "간격과 개수 (식목산과 통나무)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 72,
+      "question_id": "73bbde6e-adc0-4516-b77f-644662b46a31",
+      "locator": "p.40 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E222-03-12-001",
+        "item_id": "E222-03-12-001",
+        "taxonomy_name": "곱셈구구를 활용한 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-07-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 실생활 연산 활용 > 간격과 개수 (식목산과 통나무)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E222-03-12-006",
+        "item_id": "E222-03-12-006",
+        "taxonomy_name": "다각형의 한 변에 놓은 바둑돌 수를 묶어 전체 개수 구하기",
+        "thk_taxonomy_id": "THK-01-07-04",
+        "thk_taxonomy_name": "간격과 개수 (식목산과 통나무)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 73,
+      "question_id": "0fcd6633-ecec-4b07-b7f5-d95b3a34af53",
+      "locator": "p.41 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E222-03-12-001",
+        "item_id": "E222-03-12-001",
+        "taxonomy_name": "곱셈구구를 활용한 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-07-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 실생활 연산 활용 > 간격과 개수 (식목산과 통나무)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E222-03-12-006",
+        "item_id": "E222-03-12-006",
+        "taxonomy_name": "다각형의 한 변에 놓은 바둑돌 수를 묶어 전체 개수 구하기",
+        "thk_taxonomy_id": "THK-01-07-04",
+        "thk_taxonomy_name": "간격과 개수 (식목산과 통나무)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 74,
+      "question_id": "e88a0b57-8ad8-42bd-b4e4-95f21cd8d5b0",
+      "locator": "p.41 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E222-03-12-001",
+        "item_id": "E222-03-12-001",
+        "taxonomy_name": "곱셈구구를 활용한 실생활 문장제 해결하기",
+        "thk_taxonomy_id": "THK-01-07-04",
+        "thk_taxonomy_name": "수와 연산 감각 > 실생활 연산 활용 > 간격과 개수 (식목산과 통나무)",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E222-03-12-006",
+        "item_id": "E222-03-12-006",
+        "taxonomy_name": "다각형의 한 변에 놓은 바둑돌 수를 묶어 전체 개수 구하기",
+        "thk_taxonomy_id": "THK-01-07-04",
+        "thk_taxonomy_name": "간격과 개수 (식목산과 통나무)",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 75,
+      "question_id": "943b464e-0cdd-4802-8119-f7ef4063af9c",
+      "locator": "p.42 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-02-01-147-03-001",
+        "item_id": "E416-02-01-147-03-001",
+        "taxonomy_name": "증감 규칙에 따라 특정 순서에 놓이는 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-06-001",
+        "item_id": "E213-03-06-001",
+        "taxonomy_name": "규칙적인 수 배열에서 합이 같은 두 수씩 짝지어 전체 합 구하기",
+        "thk_taxonomy_id": "THK-01-04-05",
+        "thk_taxonomy_name": "등차/계차수열과 수열의 합",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 76,
+      "question_id": "90f34933-a869-49d8-8248-d53ac814d4d0",
+      "locator": "p.42 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-02-01-147-03-001",
+        "item_id": "E416-02-01-147-03-001",
+        "taxonomy_name": "증감 규칙에 따라 특정 순서에 놓이는 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-06-001",
+        "item_id": "E213-03-06-001",
+        "taxonomy_name": "규칙적인 수 배열에서 합이 같은 두 수씩 짝지어 전체 합 구하기",
+        "thk_taxonomy_id": "THK-01-04-05",
+        "thk_taxonomy_name": "등차/계차수열과 수열의 합",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 77,
+      "question_id": "508b6f85-2947-47b0-91bf-ddf53e02aee7",
+      "locator": "p.42 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-02-01-147-03-001",
+        "item_id": "E416-02-01-147-03-001",
+        "taxonomy_name": "증감 규칙에 따라 특정 순서에 놓이는 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-06-001",
+        "item_id": "E213-03-06-001",
+        "taxonomy_name": "규칙적인 수 배열에서 합이 같은 두 수씩 짝지어 전체 합 구하기",
+        "thk_taxonomy_id": "THK-01-04-05",
+        "thk_taxonomy_name": "등차/계차수열과 수열의 합",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 78,
+      "question_id": "6d4080e2-20a7-4beb-988b-b50a75d1c9c1",
+      "locator": "p.42 #1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-02-01-147-03-001",
+        "item_id": "E416-02-01-147-03-001",
+        "taxonomy_name": "증감 규칙에 따라 특정 순서에 놓이는 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-06-001",
+        "item_id": "E213-03-06-001",
+        "taxonomy_name": "규칙적인 수 배열에서 합이 같은 두 수씩 짝지어 전체 합 구하기",
+        "thk_taxonomy_id": "THK-01-04-05",
+        "thk_taxonomy_name": "등차/계차수열과 수열의 합",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 79,
+      "question_id": "ac7d8b45-cd17-4c6d-b1a7-5ba54b83f1de",
+      "locator": "p.42 #확인1",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-02-01-147-03-001",
+        "item_id": "E416-02-01-147-03-001",
+        "taxonomy_name": "증감 규칙에 따라 특정 순서에 놓이는 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-01",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 단순 수열",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-06-001",
+        "item_id": "E213-03-06-001",
+        "taxonomy_name": "규칙적인 수 배열에서 합이 같은 두 수씩 짝지어 전체 합 구하기",
+        "thk_taxonomy_id": "THK-01-04-05",
+        "thk_taxonomy_name": "등차/계차수열과 수열의 합",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 80,
+      "question_id": "26662250-4e96-443b-9ac9-7e3497d8ecf2",
+      "locator": "p.43 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-02-01-147-03-001",
+        "item_id": "E416-02-01-147-03-001",
+        "taxonomy_name": "증감 규칙에 따라 특정 순서에 놓이는 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-06",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 주기성과 대책 문제",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-06-002",
+        "item_id": "E213-03-06-002",
+        "taxonomy_name": "반복되는 수 배열에서 반복 마디의 합을 이용하여 지정된 번째까지의 합 구하기",
+        "thk_taxonomy_id": "THK-01-04-06",
+        "thk_taxonomy_name": "주기성과 대책 문제",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 81,
+      "question_id": "05482835-d0da-4231-9832-f6703f2be2b9",
+      "locator": "p.43 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-02-01-147-03-001",
+        "item_id": "E416-02-01-147-03-001",
+        "taxonomy_name": "증감 규칙에 따라 특정 순서에 놓이는 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-06",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 주기성과 대책 문제",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-06-002",
+        "item_id": "E213-03-06-002",
+        "taxonomy_name": "반복되는 수 배열에서 반복 마디의 합을 이용하여 지정된 번째까지의 합 구하기",
+        "thk_taxonomy_id": "THK-01-04-06",
+        "thk_taxonomy_name": "주기성과 대책 문제",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 82,
+      "question_id": "29aa6d5f-36c7-4a0c-9e26-dc2c22dc8711",
+      "locator": "p.43 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-02-01-147-03-001",
+        "item_id": "E416-02-01-147-03-001",
+        "taxonomy_name": "증감 규칙에 따라 특정 순서에 놓이는 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-06",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 주기성과 대책 문제",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-06-002",
+        "item_id": "E213-03-06-002",
+        "taxonomy_name": "반복되는 수 배열에서 반복 마디의 합을 이용하여 지정된 번째까지의 합 구하기",
+        "thk_taxonomy_id": "THK-01-04-06",
+        "thk_taxonomy_name": "주기성과 대책 문제",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 83,
+      "question_id": "29b30dd0-15f2-4101-93dc-1aed8a07c052",
+      "locator": "p.43 #2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-02-01-147-03-001",
+        "item_id": "E416-02-01-147-03-001",
+        "taxonomy_name": "증감 규칙에 따라 특정 순서에 놓이는 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-06",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 주기성과 대책 문제",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-06-002",
+        "item_id": "E213-03-06-002",
+        "taxonomy_name": "반복되는 수 배열에서 반복 마디의 합을 이용하여 지정된 번째까지의 합 구하기",
+        "thk_taxonomy_id": "THK-01-04-06",
+        "thk_taxonomy_name": "주기성과 대책 문제",
+        "target_grade_code": "E2"
+      }
+    },
+    {
+      "seq": 84,
+      "question_id": "cbd44cdf-09f4-4562-a82f-696dfb4004b3",
+      "locator": "p.43 #확인2",
+      "content_locked": false,
+      "before": {
+        "taxonomy_id": "E416-02-01-147-03-001",
+        "item_id": "E416-02-01-147-03-001",
+        "taxonomy_name": "증감 규칙에 따라 특정 순서에 놓이는 수 구하기",
+        "thk_taxonomy_id": "THK-01-04-06",
+        "thk_taxonomy_name": "수와 연산 감각 > 수열과 규칙 > 주기성과 대책 문제",
+        "target_grade_code": "E2",
+        "raw_source_tags": null
+      },
+      "after": {
+        "taxonomy_id": "E213-03-06-002",
+        "item_id": "E213-03-06-002",
+        "taxonomy_name": "반복되는 수 배열에서 반복 마디의 합을 이용하여 지정된 번째까지의 합 구하기",
+        "thk_taxonomy_id": "THK-01-04-06",
+        "thk_taxonomy_name": "주기성과 대책 문제",
+        "target_grade_code": "E2"
+      }
+    }
+  ]
+}
