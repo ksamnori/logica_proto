@@ -130,11 +130,11 @@ export default function CompetencyMapperPage() {
   const loadAll = async () => {
     setLoadError("");
     try {
-      setLoadingText("분류표(depth7)를 불러오는 중...");
-      const cats = await fetchAll("master_category", "category_id, curriculum_version, depth1, depth2, depth3, depth4, depth5, depth6, depth7", "category_id");
-
-      setLoadingText("depth8 항목 연결 정보를 불러오는 중...");
-      const items = await fetchAll("master_item", "item_id, category_id", "item_id");
+      setLoadingText("분류표 마스터(교과 D7·D8)를 불러오는 중...");
+      const { fetchUnifiedTaxonomyMaster } = await import("@/lib/taxonomyMasterClient");
+      const unifiedTax = await fetchUnifiedTaxonomyMaster();
+      const cats = unifiedTax.categories;
+      const items = unifiedTax.items;
       const itemToCat = new Map<string, string>();
       items.forEach((i: any) => itemToCat.set(i.item_id, i.category_id));
       const catSet = new Set(cats.map((c: any) => c.category_id));

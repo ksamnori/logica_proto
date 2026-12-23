@@ -653,9 +653,9 @@ export default function AdjacentCategoryMover({
 
   return (
     <div className="flex-1 bg-white flex flex-col overflow-hidden relative">
-      {/* 1. 상단 검색창 & 신규 분류 추가 버튼 바 */}
-      <div className="px-4 py-2.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 flex-1 min-w-[240px]">
+      {/* 1. 상단 검색창 & 신규 분류 추가 버튼 바 (검색창 바로 우측에 신규 추가 버튼 밀착 배치) */}
+      <div className="px-4 py-2.5 border-b border-slate-200 bg-white flex flex-wrap items-center justify-start gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 flex-1 min-w-[240px] max-w-2xl">
           <span className="text-xs font-black text-slate-800 shrink-0">
             {activeAxis === "curriculum"
               ? "🚀 인접 교과 분류 & 원클릭 이동"

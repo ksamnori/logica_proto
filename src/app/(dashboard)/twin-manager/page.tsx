@@ -554,9 +554,15 @@ export function LegacyTwinManagerPage() {
             }
           }
 
+          const rootSourceId =
+            String(parentQ.source_question_id || pid || '')
+              .trim()
+              .replace(/_added_\d+$/i, '') || null;
+
           twinsToInsert.push({
             question_id: newQId,
             parent_question_id: null,
+            source_question_id: rootSourceId,
             source_book_name: targetBook,
             book_name: targetBook,
             detected_page_num: parentQ.detected_page_num || 0,
@@ -576,18 +582,36 @@ export function LegacyTwinManagerPage() {
             derivation_type: 'DERIVED',
             raw_source_tags: {
               generated_from: {
-                question_id: pid,
+                question_id: rootSourceId || pid,
                 book_name: parentQ.source_book_name || parentQ.book_name || null,
                 page: parentQ.final_printed_page ?? parentQ.detected_page_num ?? null,
                 question_number: cleanQNum,
               },
               generated_by: 'AI',
+              twin_type: twin.question_type === '유사' ? '유사' : '쌍둥이',
             },
           });
         }
       }
 
-      const { error } = await supabase.from('question_db').insert(twinsToInsert);
+      let workingRows: Record<string, any>[] = twinsToInsert;
+      let { error } = await supabase.from('question_db').insert(workingRows);
+      for (let attempt = 0; attempt < 2 && error; attempt++) {
+        const msg = String(error.message || '');
+        const dropSource =
+          msg.includes('source_question_id') &&
+          workingRows.some((r) => 'source_question_id' in r);
+        const dropItem =
+          msg.includes('item_id') && workingRows.some((r) => r.item_id != null);
+        if (!dropSource && !dropItem) break;
+        workingRows = workingRows.map((r) => {
+          const next = { ...r };
+          if (dropSource) delete next.source_question_id;
+          if (dropItem) next.item_id = null;
+          return next;
+        });
+        error = (await supabase.from('question_db').insert(workingRows)).error;
+      }
       if (error) throw error;
 
       successCount += twinsToInsert.length;

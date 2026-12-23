@@ -4,7 +4,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../../../lib/supabase";
 import { getDiffLabelByRate, smartSplitTaxonomy, getDepth5Name, getDepth6Name, extractParentIds, parseQuestionNumberParts, compareSubQuestions, compareQuestionsBySource, buildMergedQuestionGroups, fetchMainTextbookExclusionSet, isMainTextbookQuestion, isWorkbookQuestion, hydrateMissingQuestionImages, matchesSourceCategoryFilter, ensureCompleteSubQuestionBundles } from "./examUtils";
 import { DIAGNOSTIC_SEMESTERS, QUARTERLY_SEMESTERS, getDiagnosticQuarterInfo, matchDiagnosticSemester, filterQuarterlyQuestionsByLevel } from "../step1/useStep1Data";
-import { normalizeMasterCategories, normalizeMasterCategoryRow } from "../../../lib/normalize";
+import { normalizeMasterCategoryRow } from "../../../lib/normalize";
 import { isConfidentialQuestionObj } from "../../../lib/confidentialExamGuard";
 import {
   fetchSupersededLineageInfo,
@@ -19,9 +19,7 @@ import {
   resolveQuestionOrPlaceholder,
 } from "@/lib/examItemIntegrity";
 import { queryTwinAndSimilarCandidates } from "@/lib/taxonomyTwinMatcher";
-
-const URL_MASTER_CAT = "https://kfwlmbwornivkrvoeqdh.supabase.co/storage/v1/object/public/system_data/Master_Category.json";
-const URL_MASTER_ITEM = "https://kfwlmbwornivkrvoeqdh.supabase.co/storage/v1/object/public/system_data/Master_Item.json";
+import { fetchUnifiedTaxonomyMaster } from "@/lib/taxonomyMasterClient";
 
 export function useExamData() {
   const router = useRouter();
@@ -833,10 +831,7 @@ export function useExamData() {
 
   const loadAddTaxonomyTree = async () => {
     try {
-      const [resCat, resItem] = await Promise.all([fetch(URL_MASTER_CAT), fetch(URL_MASTER_ITEM)]);
-      const rawCatData = await resCat.json();
-      const itemData = await resItem.json();
-      const catData = normalizeMasterCategories(rawCatData);
+      const { categories: catData, items: itemData } = await fetchUnifiedTaxonomyMaster();
       
       const fullTree: any = {}; const catMap: any = {};
       catData.forEach((cat: any) => {

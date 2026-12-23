@@ -10,6 +10,8 @@ import {
   filterLatestQuestionsAcrossPool,
   type SupersededLineageInfo,
 } from "@/lib/questionLatestVersionFilter";
+import { getServerTaxonomyMaster } from "@/lib/taxonomyMasterServer";
+import { fetchUnifiedTaxonomyMaster } from "@/lib/taxonomyMasterClient";
 
 export type TaxonomyRelationKind = "TWIN" | "SIMILAR";
 
@@ -251,31 +253,21 @@ export async function getTaxonomyTwinIndex(db: SupabaseClient): Promise<Taxonomy
 
   holder.inflight = (async () => {
     try {
-      const supaUrl = String(process.env.NEXT_PUBLIC_SUPABASE_URL || "").replace(/\/+$/, "");
-      const cdnBases = supaUrl
-        ? [
-            `${supaUrl}/storage/v1/object/public/system_data`,
-            `${supaUrl}/storage/v1/object/public/question_images`,
-          ]
-        : [];
-
-      const loadJson = async (file: string) => {
-        for (const base of cdnBases) {
-          try {
-            const res = await fetch(`${base}/${file}`);
-            if (!res.ok) continue;
-            const json = await res.json();
-            if (Array.isArray(json) && json.length > 0) return json;
-          } catch {
-            /* try next */
-          }
+      // 단일 정본(DB) 공용 로더 사용 — 브라우저에서는 /api/taxonomy-master 공유 캐시, 서버에서는 인프로세스 메모리 캐시 사용
+      const loadTaxonomySnapshot = async (): Promise<{
+        cats: any[];
+        items: any[];
+      }> => {
+        if (typeof window !== "undefined") {
+          const clientSnap = await fetchUnifiedTaxonomyMaster();
+          return { cats: clientSnap.categories, items: clientSnap.items };
         }
-        return [];
+        const serverSnap = await getServerTaxonomyMaster({ db });
+        return { cats: serverSnap.categories, items: serverSnap.items };
       };
 
-      let [rawCats, rawItems, tbRows] = await Promise.all([
-        loadJson("Master_Category.json"),
-        loadJson("Master_Item.json"),
+      let [{ cats: rawCats, items: rawItems }, tbRows] = await Promise.all([
+        loadTaxonomySnapshot().catch(() => ({ cats: [] as any[], items: [] as any[] })),
         fetchAllKeyset(db, "textbook", "book_id, title, book_type", "book_id"),
       ]);
 

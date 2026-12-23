@@ -8,8 +8,11 @@ import { formatQNum, getCleanUrl } from "@/app/(dashboard)/taxonomy-editor/taxon
 
 export type WorkbenchAxis = "curriculum" | "thinking";
 
+export const HOLD_QUEUE_BOOK_KEY = "__WORKBENCH_HOLD_QUEUE__";
+
 export type QueueFilterMode =
   | "ALL"
+  | "HELD"
   | "NEEDS_LEAF"
   | "HAS_THK"
   | "NO_THK"
@@ -131,6 +134,40 @@ export function extractCuratedMeta(rawSourceTags: unknown): {
     };
   }
   return { curated: false };
+}
+
+export function extractHoldMeta(rawSourceTags: unknown): {
+  held: boolean;
+  by?: string;
+  at?: string;
+  axis?: WorkbenchAxis;
+  source?: string;
+  reason?: string;
+} {
+  if (!rawSourceTags) return { held: false };
+  let obj: any = rawSourceTags;
+  if (typeof rawSourceTags === "string") {
+    const trimmed = rawSourceTags.trim();
+    if (!trimmed.startsWith("{")) return { held: false };
+    try {
+      obj = JSON.parse(trimmed);
+    } catch {
+      return { held: false };
+    }
+  }
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return { held: false };
+  const th = obj.taxonomy_hold;
+  if (th && typeof th === "object" && th.held === true) {
+    return {
+      held: true,
+      by: typeof th.by === "string" ? th.by : undefined,
+      at: typeof th.at === "string" ? th.at : undefined,
+      axis: th.axis === "thinking" ? "thinking" : th.axis === "curriculum" ? "curriculum" : undefined,
+      source: typeof th.source === "string" ? th.source : undefined,
+      reason: typeof th.reason === "string" ? th.reason : undefined,
+    };
+  }
+  return { held: false };
 }
 
 export function resolveQuestionCurriculumMeta(
@@ -330,12 +367,43 @@ export function resolveQuestionThinkingMeta(
 const EXTRA_OR_EVAL_OR_DERIV_BOOK_CLIENT_RE =
   /(?:추가\s*문제|추가\s*문항|_추가|추가_|쌍둥이|TWIN|유사|SIMILAR|파생|문제은행|주간\s*테스트|중간\s*테스트|분기\s*테스트|단원\s*테스트|단원\s*평가|분기\s*평가|중간\s*평가|입학\s*테스트|진단\s*평가|테스트|평가)/i;
 
+const EXCLUDED_WORKBENCH_EVAL_CLIENT_RE = /(?:중간|분기)\s*(?:평가|테스트)/i;
+
+const DRAFT_WORKBENCH_BOOK_CLIENT_RE =
+  /개정\s*초안|개정판\s*초안|단원\s*초안|원고\s*배치|\(\s*(?:\d{4,8}\s*)?초안\s*\)|\[\s*(?:\d{4,8}\s*)?초안\s*\]/i;
+
 /**
- * 기존 학원(로지카 학원: 초등로지카 PRO/MAX · 중등로지카 코어 등)의 주교재 및 워크북 여부 판별
+ * 분류 정밀 워크벤치에서 제외되는 중간평가·분기평가 여부 판별
  */
-export function isLegacyAcademyMainOrWorkbookBookName(rawTitle: unknown): boolean {
+export function isExcludedWorkbenchEvalText(raw: unknown): boolean {
+  const s = String(raw || "").normalize("NFC").trim();
+  return Boolean(s && EXCLUDED_WORKBENCH_EVAL_CLIENT_RE.test(s));
+}
+
+/**
+ * 전자칠판 가로 재배치용 개정 초안(DRAFT) 교재 여부 판별
+ */
+export function isWorkbenchDraftBookName(
+  rawTitle: unknown,
+  draftTitleSet?: Set<string>
+): boolean {
   const title = String(rawTitle || "").normalize("NFC").trim();
   if (!title) return false;
+  if (draftTitleSet?.has(title)) return true;
+  return DRAFT_WORKBENCH_BOOK_CLIENT_RE.test(title);
+}
+
+/**
+ * 기존 학원(로지카 학원: 초등로지카 PRO/MAX · 중등로지카 코어 등)의 출간/구판 주교재 및 워크북 여부 판별
+ * - 전자칠판 가로 재배치 작업 중인 개정 초안(DRAFT) 교재는 노출 대상이므로 false 반환
+ */
+export function isLegacyAcademyMainOrWorkbookBookName(
+  rawTitle: unknown,
+  draftTitleSet?: Set<string>
+): boolean {
+  const title = String(rawTitle || "").normalize("NFC").trim();
+  if (!title) return false;
+  if (isWorkbenchDraftBookName(title, draftTitleSet)) return false;
   if (!/(?:로지카|LOGICA)/i.test(title)) return false;
   if (EXTRA_OR_EVAL_OR_DERIV_BOOK_CLIENT_RE.test(title)) return false;
   return true;
@@ -343,9 +411,25 @@ export function isLegacyAcademyMainOrWorkbookBookName(rawTitle: unknown): boolea
 
 export function isLegacyAcademyMainOrWorkbookRowClient(
   q: Record<string, any> | null | undefined,
-  excludedSet?: Set<string>
+  excludedSet?: Set<string>,
+  draftTitleSet?: Set<string>
 ): boolean {
   if (!q) return false;
+  const bn = String(q.book_name || "").normalize("NFC").trim();
+  const sb = String(q.source_book_name || "").normalize("NFC").trim();
+  if (
+    isExcludedWorkbenchEvalText(bn) ||
+    isExcludedWorkbenchEvalText(sb) ||
+    isExcludedWorkbenchEvalText(q.pdf_source)
+  ) {
+    return true;
+  }
+  if (
+    (bn && isWorkbenchDraftBookName(bn, draftTitleSet)) ||
+    (!bn && sb && isWorkbenchDraftBookName(sb, draftTitleSet))
+  ) {
+    return false;
+  }
   const deriv = String(q.derivation_type || q.problem_type || "").trim().toUpperCase();
   const qNum = String(q.question_number || "").trim();
   if (
@@ -356,19 +440,18 @@ export function isLegacyAcademyMainOrWorkbookRowClient(
   ) {
     return false;
   }
-  const bn = String(q.book_name || "").normalize("NFC").trim();
-  const sb = String(q.source_book_name || "").normalize("NFC").trim();
-  if (bn && (excludedSet?.has(bn) || isLegacyAcademyMainOrWorkbookBookName(bn))) {
+  if (bn && (excludedSet?.has(bn) || isLegacyAcademyMainOrWorkbookBookName(bn, draftTitleSet))) {
     return true;
   }
-  if (!bn && sb && (excludedSet?.has(sb) || isLegacyAcademyMainOrWorkbookBookName(sb))) {
+  if (!bn && sb && (excludedSet?.has(sb) || isLegacyAcademyMainOrWorkbookBookName(sb, draftTitleSet))) {
     return true;
   }
   if (
     bn &&
     sb &&
-    (excludedSet?.has(sb) || isLegacyAcademyMainOrWorkbookBookName(sb)) &&
-    !EXTRA_OR_EVAL_OR_DERIV_BOOK_CLIENT_RE.test(bn)
+    (excludedSet?.has(sb) || isLegacyAcademyMainOrWorkbookBookName(sb, draftTitleSet)) &&
+    !EXTRA_OR_EVAL_OR_DERIV_BOOK_CLIENT_RE.test(bn) &&
+    !isWorkbenchDraftBookName(bn, draftTitleSet)
   ) {
     return true;
   }

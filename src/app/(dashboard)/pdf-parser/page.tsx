@@ -1057,47 +1057,17 @@ export default function PdfParserPage() {
       document.head.appendChild(script);
     }
 
-    // Master Category / Master Item / Thinking Category DB 로드 (sessionStorage 캐싱으로 불필요한 DB 대량 조회 차단)
+    // Master Category / Master Item / Thinking Category 단일 정본 공용 로더(/api/taxonomy-master) 연동
     const loadTaxonomiesFromDb = async () => {
       setIsTaxonomyLoading(true);
       try {
-        // 사고력 분류(thinking_category)는 용량이 작아(25KB) 자체 30분 캐시로 항상 최신화 병렬 로드
-        const thkPromise = fetchThinkingCategories();
-
-        const cacheKey = "logica_taxonomy_master_cache_v1";
-        const cachedRaw = sessionStorage.getItem(cacheKey);
-        if (cachedRaw) {
-          const parsed = JSON.parse(cachedRaw);
-          if (
-            parsed &&
-            parsed.ts &&
-            Date.now() - parsed.ts < 6 * 60 * 60 * 1000 &&
-            Array.isArray(parsed.cats) &&
-            Array.isArray(parsed.items) &&
-            parsed.cats.length > 0
-          ) {
-            setMasterCategories(parsed.cats);
-            setMasterItems(parsed.items);
-            const thkCats = await thkPromise;
-            if (thkCats.length > 0) setThinkingCategories(thkCats);
-            setIsTaxonomyLoading(false);
-            return;
-          }
+        const { fetchUnifiedTaxonomyMaster } = await import("@/lib/taxonomyMasterClient");
+        const unified = await fetchUnifiedTaxonomyMaster();
+        setMasterCategories(unified.categories || []);
+        setMasterItems(unified.items || []);
+        if (unified.thinking && unified.thinking.length > 0) {
+          setThinkingCategories(unified.thinking);
         }
-        const [cats, items, thkCats] = await Promise.all([
-          fetchAllRows("master_category"),
-          fetchAllRows("master_item"),
-          thkPromise,
-        ]);
-        setMasterCategories(cats || []);
-        setMasterItems(items || []);
-        if (thkCats && thkCats.length > 0) setThinkingCategories(thkCats);
-        try {
-          sessionStorage.setItem(
-            cacheKey,
-            JSON.stringify({ ts: Date.now(), cats: cats || [], items: items || [] })
-          );
-        } catch {}
       } catch (e) {
         console.error("교과/사고력 분류 DB 로드 실패:", e);
       } finally {

@@ -664,6 +664,10 @@ export default function RightPreview({ examData }: { examData: any }) {
 
       const targetQ = aiTargetInfo.q;
       const currentRealId = String(targetQ.question_id).replace(/_added_\d+$/, "");
+      const rootSourceId =
+        String(targetQ.source_question_id || currentRealId || "")
+          .trim()
+          .replace(/_added_\d+$/i, "") || null;
       const baseQNum = String(targetQ.question_number || "NEW").replace(/-(?:TWIN|SIMILAR|T|S)\d+$/i, "");
       const origBookName = String(targetQ.source_book_name || targetQ.book_name || "").trim();
       const origPage = targetQ.final_printed_page ?? targetQ.detected_page_num ?? null;
@@ -709,6 +713,7 @@ export default function RightPreview({ examData }: { examData: any }) {
         const dbRow = {
           question_id: newQId,
           parent_question_id: null,
+          source_question_id: rootSourceId,
           source_book_name: targetBook,
           book_name: targetBook,
           pdf_source: targetQ.pdf_source || null,
@@ -742,7 +747,7 @@ export default function RightPreview({ examData }: { examData: any }) {
           derivation_type: "DERIVED",
           raw_source_tags: {
             generated_from: {
-              question_id: currentRealId || null,
+              question_id: rootSourceId || currentRealId || null,
               book_name: origBookName || null,
               page: origPage,
               question_number: baseQNum,

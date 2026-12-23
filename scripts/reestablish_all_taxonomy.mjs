@@ -587,43 +587,22 @@ const SCAN_QUESTION_COLS = [
 ];
 
 // ============================================================================
-// 마스터 분류 인덱스 (Storage CDN JSON 우선 + DB 폴백)
+// 마스터 분류 인덱스 (DB 정본 직접 병렬 로드)
 // ============================================================================
 async function loadMasterTaxonomyData() {
-  const base = `${SUPABASE_URL.replace(/\/+$/, "")}/storage/v1/object/public/system_data`;
-  let rawCats = [];
-  let rawItems = [];
-
-  try {
-    const [rCat, rItem] = await Promise.all([
-      fetch(`${base}/Master_Category.json`, { cache: "no-store" }),
-      fetch(`${base}/Master_Item.json`, { cache: "no-store" }),
-    ]);
-    if (rCat.ok) {
-      const p = await rCat.json().catch(() => []);
-      if (Array.isArray(p)) rawCats = p;
-    }
-    if (rItem.ok) {
-      const p = await rItem.json().catch(() => []);
-      if (Array.isArray(p)) rawItems = p;
-    }
-  } catch {}
-
-  if (rawCats.length === 0) {
-    rawCats = await fetchAllOrdered(
+  const [rawCats, rawItems, rawThks] = await Promise.all([
+    fetchAllOrdered(
       "master_category",
       "category_id, curriculum_version, depth1, depth2, depth3, depth4, depth5, depth6, depth7, full_path",
       "category_id"
-    );
-  }
-  if (rawItems.length === 0) {
-    rawItems = await fetchAllOrdered("master_item", "item_id, category_id, depth8, depth6, type", "item_id");
-  }
-  const rawThks = await fetchAllOrdered(
-    "thinking_category",
-    "category_id, depth1, depth2, depth3, full_path, sort_order, is_active",
-    "category_id"
-  ).catch(() => []);
+    ),
+    fetchAllOrdered("master_item", "item_id, category_id, depth8, depth6, type", "item_id"),
+    fetchAllOrdered(
+      "thinking_category",
+      "category_id, depth1, depth2, depth3, full_path, sort_order, is_active",
+      "category_id"
+    ).catch(() => []),
+  ]);
 
   return { rawCats, rawItems, rawThks };
 }

@@ -13,29 +13,20 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { ensureAdminMathJaxLoaded } from "@/lib/mathJaxFontConfig";
-import {
-  isConfidentialExamText,
-  isConfidentialQuestionObj,
-} from "@/lib/confidentialExamGuard";
-import {
-  fetchSupersededLineageInfo,
-  filterLatestQuestionsForBook,
-  isDraftEditionBookName,
-  isDraftEditionQuestionRow,
-} from "@/lib/questionLatestVersionFilter";
-import { hydrateMissingQuestionImages } from "@/app/exam/step2/examUtils";
-import {
-  sortQuestionsList,
-  taxSort,
-} from "@/app/(dashboard)/taxonomy-editor/taxonomyUtils";
+import { isConfidentialExamText } from "@/lib/confidentialExamGuard";
+import { invalidateClientTaxonomyMasterCache } from "@/lib/taxonomyMasterClient";
+import { taxSort } from "@/app/(dashboard)/taxonomy-editor/taxonomyUtils";
 import BookQuestionQueuePane from "./_components/BookQuestionQueuePane";
 import ActiveProblemFocusPane from "./_components/ActiveProblemFocusPane";
 import CategoryMembersGrid from "./_components/CategoryMembersGrid";
 import AdjacentCategoryMover from "./_components/AdjacentCategoryMover";
 import {
+  HOLD_QUEUE_BOOK_KEY,
   detectBookGradeLabel,
+  extractHoldMeta,
+  isExcludedWorkbenchEvalText,
   isLegacyAcademyMainOrWorkbookBookName,
-  isLegacyAcademyMainOrWorkbookRowClient,
+  isWorkbenchDraftBookName,
   resolveQuestionCurriculumMeta,
   resolveQuestionThinkingMeta,
   type QueueFilterMode,
@@ -88,11 +79,19 @@ function TaxonomyWorkbenchInner() {
 
   // 교재 & 좌측 문항 큐 상태
   const [workbooks, setWorkbooks] = useState<string[]>([]);
+  const [orderedDraftBooks, setOrderedDraftBooks] = useState<string[]>([]);
+  const [draftBookTitleSet, setDraftBookTitleSet] = useState<Set<string>>(
+    () => new Set()
+  );
   const [excludedBookTitleSet, setExcludedBookTitleSet] = useState<Set<string>>(
     () => new Set()
   );
   const [isWorkbooksLoading, setIsWorkbooksLoading] = useState(false);
   const [selectedBook, setSelectedBook] = useState("");
+  const [previousBookBeforeHold, setPreviousBookBeforeHold] = useState("");
+  const [heldQuestionIdSet, setHeldQuestionIdSet] = useState<Set<string>>(
+    () => new Set()
+  );
   const [bookQuestions, setBookQuestions] = useState<Record<string, any>[]>([]);
   const [isFetchingQuestions, setIsFetchingQuestions] = useState(false);
   const [selectedQuestionId, setSelectedQuestionId] = useState("");
@@ -197,12 +196,48 @@ function TaxonomyWorkbenchInner() {
         setCategories(Array.isArray(json.categories) ? json.categories : []);
         setItems(Array.isArray(json.items) ? json.items : []);
         setThinkingList(Array.isArray(json.thinking) ? json.thinking : []);
-        if (Array.isArray(json.excludedBookTitles)) {
-          setExcludedBookTitleSet(
-            new Set(
-              json.excludedBookTitles.map((t: string) =>
+        const nextDraftList: string[] = Array.isArray(json.draftBookTitles)
+          ? json.draftBookTitles
+              .map((t: string) => String(t || "").normalize("NFC").trim())
+              .filter(
+                (t: string) =>
+                  t && !isConfidentialExamText(t) && !isExcludedWorkbenchEvalText(t)
+              )
+          : [];
+        const nextDraftSet = new Set<string>(nextDraftList);
+        setOrderedDraftBooks(nextDraftList);
+        setDraftBookTitleSet(nextDraftSet);
+
+        const nextExcludedSet = new Set<string>(
+          Array.isArray(json.excludedBookTitles)
+            ? json.excludedBookTitles.map((t: string) =>
                 String(t || "").normalize("NFC").trim()
               )
+            : []
+        );
+        setExcludedBookTitleSet(nextExcludedSet);
+
+        if (Array.isArray(json.workbooks) && json.workbooks.length > 0) {
+          const srvBooks = json.workbooks
+            .map((b: any) => String(b || "").normalize("NFC").trim())
+            .filter(
+              (b: string) =>
+                b &&
+                !isConfidentialExamText(b) &&
+                !isExcludedWorkbenchEvalText(b) &&
+                (nextDraftSet.has(b) ||
+                  isWorkbenchDraftBookName(b, nextDraftSet) ||
+                  (!nextExcludedSet.has(b) &&
+                    !isLegacyAcademyMainOrWorkbookBookName(b, nextDraftSet)))
+            );
+          setWorkbooks(srvBooks);
+        }
+        if (Array.isArray(json.heldIds)) {
+          setHeldQuestionIdSet(
+            new Set(
+              json.heldIds
+                .map((id: any) => String(id || "").trim())
+                .filter(Boolean)
             )
           );
         }
@@ -211,85 +246,64 @@ function TaxonomyWorkbenchInner() {
         showToast(err?.message || "분류표 초기화 실패", "err");
       } finally {
         setIsBootstrapping(false);
+        setIsWorkbooksLoading(false);
       }
     },
     [router, showToast]
   );
 
-  // 교재 목록 로더 (/taxonomy-editor 캐시 즉시 공유 + 백그라운드 동기화)
+  // 교재 목록 보조 프리필 (부트스트랩 응답 도착 전 즉시 표시 + 개정초안 보존 병합)
   const loadWorkbookList = useCallback(async () => {
-    try {
-      const cachedRaw =
-        localStorage.getItem(WORKBOOKS_CACHE_KEY) ||
-        sessionStorage.getItem(WORKBOOKS_CACHE_KEY);
-      if (cachedRaw) {
-        const parsed = JSON.parse(cachedRaw);
-        if (Array.isArray(parsed?.list) && parsed.list.length > 0) {
-          setWorkbooks(
-            parsed.list.filter(
-              (b: string) =>
-                b &&
-                !isConfidentialExamText(b) &&
-                !isDraftEditionBookName(b) &&
-                !isLegacyAcademyMainOrWorkbookBookName(b)
-            )
-          );
-          return;
-        }
-      }
-    } catch {}
-
     setIsWorkbooksLoading(true);
     try {
-      // 1차 즉시 노출: textbook 테이블
       const { data: tbRows } = await supabase
         .from("textbook")
-        .select("title, edition_status")
-        .limit(1500);
+        .select("title, edition_status, created_at")
+        .order("created_at", { ascending: false })
+        .limit(1800);
       if (tbRows && tbRows.length > 0) {
+        const localDraftSet = new Set<string>();
+        for (const t of tbRows) {
+          const title = String(t?.title || "").normalize("NFC").trim();
+          if (!title || isConfidentialExamText(title) || isExcludedWorkbenchEvalText(title)) {
+            continue;
+          }
+          if (
+            String(t?.edition_status || "").toUpperCase() === "DRAFT" ||
+            isWorkbenchDraftBookName(title)
+          ) {
+            localDraftSet.add(title);
+          }
+        }
+
         const fast = Array.from(
           new Set(
             tbRows
-              .filter((t: any) => String(t?.edition_status || "").toUpperCase() !== "DRAFT")
               .map((t: any) => String(t?.title || "").normalize("NFC").trim())
               .filter(
                 (t: string) =>
                   t &&
                   !isConfidentialExamText(t) &&
-                  !isDraftEditionBookName(t) &&
-                  !isLegacyAcademyMainOrWorkbookBookName(t)
+                  !isExcludedWorkbenchEvalText(t) &&
+                  (localDraftSet.has(t) ||
+                    !isLegacyAcademyMainOrWorkbookBookName(t, localDraftSet))
               )
           )
-        ).sort(taxSort);
-        if (fast.length > 0) setWorkbooks(fast);
-      }
-
-      // 2차 전체 묶음: 서버 캐시 API
-      const srvRes = await fetch("/api/gemini-twin", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "list_workbooks", forceRefresh: false, deep: false }),
-      });
-      if (srvRes.ok) {
-        const srvJson = await srvRes.json();
-        if (srvJson?.success && Array.isArray(srvJson.workbooks)) {
-          const clean = srvJson.workbooks
-            .map((b: any) => String(b || "").normalize("NFC").trim())
-            .filter(
-              (b: string) =>
-                b &&
-                !isConfidentialExamText(b) &&
-                !isDraftEditionBookName(b) &&
-                !isLegacyAcademyMainOrWorkbookBookName(b)
-            )
-            .sort(taxSort);
-          setWorkbooks(clean);
+        );
+        if (fast.length > 0) {
+          setWorkbooks((prev) => {
+            if (prev.length > 0) {
+              return Array.from(new Set([...prev, ...fast]));
+            }
+            return fast;
+          });
+          if (localDraftSet.size > 0) {
+            setDraftBookTitleSet((prev) => new Set([...Array.from(prev), ...Array.from(localDraftSet)]));
+          }
         }
       }
     } catch {
       /* ignore */
-    } finally {
-      setIsWorkbooksLoading(false);
     }
   }, []);
 
@@ -314,14 +328,23 @@ function TaxonomyWorkbenchInner() {
     void loadWorkbookList();
   }, [loadBootstrap, loadWorkbookList, router]);
 
-  // 교재 문항 로더 (B-Tree 인덱스 + textbook_question 배치 순서 + 최신 개정 필터)
+  // 교재 문항 로더 (서버 service_role API — 전자칠판 가로 재배치용 개정 초안 DRAFT 교재의 LINK_EXISTING 수록 및 ingest 크롭 이미지 통합 지원)
   const fetchBookQuestions = useCallback(
     async (bookName: string, preferredQid?: string) => {
       const cleanBook = String(bookName || "").normalize("NFC").trim();
       if (!cleanBook || isConfidentialExamText(cleanBook)) return;
+      if (isExcludedWorkbenchEvalText(cleanBook)) {
+        showToast(
+          "⛔ 중간평가 및 분기평가는 분류 정밀 워크벤치에서 노출되지 않습니다.",
+          "err"
+        );
+        return;
+      }
+      const isDraft = isWorkbenchDraftBookName(cleanBook, draftBookTitleSet);
       if (
-        isLegacyAcademyMainOrWorkbookBookName(cleanBook) ||
-        excludedBookTitleSet.has(cleanBook)
+        !isDraft &&
+        (isLegacyAcademyMainOrWorkbookBookName(cleanBook, draftBookTitleSet) ||
+          excludedBookTitleSet.has(cleanBook))
       ) {
         showToast(
           "⛔ 기존 학원의 주교재 및 워크북은 분류 정밀 워크벤치에서 노출되지 않습니다.",
@@ -331,6 +354,9 @@ function TaxonomyWorkbenchInner() {
       }
 
       setSelectedBook(cleanBook);
+      if (queueFilter === "HELD") {
+        setQueueFilter("ALL");
+      }
       setEvictSelectedIds(new Set());
       try {
         const prevRecent = JSON.parse(
@@ -339,7 +365,10 @@ function TaxonomyWorkbenchInner() {
         const nextRecent = [
           cleanBook,
           ...(Array.isArray(prevRecent)
-            ? prevRecent.filter((b: string) => b !== cleanBook)
+            ? prevRecent.filter(
+                (b: string) =>
+                  b !== cleanBook && !isExcludedWorkbenchEvalText(b)
+              )
             : []),
         ].slice(0, 6);
         localStorage.setItem(
@@ -352,193 +381,22 @@ function TaxonomyWorkbenchInner() {
       setIsFetchingQuestions(true);
 
       try {
-        const fetchDirect = async () => {
-          const byId = new Map<string, any>();
-          let from = 0;
-          while (true) {
-            const { data } = await supabase
-              .from("question_db")
-              .select("*")
-              .eq("book_name", cleanBook)
-              .range(from, from + 999);
-            if (data && data.length > 0) {
-              for (const d of data) {
-                if (!d?.is_hidden && !isConfidentialQuestionObj(d) && d?.question_id) {
-                  byId.set(String(d.question_id).trim(), d);
-                }
-              }
-            }
-            if (!data || data.length < 1000) break;
-            from += 1000;
-          }
-
-          if (byId.size === 0) {
-            let fromSrc = 0;
-            while (true) {
-              const { data } = await supabase
-                .from("question_db")
-                .select("*")
-                .eq("source_book_name", cleanBook)
-                .range(fromSrc, fromSrc + 999);
-              if (data && data.length > 0) {
-                for (const d of data) {
-                  if (!d?.is_hidden && !isConfidentialQuestionObj(d) && d?.question_id) {
-                    byId.set(String(d.question_id).trim(), d);
-                  }
-                }
-              }
-              if (!data || data.length < 1000) break;
-              fromSrc += 1000;
-            }
-          }
-          return Array.from(byId.values());
-        };
-
-        const fetchPlacements = async () => {
-          const placementsByQid = new Map<string, any>();
-          const { data: tbRows } = await supabase
-            .from("textbook")
-            .select("book_id, edition_status")
-            .eq("title", cleanBook);
-          const nonDraft = (tbRows || []).filter(
-            (t: any) => String(t?.edition_status || "").toUpperCase() !== "DRAFT"
-          );
-          const isOnlyDraft = Boolean((tbRows || []).length > 0 && nonDraft.length === 0);
-          const bookIds = nonDraft.map((t: any) => t?.book_id).filter(Boolean);
-          if (bookIds.length > 0) {
-            let from2 = 0;
-            while (true) {
-              const { data } = await supabase
-                .from("textbook_question")
-                .select(
-                  "question_id, page_number, question_number, sub_num, sub_sub_num, sort_order, raw_metadata"
-                )
-                .in("book_id", bookIds)
-                .range(from2, from2 + 999);
-              if (data) {
-                for (const d of data) {
-                  if (d.question_id) {
-                    placementsByQid.set(String(d.question_id).trim().toLowerCase(), d);
-                  }
-                }
-              }
-              if (!data || data.length < 1000) break;
-              from2 += 1000;
-            }
-          }
-          return { placementsByQid, isOnlyDraft };
-        };
-
-        const [rawDirect, placementInfo, lineageInfo] = await Promise.all([
-          fetchDirect(),
-          fetchPlacements(),
-          fetchSupersededLineageInfo(supabase),
-        ]);
-
+        const headers = await buildAuthHeaders();
+        const res = await fetch(
+          `/api/taxonomy-workbench?action=book_questions&book=${encodeURIComponent(
+            cleanBook
+          )}`,
+          { headers }
+        );
+        const json = await res.json().catch(() => null);
         if (bookFetchSeqRef.current !== seq) return;
-        if (
-          placementInfo.isOnlyDraft ||
-          isDraftEditionBookName(cleanBook, lineageInfo)
-        ) {
-          setBookQuestions([]);
-          setSelectedQuestionId("");
-          return;
+        if (!res.ok || !json?.success) {
+          throw new Error(json?.error || `HTTP ${res.status}`);
         }
 
-        const applyPlacement = (q: any) => {
-          const pl = placementInfo.placementsByQid.get(
-            String(q?.question_id || "").trim().toLowerCase()
-          );
-          if (!pl) return;
-          if (Number(pl.sort_order) > 0) q._tq_sort_order = Number(pl.sort_order);
-          if (Number(pl.page_number) > 0) q._tq_page_number = Number(pl.page_number);
-          if (pl.question_number != null) q._tq_question_number = pl.question_number;
-          if (pl.sub_num != null) q._tq_sub_num = pl.sub_num;
-          if (pl.sub_sub_num != null) q._tq_sub_sub_num = pl.sub_sub_num;
-          const rm =
-            pl.raw_metadata && typeof pl.raw_metadata === "object"
-              ? pl.raw_metadata
-              : null;
-          if (
-            rm &&
-            !rm._dropped_images &&
-            !rm.image_deleted &&
-            typeof rm.image_url === "string" &&
-            rm.image_url.trim().includes("ingest/") &&
-            !String(q.image_url || "").includes("ingest/")
-          ) {
-            q.image_url = rm.image_url.trim();
-            if (!rm.image_2_deleted && typeof rm.image_2_url === "string") {
-              q.image_2_url = rm.image_2_url.trim() || null;
-            }
-            if (rm.image_box) q.image_box = rm.image_box;
-            if (rm.image_2_box) q.image_2_box = rm.image_2_box;
-          }
-        };
-
-        const merged = rawDirect.filter(
-          (r) =>
-            !isConfidentialQuestionObj(r) &&
-            !isDraftEditionQuestionRow(r, lineageInfo) &&
-            !isLegacyAcademyMainOrWorkbookRowClient(r, excludedBookTitleSet)
-        );
-        const seenLower = new Set(
-          merged.map((q) => String(q.question_id).trim().toLowerCase())
-        );
-        merged.forEach(applyPlacement);
-
-        const missingIds = Array.from(placementInfo.placementsByQid.values())
-          .map((pl: any) => String(pl.question_id || "").trim())
-          .filter((id) => id && !seenLower.has(id.toLowerCase()));
-
-        if (missingIds.length > 0) {
-          const chunks: PromiseLike<any>[] = [];
-          for (let i = 0; i < missingIds.length; i += 120) {
-            chunks.push(
-              supabase
-                .from("question_db")
-                .select("*")
-                .in("question_id", missingIds.slice(i, i + 120))
-            );
-          }
-          const extraRes = await Promise.all(chunks);
-          for (const { data } of extraRes) {
-            for (const q of data || []) {
-              if (
-                !q ||
-                q.is_hidden ||
-                isConfidentialQuestionObj(q) ||
-                isDraftEditionQuestionRow(q, lineageInfo) ||
-                isLegacyAcademyMainOrWorkbookRowClient(q, excludedBookTitleSet)
-              ) {
-                continue;
-              }
-              const k = String(q.question_id).trim().toLowerCase();
-              if (!seenLower.has(k)) {
-                seenLower.add(k);
-                applyPlacement(q);
-                merged.push(q);
-              }
-            }
-          }
-        }
-
-        if (bookFetchSeqRef.current !== seq) return;
-
-        const placedSet = new Set<string>(
-          Array.from(placementInfo.placementsByQid.keys())
-        );
-        const filtered = filterLatestQuestionsForBook(merged, {
-          targetBook: cleanBook,
-          placedQidSet: placedSet,
-          isManagedDraft: false,
-          supersededIds: lineageInfo.publishedSupersededIds,
-        });
-
-        await hydrateMissingQuestionImages(supabase, filtered.latestRows);
-        if (bookFetchSeqRef.current !== seq) return;
-
-        const sorted = sortQuestionsList(filtered.latestRows);
+        const sorted: Record<string, any>[] = Array.isArray(json.questions)
+          ? json.questions
+          : [];
         setBookQuestions(sorted);
 
         const targetQid = preferredQid || pendingDeepLinkQidRef.current;
@@ -568,8 +426,82 @@ function TaxonomyWorkbenchInner() {
         }
       }
     },
-    [showToast, excludedBookTitleSet]
+    [showToast, excludedBookTitleSet, draftBookTitleSet, queueFilter]
   );
+
+  // 전 교재 재분류 후보 보류함 모아보기 로더
+  const fetchHeldQuestionsQueue = useCallback(
+    async (preferredQid?: string) => {
+      if (selectedBook && selectedBook !== HOLD_QUEUE_BOOK_KEY) {
+        setPreviousBookBeforeHold(selectedBook);
+      }
+      setSelectedBook(HOLD_QUEUE_BOOK_KEY);
+      setQueueFilter("ALL");
+      setEvictSelectedIds(new Set());
+
+      const seq = ++bookFetchSeqRef.current;
+      setIsFetchingQuestions(true);
+
+      try {
+        const headers = await buildAuthHeaders();
+        const res = await fetch(`/api/taxonomy-workbench?action=held_questions`, {
+          headers,
+        });
+        const json = await res.json().catch(() => null);
+        if (bookFetchSeqRef.current !== seq) return;
+        if (!res.ok || !json?.success) {
+          throw new Error(json?.error || `HTTP ${res.status}`);
+        }
+
+        const heldList: Record<string, any>[] = Array.isArray(json.questions)
+          ? json.questions
+          : [];
+        setBookQuestions(heldList);
+        setHeldQuestionIdSet(
+          new Set(
+            heldList
+              .map((q) => String(q?.question_id || "").trim())
+              .filter(Boolean)
+          )
+        );
+
+        const hit = preferredQid
+          ? heldList.find(
+              (q) =>
+                String(q.question_id || "").trim().toLowerCase() ===
+                preferredQid.toLowerCase()
+            )
+          : null;
+        const firstQ = hit || heldList[0] || null;
+        setSelectedQuestionId(firstQ ? String(firstQ.question_id) : "");
+
+        if (firstQ) {
+          window.setTimeout(() => {
+            document
+              .getElementById(`wb-q-${firstQ.question_id}`)
+              ?.scrollIntoView({ behavior: "smooth", block: "center" });
+          }, 120);
+        }
+      } catch (err: any) {
+        showToast(err?.message || "재분류 보류함 로드 실패", "err");
+      } finally {
+        if (bookFetchSeqRef.current === seq) {
+          setIsFetchingQuestions(false);
+        }
+      }
+    },
+    [selectedBook, showToast]
+  );
+
+  const handleExitHoldQueue = useCallback(() => {
+    if (previousBookBeforeHold) {
+      void fetchBookQuestions(previousBookBeforeHold);
+    } else {
+      setSelectedBook("");
+      setBookQuestions([]);
+      setSelectedQuestionId("");
+    }
+  }, [previousBookBeforeHold, fetchBookQuestions]);
 
   // URL 쿼리 파라미터(?book=...&qid=...) 딥링크 처리
   useEffect(() => {
@@ -610,10 +542,22 @@ function TaxonomyWorkbenchInner() {
     [activeQuestion, thkByUpper]
   );
 
-  const activeBookGradeCode = useMemo(
-    () => (selectedBook ? gradeLabelToCode(detectBookGradeLabel(selectedBook)) : null),
-    [selectedBook]
-  );
+  const isHoldQueueMode = selectedBook === HOLD_QUEUE_BOOK_KEY;
+
+  const activeBookGradeCode = useMemo(() => {
+    if (selectedBook && selectedBook !== HOLD_QUEUE_BOOK_KEY) {
+      return gradeLabelToCode(detectBookGradeLabel(selectedBook));
+    }
+    const qBook = String(
+      activeQuestion?.book_name || activeQuestion?.source_book_name || ""
+    ).trim();
+    if (qBook) {
+      const fromBook = gradeLabelToCode(detectBookGradeLabel(qBook));
+      if (fromBook) return fromBook;
+    }
+    const codeMatch = currMeta.effectiveLeafCode.match(/^([EMH][1-6])/i);
+    return codeMatch ? codeMatch[1].toUpperCase() : null;
+  }, [selectedBook, activeQuestion, currMeta.effectiveLeafCode]);
 
   // 특정 분류 코드의 소속 문항 조회 (클라이언트 메모리 캐시 포함)
   const fetchCategoryMembers = useCallback(
@@ -744,25 +688,37 @@ function TaxonomyWorkbenchInner() {
   // 문항 로컬 상태 즉시 패치 헬퍼
   const applyLocalQuestionPatch = useCallback(
     (targetIds: Set<string>, resolvedPatch: Record<string, any>) => {
+      // 분류 이동으로 확정된 문항은 전역 보류 집합에서도 즉시 제거
+      setHeldQuestionIdSet((prev) => {
+        let changed = false;
+        const next = new Set(prev);
+        targetIds.forEach((id) => {
+          if (next.has(id)) {
+            next.delete(id);
+            changed = true;
+          }
+        });
+        return changed ? next : prev;
+      });
+
       setBookQuestions((prev) =>
         prev.map((q) => {
           const qid = String(q.question_id || "").trim();
           if (!targetIds.has(qid)) return q;
           const next = { ...q, ...resolvedPatch };
+          const baseTags =
+            q.raw_source_tags &&
+            typeof q.raw_source_tags === "object" &&
+            !Array.isArray(q.raw_source_tags)
+              ? { ...q.raw_source_tags }
+              : Array.isArray(q.raw_source_tags)
+                ? { similar_tags: q.raw_source_tags }
+                : {};
+          delete baseTags.taxonomy_hold;
           if (resolvedPatch.taxonomy_curated) {
-            const baseTags =
-              q.raw_source_tags &&
-              typeof q.raw_source_tags === "object" &&
-              !Array.isArray(q.raw_source_tags)
-                ? { ...q.raw_source_tags }
-                : Array.isArray(q.raw_source_tags)
-                  ? { similar_tags: q.raw_source_tags }
-                  : {};
-            next.raw_source_tags = {
-              ...baseTags,
-              taxonomy_curated: resolvedPatch.taxonomy_curated,
-            };
+            baseTags.taxonomy_curated = resolvedPatch.taxonomy_curated;
           }
+          next.raw_source_tags = baseTags;
           return next;
         })
       );
@@ -814,10 +770,15 @@ function TaxonomyWorkbenchInner() {
           ]);
         }
 
+        const syncedSuffix =
+          Number(json.syncedDerivedCount) > 0
+            ? ` (파생 문항 ${json.syncedDerivedCount}건 자동 동기화)`
+            : "";
+
         if (isEvicting) {
           setEvictSelectedIds(new Set());
           showToast(
-            `🧹 선택한 ${targetIds.length}개 문항을 [${targetCode || "해제"}] 분류로 내보냈습니다.`
+            `🧹 선택한 ${targetIds.length}개 문항을 [${targetCode || "해제"}] 분류로 내보냈습니다.${syncedSuffix}`
           );
           await loadActiveMembers(true);
         } else {
@@ -827,7 +788,7 @@ function TaxonomyWorkbenchInner() {
               json.resolvedPatch?.thk_taxonomy_name ||
               targetCode ||
               "교과 전용"
-            }](으)로 변경·확정되었습니다.`
+            }](으)로 변경·확정되었습니다.${syncedSuffix}`
           );
           if (
             autoAdvanceOnMove &&
@@ -883,6 +844,15 @@ function TaxonomyWorkbenchInner() {
           throw new Error(json?.error || "확정 상태 저장 실패");
         }
 
+        if (curated) {
+          setHeldQuestionIdSet((prev) => {
+            if (!prev.has(qid)) return prev;
+            const next = new Set(prev);
+            next.delete(qid);
+            return next;
+          });
+        }
+
         setBookQuestions((prev) =>
           prev.map((q) => {
             if (String(q.question_id) !== qid) return q;
@@ -899,6 +869,7 @@ function TaxonomyWorkbenchInner() {
                 curated: true,
                 at: new Date().toISOString(),
               };
+              delete baseTags.taxonomy_hold;
             } else {
               delete baseTags.taxonomy_curated;
             }
@@ -970,6 +941,18 @@ function TaxonomyWorkbenchInner() {
         })
       );
       setUndoStack(rest);
+      // Undo 복원 시 보류(taxonomy_hold) 상태도 스냅샷 기준으로 복구
+      setHeldQuestionIdSet((prev) => {
+        const next = new Set(prev);
+        for (const s of latest.snapshots) {
+          if (extractHoldMeta(s.raw_source_tags).held) {
+            next.add(s.questionId);
+          } else {
+            next.delete(s.questionId);
+          }
+        }
+        return next;
+      });
       showToast(`↩ 직전 이동(${latest.label})을 원래 상태로 되돌렸습니다.`);
       void loadActiveMembers(true);
       void loadBootstrap(true);
@@ -979,6 +962,119 @@ function TaxonomyWorkbenchInner() {
       setIsMutating(false);
     }
   }, [canEdit, isMutating, undoStack, loadActiveMembers, loadBootstrap, showToast]);
+
+  // 재분류 후보 보류(담기) / 보류 해제 (중앙 기준 문항 & 우측 상단 소속 문항 카드 공용)
+  const handleToggleHold = useCallback(
+    async (
+      questionIds: string[],
+      nextHeld: boolean,
+      options?: {
+        advanceNext?: boolean;
+        source?: "focus" | "member_grid";
+        clearEvict?: boolean;
+      }
+    ) => {
+      if (!canEdit || isMutating) return;
+      const cleanIds = Array.from(
+        new Set(questionIds.map((id) => String(id || "").trim()).filter(Boolean))
+      );
+      if (cleanIds.length === 0) return;
+
+      setIsMutating(true);
+      try {
+        const headers = await buildAuthHeaders();
+        const res = await fetch("/api/taxonomy-workbench", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            action: "toggle_hold",
+            questionIds: cleanIds,
+            held: nextHeld,
+            axis: activeAxis,
+            source: options?.source || "focus",
+          }),
+        });
+        const json = await res.json().catch(() => null);
+        if (!res.ok || !json?.success) {
+          throw new Error(json?.error || "보류 상태 저장 실패");
+        }
+
+        const idSet = new Set(cleanIds);
+        const holdMeta = json.holdMeta || {
+          held: true,
+          at: new Date().toISOString(),
+          axis: activeAxis,
+        };
+
+        setHeldQuestionIdSet((prev) => {
+          const next = new Set(prev);
+          for (const id of cleanIds) {
+            if (nextHeld) next.add(id);
+            else next.delete(id);
+          }
+          return next;
+        });
+
+        const patchTagsOnRow = (q: Record<string, any>) => {
+          const qid = String(q.question_id || "").trim();
+          if (!idSet.has(qid)) return q;
+          const baseTags =
+            q.raw_source_tags &&
+            typeof q.raw_source_tags === "object" &&
+            !Array.isArray(q.raw_source_tags)
+              ? { ...q.raw_source_tags }
+              : Array.isArray(q.raw_source_tags)
+                ? { similar_tags: q.raw_source_tags }
+                : {};
+          if (nextHeld) {
+            baseTags.taxonomy_hold = holdMeta;
+            delete baseTags.taxonomy_curated;
+          } else {
+            delete baseTags.taxonomy_hold;
+          }
+          return { ...q, raw_source_tags: baseTags };
+        };
+
+        setBookQuestions((prev) => prev.map(patchTagsOnRow));
+        setMembers((prev) => prev.map(patchTagsOnRow));
+        membersCacheRef.current.clear();
+
+        if (options?.clearEvict) {
+          setEvictSelectedIds(new Set());
+        }
+
+        if (options?.advanceNext) {
+          if (
+            activeQuestionIndex >= 0 &&
+            activeQuestionIndex < bookQuestions.length - 1
+          ) {
+            selectQuestionAndScroll(bookQuestions[activeQuestionIndex + 1]);
+          }
+        }
+
+        showToast(
+          nextHeld
+            ? cleanIds.length > 1
+              ? `📌 선택한 ${cleanIds.length}개 문항을 재분류 후보(보류함)에 담았습니다.`
+              : "📌 재분류 후보(보류함)에 담았습니다."
+            : "보류(재분류 후보) 상태가 해제되었습니다."
+        );
+      } catch (err: any) {
+        showToast(err?.message || "보류 처리 실패", "err");
+      } finally {
+        setIsMutating(false);
+      }
+    },
+    [
+      canEdit,
+      isMutating,
+      activeAxis,
+      activeQuestionIndex,
+      bookQuestions,
+      selectQuestionAndScroll,
+      showToast,
+    ]
+  );
 
   // 신규 분류 신설
   const handleCreateNode = useCallback(
@@ -1019,6 +1115,7 @@ function TaxonomyWorkbenchInner() {
           throw new Error(json?.error || "신규 분류 생성 실패");
         }
 
+        invalidateClientTaxonomyMasterCache();
         membersCacheRef.current.clear();
         await loadBootstrap(true);
 
@@ -1042,7 +1139,7 @@ function TaxonomyWorkbenchInner() {
         }
 
         showToast(
-          `✨ 신규 분류 [${json.createdCode}] 생성 및 Storage 동기화가 완료되었습니다!`
+          `✨ 신규 분류 [${json.createdCode}] 생성 및 통합 분류 캐시 동기화가 완료되었습니다!`
         );
         return true;
       } catch (err: any) {
@@ -1091,6 +1188,7 @@ function TaxonomyWorkbenchInner() {
         throw new Error(json?.error || "분류명 수정 실패");
       }
 
+      invalidateClientTaxonomyMasterCache();
       membersCacheRef.current.clear();
       await loadBootstrap(true);
       setBookQuestions((prev) =>
@@ -1151,6 +1249,7 @@ function TaxonomyWorkbenchInner() {
         if (!res.ok || !json?.success) {
           throw new Error(json?.error || "빈 분류 삭제 실패");
         }
+        invalidateClientTaxonomyMasterCache();
         membersCacheRef.current.clear();
         await loadBootstrap(true);
         showToast(`🗑️ 빈 분류 [${code}] 삭제가 완료되었습니다.`);
@@ -1201,6 +1300,18 @@ function TaxonomyWorkbenchInner() {
       } else if (e.key === " ") {
         e.preventDefault();
         void handleMarkCurated(true, true);
+      } else if (e.key.toLowerCase() === "h") {
+        e.preventDefault();
+        if (activeQuestion?.question_id) {
+          const qid = String(activeQuestion.question_id).trim();
+          const currentlyHeld =
+            heldQuestionIdSet.has(qid) ||
+            extractHoldMeta(activeQuestion.raw_source_tags).held;
+          void handleToggleHold([qid], !currentlyHeld, {
+            advanceNext: !currentlyHeld,
+            source: "focus",
+          });
+        }
       } else if (e.key === "/") {
         e.preventDefault();
         searchInputRef.current?.focus();
@@ -1213,6 +1324,9 @@ function TaxonomyWorkbenchInner() {
     handlePrevQuestion,
     handleNextQuestion,
     handleMarkCurated,
+    handleToggleHold,
+    activeQuestion,
+    heldQuestionIdSet,
     zoomImageUrl,
     renameModal,
   ]);
@@ -1221,54 +1335,51 @@ function TaxonomyWorkbenchInner() {
 
   return (
     <div className="flex flex-col h-full bg-slate-100 font-pretendard overflow-hidden relative">
-      {/* 상단 슬림 워크벤치 헤더 */}
-      <header className="h-13 px-4 bg-white border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
+      {/* 상단 슬림 워크벤치 헤더 — 우상단 글로벌 플로팅 메뉴와 겹치지 않도록 좌측 정렬 + 우측 안전 여백 확보 */}
+      <header className="min-h-13 py-2 pl-4 pr-72 bg-white border-b border-slate-200 flex flex-wrap items-center justify-start gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
           <span className="text-lg">🧭</span>
           <h1 className="text-sm sm:text-base font-black text-slate-900 truncate">
             분류 정밀 확정 워크벤치
           </h1>
-          <span className="hidden md:inline-flex items-center px-2 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200 text-[11px] font-extrabold">
-            최고관리자 전용 · 학원 주교재/워크북 제외
+          <span className="hidden md:inline-flex items-center px-2 py-0.5 rounded-full bg-rose-50 text-rose-800 border border-rose-200 text-[11px] font-extrabold shrink-0">
+            최고관리자 전용 · 기존 주교재/워크북·중간/분기평가 제외 · 개정초안 포함
           </span>
-          {isBootstrapping && (
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-600">
-              <span className="w-3 h-3 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
-              분류표·집계 동기화 중...
-            </span>
-          )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <div className="hidden xl:flex items-center gap-1.5 text-[11px] font-bold text-slate-400 mr-2">
-            <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600">
-              1/2
-            </kbd>
-            <span>교과·사고력 전환</span>
-            <span>·</span>
-            <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600">
-              ↑/↓
-            </kbd>
-            <span>문항 이동</span>
-            <span>·</span>
-            <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600">
-              Space
-            </kbd>
-            <span>확정 후 다음</span>
-            <span>·</span>
-            <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600">
-              /
-            </kbd>
-            <span>분류 검색</span>
-          </div>
+        <span className="hidden sm:inline-block h-4 w-px bg-slate-200 shrink-0 mx-0.5" />
+
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() =>
+              isHoldQueueMode
+                ? handleExitHoldQueue()
+                : void fetchHeldQuestionsQueue()
+            }
+            className={`px-3 py-1.5 rounded-xl border text-xs font-extrabold transition-colors cursor-pointer ${
+              isHoldQueueMode
+                ? "bg-amber-500 text-white border-amber-600 shadow-xs"
+                : heldQuestionIdSet.size > 0
+                  ? "bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300"
+                  : "bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200"
+            }`}
+            title="우측 소속 문항이나 중앙 기준 문항에서 보류한 모든 재분류 후보 문항을 모아서 봅니다"
+          >
+            📌 재분류 보류함 ({heldQuestionIdSet.size})
+          </button>
 
           <button
             type="button"
             disabled={isBootstrapping}
             onClick={() => {
+              invalidateClientTaxonomyMasterCache();
               membersCacheRef.current.clear();
               void loadBootstrap(true);
               void loadActiveMembers(true);
+              if (isHoldQueueMode) {
+                void fetchHeldQuestionsQueue(selectedQuestionId);
+              }
             }}
             className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer disabled:opacity-50"
           >
@@ -1276,26 +1387,68 @@ function TaxonomyWorkbenchInner() {
           </button>
 
           <Link
-            href={
-              selectedBook
-                ? `/taxonomy-editor?book=${encodeURIComponent(selectedBook)}${
+            href={(() => {
+              const targetEditorBook =
+                selectedBook && selectedBook !== HOLD_QUEUE_BOOK_KEY
+                  ? selectedBook
+                  : String(
+                      activeQuestion?.book_name ||
+                        activeQuestion?.source_book_name ||
+                        ""
+                    ).trim();
+              return targetEditorBook
+                ? `/taxonomy-editor?book=${encodeURIComponent(targetEditorBook)}${
                     selectedQuestionId
                       ? `&qid=${encodeURIComponent(selectedQuestionId)}`
                       : ""
                   }`
-                : "/taxonomy-editor"
-            }
+                : "/taxonomy-editor";
+            })()}
             className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-xs font-extrabold transition-colors"
           >
             ⚙️ 문제 교정 에디터 ↗
           </Link>
+
+          {isBootstrapping && (
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-indigo-600 ml-1">
+              <span className="w-3 h-3 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+              동기화 중...
+            </span>
+          )}
+        </div>
+
+        <div className="hidden 2xl:flex items-center gap-1.5 text-[11px] font-bold text-slate-400 ml-2">
+          <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600">
+            1/2
+          </kbd>
+          <span>교과·사고력</span>
+          <span>·</span>
+          <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600">
+            ↑/↓
+          </kbd>
+          <span>이동</span>
+          <span>·</span>
+          <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600">
+            Space
+          </kbd>
+          <span>확정</span>
+          <span>·</span>
+          <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600">
+            H
+          </kbd>
+          <span>보류</span>
+          <span>·</span>
+          <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600">
+            /
+          </kbd>
+          <span>검색</span>
         </div>
       </header>
 
-      {/* 토스트 알림 */}
+      {/* 토스트 알림 (우하단 채팅 플로팅 버튼과 겹치지 않도록 하단 중앙 배치) */}
       {toastMsg && (
         <div
-          className={`fixed bottom-5 right-6 z-50 px-4 py-2.5 rounded-2xl shadow-xl border text-xs font-extrabold flex items-center gap-2 ${
+          className={`fixed bottom-6 left-1/2 -translate-x-1/2 z-[80] px-4 py-2.5 rounded-2xl shadow-xl border text-xs font-extrabold flex items-center gap-2 ${
             toastMsg.tone === "err"
               ? "bg-rose-900 text-white border-rose-700"
               : "bg-slate-900 text-white border-slate-700"
@@ -1310,9 +1463,17 @@ function TaxonomyWorkbenchInner() {
         {/* 좌측: 교재 선택 & 문항 큐 */}
         <BookQuestionQueuePane
           workbooks={workbooks}
+          orderedDraftBooks={orderedDraftBooks}
+          draftBookTitleSet={draftBookTitleSet}
           excludedBookTitleSet={excludedBookTitleSet}
           isWorkbooksLoading={isWorkbooksLoading}
           selectedBook={selectedBook}
+          isHoldQueueMode={isHoldQueueMode}
+          previousBook={previousBookBeforeHold}
+          heldTotalCount={heldQuestionIdSet.size}
+          heldQuestionIdSet={heldQuestionIdSet}
+          onOpenHoldQueue={() => void fetchHeldQuestionsQueue()}
+          onExitHoldQueue={handleExitHoldQueue}
           onSelectBook={(b) => void fetchBookQuestions(b)}
           questions={bookQuestions}
           isFetchingQuestions={isFetchingQuestions}
@@ -1329,6 +1490,7 @@ function TaxonomyWorkbenchInner() {
         {/* 중앙: 기준 문항 뷰어 & 상단 듀얼 분류 스위치 */}
         <ActiveProblemFocusPane
           selectedBook={selectedBook}
+          isHoldQueueMode={isHoldQueueMode}
           question={activeQuestion}
           questionIndex={activeQuestionIndex}
           totalQuestions={bookQuestions.length}
@@ -1338,6 +1500,19 @@ function TaxonomyWorkbenchInner() {
           thkMeta={thkMeta}
           canEdit={canEdit}
           isMutating={isMutating}
+          isHeld={
+            Boolean(activeQuestion?.question_id) &&
+            (heldQuestionIdSet.has(String(activeQuestion!.question_id).trim()) ||
+              extractHoldMeta(activeQuestion!.raw_source_tags).held)
+          }
+          onToggleHoldCurrent={(nextHeld, advanceNext) => {
+            if (!activeQuestion?.question_id) return;
+            void handleToggleHold(
+              [String(activeQuestion.question_id).trim()],
+              nextHeld,
+              { advanceNext, source: "focus" }
+            );
+          }}
           autoAdvanceOnMove={autoAdvanceOnMove}
           onToggleAutoAdvance={setAutoAdvanceOnMove}
           onPrevQuestion={handlePrevQuestion}
@@ -1388,6 +1563,14 @@ function TaxonomyWorkbenchInner() {
               })
             }
             onClearEvictSelection={() => setEvictSelectedIds(new Set())}
+            heldQuestionIdSet={heldQuestionIdSet}
+            isMutating={isMutating}
+            onToggleHoldMembers={(qids, nextHeld, clearEvict) =>
+              void handleToggleHold(qids, nextHeld, {
+                source: "member_grid",
+                clearEvict,
+              })
+            }
             canEdit={canEdit}
             onZoomImage={setZoomImageUrl}
             onRefreshMembers={() => {

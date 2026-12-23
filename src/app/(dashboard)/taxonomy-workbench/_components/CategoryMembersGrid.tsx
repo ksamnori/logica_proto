@@ -5,6 +5,7 @@ import React, { useMemo, useState } from "react";
 import {
   WorkbenchMathBlock,
   difficultyBadgeClass,
+  extractHoldMeta,
   formatLocatorLabel,
   getCleanUrl,
   type ResolvedCurriculumInfo,
@@ -25,6 +26,13 @@ interface CategoryMembersGridProps {
   evictSelectedIds: Set<string>;
   onToggleEvictSelect: (qid: string) => void;
   onClearEvictSelection: () => void;
+  heldQuestionIdSet: Set<string>;
+  isMutating: boolean;
+  onToggleHoldMembers: (
+    questionIds: string[],
+    nextHeld: boolean,
+    clearEvict?: boolean
+  ) => void;
   canEdit: boolean;
   onZoomImage: (url: string) => void;
   onRefreshMembers: () => void;
@@ -62,6 +70,9 @@ export default function CategoryMembersGrid({
   evictSelectedIds,
   onToggleEvictSelect,
   onClearEvictSelection,
+  heldQuestionIdSet,
+  isMutating,
+  onToggleHoldMembers,
   canEdit,
   onZoomImage,
   onRefreshMembers,
@@ -136,8 +147,8 @@ export default function CategoryMembersGrid({
 
   return (
     <div className="h-[52%] min-h-[250px] border-b border-slate-200 bg-white flex flex-col overflow-hidden">
-      {/* 상단 바 */}
-      <div className="px-4 py-2.5 border-b border-slate-100 bg-slate-50/80 flex flex-wrap items-center justify-between gap-2 shrink-0">
+      {/* 상단 바 — 우상단 글로벌 플로팅 알림바 영역을 피해 좌측 정렬 + 우측 안전 여백 확보 */}
+      <div className="pl-4 pr-72 py-2 border-b border-slate-100 bg-slate-50/80 flex flex-col gap-1.5 shrink-0">
         <div className="flex items-center gap-2 min-w-0">
           <span
             className={`px-2 py-0.5 rounded-md text-[11px] font-black shrink-0 ${
@@ -158,7 +169,7 @@ export default function CategoryMembersGrid({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-wrap items-center justify-start gap-1.5">
           {activeAxis === "curriculum" && currMeta.status === "CATEGORY_ONLY" && (
             <label className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-[11px] font-bold cursor-pointer select-none">
               <input
@@ -229,7 +240,7 @@ export default function CategoryMembersGrid({
             onClick={() => setGridCols((c) => (c === 2 ? 3 : 2))}
             className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-600 cursor-pointer"
           >
-            {gridCols}열
+            {gridCols}열 보기
           </button>
 
           <button
@@ -238,28 +249,41 @@ export default function CategoryMembersGrid({
             className="px-2 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-600 cursor-pointer"
             title="소속 문항 새로고침"
           >
-            🔄
+            🔄 새로고침
           </button>
         </div>
       </div>
 
-      {/* 역방향 솎아내기(다중 선택 일괄 이관) 안내 배너 */}
+      {/* 역방향 솎아내기(다중 선택 일괄 이관 / 재분류 후보 일괄 담기) 안내 배너 */}
       {evictSelectedIds.size > 0 && (
-        <div className="px-4 py-2 bg-rose-50 border-b border-rose-200 flex items-center justify-between gap-2 shrink-0">
+        <div className="px-4 py-2 bg-rose-50 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="text-xs font-extrabold text-rose-800 flex items-center gap-1.5">
             <span>🧹 역방향 솎아내기 모드:</span>
             <span>
-              이 분류와 결이 다른 문항 <strong>{evictSelectedIds.size}개</strong> 선택됨 — 아래
-              인접 분류에서 <strong>[선택 문항 이동 →]</strong>을 누르면 한 번에 내보냅니다.
+              결이 다른 문항 <strong>{evictSelectedIds.size}개</strong> 선택됨 — 아래 인접 분류로
+              바로 내보내거나 <strong>재분류 후보(보류함)</strong>에 담아둘 수 있습니다.
             </span>
           </div>
-          <button
-            type="button"
-            onClick={onClearEvictSelection}
-            className="px-2.5 py-0.5 rounded-md bg-white border border-rose-300 text-rose-700 text-[11px] font-extrabold hover:bg-rose-100 cursor-pointer shrink-0"
-          >
-            선택 해제 ✕
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={!canEdit || isMutating}
+              onClick={() =>
+                onToggleHoldMembers(Array.from(evictSelectedIds), true, true)
+              }
+              className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white text-[11px] font-extrabold cursor-pointer shadow-2xs"
+              title="선택한 문항들을 모두 재분류 후보(보류함)에 담아두고 선택을 해제합니다"
+            >
+              📌 선택 {evictSelectedIds.size}개 재분류 후보 담기
+            </button>
+            <button
+              type="button"
+              onClick={onClearEvictSelection}
+              className="px-2.5 py-1 rounded-md bg-white border border-rose-300 text-rose-700 text-[11px] font-extrabold hover:bg-rose-100 cursor-pointer"
+            >
+              선택 해제 ✕
+            </button>
+          </div>
         </div>
       )}
 
@@ -319,6 +343,9 @@ export default function CategoryMembersGrid({
               const qid = String(m.question_id || "").trim();
               const isCurrent = qid === activeQid;
               const isEvictChecked = evictSelectedIds.has(qid);
+              const isHeld =
+                heldQuestionIdSet.has(qid) ||
+                extractHoldMeta(m.raw_source_tags).held;
               const imgUrl = getCleanUrl(m.image_url);
               const bookTitle = String(
                 m.book_name || m.source_book_name || "출처 미상"
@@ -332,11 +359,13 @@ export default function CategoryMembersGrid({
                       ? "border-2 border-indigo-600 ring-2 ring-indigo-100 shadow-sm"
                       : isEvictChecked
                         ? "border-2 border-rose-500 bg-rose-50/30"
-                        : "border-slate-200 hover:border-slate-300 shadow-2xs"
+                        : isHeld
+                          ? "border-2 border-amber-400 bg-amber-50/25 shadow-2xs"
+                          : "border-slate-200 hover:border-slate-300 shadow-2xs"
                   }`}
                 >
                   <div className="space-y-2">
-                    {/* 카드 상단 출처 & 체크박스 */}
+                    {/* 카드 상단 출처 & 재분류 후보 담기 / 솎아내기 체크박스 */}
                     <div className="flex items-start justify-between gap-1.5 pb-1.5 border-b border-slate-100">
                       <div className="flex flex-wrap items-center gap-1 min-w-0">
                         {isCurrent && (
@@ -344,8 +373,13 @@ export default function CategoryMembersGrid({
                             ★ 현재 문항
                           </span>
                         )}
+                        {isHeld && isCurrent && (
+                          <span className="px-1.5 py-0.5 rounded bg-amber-500 text-white text-[10px] font-black shrink-0">
+                            📌 보류중
+                          </span>
+                        )}
                         <span
-                          className="text-[11px] font-extrabold text-slate-800 truncate max-w-[180px]"
+                          className="text-[11px] font-extrabold text-slate-800 truncate max-w-[170px]"
                           title={bookTitle}
                         >
                           {bookTitle}
@@ -371,20 +405,39 @@ export default function CategoryMembersGrid({
                           </span>
                         )}
                         {canEdit && !isCurrent && (
-                          <label
-                            className="inline-flex items-center gap-1 ml-0.5 px-1.5 py-0.5 rounded hover:bg-rose-50 cursor-pointer select-none"
-                            title="이 문항이 현재 분류와 어울리지 않으면 체크하여 다른 분류로 내보냅니다"
-                          >
-                            <input
-                              type="checkbox"
-                              checked={isEvictChecked}
-                              onChange={() => onToggleEvictSelect(qid)}
-                              className="rounded border-slate-300 text-rose-600 cursor-pointer"
-                            />
-                            <span className="text-[10px] font-bold text-slate-400 hover:text-rose-600">
-                              솎아내기
-                            </span>
-                          </label>
+                          <>
+                            <button
+                              type="button"
+                              disabled={isMutating}
+                              onClick={() => onToggleHoldMembers([qid], !isHeld, false)}
+                              className={`px-1.5 py-0.5 rounded border text-[10px] font-extrabold transition-colors cursor-pointer disabled:opacity-50 ${
+                                isHeld
+                                  ? "bg-amber-500 hover:bg-amber-600 text-white border-amber-600"
+                                  : "bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300"
+                              }`}
+                              title={
+                                isHeld
+                                  ? "재분류 후보(보류함)에 담겨 있는 문항입니다 (클릭 시 보류 해제)"
+                                  : "이 문제를 바로 재분류 후보(보류함)에 담아둡니다"
+                              }
+                            >
+                              {isHeld ? "📌 보류중 ✕" : "📌 후보담기"}
+                            </button>
+                            <label
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-rose-50 cursor-pointer select-none"
+                              title="이 문항이 현재 분류와 어울리지 않으면 체크하여 지금 바로 다른 분류로 내보냅니다"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={isEvictChecked}
+                                onChange={() => onToggleEvictSelect(qid)}
+                                className="rounded border-slate-300 text-rose-600 cursor-pointer"
+                              />
+                              <span className="text-[10px] font-bold text-slate-400 hover:text-rose-600">
+                                솎아내기
+                              </span>
+                            </label>
+                          </>
                         )}
                       </div>
                     </div>

@@ -90,6 +90,7 @@ export const QUESTION_FIELD_LABELS: Record<string, string> = {
   sub_num: "소문항 번호",
   book_name: "교재명",
   source_book_name: "원본 교재명",
+  source_question_id: "출처 원본 문항 ID",
   derivation_type: "파생 유형",
   is_hidden: "출제 숨김 여부",
   visual_desc: "시각 요소 설명",
@@ -552,6 +553,7 @@ const QUESTION_DB_VARCHAR_OR_TEXT_COLS = new Set([
   "derivation_type",
   "parent_question_id",
   "origin_question_id",
+  "source_question_id",
 ]);
 
 const QUESTION_DB_INT_COLS = new Set([
@@ -699,10 +701,24 @@ export async function applyInPlaceQuestionDbPatch(params: {
   try {
     // 1) 잠겨 있지 않은 문항(새로 생성한 문항 포함)은 RPC를 거치지 않고 일반 service_role UPDATE 로 즉시 완료
     if (!beforeRow.content_locked) {
-      const { error: updErr } = await db
+      let { error: updErr } = await db
         .from("question_db")
         .update({ ...cleanPatch, updated_at: new Date().toISOString() })
         .eq("question_id", questionId);
+      if (
+        updErr &&
+        Object.prototype.hasOwnProperty.call(cleanPatch, "source_question_id") &&
+        String(updErr.message || "").includes("source_question_id")
+      ) {
+        const retryPatch = { ...cleanPatch };
+        delete retryPatch.source_question_id;
+        updErr = (
+          await db
+            .from("question_db")
+            .update({ ...retryPatch, updated_at: new Date().toISOString() })
+            .eq("question_id", questionId)
+        ).error;
+      }
       await deleteTriggerLogsAfter(db, questionId, prevLogId);
       if (updErr) return { ok: false, error: updErr.message };
       return { ok: true };
@@ -715,7 +731,7 @@ export async function applyInPlaceQuestionDbPatch(params: {
         p_patch: cleanPatch,
       });
       if (!rpcErr) {
-        // 구버전 authorized_apply_question_patch 배포본에 is_human_verified / raw_source_tags / item_id / target_grade_code 컬럼이 없을 수 있으므로 보강 반영 (잠금 트리거 대상 아님)
+        // 구버전 authorized_apply_question_patch 배포본에 is_human_verified / raw_source_tags / item_id / target_grade_code / source_question_id 컬럼이 없을 수 있으므로 보강 반영 (잠금 트리거 대상 아님)
         const postRpcMetaPatch: Record<string, any> = {};
         if (Object.prototype.hasOwnProperty.call(cleanPatch, "is_human_verified")) {
           postRpcMetaPatch.is_human_verified = Boolean(cleanPatch.is_human_verified);
@@ -729,15 +745,24 @@ export async function applyInPlaceQuestionDbPatch(params: {
         if (Object.prototype.hasOwnProperty.call(cleanPatch, "target_grade_code")) {
           postRpcMetaPatch.target_grade_code = cleanPatch.target_grade_code;
         }
+        if (Object.prototype.hasOwnProperty.call(cleanPatch, "source_question_id")) {
+          postRpcMetaPatch.source_question_id = cleanPatch.source_question_id;
+        }
         if (Object.keys(postRpcMetaPatch).length > 0) {
           let { error: metaErr } = await db
             .from("question_db")
             .update({ ...postRpcMetaPatch, updated_at: new Date().toISOString() })
             .eq("question_id", questionId);
-          if (metaErr && (Object.prototype.hasOwnProperty.call(postRpcMetaPatch, "item_id") || Object.prototype.hasOwnProperty.call(postRpcMetaPatch, "target_grade_code"))) {
+          if (
+            metaErr &&
+            (Object.prototype.hasOwnProperty.call(postRpcMetaPatch, "item_id") ||
+              Object.prototype.hasOwnProperty.call(postRpcMetaPatch, "target_grade_code") ||
+              Object.prototype.hasOwnProperty.call(postRpcMetaPatch, "source_question_id"))
+          ) {
             const safeFallbackPatch = { ...postRpcMetaPatch };
             delete safeFallbackPatch.item_id;
             delete safeFallbackPatch.target_grade_code;
+            delete safeFallbackPatch.source_question_id;
             metaErr =
               Object.keys(safeFallbackPatch).length > 0
                 ? (

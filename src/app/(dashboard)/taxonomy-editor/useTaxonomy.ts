@@ -24,9 +24,7 @@ import {
 } from "@/lib/logicaPublisherImageStyle";
 import { taxSort, generateUUID, sortQuestionsList, fetchAllRows, getCleanUrl } from "./taxonomyUtils";
 import { hydrateMissingQuestionImages } from "../../exam/step2/examUtils";
-
-const URL_MASTER_CAT = "https://kfwlmbwornivkrvoeqdh.supabase.co/storage/v1/object/public/system_data/Master_Category.json";
-const URL_MASTER_ITEM = "https://kfwlmbwornivkrvoeqdh.supabase.co/storage/v1/object/public/system_data/Master_Item.json";
+import { fetchUnifiedTaxonomyMaster } from "@/lib/taxonomyMasterClient";
 
 async function buildAuthJsonHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -479,45 +477,13 @@ export function useTaxonomy() {
   };
 
   const loadMasterTaxonomy = async (forceRefresh: boolean = false) => {
-    if (
-      !forceRefresh &&
-      cachedMasterTaxonomy &&
-      Date.now() - cachedMasterTaxonomy.updatedAt < MASTER_TAXONOMY_TTL_MS
-    ) {
-      setCategories(cachedMasterTaxonomy.categories);
-      setItems(cachedMasterTaxonomy.items);
-      setIsTaxonomyLoading(false);
-      return;
-    }
-
     setIsTaxonomyLoading(true);
     try {
-      let safeCats: any[] = [];
-      let safeItems: any[] = [];
+      // DB 단일 정본 기반 공용 로더(/api/taxonomy-master · 버전 해시 검증 캐시 내장)
+      const unified = await fetchUnifiedTaxonomyMaster({ forceRefresh });
+      let safeCats: any[] = Array.isArray(unified.categories) ? unified.categories : [];
+      let safeItems: any[] = Array.isArray(unified.items) ? unified.items : [];
 
-      // 1차: 정적 Storage CDN JSON 2개 단일 다운로드 (~150ms, 수십 번의 DB 페이지네이션 제거)
-      if (!forceRefresh) {
-        try {
-          const [resCat, resItem] = await Promise.all([
-            fetch(URL_MASTER_CAT),
-            fetch(URL_MASTER_ITEM),
-          ]);
-          if (resCat.ok && resItem.ok) {
-            const [rawCats, rawItems] = await Promise.all([
-              resCat.json(),
-              resItem.json(),
-            ]);
-            if (Array.isArray(rawCats) && rawCats.length > 0 && Array.isArray(rawItems) && rawItems.length > 0) {
-              safeCats = normalizeMasterCategories(rawCats);
-              safeItems = rawItems;
-            }
-          }
-        } catch {
-          // CDN 실패 시 아래 DB 병렬 로드로 폴백
-        }
-      }
-
-      // 2차 폴백: DB 직접 병렬 로드
       if (safeCats.length === 0 || safeItems.length === 0) {
         const [catData, itemData] = await Promise.all([
           fetchAllRows(
@@ -529,7 +495,7 @@ export function useTaxonomy() {
             'item_id, category_id, depth6, depth8, type'
           ),
         ]);
-        safeCats = catData || [];
+        safeCats = normalizeMasterCategories(catData || []);
         safeItems = itemData || [];
       }
 
@@ -1504,11 +1470,25 @@ export function useTaxonomy() {
       const newUuid = generateUUID();
       const parsedSubNum = cloneForm.subNumber ? parseInt(cloneForm.subNumber) : 0;
       
+      const rootCloneSourceId =
+        String(selectedQuestion.source_question_id || selectedQuestion.question_id || '')
+          .trim()
+          .replace(/_added_\d+$/i, '') || null;
+
       const qDbInsert = {
-        ...selectedQuestion, question_id: newUuid, source_book_name: trimmedTargetBook, book_name: trimmedTargetBook, 
-        final_printed_page: cloneForm.pageNumber && cloneForm.pageNumber.trim() ? String(parseInt(cloneForm.pageNumber) || cloneForm.pageNumber.trim()) : null, question_number: cloneForm.questionNumber || 'NEW',
-        sub_num: parsedSubNum, parent_question_id: null, derivation_type: '복제',
-        created_at: new Date().toISOString(), updated_at: new Date().toISOString()
+        ...selectedQuestion,
+        question_id: newUuid,
+        origin_question_id: null,
+        source_question_id: rootCloneSourceId,
+        source_book_name: trimmedTargetBook,
+        book_name: trimmedTargetBook,
+        final_printed_page: cloneForm.pageNumber && cloneForm.pageNumber.trim() ? String(parseInt(cloneForm.pageNumber) || cloneForm.pageNumber.trim()) : null,
+        question_number: cloneForm.questionNumber || 'NEW',
+        sub_num: parsedSubNum,
+        parent_question_id: null,
+        derivation_type: '복제',
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString()
       };
 
       const headers = await buildAuthJsonHeaders();
@@ -2181,6 +2161,10 @@ export function useTaxonomy() {
       const origPage = selectedQuestion.final_printed_page ?? selectedQuestion.detected_page_num ?? null;
       const taxCode = selectedQuestion.taxonomy_id ? String(selectedQuestion.taxonomy_id).trim().toUpperCase() : null;
       const syncedItemId = selectedQuestion.item_id || (taxCode && /-\d{3}$/.test(taxCode) ? taxCode : null);
+      const rootSourceQuestionId =
+        String(selectedQuestion.source_question_id || selectedQuestion.question_id || '')
+          .trim()
+          .replace(/_added_\d+$/i, '') || null;
 
       const twinInserts: any[] = [];
       for (const twin of selectedTwinsToSave) {
@@ -2216,6 +2200,7 @@ export function useTaxonomy() {
         twinInserts.push({
           question_id: newQId,
           parent_question_id: null,
+          source_question_id: rootSourceQuestionId,
           source_book_name: targetBook,
           book_name: targetBook,
           detected_page_num: selectedQuestion.detected_page_num || 0,
@@ -2241,7 +2226,7 @@ export function useTaxonomy() {
           derivation_type: 'DERIVED',
           raw_source_tags: {
             generated_from: {
-              question_id: selectedQuestion.question_id,
+              question_id: rootSourceQuestionId || selectedQuestion.question_id,
               book_name: origBookName || null,
               page: origPage,
               question_number: baseQNum,

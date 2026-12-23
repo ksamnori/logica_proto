@@ -2,12 +2,8 @@
 import { useState, useEffect, useMemo, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "../../../lib/supabase";
-import { normalizeMasterCategories } from "../../../lib/normalize";
-import { fetchThinkingCategories } from "../../../lib/thinkingCategory";
 import { fetchSupersededLineageInfo, isDraftEditionQuestionRow } from "@/lib/questionLatestVersionFilter";
-
-const URL_MASTER_CAT = "https://kfwlmbwornivkrvoeqdh.supabase.co/storage/v1/object/public/system_data/Master_Category.json";
-const URL_MASTER_ITEM = "https://kfwlmbwornivkrvoeqdh.supabase.co/storage/v1/object/public/system_data/Master_Item.json";
+import { fetchUnifiedTaxonomyMaster } from "@/lib/taxonomyMasterClient";
 
 export const DIAGNOSTIC_SEMESTERS: {
   group: string;
@@ -238,8 +234,9 @@ export const TEST_DATA: Record<string, any> = {
 
 export const TEST_GROUPS = ["주간테스트", "중간평가", "분기평가", "단원테스트", "진단평가"];
 
-// 🌟 모듈 레벨 메모리 캐시: Step 1 재진입 시 네트워크/DB 대기 없이 0ms 즉시 렌더링
+// 🌟 모듈 레벨 메모리 캐시: Step 1 재진입 시 버전 해시가 일치하면 트리 재조립 없이 즉시 렌더링
 let cachedStep1Taxonomy: {
+  version: string;
   mData: any;
   tData: any;
   flatIndex: any[];
@@ -476,8 +473,14 @@ export function useStep1Data() {
 
     const fetchData = async () => {
       try {
-        // 캐시가 있으면 0ms 즉시 화면 표시
-        if (cachedStep1Taxonomy && Date.now() - cachedStep1Taxonomy.timestamp < 10 * 60 * 1000) {
+        // DB 단일 정본 기반 공용 로더(/api/taxonomy-master) 조회 — 탭 내 메모리·버전 검증 캐시 공유
+        const unified = await fetchUnifiedTaxonomyMaster();
+
+        if (
+          cachedStep1Taxonomy &&
+          cachedStep1Taxonomy.version === unified.version &&
+          Date.now() - cachedStep1Taxonomy.timestamp < 10 * 60 * 1000
+        ) {
           setMasterData(cachedStep1Taxonomy.mData);
           setThinkingData(cachedStep1Taxonomy.tData);
           setFlatSearchIndex(cachedStep1Taxonomy.flatIndex);
@@ -487,18 +490,9 @@ export function useStep1Data() {
           return;
         }
 
-        // 정적 JSON 2개 + thinking_category 테이블을 병렬 조회하여 즉시 단원 트리 렌더링 (question_db 풀스캔 대기 제거!)
-        const [resCat, resItem, thkData] = await Promise.all([
-          fetch(URL_MASTER_CAT),
-          fetch(URL_MASTER_ITEM),
-          fetchThinkingCategories(),
-        ]);
-        const [rawCatData, itemData] = await Promise.all([
-          resCat.json(),
-          resItem.json(),
-        ]);
-        // 매쓰플랫(MathFLAT) 단원 계층 보정 (누락된 중단원·소단원 복원)
-        const catData = normalizeMasterCategories(rawCatData);
+        const catData = unified.categories;
+        const itemData = unified.items;
+        const thkData = unified.thinking;
 
         const mData: any = {};
         const catMap: any = {};
@@ -564,6 +558,7 @@ export function useStep1Data() {
         for (const k in TEST_DATA) traverseAndFlatten(TEST_DATA[k], k, "test", flatIndex);
 
         cachedStep1Taxonomy = {
+          version: unified.version,
           mData,
           tData,
           flatIndex,

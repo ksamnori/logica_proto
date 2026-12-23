@@ -80,8 +80,15 @@ export async function POST(req: NextRequest) {
     }
 
     const newId = randomUUID();
+    const preservedSourceId =
+      record.source_question_id ?? legacy.source_question_id ?? undefined;
     const row = buildQuestionDbInsertRow(
-      { ...record, question_id: newId, origin_question_id: legacyId },
+      {
+        ...record,
+        question_id: newId,
+        origin_question_id: legacyId,
+        ...(preservedSourceId ? { source_question_id: preservedSourceId } : {}),
+      },
       bookName || String(legacy.book_name || "")
     );
     // 새 문항은 해시를 다시 계산하게 둔다 (기존 문항 해시를 복사하면 자동 재연결 로직이 혼동함)

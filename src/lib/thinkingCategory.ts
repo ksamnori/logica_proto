@@ -4,6 +4,10 @@ import {
   THINKING_CATEGORIES,
   type ThinkingCategoryItem,
 } from "@/app/(dashboard)/pdf-parser/thinkingcategories";
+import {
+  fetchUnifiedTaxonomyMaster,
+  invalidateClientTaxonomyMasterCache,
+} from "@/lib/taxonomyMasterClient";
 
 export { THINKING_CATEGORIES };
 export type { ThinkingCategoryItem };
@@ -39,6 +43,7 @@ function normalizeThinkingRow(raw: any): ThinkingCategoryItem | null {
 
 export function clearThinkingCategoriesCache(): void {
   memoryCache = null;
+  invalidateClientTaxonomyMasterCache();
   if (typeof window !== "undefined") {
     try {
       sessionStorage.removeItem(SESSION_CACHE_KEY);
@@ -62,6 +67,24 @@ export async function fetchThinkingCategories(options?: {
 
   if (!bypass && memoryCache && now - memoryCache.ts < MEMORY_CACHE_TTL_MS) {
     return memoryCache.items;
+  }
+
+  // 브라우저 환경에서는 단일 공용 로더(/api/taxonomy-master)를 우선 사용하여 교과·사고력 분류표 정본을 100% 일치시킴
+  if (typeof window !== "undefined") {
+    try {
+      const unified = await fetchUnifiedTaxonomyMaster({ forceRefresh: bypass });
+      if (Array.isArray(unified.thinking) && unified.thinking.length > 0) {
+        const normalized = unified.thinking
+          .map(normalizeThinkingRow)
+          .filter((item): item is ThinkingCategoryItem => item !== null);
+        if (normalized.length > 0) {
+          memoryCache = { ts: Date.now(), items: normalized };
+          return normalized;
+        }
+      }
+    } catch {
+      // 공용 API 실패 시 아래 DB 직접 조회로 폴백
+    }
   }
 
   if (!bypass && typeof window !== "undefined") {

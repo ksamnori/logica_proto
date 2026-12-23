@@ -4,9 +4,11 @@
 import React, { useState } from "react";
 import Link from "next/link";
 import {
+  HOLD_QUEUE_BOOK_KEY,
   WorkbenchMathBlock,
   difficultyBadgeClass,
   extractCuratedMeta,
+  extractHoldMeta,
   formatLocatorLabel,
   getBoxWidthPct,
   getCleanUrl,
@@ -18,6 +20,7 @@ import {
 
 interface ActiveProblemFocusPaneProps {
   selectedBook: string;
+  isHoldQueueMode: boolean;
   question: Record<string, any> | null;
   questionIndex: number;
   totalQuestions: number;
@@ -27,6 +30,8 @@ interface ActiveProblemFocusPaneProps {
   thkMeta: ResolvedThinkingInfo;
   canEdit: boolean;
   isMutating: boolean;
+  isHeld: boolean;
+  onToggleHoldCurrent: (nextHeld: boolean, advanceNext: boolean) => void;
   autoAdvanceOnMove: boolean;
   onToggleAutoAdvance: (next: boolean) => void;
   onPrevQuestion: () => void;
@@ -41,6 +46,7 @@ interface ActiveProblemFocusPaneProps {
 
 export default function ActiveProblemFocusPane({
   selectedBook,
+  isHoldQueueMode,
   question,
   questionIndex,
   totalQuestions,
@@ -50,6 +56,8 @@ export default function ActiveProblemFocusPane({
   thkMeta,
   canEdit,
   isMutating,
+  isHeld,
+  onToggleHoldCurrent,
   autoAdvanceOnMove,
   onToggleAutoAdvance,
   onPrevQuestion,
@@ -82,6 +90,11 @@ export default function ActiveProblemFocusPane({
   }
 
   const curatedInfo = extractCuratedMeta(question.raw_source_tags);
+  const holdInfo = extractHoldMeta(question.raw_source_tags);
+  const effectiveHeld = isHeld || holdInfo.held;
+  const questionOriginBook = String(
+    question.book_name || question.source_book_name || ""
+  ).trim();
   const img1 = getCleanUrl(question.image_url);
   const img2 = getCleanUrl(question.image_2_url);
   const ansImg1 = getCleanUrl(question.answer_image_url);
@@ -101,27 +114,53 @@ export default function ActiveProblemFocusPane({
     return [];
   })();
 
+  const effectiveBookForEditor =
+    selectedBook && selectedBook !== HOLD_QUEUE_BOOK_KEY
+      ? selectedBook
+      : questionOriginBook;
   const editorHref = `/taxonomy-editor?book=${encodeURIComponent(
-    selectedBook || String(question.book_name || question.source_book_name || "")
+    effectiveBookForEditor
   )}&qid=${encodeURIComponent(String(question.question_id || ""))}`;
 
   return (
     <section className="w-[36%] min-w-[360px] max-w-[560px] shrink-0 bg-slate-50/60 border-r border-slate-200 flex flex-col h-full overflow-hidden">
-      {/* 1. 상단 듀얼 분류 스위치 바 (클릭 시 우측 워크벤치 탭 즉시 전환) */}
+      {/* 1. 상단 듀얼 분류 스위치 바 (클릭 시 우측 워크벤치 탭 즉시 전환 + 재분류 후보 보류 도구) */}
       <div className="p-3 bg-white border-b border-slate-200 space-y-2 shrink-0">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
           <span className="text-[11px] font-extrabold text-slate-500">
-            2. 기준 문항 & 분류 축 전환 <span className="text-slate-400">(단축키 1 / 2)</span>
+            2. 기준 문항 & 분류 축 전환 <span className="text-slate-400">(1 / 2)</span>
           </span>
-          <Link
-            href={editorHref}
-            target="_blank"
-            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold transition-colors"
-            title="오탈자·LaTeX·이미지 자르기가 필요할 때 새 탭에서 문제 교정 에디터로 엽니다"
-          >
-            <span>✏️</span>
-            <span>콘텐츠 교정기 ↗</span>
-          </Link>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {canEdit && (
+              <button
+                type="button"
+                disabled={isMutating}
+                onClick={() => onToggleHoldCurrent(!effectiveHeld, false)}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border text-[11px] font-extrabold transition-colors cursor-pointer disabled:opacity-50 ${
+                  effectiveHeld
+                    ? "bg-amber-500 hover:bg-amber-600 text-white border-amber-600 shadow-2xs"
+                    : "bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300"
+                }`}
+                title={
+                  effectiveHeld
+                    ? "재분류 후보(보류함)에서 보류 해제합니다"
+                    : "분류 판단이 애매할 때 현재 문항을 재분류 후보(보류함)로 보류해 둡니다 (단축키 H: 보류 후 다음)"
+                }
+              >
+                <span>📌</span>
+                <span>{effectiveHeld ? "재분류 보류중 (해제)" : "재분류 후보 보류"}</span>
+              </button>
+            )}
+            <Link
+              href={editorHref}
+              target="_blank"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold transition-colors"
+              title="오탈자·LaTeX·이미지 자르기가 필요할 때 새 탭에서 문제 교정 에디터로 엽니다"
+            >
+              <span>✏️</span>
+              <span>콘텐츠 교정기 ↗</span>
+            </Link>
+          </div>
         </div>
 
         <div className="grid grid-cols-2 gap-2">
@@ -246,6 +285,15 @@ export default function ActiveProblemFocusPane({
         >
           {activeAxis === "curriculum" ? currMeta.breadcrumb : thkMeta.breadcrumb}
         </div>
+
+        {/* 보류 상태 안내 배너 */}
+        {effectiveHeld && (
+          <div className="px-3 py-1.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 text-[11px] font-extrabold flex items-center justify-between gap-2">
+            <span>
+              📌 재분류 후보로 보류된 문항입니다 (새 분류로 이동하거나 확정 시 보류 자동 해제)
+            </span>
+          </div>
+        )}
       </div>
 
       {/* 2. 기준 문항 본문 & 이미지 & 정답/핵심개념 */}
@@ -253,7 +301,15 @@ export default function ActiveProblemFocusPane({
         <div className="bg-white rounded-2xl border border-slate-200 p-4 shadow-2xs space-y-3">
           {/* 문항 메타 헤더 */}
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {isHoldQueueMode && questionOriginBook && (
+                <span
+                  className="px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200 text-[11px] font-extrabold truncate max-w-[200px]"
+                  title={questionOriginBook}
+                >
+                  {questionOriginBook}
+                </span>
+              )}
               <span className="px-2.5 py-1 rounded-lg bg-slate-900 text-white text-xs font-black">
                 {formatLocatorLabel(question)}
               </span>
@@ -450,26 +506,55 @@ export default function ActiveProblemFocusPane({
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             disabled={questionIndex <= 0}
             onClick={onPrevQuestion}
-            className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-xs font-extrabold text-slate-700 cursor-pointer"
+            className="px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-xs font-extrabold text-slate-700 cursor-pointer shrink-0"
             title="이전 문항 (↑ 또는 K)"
           >
             ◀ 이전
           </button>
 
+          {canEdit && (
+            <button
+              type="button"
+              disabled={isMutating}
+              onClick={() =>
+                effectiveHeld
+                  ? onToggleHoldCurrent(false, false)
+                  : onToggleHoldCurrent(true, true)
+              }
+              className={`py-2 px-2.5 rounded-xl border text-xs font-black transition-colors cursor-pointer flex items-center justify-center gap-1 shrink-0 disabled:opacity-50 ${
+                effectiveHeld
+                  ? "bg-amber-500 hover:bg-amber-600 text-white border-amber-600"
+                  : "bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300"
+              }`}
+              title={
+                effectiveHeld
+                  ? "보류 상태를 해제합니다"
+                  : "판단이 애매한 현재 문항을 재분류 후보로 보류하고 다음 문항으로 넘어갑니다 (단축키 H)"
+              }
+            >
+              <span>{effectiveHeld ? "📌 보류 해제" : "📌 보류 후 다음"}</span>
+              {!effectiveHeld && (
+                <span className="px-1 py-0.2 rounded bg-amber-200/70 text-amber-950 text-[10px] font-bold">
+                  H
+                </span>
+              )}
+            </button>
+          )}
+
           <button
             type="button"
             disabled={!canEdit || isMutating}
             onClick={onConfirmAndNext}
-            className="flex-1 py-2 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-black shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5"
+            className="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white text-xs font-black shadow-xs transition-colors cursor-pointer flex items-center justify-center gap-1.5 min-w-0"
             title="현재 분류가 맞음을 확정하고 다음 문항으로 이동합니다 (Space)"
           >
-            <span>✓ 현재 분류 확정 후 다음</span>
-            <span className="px-1.5 py-0.2 rounded bg-white/20 text-[10px] font-bold">
+            <span className="truncate">✓ 확정 후 다음</span>
+            <span className="px-1.5 py-0.2 rounded bg-white/20 text-[10px] font-bold shrink-0">
               Space
             </span>
           </button>
@@ -478,7 +563,7 @@ export default function ActiveProblemFocusPane({
             type="button"
             disabled={questionIndex < 0 || questionIndex >= totalQuestions - 1}
             onClick={onNextQuestion}
-            className="px-3 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-xs font-extrabold text-slate-700 cursor-pointer"
+            className="px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 disabled:opacity-40 text-xs font-extrabold text-slate-700 cursor-pointer shrink-0"
             title="다음 문항 (↓ 또는 J)"
           >
             다음 ▶

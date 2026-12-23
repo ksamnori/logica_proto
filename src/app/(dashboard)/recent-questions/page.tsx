@@ -674,125 +674,126 @@ export default function RecentQuestionsPage() {
       ref={containerRef}
       className="flex flex-col h-full bg-slate-50 p-4 lg:p-6 overflow-hidden gap-3.5"
     >
-      {/* 상단 헤더 & 심플 필터 바 */}
+      {/* 상단 헤더 & 심플 필터 바 (우측 상단 플로팅 헤더 영역 비움 처리) */}
       <div className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm shrink-0 flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-center text-xl">
-              🆕
-            </div>
-            <div>
-              <h1 className="text-lg font-extrabold text-slate-900 tracking-tight flex items-center gap-2">
-                <span>신규 생성 · 추가 문항 모아보기</span>
-                <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                  {totalMatched.toLocaleString()}문항
-                </span>
-              </h1>
-              <p className="text-xs font-medium text-slate-500 mt-0.5">
-                새로 생성(AI 쌍둥이·유사 / 직접 잘라 넣기)하거나 직접 추가·복제한 문항을 왼쪽 원본 출처 문제(텍스트·이미지)와 바로 나란히 비교합니다.
-              </p>
-            </div>
+        {/* 1단: 타이틀 영역 (우측은 글로벌 플로팅 바가 위치하므로 비워 둠) */}
+        <div className="flex items-center gap-3 min-h-[46px] pr-60 xl:pr-80">
+          <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-center text-xl shrink-0">
+            🆕
           </div>
-
-          <div className="flex items-center gap-2 flex-wrap">
-            <Link
-              href="/taxonomy-editor"
-              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition-colors"
-            >
-              ⚙️ 문제 교정 ↗
-            </Link>
-            <Link
-              href="/twin-review"
-              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-700 border border-fuchsia-200 transition-colors"
-            >
-              👯 쌍둥이 검수 ↗
-            </Link>
-            <button
-              type="button"
-              onClick={() => void handleForceMathRefresh()}
-              disabled={isRefreshingMath}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition-colors cursor-pointer disabled:opacity-50"
-              title="수식이 깨져 보일 때 전체 수식을 다시 렌더링합니다"
-            >
-              {isRefreshingMath ? "⏳ 수식 갱신 중..." : "🔄 수식 새로고침"}
-            </button>
-            <button
-              type="button"
-              disabled={isLoading}
-              onClick={() =>
-                void fetchRecentQuestions({ append: false, nextOffset: 0 })
-              }
-              className="px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-brand hover:bg-blue-900 text-white shadow-sm transition-colors cursor-pointer disabled:opacity-50"
-            >
-              {isLoading ? "불러오는 중..." : "🔄 목록 새로고침"}
-            </button>
+          <div className="min-w-0">
+            <h1 className="text-lg font-extrabold text-slate-900 tracking-tight flex items-center gap-2 flex-wrap">
+              <span>신규 생성 · 추가 문항 모아보기</span>
+              <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                {totalMatched.toLocaleString()}문항
+              </span>
+            </h1>
+            <p className="text-xs font-medium text-slate-500 mt-0.5">
+              새로 생성(AI 쌍둥이·유사 / 직접 잘라 넣기)하거나 직접 추가·복제한 문항을 왼쪽 원본 출처 문제(텍스트·이미지)와 바로 나란히 비교합니다.
+            </p>
           </div>
         </div>
 
-        {/* 1줄 빠른 필터: 유형 탭 + 기간 탭 + 교재 선택 + 검색창 */}
-        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5 border-t border-slate-100">
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(
-              [
-                { id: "ALL", label: "전체", count: counts.ALL },
-                { id: "AI", label: "🤖 AI 생성", count: counts.AI },
-                { id: "CROP", label: "✂️ 직접 잘라 넣음", count: counts.CROP },
-                { id: "ADDED", label: "➕ 직접 추가·복제", count: counts.ADDED },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setGroupFilter(tab.id)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer flex items-center gap-1.5 border ${
-                  groupFilter === tab.id
-                    ? "bg-indigo-600 text-white border-indigo-600 shadow-2xs"
-                    : "bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200"
-                }`}
-              >
-                <span>{tab.label}</span>
-                <span
-                  className={`px-1.5 py-0.2 rounded-full text-[10.5px] ${
+        {/* 2단(플로팅 바 하단 안전 영역): 좌측 유형·기간 필터 / 우측 검색·액션 버튼 */}
+        <div className="flex flex-col gap-2 pt-3 border-t border-slate-100">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: "ALL", label: "전체", count: counts.ALL },
+                  { id: "AI", label: "🤖 AI 생성", count: counts.AI },
+                  { id: "CROP", label: "✂️ 직접 잘라 넣음", count: counts.CROP },
+                  { id: "ADDED", label: "➕ 직접 추가·복제", count: counts.ADDED },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setGroupFilter(tab.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer flex items-center gap-1.5 border ${
                     groupFilter === tab.id
-                      ? "bg-white/20 text-white"
-                      : "bg-white text-slate-500 border border-slate-200"
+                      ? "bg-indigo-600 text-white border-indigo-600 shadow-2xs"
+                      : "bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200"
                   }`}
                 >
-                  {tab.count.toLocaleString()}
-                </span>
-              </button>
-            ))}
+                  <span>{tab.label}</span>
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[10.5px] ${
+                      groupFilter === tab.id
+                        ? "bg-white/20 text-white"
+                        : "bg-white text-slate-500 border border-slate-200"
+                    }`}
+                  >
+                    {tab.count.toLocaleString()}
+                  </span>
+                </button>
+              ))}
 
-            <div className="h-5 w-px bg-slate-200 mx-1 hidden sm:block" />
+              <div className="h-5 w-px bg-slate-200 mx-1 hidden sm:block" />
 
-            {(
-              [
-                { id: "ALL", label: "전체 기간" },
-                { id: "TODAY", label: "오늘" },
-                { id: "7D", label: "최근 7일" },
-                { id: "30D", label: "최근 30일" },
-              ] as const
-            ).map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => setPeriodFilter(p.id)}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                  periodFilter === p.id
-                    ? "bg-slate-800 text-white"
-                    : "bg-slate-100 hover:bg-slate-200 text-slate-600"
-                }`}
+              {(
+                [
+                  { id: "ALL", label: "전체 기간" },
+                  { id: "TODAY", label: "오늘" },
+                  { id: "7D", label: "최근 7일" },
+                  { id: "30D", label: "최근 30일" },
+                ] as const
+              ).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setPeriodFilter(p.id)}
+                  className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    periodFilter === p.id
+                      ? "bg-slate-800 text-white"
+                      : "bg-slate-100 hover:bg-slate-200 text-slate-600"
+                  }`}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <Link
+                href="/taxonomy-editor"
+                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 transition-colors whitespace-nowrap"
               >
-                {p.label}
+                ⚙️ 문제 교정 ↗
+              </Link>
+              <Link
+                href="/twin-review"
+                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-fuchsia-50 hover:bg-fuchsia-100 text-fuchsia-700 border border-fuchsia-200 transition-colors whitespace-nowrap"
+              >
+                👯 쌍둥이 검수 ↗
+              </Link>
+              <button
+                type="button"
+                onClick={() => void handleForceMathRefresh()}
+                disabled={isRefreshingMath}
+                className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                title="수식이 깨져 보일 때 전체 수식을 다시 렌더링합니다"
+              >
+                {isRefreshingMath ? "⏳ 수식 갱신 중..." : "🔄 수식 새로고침"}
               </button>
-            ))}
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() =>
+                  void fetchRecentQuestions({ append: false, nextOffset: 0 })
+                }
+                className="px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-brand hover:bg-blue-900 text-white shadow-sm transition-colors cursor-pointer disabled:opacity-50 whitespace-nowrap"
+              >
+                {isLoading ? "불러오는 중..." : "🔄 목록 새로고침"}
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 flex-1 sm:flex-initial justify-end">
+          <div className="flex flex-wrap items-center gap-2">
             <select
               value={bookFilter}
               onChange={(e) => setBookFilter(e.target.value)}
-              className="px-2.5 py-1.5 text-xs font-bold bg-white border border-slate-300 rounded-xl outline-none focus:border-brand max-w-[230px]"
+              className="px-2.5 py-1.5 text-xs font-bold bg-white border border-slate-300 rounded-xl outline-none focus:border-brand max-w-[260px]"
             >
               <option value="ALL">📚 전체 출처 · 저장 교재</option>
               {books.map((b) => (
@@ -807,7 +808,7 @@ export default function RecentQuestionsPage() {
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder="🔍 교재명, 문제 텍스트, 정답, 번호 검색..."
-              className="w-60 sm:w-64 px-3 py-1.5 text-xs font-bold bg-slate-50 border border-slate-300 rounded-xl outline-none focus:bg-white focus:border-brand"
+              className="w-64 sm:w-80 px-3 py-1.5 text-xs font-bold bg-slate-50 border border-slate-300 rounded-xl outline-none focus:bg-white focus:border-brand"
             />
 
             {hasActiveFilter && (

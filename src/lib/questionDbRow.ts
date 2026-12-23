@@ -131,12 +131,38 @@ export const sanitizeProblemType = (val: unknown): string | null => {
   return String(val).trim().slice(0, 20);
 };
 
-/** V3(판본·잠금) 마이그레이션 이후 추가된 question_db 컬럼. 마이그레이션 전 DB에 보낼 때는 제거해야 함 */
+/** V3(판본·잠금) 및 출처 추적 마이그레이션 이후 추가된 question_db 선택 컬럼. 마이그레이션 전 DB에 보낼 때는 제거해야 함 */
 export const V3_QUESTION_DB_COLUMN_KEYS = [
   "text_fingerprint",
   "visual_fingerprint",
   "source_fingerprint",
+  "source_question_id",
 ] as const;
+
+/**
+ * 복제·수동 크롭·AI 파생 문항의 출처 원본 ID(source_question_id)를 정규화합니다.
+ * - 시험지 임시 접미사(_added_N) 제거, 빈 값/'null'/'undefined' 필터링, 자기참조(selfQuestionId 동일) 원천 차단
+ */
+export function normalizeSourceQuestionId(
+  val: unknown,
+  selfQuestionId?: unknown
+): string | null {
+  if (val === null || val === undefined) return null;
+  const cleaned = String(val)
+    .trim()
+    .replace(/_added_\d+$/i, "");
+  if (!cleaned) return null;
+  if (["null", "undefined", "none", "-"].includes(cleaned.toLowerCase())) {
+    return null;
+  }
+  if (selfQuestionId !== null && selfQuestionId !== undefined) {
+    const cleanSelf = String(selfQuestionId)
+      .trim()
+      .replace(/_added_\d+$/i, "");
+    if (cleanSelf && cleaned === cleanSelf) return null;
+  }
+  return cleaned;
+}
 
 /** 서버만 바꿀 수 있는 잠금 관련 컬럼 (클라이언트 입력에서 항상 제거) */
 export const SERVER_ONLY_QUESTION_DB_KEYS = [
@@ -158,14 +184,23 @@ export function stripServerOnlyColumns<T extends Record<string, any>>(row: T): P
   return copy as Partial<T>;
 }
 
-/** 파이프라인/업로드 JSON의 매칭용 지문 3종 (값이 있을 때만) */
+/** 파이프라인/업로드 JSON의 매칭용 지문 3종 + 출처 원본 ID(source_question_id, 값이 있을 때만) */
 export function extractV3Fingerprints(q: Record<string, any>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const k of V3_QUESTION_DB_COLUMN_KEYS) {
+    if (k === "source_question_id") continue;
     const v = q?.[k];
     if (typeof v === "string" && v.trim() && v.trim().toLowerCase() !== "null") {
       out[k] = v.trim();
     }
+  }
+  const tags = safeJsonb(q?.raw_source_tags) || safeJsonb(q?.source_tag);
+  const resolvedSourceId = normalizeSourceQuestionId(
+    q?.source_question_id ?? tags?.generated_from?.question_id,
+    q?.question_id
+  );
+  if (resolvedSourceId) {
+    out.source_question_id = resolvedSourceId;
   }
   return out;
 }
@@ -247,12 +282,12 @@ export function isLockedQuestionError(err: { code?: string; message?: string } |
   return err.code === "P0001" && (msg.includes("잠긴 문항") || msg.includes("잠금"));
 }
 
-/** DB에 아직 V3 컬럼이 없어서 난 오류인지 (마이그레이션 전 환경 호환) */
+/** DB에 아직 V3/출처 추적 컬럼이 없어서 난 오류인지 (마이그레이션 전 환경 호환) */
 export function isMissingV3ColumnError(err: { code?: string; message?: string } | null | undefined): boolean {
   if (!err) return false;
   const msg = String(err.message || "");
   return (
-    (err.code === "PGRST204" || err.code === "42703") &&
+    (err.code === "PGRST204" || err.code === "42703" || /column|schema cache/i.test(msg)) &&
     V3_QUESTION_DB_COLUMN_KEYS.some((k) => msg.includes(k))
   );
 }

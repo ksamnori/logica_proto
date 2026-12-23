@@ -3,14 +3,16 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { isConfidentialExamText } from "@/lib/confidentialExamGuard";
-import { isDraftEditionBookName } from "@/lib/questionLatestVersionFilter";
 import {
   detectBookGradeLabel,
   difficultyBadgeClass,
   extractCuratedMeta,
+  extractHoldMeta,
   formatLocatorLabel,
+  isExcludedWorkbenchEvalText,
   isExtraOrDerivedBookName,
   isLegacyAcademyMainOrWorkbookBookName,
+  isWorkbenchDraftBookName,
   resolveQuestionCurriculumMeta,
   resolveQuestionThinkingMeta,
   type QueueFilterMode,
@@ -21,9 +23,17 @@ import {
 
 interface BookQuestionQueuePaneProps {
   workbooks: string[];
+  orderedDraftBooks: string[];
+  draftBookTitleSet: Set<string>;
   excludedBookTitleSet: Set<string>;
   isWorkbooksLoading: boolean;
   selectedBook: string;
+  isHoldQueueMode: boolean;
+  previousBook: string;
+  heldTotalCount: number;
+  heldQuestionIdSet: Set<string>;
+  onOpenHoldQueue: () => void;
+  onExitHoldQueue: () => void;
   onSelectBook: (bookName: string) => void;
   questions: Record<string, any>[];
   isFetchingQuestions: boolean;
@@ -53,13 +63,21 @@ const GRADE_CHIPS = [
   "기타",
 ];
 
-type BundleSourceFilter = "ALL" | "PUBLISHER" | "EXTRA_POOL";
+type BundleSourceFilter = "ALL" | "DRAFT" | "PUBLISHER" | "EXTRA_POOL";
 
 export default function BookQuestionQueuePane({
   workbooks,
+  orderedDraftBooks,
+  draftBookTitleSet,
   excludedBookTitleSet,
   isWorkbooksLoading,
   selectedBook,
+  isHoldQueueMode,
+  previousBook,
+  heldTotalCount,
+  heldQuestionIdSet,
+  onOpenHoldQueue,
+  onExitHoldQueue,
   onSelectBook,
   questions,
   isFetchingQuestions,
@@ -86,21 +104,34 @@ export default function BookQuestionQueuePane({
         localStorage.getItem("logica_taxonomy_recent_books") || "[]"
       );
       if (Array.isArray(saved)) {
-        setRecentBooks(
-          saved
-            .filter(
-              (b: any) =>
-                typeof b === "string" &&
-                !isConfidentialExamText(b) &&
-                !isDraftEditionBookName(b) &&
-                !isLegacyAcademyMainOrWorkbookBookName(b) &&
-                !excludedBookTitleSet.has(b.normalize("NFC").trim())
-            )
-            .slice(0, 6)
-        );
+        const validRecent = saved
+          .filter((b: any) => {
+            if (typeof b !== "string") return false;
+            const clean = b.normalize("NFC").trim();
+            if (!clean) return false;
+            if (isConfidentialExamText(clean) || isExcludedWorkbenchEvalText(clean)) {
+              return false;
+            }
+            if (isWorkbenchDraftBookName(clean, draftBookTitleSet)) return true;
+            if (
+              isLegacyAcademyMainOrWorkbookBookName(clean, draftBookTitleSet) ||
+              excludedBookTitleSet.has(clean)
+            ) {
+              return false;
+            }
+            return true;
+          })
+          .slice(0, 6);
+        setRecentBooks(validRecent);
+        if (validRecent.length !== saved.length) {
+          localStorage.setItem(
+            "logica_taxonomy_recent_books",
+            JSON.stringify(validRecent)
+          );
+        }
       }
     } catch {}
-  }, [selectedBook, excludedBookTitleSet]);
+  }, [selectedBook, excludedBookTitleSet, draftBookTitleSet]);
 
   useEffect(() => {
     const onOutside = (e: MouseEvent) => {
@@ -112,20 +143,46 @@ export default function BookQuestionQueuePane({
     return () => document.removeEventListener("mousedown", onOutside);
   }, []);
 
+  const draftCount = useMemo(() => {
+    let cnt = 0;
+    for (const b of workbooks) {
+      const clean = String(b || "").normalize("NFC").trim();
+      if (
+        clean &&
+        !isConfidentialExamText(clean) &&
+        !isExcludedWorkbenchEvalText(clean) &&
+        isWorkbenchDraftBookName(clean, draftBookTitleSet)
+      ) {
+        cnt += 1;
+      }
+    }
+    return cnt;
+  }, [workbooks, draftBookTitleSet]);
+
   const filteredBooks = useMemo(() => {
     const kw = bookSearch.trim().toLowerCase().replace(/\s+/g, "");
-    return workbooks.filter((b) => {
-      if (!b || isConfidentialExamText(b) || isDraftEditionBookName(b)) return false;
+    const draftRankMap = new Map<string, number>();
+    orderedDraftBooks.forEach((t, idx) => draftRankMap.set(t, idx));
+
+    const matched = workbooks.filter((b) => {
+      if (!b || isConfidentialExamText(b) || isExcludedWorkbenchEvalText(b)) {
+        return false;
+      }
       const clean = b.normalize("NFC").trim();
-      // 기존 학원(로지카 학원) 주교재 및 워크북 원천 비노출
+      const isDraft = isWorkbenchDraftBookName(clean, draftBookTitleSet);
+
+      // 기존 학원 주교재·워크북 및 중간/분기평가 원천 비노출 (단, 전자칠판 가로 재배치용 개정 초안은 노출!)
       if (
-        isLegacyAcademyMainOrWorkbookBookName(clean) ||
-        excludedBookTitleSet.has(clean)
+        !isDraft &&
+        (isLegacyAcademyMainOrWorkbookBookName(clean, draftBookTitleSet) ||
+          excludedBookTitleSet.has(clean))
       ) {
         return false;
       }
-      const isExtraPool = isExtraOrDerivedBookName(clean);
-      if (bundleSourceFilter === "PUBLISHER" && isExtraPool) return false;
+
+      const isExtraPool = !isDraft && isExtraOrDerivedBookName(clean);
+      if (bundleSourceFilter === "DRAFT" && !isDraft) return false;
+      if (bundleSourceFilter === "PUBLISHER" && (isExtraPool || isDraft)) return false;
       if (bundleSourceFilter === "EXTRA_POOL" && !isExtraPool) return false;
 
       if (gradeFilter !== "ALL" && detectBookGradeLabel(clean) !== gradeFilter) {
@@ -136,10 +193,33 @@ export default function BookQuestionQueuePane({
       }
       return true;
     });
-  }, [workbooks, bookSearch, gradeFilter, bundleSourceFilter, excludedBookTitleSet]);
+
+    return [...matched].sort((a, b) => {
+      const ca = a.normalize("NFC").trim();
+      const cb = b.normalize("NFC").trim();
+      const aDraft = isWorkbenchDraftBookName(ca, draftBookTitleSet) ? 0 : 1;
+      const bDraft = isWorkbenchDraftBookName(cb, draftBookTitleSet) ? 0 : 1;
+      if (aDraft !== bDraft) return aDraft - bDraft;
+      if (aDraft === 0) {
+        const ra = draftRankMap.get(ca) ?? 9999;
+        const rb = draftRankMap.get(cb) ?? 9999;
+        if (ra !== rb) return ra - rb;
+      }
+      return ca.localeCompare(cb, "ko", { numeric: true });
+    });
+  }, [
+    workbooks,
+    orderedDraftBooks,
+    draftBookTitleSet,
+    bookSearch,
+    gradeFilter,
+    bundleSourceFilter,
+    excludedBookTitleSet,
+  ]);
 
   const enrichedRows = useMemo(() => {
     return questions.map((q) => {
+      const qid = String(q.question_id || "").trim();
       const curr = resolveQuestionCurriculumMeta(
         q,
         catByUpper,
@@ -148,23 +228,35 @@ export default function BookQuestionQueuePane({
       );
       const thk = resolveQuestionThinkingMeta(q, thkByUpper);
       const curated = extractCuratedMeta(q.raw_source_tags).curated;
+      const held =
+        heldQuestionIdSet.has(qid) || extractHoldMeta(q.raw_source_tags).held;
       const needsLeaf = curr.status !== "EXACT_LEAF";
-      return { q, curr, thk, curated, needsLeaf };
+      return { q, curr, thk, curated, held, needsLeaf };
     });
-  }, [questions, catByUpper, itemByUpper, itemsByCatUpper, thkByUpper]);
+  }, [
+    questions,
+    catByUpper,
+    itemByUpper,
+    itemsByCatUpper,
+    thkByUpper,
+    heldQuestionIdSet,
+  ]);
 
   const stats = useMemo(() => {
     let curatedCount = 0;
+    let heldCount = 0;
     let needsLeafCount = 0;
     let hasThkCount = 0;
     for (const r of enrichedRows) {
       if (r.curated) curatedCount += 1;
+      if (r.held) heldCount += 1;
       if (r.needsLeaf) needsLeafCount += 1;
       if (r.thk.hasThinking) hasThkCount += 1;
     }
     return {
       total: enrichedRows.length,
       curatedCount,
+      heldCount,
       uncuratedCount: enrichedRows.length - curatedCount,
       needsLeafCount,
       hasThkCount,
@@ -175,6 +267,7 @@ export default function BookQuestionQueuePane({
   const visibleRows = useMemo(() => {
     const kw = questionKeyword.trim().toLowerCase();
     return enrichedRows.filter((r) => {
+      if (queueFilter === "HELD" && !r.held) return false;
       if (queueFilter === "NEEDS_LEAF" && !r.needsLeaf) return false;
       if (queueFilter === "HAS_THK" && !r.thk.hasThinking) return false;
       if (queueFilter === "NO_THK" && r.thk.hasThinking) return false;
@@ -182,11 +275,13 @@ export default function BookQuestionQueuePane({
 
       if (!kw) return true;
       const loc = formatLocatorLabel(r.q).toLowerCase();
+      const bk = String(r.q.book_name || r.q.source_book_name || "").toLowerCase();
       const stem = String(r.q.question || "").toLowerCase();
       const cTitle = `${r.curr.leafTitle} ${r.curr.rawCode}`.toLowerCase();
       const tTitle = `${r.thk.leafTitle} ${r.thk.code}`.toLowerCase();
       return (
         loc.includes(kw) ||
+        bk.includes(kw) ||
         stem.includes(kw) ||
         cTitle.includes(kw) ||
         tTitle.includes(kw)
@@ -199,52 +294,125 @@ export default function BookQuestionQueuePane({
 
   return (
     <aside className="w-[300px] shrink-0 bg-white border-r border-slate-200 flex flex-col h-full overflow-hidden">
-      {/* 1. 교재 선택 헤더 */}
+      {/* 1. 교재 선택 헤더 & 전 교재 재분류 보류함 진입 장치 */}
       <div ref={pickerWrapRef} className="p-3 border-b border-slate-200 relative shrink-0 space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-1.5">
           <span className="text-[11px] font-extrabold text-slate-500 uppercase tracking-wider">
             1. 대상 교재 선택
           </span>
-          {isWorkbooksLoading && (
+          {isWorkbooksLoading ? (
             <span className="text-[11px] font-bold text-amber-600 animate-pulse">
               목록 동기화 중...
             </span>
+          ) : (
+            <button
+              type="button"
+              onClick={() => (isHoldQueueMode ? onExitHoldQueue() : onOpenHoldQueue())}
+              className={`px-2 py-0.5 rounded-lg border text-[11px] font-extrabold transition-colors cursor-pointer ${
+                isHoldQueueMode
+                  ? "bg-amber-500 text-white border-amber-600 shadow-2xs"
+                  : heldTotalCount > 0
+                    ? "bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-300"
+                    : "bg-slate-100 hover:bg-slate-200 text-slate-600 border-slate-200"
+              }`}
+              title="보류(재분류 후보)로 담아둔 모든 문항을 한곳에 모아서 집중 재분류합니다"
+            >
+              📌 보류함 ({heldTotalCount})
+            </button>
           )}
         </div>
+
+        {isHoldQueueMode && (
+          <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-300 space-y-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <span className="text-xs font-black text-amber-950">
+                📌 재분류 후보 보류함 ({stats.heldCount}문항)
+              </span>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={onOpenHoldQueue}
+                  className="px-2 py-0.5 rounded bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 text-[10px] font-extrabold cursor-pointer"
+                  title="보류함 목록 새로고침"
+                >
+                  🔄
+                </button>
+                <button
+                  type="button"
+                  onClick={onExitHoldQueue}
+                  className="px-2 py-0.5 rounded bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 text-[10px] font-extrabold cursor-pointer"
+                >
+                  {previousBook ? "← 이전 교재" : "닫기 ✕"}
+                </button>
+              </div>
+            </div>
+            <p className="text-[10px] font-bold text-amber-800 leading-snug">
+              전 교재에서 보류한 재분류 후보 모음입니다. 새 분류로 이동하거나 확정하면 보류가 자동 해제됩니다.
+            </p>
+          </div>
+        )}
 
         <button
           type="button"
           onClick={() => setPickerOpen((o) => !o)}
           className="w-full px-3 py-2 rounded-xl border border-slate-300 hover:border-indigo-400 bg-slate-50 hover:bg-white text-left flex items-center justify-between gap-2 transition-all cursor-pointer shadow-2xs"
         >
-          <span
-            className={`text-xs font-extrabold truncate ${
-              selectedBook ? "text-slate-900" : "text-slate-400"
-            }`}
-          >
-            {selectedBook || "검수할 교재를 선택하세요..."}
-          </span>
+          <div className="flex items-center gap-1.5 min-w-0">
+            {!isHoldQueueMode &&
+              selectedBook &&
+              isWorkbenchDraftBookName(selectedBook, draftBookTitleSet) && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-black shrink-0">
+                  개정초안
+                </span>
+              )}
+            <span
+              className={`text-xs font-extrabold truncate ${
+                selectedBook && !isHoldQueueMode ? "text-slate-900" : "text-slate-500"
+              }`}
+            >
+              {isHoldQueueMode
+                ? "다른 일반 교재로 전환..."
+                : selectedBook || "검수할 교재를 선택하세요..."}
+            </span>
+          </div>
           <span className="text-slate-400 text-xs shrink-0">
             {pickerOpen ? "▲" : "▼"}
           </span>
         </button>
 
-        {/* 최근 교재 칩 */}
-        {!selectedBook && recentBooks.length > 0 && (
+        {/* 최근 작업 중인 개정 초안 또는 최근 열람 교재 빠른 진입 칩 */}
+        {!selectedBook && (orderedDraftBooks.length > 0 || recentBooks.length > 0) && (
           <div className="flex flex-wrap gap-1 pt-0.5">
-            {recentBooks.slice(0, 4).map((b) => (
+            {orderedDraftBooks.slice(0, 3).map((b) => (
               <button
-                key={b}
+                key={`draft-${b}`}
                 type="button"
                 onClick={() => {
                   onSelectBook(b);
                   setPickerOpen(false);
                 }}
-                className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 text-[11px] font-bold truncate max-w-full cursor-pointer"
+                className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-extrabold truncate max-w-full cursor-pointer"
+                title={`전자칠판 가로 재배치 개정 초안: ${b}`}
               >
-                🕘 {b}
+                🖥️ {b}
               </button>
             ))}
+            {recentBooks
+              .filter((b) => !orderedDraftBooks.slice(0, 3).includes(b))
+              .slice(0, Math.max(1, 4 - Math.min(3, orderedDraftBooks.length)))
+              .map((b) => (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => {
+                    onSelectBook(b);
+                    setPickerOpen(false);
+                  }}
+                  className="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-indigo-50 hover:text-indigo-700 text-slate-600 text-[11px] font-bold truncate max-w-full cursor-pointer"
+                >
+                  🕘 {b}
+                </button>
+              ))}
           </div>
         )}
 
@@ -257,35 +425,37 @@ export default function BookQuestionQueuePane({
                 autoFocus
                 value={bookSearch}
                 onChange={(e) => setBookSearch(e.target.value)}
-                placeholder="교재·묶음 검색 (예: pull up, 원리셈, 추가문제)..."
+                placeholder="교재·개정초안 검색 (예: 개정 초안, pull up, 원리셈, 추가문제)..."
                 className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-bold outline-none focus:border-indigo-500"
               />
-              <div className="flex items-center justify-between gap-1">
-                <div className="flex items-center gap-1">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <div className="flex flex-wrap items-center gap-1">
                   {(
                     [
                       { id: "ALL", label: "전체 노출" },
+                      { id: "DRAFT", label: `🖥️ 개정초안 (${draftCount})` },
                       { id: "PUBLISHER", label: "📕 출판 교재" },
-                      { id: "EXTRA_POOL", label: "🗂️ 추가·파생·평가" },
+                      { id: "EXTRA_POOL", label: "🗂️ 추가·파생 풀" },
                     ] as const
-                  ).map(( opt ) => (
+                  ).map((opt) => (
                     <button
                       key={opt.id}
                       type="button"
                       onClick={() => setBundleSourceFilter(opt.id)}
                       className={`px-2 py-0.5 rounded-md text-[11px] font-extrabold cursor-pointer ${
                         bundleSourceFilter === opt.id
-                          ? "bg-indigo-600 text-white"
-                          : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                          ? opt.id === "DRAFT"
+                            ? "bg-emerald-600 text-white"
+                            : "bg-indigo-600 text-white"
+                          : opt.id === "DRAFT"
+                            ? "bg-emerald-50 text-emerald-800 border border-emerald-200 hover:bg-emerald-100"
+                            : "bg-slate-100 text-slate-600 hover:bg-slate-200"
                       }`}
                     >
                       {opt.label}
                     </button>
                   ))}
                 </div>
-                <span className="text-[10px] font-bold text-slate-400">
-                  학원 주교재·워크북 제외됨
-                </span>
               </div>
             </div>
 
@@ -335,39 +505,58 @@ export default function BookQuestionQueuePane({
                   조건에 맞는 교재가 없습니다.
                 </div>
               ) : (
-                filteredBooks.slice(0, 300).map((b) => (
-                  <button
-                    key={b}
-                    type="button"
-                    onClick={() => {
-                      onSelectBook(b);
-                      setPickerOpen(false);
-                    }}
-                    className={`w-full px-2.5 py-2 text-left text-xs font-bold rounded-lg flex items-center justify-between gap-2 cursor-pointer transition-colors ${
-                      b === selectedBook
-                        ? "bg-indigo-600 text-white"
-                        : "text-slate-700 hover:bg-slate-100"
-                    }`}
-                  >
-                    <span className="truncate">{b}</span>
-                    <span
-                      className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
-                        b === selectedBook
-                          ? "bg-white/20 text-white"
-                          : "bg-slate-100 text-slate-500"
+                filteredBooks.slice(0, 300).map((b) => {
+                  const isDraftItem = isWorkbenchDraftBookName(b, draftBookTitleSet);
+                  const isSel = b === selectedBook;
+                  return (
+                    <button
+                      key={b}
+                      type="button"
+                      onClick={() => {
+                        onSelectBook(b);
+                        setPickerOpen(false);
+                      }}
+                      className={`w-full px-2.5 py-2 text-left text-xs font-bold rounded-lg flex items-center justify-between gap-2 cursor-pointer transition-colors ${
+                        isSel
+                          ? "bg-indigo-600 text-white"
+                          : isDraftItem
+                            ? "text-slate-900 bg-emerald-50/40 hover:bg-emerald-50"
+                            : "text-slate-700 hover:bg-slate-100"
                       }`}
                     >
-                      {detectBookGradeLabel(b)}
-                    </span>
-                  </button>
-                ))
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {isDraftItem && (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-black shrink-0 ${
+                              isSel
+                                ? "bg-white/20 text-white"
+                                : "bg-emerald-100 text-emerald-800 border border-emerald-200"
+                            }`}
+                          >
+                            개정초안
+                          </span>
+                        )}
+                        <span className="truncate">{b}</span>
+                      </div>
+                      <span
+                        className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                          isSel
+                            ? "bg-white/20 text-white"
+                            : "bg-slate-100 text-slate-500"
+                        }`}
+                      >
+                        {detectBookGradeLabel(b)}
+                      </span>
+                    </button>
+                  );
+                })
               )}
             </div>
           </div>
         )}
 
         {/* 확정 진행률 바 */}
-        {selectedBook && stats.total > 0 && (
+        {selectedBook && !isHoldQueueMode && stats.total > 0 && (
           <div className="pt-1 space-y-1">
             <div className="flex items-center justify-between text-[11px] font-bold">
               <span className="text-slate-600">
@@ -396,6 +585,10 @@ export default function BookQuestionQueuePane({
             [
               { id: "ALL", label: `전체 (${stats.total})` },
               {
+                id: "HELD",
+                label: `📌 보류중 (${stats.heldCount})`,
+              },
+              {
                 id: "NEEDS_LEAF",
                 label: `⚠️ 말단미달 (${stats.needsLeafCount})`,
               },
@@ -413,8 +606,12 @@ export default function BookQuestionQueuePane({
               onClick={() => onChangeQueueFilter(f.id)}
               className={`px-2 py-1 rounded-lg text-[11px] font-extrabold transition-all cursor-pointer ${
                 queueFilter === f.id
-                  ? "bg-indigo-600 text-white shadow-2xs"
-                  : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-100"
+                  ? f.id === "HELD"
+                    ? "bg-amber-500 text-white shadow-2xs"
+                    : "bg-indigo-600 text-white shadow-2xs"
+                  : f.id === "HELD" && stats.heldCount > 0
+                    ? "bg-amber-50 text-amber-900 border border-amber-300 hover:bg-amber-100"
+                    : "bg-white text-slate-600 border border-slate-200 hover:bg-slate-100"
               }`}
             >
               {f.label}
@@ -448,12 +645,15 @@ export default function BookQuestionQueuePane({
           </div>
         ) : visibleRows.length === 0 ? (
           <div className="p-8 text-center text-xs font-bold text-slate-400">
-            선택한 필터에 해당하는 문항이 없습니다.
+            {isHoldQueueMode
+              ? "현재 재분류 후보로 보류 중인 문항이 없습니다."
+              : "선택한 필터에 해당하는 문항이 없습니다."}
           </div>
         ) : (
-          visibleRows.map(({ q, curr, thk, curated }) => {
+          visibleRows.map(({ q, curr, thk, curated, held }) => {
             const qid = String(q.question_id || "");
             const active = qid === selectedQuestionId;
+            const originBook = String(q.book_name || q.source_book_name || "").trim();
 
             const currBadgeStyle =
               curr.status === "EXACT_LEAF"
@@ -471,9 +671,20 @@ export default function BookQuestionQueuePane({
                 className={`w-full px-3 py-2.5 text-left transition-all cursor-pointer flex flex-col gap-1.5 ${
                   active
                     ? "bg-indigo-50/90 border-l-4 border-l-indigo-600"
-                    : "hover:bg-slate-50 border-l-4 border-l-transparent"
+                    : held
+                      ? "bg-amber-50/40 hover:bg-amber-50/70 border-l-4 border-l-amber-400"
+                      : "hover:bg-slate-50 border-l-4 border-l-transparent"
                 }`}
               >
+                {isHoldQueueMode && originBook && (
+                  <div
+                    className="text-[10px] font-extrabold text-indigo-700 truncate"
+                    title={originBook}
+                  >
+                    📖 {originBook}
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between gap-1.5">
                   <div className="flex items-center gap-1.5 min-w-0">
                     <span
@@ -493,7 +704,14 @@ export default function BookQuestionQueuePane({
                       </span>
                     )}
                   </div>
-                  {curated ? (
+                  {held ? (
+                    <span
+                      className="px-1.5 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold shrink-0"
+                      title="재분류 후보로 보류 중"
+                    >
+                      📌 보류
+                    </span>
+                  ) : curated ? (
                     <span
                       className="px-1.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold shrink-0"
                       title="분류 확정 완료"

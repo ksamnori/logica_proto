@@ -5,16 +5,24 @@
 // - 문항 단건·다건 분류 이동 (question_db.taxonomy_id + item_id + taxonomy_name + thk_taxonomy_id + textbook_question 동시 동기화)
 // - 분류 검수 확정 도장(raw_source_tags.taxonomy_curated) 및 실행 취소(Undo) 복원
 // - 무결성 보장 신규 분류 추가 / 분류명 다듬기 / 빈 분류 삭제
-//   (정식 코드 자동 채번 + DB 마스터 + math_ontology_node + Storage Master_Category.json/Master_Item.json + 런타임 캐시 4중 동기화)
+//   (정식 코드 자동 채번 + DB 정본 마스터 + math_ontology_node + 통합 분류 서버 캐시(/api/taxonomy-master) 즉시 동기화)
 
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { normalizeMasterCategories } from "@/lib/normalize";
-import { THINKING_CATEGORIES } from "@/lib/thinkingCategory";
-import { isConfidentialQuestionObj } from "@/lib/confidentialExamGuard";
+import {
+  getServerTaxonomyMaster,
+  invalidateServerTaxonomyMasterCache,
+} from "@/lib/taxonomyMasterServer";
+import {
+  isConfidentialExamText,
+  isConfidentialQuestionObj,
+} from "@/lib/confidentialExamGuard";
 import {
   fetchSupersededLineageInfo,
-  isDraftEditionQuestionRow,
+  filterLatestQuestionsForBook,
+  isDraftEditionBookName,
+  resolveCanonicalBookBundle,
+  type SupersededLineageInfo,
 } from "@/lib/questionLatestVersionFilter";
 import {
   applyInPlaceQuestionDbPatch,
@@ -66,12 +74,13 @@ export interface NodeCountEntry {
 
 interface WorkbenchMasterCache {
   builtAt: number;
+  taxonomyVersion: string;
+  hasTypeColumnOnItem: boolean;
+  hasCurriculumVersionOnCategory: boolean;
   qdbColumns: Set<string>;
   categories: WorkbenchCategoryRow[];
-  rawCategoriesForStorage: Record<string, any>[];
   catByUpper: Map<string, WorkbenchCategoryRow>;
   items: WorkbenchItemRow[];
-  rawItemsForStorage: Record<string, any>[];
   itemByUpper: Map<string, WorkbenchItemRow>;
   itemsByCatUpper: Map<string, WorkbenchItemRow[]>;
   thinking: WorkbenchThinkingRow[];
@@ -81,12 +90,22 @@ interface WorkbenchMasterCache {
   countsByThk: Record<string, NodeCountEntry>;
   publishedBookTitles: Set<string>;
   draftBookTitles: Set<string>;
+  orderedDraftBookTitles: string[];
+  draftPlacedQidsAll: Set<string>;
+  draftPlacedByTitle: Map<string, Set<string>>;
+  availableWorkbooks: string[];
   mainOrWbTitles: Set<string>;
+  excludedEvalTitles: Set<string>;
+  excludedEvalQuestionIds: Set<string>;
   legacyAcademyMainWbTitles: Set<string>;
   legacyAcademyMainWbQuestionIds: Set<string>;
 }
 
 const CACHE_TTL_MS = 3 * 60 * 1000;
+
+const EXCLUDED_EVAL_EXAM_RE = /(?:중간|분기)\s*(?:평가|테스트)/i;
+const DRAFT_BOOK_TITLE_RE =
+  /개정\s*초안|개정판\s*초안|단원\s*초안|원고\s*배치|\(\s*(?:\d{4,8}\s*)?초안\s*\)|\[\s*(?:\d{4,8}\s*)?초안\s*\]/i;
 
 const NON_MAIN_OR_WB_KEYWORDS_RE =
   /(?:추가\s*문제|추가\s*문항|_추가|추가_|쌍둥이|TWIN|유사|SIMILAR|파생|주간\s*테스트|중간\s*테스트|분기\s*테스트|단원\s*테스트|단원\s*평가|분기\s*평가|중간\s*평가|입학\s*테스트|진단\s*평가|테스트|평가|보충|클리닉|프린트|모의고사|기출)/i;
@@ -104,18 +123,63 @@ const DERIVED_TYPES_SET = new Set([
   "유사",
 ]);
 
+function isExcludedEvalExamText(...values: unknown[]): boolean {
+  for (const v of values) {
+    if (!v) continue;
+    const s = String(v).normalize("NFC").trim();
+    if (s && EXCLUDED_EVAL_EXAM_RE.test(s)) return true;
+  }
+  return false;
+}
+
+function isExcludedEvalExamQuestion(
+  row: Record<string, any> | null | undefined,
+  excludedEvalQuestionIds: Set<string>
+): boolean {
+  if (!row) return false;
+  const qidLower = String(row.question_id || "")
+    .trim()
+    .replace(/_added_\d+$/, "")
+    .toLowerCase();
+  if (qidLower && excludedEvalQuestionIds.has(qidLower)) return true;
+  if (
+    isExcludedEvalExamText(
+      row.book_name,
+      row.source_book_name,
+      row.pdf_source
+    )
+  ) {
+    return true;
+  }
+  const tags = row.raw_source_tags;
+  if (tags && typeof tags === "object" && !Array.isArray(tags)) {
+    const gfBook = (tags as any)?.generated_from?.book_name;
+    if (gfBook && isExcludedEvalExamText(gfBook)) return true;
+  }
+  return false;
+}
+
+function isDraftBookRowOrTitle(rawTitle: unknown, editionStatus?: unknown): boolean {
+  if (String(editionStatus || "").trim().toUpperCase() === "DRAFT") return true;
+  const title = String(rawTitle || "").normalize("NFC").trim();
+  if (!title) return false;
+  return DRAFT_BOOK_TITLE_RE.test(title) || isDraftEditionBookName(title);
+}
+
 /**
- * 기존 학원(로지카 학원: 초등로지카 PRO/MAX, 중등로지카 코어 등)의 '주교재(본교재)' 및 '워크북' 여부 판별
- * - 추가문제·쌍둥이·유사·파생·분기/중간평가 묶음은 주교재/워크북이 아닌 문제은행 풀이므로 제외 대상이 아님
- * - 시중/출판사 교재(문제해결사 pull up, 원리셈, 교과셈, TOP 사고력 등)도 제외 대상이 아님
+ * 기존 학원(로지카 학원: 초등로지카 PRO/MAX, 중등로지카 코어 등)의 '출간/구판 주교재(본교재)' 및 '워크북' 여부 판별
+ * - 전자칠판 가로 재배치용 개정 초안(edition_status='DRAFT' 또는 '(개정 초안)' 표기)은 작업 대상이므로 제외하지 않음!
+ * - 추가문제·쌍둥이·유사·파생 묶음 및 시중/출판사 교재도 제외 대상이 아님
  */
 function isLegacyAcademyMainOrWorkbookTitle(
   rawTitle: unknown,
-  canonicalKey?: unknown
+  canonicalKey?: unknown,
+  editionStatus?: unknown
 ): boolean {
   const title = String(rawTitle || "").normalize("NFC").trim();
   const ck = String(canonicalKey || "").normalize("NFC").trim();
   if (!title && !ck) return false;
+  if (isDraftBookRowOrTitle(title, editionStatus)) return false;
   const isLogicaSeries =
     LEGACY_ACADEMY_LOGICA_RE.test(title) || LEGACY_ACADEMY_CANONICAL_RE.test(ck);
   if (!isLogicaSeries) return false;
@@ -126,13 +190,31 @@ function isLegacyAcademyMainOrWorkbookTitle(
 function isLegacyAcademyMainOrWorkbookQuestion(
   row: Record<string, any>,
   legacyAcademyMainWbTitles: Set<string>,
-  legacyAcademyMainWbQuestionIds: Set<string>
+  legacyAcademyMainWbQuestionIds: Set<string>,
+  draftBookTitles: Set<string>,
+  draftPlacedQidsAll: Set<string>
 ): boolean {
   if (!row) return false;
   const qidLower = String(row.question_id || "")
     .trim()
     .replace(/_added_\d+$/, "")
     .toLowerCase();
+
+  // 전자칠판 가로 재배치 개정 초안(DRAFT) 교재에 현재 유효 수록된 문항은 LINK_EXISTING 재사용 문항이라도 항상 노출 허용
+  if (qidLower && draftPlacedQidsAll.has(qidLower)) {
+    return false;
+  }
+
+  const bn = String(row.book_name || "").normalize("NFC").trim();
+  const sb = String(row.source_book_name || "").normalize("NFC").trim();
+  const pdf = String(row.pdf_source || "").normalize("NFC").trim();
+
+  if (
+    (bn && (draftBookTitles.has(bn) || isDraftBookRowOrTitle(bn))) ||
+    (!bn && sb && (draftBookTitles.has(sb) || isDraftBookRowOrTitle(sb)))
+  ) {
+    return false;
+  }
 
   const deriv = String(row.derivation_type || row.problem_type || "")
     .trim()
@@ -144,10 +226,6 @@ function isLegacyAcademyMainOrWorkbookQuestion(
   if (!isExplicitDerived && qidLower && legacyAcademyMainWbQuestionIds.has(qidLower)) {
     return true;
   }
-
-  const bn = String(row.book_name || "").normalize("NFC").trim();
-  const sb = String(row.source_book_name || "").normalize("NFC").trim();
-  const pdf = String(row.pdf_source || "").normalize("NFC").trim();
 
   if (isExplicitDerived) {
     return false;
@@ -163,13 +241,86 @@ function isLegacyAcademyMainOrWorkbookQuestion(
     bn &&
     sb &&
     (legacyAcademyMainWbTitles.has(sb) || isLegacyAcademyMainOrWorkbookTitle(sb)) &&
-    !EXTRA_OR_EVAL_OR_DERIV_BOOK_RE.test(bn)
+    !EXTRA_OR_EVAL_OR_DERIV_BOOK_RE.test(bn) &&
+    !draftBookTitles.has(bn) &&
+    !isDraftBookRowOrTitle(bn)
   ) {
     return true;
   }
   if (!bn && !sb && pdf && isLegacyAcademyMainOrWorkbookTitle(pdf)) {
     return true;
   }
+  return false;
+}
+
+/**
+ * 워크벤치 전역 문항 제외 판정 (집계 및 분류 소속 문항 공통)
+ * - 숨김 / 입학테스트·진단평가 / 중간평가·분기평가 / 대체된 구버전 / 초안 재반영 시 탈락한 고아 초안 문항 / 기존 학원 주교재·워크북 제외
+ * - 현재 작업 중인 개정 초안(DRAFT) 교재의 유효 수록 문항은 포함
+ */
+function shouldExcludeQuestionFromWorkbench(
+  row: Record<string, any> | null | undefined,
+  cache: Pick<
+    WorkbenchMasterCache,
+    | "publishedBookTitles"
+    | "draftBookTitles"
+    | "draftPlacedQidsAll"
+    | "draftPlacedByTitle"
+    | "excludedEvalQuestionIds"
+    | "legacyAcademyMainWbTitles"
+    | "legacyAcademyMainWbQuestionIds"
+  >,
+  lineageInfo: SupersededLineageInfo
+): boolean {
+  if (!row || row.is_hidden === true || row.is_hidden === "Y" || row.is_hidden === "true") {
+    return true;
+  }
+  if (isConfidentialQuestionObj(row)) return true;
+  if (isExcludedEvalExamQuestion(row, cache.excludedEvalQuestionIds)) return true;
+
+  const qidLower = String(row.question_id || "")
+    .trim()
+    .replace(/_added_\d+$/, "")
+    .toLowerCase();
+  if (!qidLower) return true;
+
+  const isActivelyPlacedInDraft = cache.draftPlacedQidsAll.has(qidLower);
+  if (!isActivelyPlacedInDraft && lineageInfo.publishedSupersededIds.has(qidLower)) {
+    return true;
+  }
+
+  // 초안(DRAFT) 전용 교재 묶음 소속인데 현재 textbook_question 수록에서 빠진 고아(이전 배치 잔재) 문항은 배제
+  const bn = String(row.book_name || "").normalize("NFC").trim();
+  const sb = String(row.source_book_name || "").normalize("NFC").trim();
+  const bundle = resolveCanonicalBookBundle(row) || bn || sb;
+  if (
+    bundle &&
+    cache.draftBookTitles.has(bundle) &&
+    !cache.publishedBookTitles.has(bundle)
+  ) {
+    const placedForDraft = cache.draftPlacedByTitle.get(bundle);
+    if (
+      placedForDraft &&
+      placedForDraft.size > 0 &&
+      !placedForDraft.has(qidLower) &&
+      !isActivelyPlacedInDraft
+    ) {
+      return true;
+    }
+  }
+
+  if (
+    isLegacyAcademyMainOrWorkbookQuestion(
+      row,
+      cache.legacyAcademyMainWbTitles,
+      cache.legacyAcademyMainWbQuestionIds,
+      cache.draftBookTitles,
+      cache.draftPlacedQidsAll
+    )
+  ) {
+    return true;
+  }
+
   return false;
 }
 
@@ -190,6 +341,7 @@ function getGlobalCacheHolder(): {
 }
 
 function invalidateAllServerTaxonomyCaches() {
+  invalidateServerTaxonomyMasterCache();
   const holder = getGlobalCacheHolder();
   holder.cache = null;
   holder.inflight = null;
@@ -288,57 +440,6 @@ function classifyQuestionSourceKind(
   return "OTHER";
 }
 
-async function fetchAllOrderedRows(
-  db: SupabaseClient,
-  table: string,
-  cols: string,
-  orderCol: string
-): Promise<Record<string, any>[]> {
-  const step = 1000;
-  const { count, error: countErr } = await db
-    .from(table)
-    .select("*", { count: "exact", head: true });
-
-  if (!countErr && count !== null) {
-    if (count === 0) return [];
-    const totalPages = Math.ceil(count / step);
-    const chunks: Record<string, any>[][] = new Array(totalPages);
-    const concurrency = 6;
-    for (let p = 0; p < totalPages; p += concurrency) {
-      const wave = Math.min(concurrency, totalPages - p);
-      await Promise.all(
-        Array.from({ length: wave }, async (_, idx) => {
-          const pageIdx = p + idx;
-          const start = pageIdx * step;
-          const { data, error } = await db
-            .from(table)
-            .select(cols)
-            .order(orderCol, { ascending: true })
-            .range(start, start + step - 1);
-          if (error) throw new Error(`[${table}] 조회 오류: ${error.message}`);
-          chunks[pageIdx] = (data as Record<string, any>[]) || [];
-        })
-      );
-    }
-    return chunks.flat();
-  }
-
-  const out: Record<string, any>[] = [];
-  for (let start = 0; ; start += step) {
-    const { data, error } = await db
-      .from(table)
-      .select(cols)
-      .order(orderCol, { ascending: true })
-      .range(start, start + step - 1);
-    if (error) throw new Error(`[${table}] 조회 오류: ${error.message}`);
-    const rows = (data as Record<string, any>[]) || [];
-    if (rows.length === 0) break;
-    out.push(...rows);
-    if (rows.length < step) break;
-  }
-  return out;
-}
-
 async function fetchLightQuestionsSharded(
   db: SupabaseClient,
   cols: string
@@ -420,105 +521,99 @@ async function getOrBuildWorkbenchMasterCache(
           ? desiredLightCols.filter((c) => qdbColumns.has(c)).join(", ")
           : "question_id, taxonomy_id, derivation_type, book_name, source_book_name, is_hidden";
 
-      const [rawCats, rawItems, rawThk, tbRes, lightQuestions, lineageInfo] = await Promise.all([
-        fetchAllOrderedRows(db, "master_category", "*", "category_id"),
-        fetchAllOrderedRows(db, "master_item", "*", "item_id"),
-        fetchAllOrderedRows(db, "thinking_category", "*", "category_id").catch(() => []),
-        db
-          .from("textbook")
-          .select("book_id, title, book_type, edition_status, canonical_key")
-          .limit(2500),
-        fetchLightQuestionsSharded(db, lightCols),
-        fetchSupersededLineageInfo(db),
-      ]);
+      const [masterSnap, tbRes, batchRes, lightQuestions, lineageInfo] =
+        await Promise.all([
+          getServerTaxonomyMaster({ db, forceRefresh }),
+          db
+            .from("textbook")
+            .select(
+              "book_id, title, book_type, edition_status, canonical_key, is_archived, created_at"
+            )
+            .order("created_at", { ascending: false })
+            .limit(2500),
+          Promise.resolve(
+            db
+              .from("ingest_batch")
+              .select("target_book_id, created_at")
+              .not("target_book_id", "is", null)
+              .order("created_at", { ascending: false })
+              .limit(400)
+          ).catch(() => ({ data: [] as any[] })),
+          fetchLightQuestionsSharded(db, lightCols),
+          fetchSupersededLineageInfo(db),
+        ]);
 
-      const normalizedCats = normalizeMasterCategories(rawCats);
       const categories: WorkbenchCategoryRow[] = [];
       const catByUpper = new Map<string, WorkbenchCategoryRow>();
-      for (const r of normalizedCats) {
-        const cid = String(r.category_id || "").trim();
-        if (!cid) continue;
-        const upper = cid.toUpperCase();
-        if (catByUpper.has(upper)) continue;
+      for (const r of masterSnap.categories) {
         const row: WorkbenchCategoryRow = {
-          category_id: cid,
-          curriculum_version: String(r.curriculum_version || "2022").trim(),
-          depth1: String(r.depth1 || "").trim(),
-          depth2: String(r.depth2 || "").trim(),
-          depth3: String(r.depth3 || "").trim(),
-          depth4: String(r.depth4 || "").trim(),
-          depth5: String(r.depth5 || "").trim(),
-          depth6: String(r.depth6 || "").trim(),
-          depth7: String(r.depth7 || "").trim(),
-          full_path:
-            String(r.full_path || "").trim() ||
-            [r.depth1, r.depth2, r.depth3, r.depth4, r.depth5, r.depth6, r.depth7]
-              .filter(Boolean)
-              .join(" > "),
+          category_id: r.category_id,
+          curriculum_version: r.curriculum_version,
+          depth1: r.depth1,
+          depth2: r.depth2,
+          depth3: r.depth3,
+          depth4: r.depth4,
+          depth5: r.depth5,
+          depth6: r.depth6,
+          depth7: r.depth7,
+          full_path: r.full_path,
         };
         categories.push(row);
-        catByUpper.set(upper, row);
+        catByUpper.set(r.category_id.toUpperCase(), row);
       }
 
       const items: WorkbenchItemRow[] = [];
       const itemByUpper = new Map<string, WorkbenchItemRow>();
       const itemsByCatUpper = new Map<string, WorkbenchItemRow[]>();
-      for (const r of rawItems) {
-        const iid = String(r.item_id || "").trim();
-        const cid = String(r.category_id || "").trim();
-        if (!iid || !cid) continue;
-        const iUpper = iid.toUpperCase();
-        if (itemByUpper.has(iUpper)) continue;
+      for (const r of masterSnap.items) {
         const row: WorkbenchItemRow = {
-          item_id: iid,
-          category_id: cid,
-          depth6: r.depth6 ? String(r.depth6).trim() : null,
-          depth8: r.depth8 ? String(r.depth8).trim() : null,
-          type: r.type ? String(r.type).trim() : null,
+          item_id: r.item_id,
+          category_id: r.category_id,
+          depth6: r.depth6,
+          depth8: r.depth8,
+          type: r.type,
         };
         items.push(row);
-        itemByUpper.set(iUpper, row);
-        const cUpper = cid.toUpperCase();
+        itemByUpper.set(r.item_id.toUpperCase(), row);
+        const cUpper = r.category_id.toUpperCase();
         const arr = itemsByCatUpper.get(cUpper);
         if (arr) arr.push(row);
         else itemsByCatUpper.set(cUpper, [row]);
       }
 
-      const thkSource: Record<string, any>[] =
-        rawThk.length > 0
-          ? rawThk.filter((t) => t.is_active !== false)
-          : (THINKING_CATEGORIES as unknown as Record<string, any>[]);
-
       const thinking: WorkbenchThinkingRow[] = [];
       const thkByUpper = new Map<string, WorkbenchThinkingRow>();
-      thkSource.forEach((t, idx) => {
-        const cid = String(t.category_id || "").trim();
-        if (!cid) return;
-        const upper = cid.toUpperCase();
-        if (thkByUpper.has(upper)) return;
-        const d1 = String(t.depth1 || "").trim();
-        const d2 = String(t.depth2 || "").trim();
-        const d3 = String(t.depth3 || "").trim();
+      for (const t of masterSnap.thinking) {
         const row: WorkbenchThinkingRow = {
-          category_id: cid,
-          depth1: d1,
-          depth2: d2,
-          depth3: d3,
-          full_path:
-            String(t.full_path || "").trim() || [d1, d2, d3].filter(Boolean).join(" > "),
-          sort_order: typeof t.sort_order === "number" ? t.sort_order : (idx + 1) * 10,
-          is_active: t.is_active !== false,
+          category_id: t.category_id,
+          depth1: t.depth1,
+          depth2: t.depth2,
+          depth3: t.depth3,
+          full_path: t.full_path,
+          sort_order: t.sort_order,
+          is_active: t.is_active,
         };
         thinking.push(row);
-        thkByUpper.set(upper, row);
-      });
-      thinking.sort(
-        (a, b) => a.sort_order - b.sort_order || a.category_id.localeCompare(b.category_id)
-      );
+        thkByUpper.set(t.category_id.toUpperCase(), row);
+      }
+
+      const latestBatchTimeByBookId = new Map<string, number>();
+      for (const bt of (batchRes as any)?.data || []) {
+        const tbid = bt?.target_book_id ? String(bt.target_book_id).trim() : "";
+        if (!tbid || latestBatchTimeByBookId.has(tbid)) continue;
+        const ts = bt?.created_at ? new Date(bt.created_at).getTime() : 0;
+        if (Number.isFinite(ts) && ts > 0) {
+          latestBatchTimeByBookId.set(tbid, ts);
+        }
+      }
 
       const publishedBookTitles = new Set<string>();
-      const rawDraftTitles = new Set<string>();
+      const draftBookTitles = new Set<string>();
+      const draftTitleBestTs = new Map<string, number>();
+      const draftBookIdToTitle = new Map<string, string>();
       const mainOrWbTitles = new Set<string>();
+      const excludedEvalTitles = new Set<string>();
+      const excludedEvalBookIds: string[] = [];
       const legacyAcademyMainWbTitles = new Set<string>();
       const legacyAcademyBookIds: string[] = [];
 
@@ -526,28 +621,55 @@ async function getOrBuildWorkbenchMasterCache(
         const title = String(tb?.title || "").normalize("NFC").trim();
         const ck = String((tb as any)?.canonical_key || "").normalize("NFC").trim();
         const bid = tb?.book_id ? String(tb.book_id).trim() : "";
-        if (isLegacyAcademyMainOrWorkbookTitle(title, ck)) {
+        const status = String(tb?.edition_status || "").trim().toUpperCase();
+
+        if (isConfidentialExamText(title) || isExcludedEvalExamText(title, ck)) {
+          if (title) excludedEvalTitles.add(title);
+          if (bid) excludedEvalBookIds.push(bid);
+          continue;
+        }
+
+        const isDraft = isDraftBookRowOrTitle(title, status);
+        if (isDraft) {
+          if (title) {
+            draftBookTitles.add(title);
+            if (!NON_MAIN_OR_WB_KEYWORDS_RE.test(title)) {
+              mainOrWbTitles.add(title);
+            }
+            const tbTs = (tb as any)?.created_at
+              ? new Date((tb as any).created_at).getTime()
+              : 0;
+            const btTs = bid ? latestBatchTimeByBookId.get(bid) || 0 : 0;
+            const bestTs = Math.max(
+              Number.isFinite(tbTs) ? tbTs : 0,
+              btTs,
+              draftTitleBestTs.get(title) || 0
+            );
+            draftTitleBestTs.set(title, bestTs);
+          }
+          if (bid && title) draftBookIdToTitle.set(bid, title);
+          continue;
+        }
+
+        if (isLegacyAcademyMainOrWorkbookTitle(title, ck, status)) {
           if (title) legacyAcademyMainWbTitles.add(title);
           if (bid) legacyAcademyBookIds.push(bid);
+          continue;
         }
+
         if (!title) continue;
-        if (String(tb?.edition_status || "").toUpperCase() === "DRAFT") {
-          rawDraftTitles.add(title);
-        } else {
-          publishedBookTitles.add(title);
-          if (
-            !NON_MAIN_OR_WB_KEYWORDS_RE.test(title) &&
-            !isLegacyAcademyMainOrWorkbookTitle(title, ck)
-          ) {
-            mainOrWbTitles.add(title);
-          }
+        publishedBookTitles.add(title);
+        if (!NON_MAIN_OR_WB_KEYWORDS_RE.test(title)) {
+          mainOrWbTitles.add(title);
         }
       }
 
-      // textbook_question 에 배치된 기존 학원 주교재·워크북 소속 question_id 수집 (book_name 이 비어 있는 행까지 완전 차단)
-      const legacyAcademyMainWbQuestionIds = new Set<string>();
-      if (legacyAcademyBookIds.length > 0) {
-        const uniqueBookIds = Array.from(new Set(legacyAcademyBookIds));
+      const collectPlacementsForBookIds = async (
+        bookIds: string[],
+        onRow: (bookId: string, qidLower: string) => void
+      ) => {
+        if (bookIds.length === 0) return;
+        const uniqueBookIds = Array.from(new Set(bookIds));
         const bookChunks: string[][] = [];
         for (let i = 0; i < uniqueBookIds.length; i += 15) {
           bookChunks.push(uniqueBookIds.slice(i, i + 15));
@@ -562,7 +684,7 @@ async function getOrBuildWorkbenchMasterCache(
               while (true) {
                 let q = db
                   .from("textbook_question")
-                  .select("tq_id, question_id")
+                  .select("tq_id, book_id, question_id")
                   .in("book_id", chunk)
                   .not("question_id", "is", null)
                   .order("tq_id", { ascending: true })
@@ -571,8 +693,9 @@ async function getOrBuildWorkbenchMasterCache(
                 const { data: tqRows, error: tqErr } = await q;
                 if (tqErr || !tqRows || tqRows.length === 0) break;
                 for (const r of tqRows) {
-                  if (r?.question_id) {
-                    legacyAcademyMainWbQuestionIds.add(
+                  if (r?.question_id && r?.book_id) {
+                    onRow(
+                      String(r.book_id).trim(),
                       String(r.question_id).trim().toLowerCase()
                     );
                   }
@@ -586,18 +709,41 @@ async function getOrBuildWorkbenchMasterCache(
           }
         );
         await Promise.all(workers);
-      }
-
-      const draftBookTitles = new Set<string>();
-      rawDraftTitles.forEach((t) => {
-        if (!publishedBookTitles.has(t)) draftBookTitles.add(t);
-      });
-
-      const draftHint = {
-        draftBookTitles,
-        publishedBookTitles,
-        publishedSupersededIds: lineageInfo.publishedSupersededIds,
       };
+
+      const draftPlacedQidsAll = new Set<string>();
+      const draftPlacedByTitle = new Map<string, Set<string>>();
+      const excludedEvalQuestionIds = new Set<string>();
+      const legacyAcademyMainWbQuestionIds = new Set<string>();
+
+      await Promise.all([
+        collectPlacementsForBookIds(
+          Array.from(draftBookIdToTitle.keys()),
+          (bid, qidLower) => {
+            draftPlacedQidsAll.add(qidLower);
+            const t = draftBookIdToTitle.get(bid);
+            if (t) {
+              let set = draftPlacedByTitle.get(t);
+              if (!set) {
+                set = new Set<string>();
+                draftPlacedByTitle.set(t, set);
+              }
+              set.add(qidLower);
+            }
+          }
+        ),
+        collectPlacementsForBookIds(excludedEvalBookIds, (_bid, qidLower) => {
+          excludedEvalQuestionIds.add(qidLower);
+        }),
+        collectPlacementsForBookIds(legacyAcademyBookIds, (_bid, qidLower) => {
+          legacyAcademyMainWbQuestionIds.add(qidLower);
+        }),
+      ]);
+
+      // 개정 초안(DRAFT) 교재에서 LINK_EXISTING 으로 재사용 중인 문항은 기존 학원 교재 제외 집합에서 면제
+      draftPlacedQidsAll.forEach((qidLower) => {
+        legacyAcademyMainWbQuestionIds.delete(qidLower);
+      });
 
       const countsByCurrLeaf: Record<string, NodeCountEntry> = {};
       const countsByCurrCat: Record<string, NodeCountEntry> = {};
@@ -614,20 +760,41 @@ async function getOrBuildWorkbenchMasterCache(
         if (isMainOrWb) entry.main += 1;
       };
 
+      const exclusionCtx = {
+        publishedBookTitles,
+        draftBookTitles,
+        draftPlacedQidsAll,
+        draftPlacedByTitle,
+        excludedEvalQuestionIds,
+        legacyAcademyMainWbTitles,
+        legacyAcademyMainWbQuestionIds,
+      };
+
+      const discoveredQdbBooks = new Set<string>();
+
       for (const q of lightQuestions) {
-        if (!q || q.is_hidden === true || q.is_hidden === "Y" || q.is_hidden === "true") continue;
-        if (isConfidentialQuestionObj(q)) continue;
-        if (isDraftEditionQuestionRow(q, draftHint)) continue;
-        const qidLower = String(q.question_id || "").trim().toLowerCase();
-        if (qidLower && lineageInfo.publishedSupersededIds.has(qidLower)) continue;
+        if (shouldExcludeQuestionFromWorkbench(q, exclusionCtx, lineageInfo)) {
+          continue;
+        }
+
+        const bundleName =
+          resolveCanonicalBookBundle(q) ||
+          String(q.book_name || q.source_book_name || "").normalize("NFC").trim();
         if (
-          isLegacyAcademyMainOrWorkbookQuestion(
-            q,
-            legacyAcademyMainWbTitles,
-            legacyAcademyMainWbQuestionIds
+          bundleName &&
+          !isConfidentialExamText(bundleName) &&
+          !isExcludedEvalExamText(bundleName) &&
+          !excludedEvalTitles.has(bundleName) &&
+          !(
+            !draftBookTitles.has(bundleName) &&
+            (legacyAcademyMainWbTitles.has(bundleName) ||
+              isLegacyAcademyMainOrWorkbookTitle(bundleName))
           )
         ) {
-          continue;
+          discoveredQdbBooks.add(bundleName);
+          if (isDraftBookRowOrTitle(bundleName) && !publishedBookTitles.has(bundleName)) {
+            draftBookTitles.add(bundleName);
+          }
         }
 
         const srcKind = classifyQuestionSourceKind(q, mainOrWbTitles);
@@ -665,14 +832,49 @@ async function getOrBuildWorkbenchMasterCache(
         }
       }
 
+      const orderedDraftBookTitles = Array.from(draftBookTitles).sort((a, b) => {
+        const tsDiff = (draftTitleBestTs.get(b) || 0) - (draftTitleBestTs.get(a) || 0);
+        if (tsDiff !== 0) return tsDiff;
+        return a.localeCompare(b, "ko", { numeric: true });
+      });
+
+      const allWorkbookSet = new Set<string>([
+        ...orderedDraftBookTitles,
+        ...Array.from(publishedBookTitles),
+        ...Array.from(discoveredQdbBooks),
+      ]);
+      const availableWorkbooks = Array.from(allWorkbookSet)
+        .filter(
+          (t) =>
+            t &&
+            !isConfidentialExamText(t) &&
+            !isExcludedEvalExamText(t) &&
+            !excludedEvalTitles.has(t) &&
+            !(
+              !draftBookTitles.has(t) &&
+              (legacyAcademyMainWbTitles.has(t) || isLegacyAcademyMainOrWorkbookTitle(t))
+            )
+        )
+        .sort((a, b) => {
+          const aDraft = draftBookTitles.has(a) ? 0 : 1;
+          const bDraft = draftBookTitles.has(b) ? 0 : 1;
+          if (aDraft !== bDraft) return aDraft - bDraft;
+          if (aDraft === 0) {
+            const tsDiff = (draftTitleBestTs.get(b) || 0) - (draftTitleBestTs.get(a) || 0);
+            if (tsDiff !== 0) return tsDiff;
+          }
+          return a.localeCompare(b, "ko", { numeric: true });
+        });
+
       const built: WorkbenchMasterCache = {
         builtAt: Date.now(),
+        taxonomyVersion: masterSnap.version,
+        hasTypeColumnOnItem: masterSnap.hasTypeColumnOnItem,
+        hasCurriculumVersionOnCategory: masterSnap.hasCurriculumVersionOnCategory,
         qdbColumns,
         categories,
-        rawCategoriesForStorage: rawCats,
         catByUpper,
         items,
-        rawItemsForStorage: rawItems,
         itemByUpper,
         itemsByCatUpper,
         thinking,
@@ -682,7 +884,13 @@ async function getOrBuildWorkbenchMasterCache(
         countsByThk,
         publishedBookTitles,
         draftBookTitles,
+        orderedDraftBookTitles,
+        draftPlacedQidsAll,
+        draftPlacedByTitle,
+        availableWorkbooks,
         mainOrWbTitles,
+        excludedEvalTitles,
+        excludedEvalQuestionIds,
         legacyAcademyMainWbTitles,
         legacyAcademyMainWbQuestionIds,
       };
@@ -694,48 +902,6 @@ async function getOrBuildWorkbenchMasterCache(
   })();
 
   return holder.inflight;
-}
-
-/**
- * DB 최신 master_category / master_item 데이터를 Supabase Storage
- * `system_data/Master_Category.json` 및 `system_data/Master_Item.json` 에 즉시 동기화 업로드합니다.
- * (/taxonomy-editor, /exam/step1, /exam/step2 등 정적 JSON 우선 로더와의 100% 정합성 보장)
- */
-async function syncMasterTaxonomyStorageJson(
-  db: SupabaseClient
-): Promise<{ synced: boolean; warning?: string }> {
-  try {
-    const [freshCats, freshItems] = await Promise.all([
-      fetchAllOrderedRows(db, "master_category", "*", "category_id"),
-      fetchAllOrderedRows(db, "master_item", "*", "item_id"),
-    ]);
-
-    const catBuffer = Buffer.from(JSON.stringify(freshCats), "utf8");
-    const itemBuffer = Buffer.from(JSON.stringify(freshItems), "utf8");
-
-    const [catUp, itemUp] = await Promise.all([
-      db.storage.from("system_data").upload("Master_Category.json", catBuffer, {
-        upsert: true,
-        contentType: "application/json; charset=utf-8",
-        cacheControl: "60",
-      }),
-      db.storage.from("system_data").upload("Master_Item.json", itemBuffer, {
-        upsert: true,
-        contentType: "application/json; charset=utf-8",
-        cacheControl: "60",
-      }),
-    ]);
-
-    if (catUp.error || itemUp.error) {
-      const msg = catUp.error?.message || itemUp.error?.message || "Storage 업로드 경고";
-      console.warn("[taxonomy-workbench] Storage JSON 동기화 경고:", msg);
-      return { synced: false, warning: msg };
-    }
-    return { synced: true };
-  } catch (err: any) {
-    console.warn("[taxonomy-workbench] Storage JSON 동기화 예외:", err?.message || err);
-    return { synced: false, warning: err?.message || "Storage 동기화 실패" };
-  }
 }
 
 /**
@@ -867,11 +1033,13 @@ async function applyTaxonomyMoveBatch(params: {
   axis: "curriculum" | "thinking";
   targetCode: string | null;
   markCurated: boolean;
+  syncDerived?: boolean;
   extraNote?: string;
 }): Promise<
   | {
       ok: true;
       updatedCount: number;
+      syncedDerivedCount: number;
       resolvedPatch: Record<string, any>;
       undoSnapshots: Array<{
         questionId: string;
@@ -886,7 +1054,16 @@ async function applyTaxonomyMoveBatch(params: {
     }
   | { ok: false; status: number; error: string }
 > {
-  const { actor, cache, questionIds, axis, targetCode, markCurated, extraNote } = params;
+  const {
+    actor,
+    cache,
+    questionIds,
+    axis,
+    targetCode,
+    markCurated,
+    syncDerived = true,
+    extraNote,
+  } = params;
   const cleanIds = Array.from(
     new Set((questionIds || []).map((id) => String(id || "").trim()).filter(Boolean))
   );
@@ -969,6 +1146,7 @@ async function applyTaxonomyMoveBatch(params: {
   }
 
   // 기존 문항 스냅샷 조회 (Undo 복원 및 raw_source_tags 안전 병합용)
+  const explicitIdSet = new Set(cleanIds);
   const beforeMap = new Map<string, Record<string, any>>();
   for (let i = 0; i < cleanIds.length; i += 150) {
     const chunk = cleanIds.slice(i, i + 150);
@@ -984,6 +1162,38 @@ async function applyTaxonomyMoveBatch(params: {
     }
   }
 
+  // source_question_id 로 연결된 파생 복제·AI 쌍둥이/유사 문항 자동 탐색 (원본 분류 이동 시 동반 동기화 + Ctrl+Z 동시 복원)
+  const derivedSyncIds: string[] = [];
+  if (
+    syncDerived &&
+    (cache.qdbColumns.size === 0 || cache.qdbColumns.has("source_question_id"))
+  ) {
+    for (let i = 0; i < cleanIds.length; i += 150) {
+      const chunk = cleanIds.slice(i, i + 150);
+      const { data: dRows, error: dErr } = await actor.db
+        .from("question_db")
+        .select("*")
+        .in("source_question_id", chunk);
+      if (dErr) {
+        // 마이그레이션 적용 전 환경에서는 파생 자동 동기화만 조용히 생략
+        break;
+      }
+      for (const dRow of dRows || []) {
+        if (!dRow?.question_id) continue;
+        if (dRow.is_hidden === true || dRow.is_hidden === "Y" || dRow.is_hidden === "true") {
+          continue;
+        }
+        if (isConfidentialQuestionObj(dRow)) continue;
+        const dId = String(dRow.question_id).trim();
+        if (!dId || explicitIdSet.has(dId) || beforeMap.has(dId)) continue;
+        beforeMap.set(dId, dRow);
+        derivedSyncIds.push(dId);
+      }
+    }
+  }
+
+  const allTargetIds = [...cleanIds, ...derivedSyncIds];
+
   const undoSnapshots: Array<{
     questionId: string;
     taxonomy_id: string | null;
@@ -997,10 +1207,12 @@ async function applyTaxonomyMoveBatch(params: {
 
   const nowIso = new Date().toISOString();
   let updatedCount = 0;
+  let syncedDerivedCount = 0;
 
-  for (const qid of cleanIds) {
+  for (const qid of allTargetIds) {
     const beforeRow = beforeMap.get(qid);
     if (!beforeRow) continue;
+    const isExplicitTarget = explicitIdSet.has(qid);
 
     undoSnapshots.push({
       questionId: qid,
@@ -1014,14 +1226,27 @@ async function applyTaxonomyMoveBatch(params: {
     });
 
     const perRowPatch: Record<string, any> = { ...basePatch };
-    if (markCurated) {
-      perRowPatch.raw_source_tags = mergeRawSourceTags(beforeRow.raw_source_tags, {
-        taxonomy_curated: {
-          curated: true,
-          at: nowIso,
-          by: actor.name,
-        },
-      });
+    if (isExplicitTarget) {
+      // 명시적으로 새 분류로 이동한 문항은 보류(재분류 후보) 상태를 자동 해소하며, markCurated 시 확정 도장도 함께 기록
+      const hadHold =
+        beforeRow.raw_source_tags &&
+        typeof beforeRow.raw_source_tags === "object" &&
+        !Array.isArray(beforeRow.raw_source_tags) &&
+        Boolean((beforeRow.raw_source_tags as any)?.taxonomy_hold?.held);
+      if (markCurated || hadHold) {
+        perRowPatch.raw_source_tags = mergeRawSourceTags(beforeRow.raw_source_tags, {
+          ...(markCurated
+            ? {
+                taxonomy_curated: {
+                  curated: true,
+                  at: nowIso,
+                  by: actor.name,
+                },
+              }
+            : {}),
+          taxonomy_hold: undefined,
+        });
+      }
     }
 
     const updRes = await executeAuditedQuestionUpdate({
@@ -1032,7 +1257,7 @@ async function applyTaxonomyMoveBatch(params: {
       sourceScreen: "/taxonomy-workbench",
       sourceLabel: "분류 정밀 워크벤치",
       changeKind: "TAXONOMY_EDIT",
-      actionLabel,
+      actionLabel: isExplicitTarget ? actionLabel : `${actionLabel} (출처 원본 연동 동기화)`,
       extraNote,
     });
 
@@ -1066,6 +1291,9 @@ async function applyTaxonomyMoveBatch(params: {
     } catch {}
 
     updatedCount += 1;
+    if (!isExplicitTarget) {
+      syncedDerivedCount += 1;
+    }
   }
 
   // 카운트 캐시는 다음 조회 시 최신 반영되도록 무효화
@@ -1074,6 +1302,7 @@ async function applyTaxonomyMoveBatch(params: {
   return {
     ok: true,
     updatedCount,
+    syncedDerivedCount,
     resolvedPatch: {
       ...basePatch,
       ...(markCurated
@@ -1118,7 +1347,25 @@ export async function GET(req: NextRequest) {
   try {
     if (action === "bootstrap") {
       const forceRefresh = searchParams.get("refresh") === "1";
-      const cache = await getOrBuildWorkbenchMasterCache(db, forceRefresh);
+      const [cache, lineageInfo, heldProbe] = await Promise.all([
+        getOrBuildWorkbenchMasterCache(db, forceRefresh),
+        fetchSupersededLineageInfo(db),
+        db
+          .from("question_db")
+          .select(
+            "question_id, book_name, source_book_name, pdf_source, derivation_type, problem_type, question_number, is_hidden, raw_source_tags"
+          )
+          .contains("raw_source_tags", JSON.stringify({ taxonomy_hold: { held: true } }))
+          .limit(1000),
+      ]);
+
+      const heldIds: string[] = [];
+      for (const hr of heldProbe.data || []) {
+        if (shouldExcludeQuestionFromWorkbench(hr, cache, lineageInfo)) continue;
+        const qid = String(hr?.question_id || "").trim();
+        if (qid) heldIds.push(qid);
+      }
+
       return NextResponse.json({
         success: true,
         actor: {
@@ -1127,15 +1374,323 @@ export async function GET(req: NextRequest) {
           isSuperAdmin: authRes.actor.isStrictSuperAdmin,
           canEdit: authRes.perms.edit,
         },
+        taxonomyVersion: cache.taxonomyVersion,
         categories: cache.categories,
         items: cache.items,
         thinking: cache.thinking,
-        excludedBookTitles: Array.from(cache.legacyAcademyMainWbTitles),
+        workbooks: cache.availableWorkbooks,
+        draftBookTitles: cache.orderedDraftBookTitles,
+        excludedBookTitles: Array.from(
+          new Set([...cache.legacyAcademyMainWbTitles, ...cache.excludedEvalTitles])
+        ),
+        heldCount: heldIds.length,
+        heldIds,
         counts: {
           byCurrLeaf: cache.countsByCurrLeaf,
           byCurrCat: cache.countsByCurrCat,
           byThk: cache.countsByThk,
         },
+      });
+    }
+
+    if (action === "held_questions") {
+      const [cache, lineageInfo, heldRes] = await Promise.all([
+        getOrBuildWorkbenchMasterCache(db, false),
+        fetchSupersededLineageInfo(db),
+        db
+          .from("question_db")
+          .select("*")
+          .contains("raw_source_tags", JSON.stringify({ taxonomy_hold: { held: true } }))
+          .order("updated_at", { ascending: false })
+          .limit(1000),
+      ]);
+
+      if (heldRes.error) {
+        return NextResponse.json(
+          { success: false, error: heldRes.error.message },
+          { status: 500 }
+        );
+      }
+
+      const validHeld: Record<string, any>[] = [];
+      for (const row of heldRes.data || []) {
+        if (shouldExcludeQuestionFromWorkbench(row, cache, lineageInfo)) continue;
+        validHeld.push({ ...row });
+      }
+
+      // 수록(textbook_question) 위치 및 ingest 고해상도 크롭 이미지 보강
+      const heldIds = validHeld
+        .map((q) => String(q.question_id || "").trim())
+        .filter(Boolean);
+      if (heldIds.length > 0) {
+        const tqByQidLower = new Map<string, Record<string, any>>();
+        for (let i = 0; i < heldIds.length; i += 150) {
+          const chunk = heldIds.slice(i, i + 150);
+          const { data: tqRows } = await db
+            .from("textbook_question")
+            .select(
+              "question_id, page_number, question_number, sub_num, sub_sub_num, sort_order, raw_metadata"
+            )
+            .in("question_id", chunk);
+          for (const pl of tqRows || []) {
+            if (!pl?.question_id) continue;
+            const k = String(pl.question_id).trim().toLowerCase();
+            // ingest 이미지가 있는 배치를 우선 채택
+            const prev = tqByQidLower.get(k);
+            const hasIngest =
+              pl.raw_metadata &&
+              typeof pl.raw_metadata === "object" &&
+              typeof (pl.raw_metadata as any).image_url === "string" &&
+              String((pl.raw_metadata as any).image_url).includes("ingest/");
+            if (!prev || hasIngest) {
+              tqByQidLower.set(k, pl);
+            }
+          }
+        }
+
+        for (const q of validHeld) {
+          const pl = tqByQidLower.get(String(q.question_id || "").trim().toLowerCase());
+          if (!pl) continue;
+          if (Number(pl.sort_order) > 0) q._tq_sort_order = Number(pl.sort_order);
+          if (Number(pl.page_number) > 0) q._tq_page_number = Number(pl.page_number);
+          if (pl.question_number != null) q._tq_question_number = pl.question_number;
+          if (pl.sub_num != null) q._tq_sub_num = pl.sub_num;
+          if (pl.sub_sub_num != null) q._tq_sub_sub_num = pl.sub_sub_num;
+          const rm =
+            pl.raw_metadata && typeof pl.raw_metadata === "object" && !Array.isArray(pl.raw_metadata)
+              ? pl.raw_metadata
+              : null;
+          if (
+            rm &&
+            !rm._dropped_images &&
+            !rm.image_deleted &&
+            typeof rm.image_url === "string" &&
+            rm.image_url.trim().includes("ingest/") &&
+            !String(q.image_url || "").includes("ingest/")
+          ) {
+            q.image_url = rm.image_url.trim();
+            if (!rm.image_2_deleted && typeof rm.image_2_url === "string") {
+              q.image_2_url = rm.image_2_url.trim() || null;
+            }
+            if (rm.image_box) q.image_box = rm.image_box;
+            if (rm.image_2_box) q.image_2_box = rm.image_2_box;
+          }
+        }
+      }
+
+      await hydrateMemberImagesServer(db, validHeld);
+
+      // 가장 최근에 보류(재분류 후보)로 담은 순서대로 정렬
+      validHeld.sort((a, b) => {
+        const getHoldTs = (r: Record<string, any>): number => {
+          const tags = r.raw_source_tags;
+          const at =
+            tags && typeof tags === "object" && !Array.isArray(tags)
+              ? (tags as any)?.taxonomy_hold?.at
+              : null;
+          const ts = at ? new Date(at).getTime() : 0;
+          return Number.isFinite(ts) ? ts : 0;
+        };
+        const diff = getHoldTs(b) - getHoldTs(a);
+        if (diff !== 0) return diff;
+        const ba = String(a.book_name || a.source_book_name || "");
+        const bb = String(b.book_name || b.source_book_name || "");
+        return ba.localeCompare(bb, "ko", { numeric: true });
+      });
+
+      return NextResponse.json({
+        success: true,
+        questions: validHeld,
+        heldCount: validHeld.length,
+      });
+    }
+
+    if (action === "book_questions") {
+      const cleanBook = String(searchParams.get("book") || "")
+        .normalize("NFC")
+        .trim();
+      if (!cleanBook) {
+        return NextResponse.json(
+          { success: false, error: "조회할 교재명이 비어 있습니다." },
+          { status: 400 }
+        );
+      }
+      if (isConfidentialExamText(cleanBook) || isExcludedEvalExamText(cleanBook)) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "⛔ 입학테스트·진단평가·중간평가·분기평가는 분류 정밀 워크벤치에서 노출되지 않습니다.",
+          },
+          { status: 403 }
+        );
+      }
+
+      const [cache, lineageInfo, tbRes] = await Promise.all([
+        getOrBuildWorkbenchMasterCache(db, false),
+        fetchSupersededLineageInfo(db),
+        db
+          .from("textbook")
+          .select("book_id, title, edition_status, canonical_key, created_at")
+          .eq("title", cleanBook)
+          .order("created_at", { ascending: false }),
+      ]);
+
+      const tbRows = tbRes.data || [];
+      const draftTbRows = tbRows.filter((t: any) =>
+        isDraftBookRowOrTitle(cleanBook, t?.edition_status)
+      );
+      const isDraftTarget =
+        draftTbRows.length > 0 ||
+        cache.draftBookTitles.has(cleanBook) ||
+        isDraftBookRowOrTitle(cleanBook);
+
+      if (
+        !isDraftTarget &&
+        (cache.legacyAcademyMainWbTitles.has(cleanBook) ||
+          isLegacyAcademyMainOrWorkbookTitle(cleanBook))
+      ) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: "⛔ 기존 학원의 주교재 및 워크북은 분류 정밀 워크벤치에서 노출되지 않습니다.",
+          },
+          { status: 403 }
+        );
+      }
+
+      const targetTbRows = draftTbRows.length > 0 ? draftTbRows : tbRows;
+      const bookIds = targetTbRows
+        .map((t: any) => (t?.book_id ? String(t.book_id).trim() : ""))
+        .filter(Boolean);
+
+      const placementsByQid = new Map<string, Record<string, any>>();
+      if (bookIds.length > 0) {
+        let fromPl = 0;
+        while (true) {
+          const { data: plRows } = await db
+            .from("textbook_question")
+            .select(
+              "question_id, page_number, question_number, sub_num, sub_sub_num, sort_order, corner_name, raw_metadata"
+            )
+            .in("book_id", bookIds)
+            .range(fromPl, fromPl + 999);
+          if (plRows && plRows.length > 0) {
+            for (const pl of plRows) {
+              if (pl?.question_id) {
+                placementsByQid.set(String(pl.question_id).trim().toLowerCase(), pl);
+              }
+            }
+          }
+          if (!plRows || plRows.length < 1000) break;
+          fromPl += 1000;
+        }
+      }
+
+      const applyPlacement = (q: Record<string, any>) => {
+        const pl = placementsByQid.get(String(q?.question_id || "").trim().toLowerCase());
+        if (!pl) return;
+        if (Number(pl.sort_order) > 0) q._tq_sort_order = Number(pl.sort_order);
+        if (Number(pl.page_number) > 0) q._tq_page_number = Number(pl.page_number);
+        if (pl.question_number != null) q._tq_question_number = pl.question_number;
+        if (pl.sub_num != null) q._tq_sub_num = pl.sub_num;
+        if (pl.sub_sub_num != null) q._tq_sub_sub_num = pl.sub_sub_num;
+        const rm =
+          pl.raw_metadata && typeof pl.raw_metadata === "object" && !Array.isArray(pl.raw_metadata)
+            ? pl.raw_metadata
+            : null;
+        if (
+          rm &&
+          !rm._dropped_images &&
+          !rm.image_deleted &&
+          typeof rm.image_url === "string" &&
+          rm.image_url.trim().includes("ingest/") &&
+          !String(q.image_url || "").includes("ingest/")
+        ) {
+          q.image_url = rm.image_url.trim();
+          if (!rm.image_2_deleted && typeof rm.image_2_url === "string") {
+            q.image_2_url = rm.image_2_url.trim() || null;
+          }
+          if (rm.image_box) q.image_box = rm.image_box;
+          if (rm.image_2_box) q.image_2_box = rm.image_2_box;
+        }
+      };
+
+      const byQidLower = new Map<string, Record<string, any>>();
+      const placedIds = Array.from(placementsByQid.values())
+        .map((pl) => String(pl?.question_id || "").trim())
+        .filter(Boolean);
+
+      for (let i = 0; i < placedIds.length; i += 150) {
+        const chunk = placedIds.slice(i, i + 150);
+        const { data: qRows } = await db
+          .from("question_db")
+          .select("*")
+          .in("question_id", chunk);
+        for (const q of qRows || []) {
+          if (!q?.question_id || q.is_hidden === true || q.is_hidden === "Y" || q.is_hidden === "true") {
+            continue;
+          }
+          if (isConfidentialQuestionObj(q)) continue;
+          if (isExcludedEvalExamQuestion(q, cache.excludedEvalQuestionIds)) continue;
+          const k = String(q.question_id).trim().toLowerCase();
+          const copy = { ...q };
+          applyPlacement(copy);
+          byQidLower.set(k, copy);
+        }
+      }
+
+      // 원고 인제스트로 수록(textbook_question)이 관리되는 초안(DRAFT) 교재는 textbook_question 만 정본으로 삼아 고아 문항 혼입 방지
+      const isManagedDraft = isDraftTarget && placementsByQid.size > 0;
+      if (!isManagedDraft) {
+        const fetchByCol = async (col: "book_name" | "source_book_name") => {
+          const out: Record<string, any>[] = [];
+          let from = 0;
+          while (true) {
+            const { data } = await db
+              .from("question_db")
+              .select("*")
+              .eq(col, cleanBook)
+              .range(from, from + 999);
+            if (data && data.length > 0) out.push(...data);
+            if (!data || data.length < 1000) break;
+            from += 1000;
+          }
+          return out;
+        };
+
+        let directRows = await fetchByCol("book_name");
+        if (directRows.length === 0) {
+          directRows = await fetchByCol("source_book_name");
+        }
+        for (const q of directRows) {
+          if (!q?.question_id) continue;
+          const k = String(q.question_id).trim().toLowerCase();
+          if (byQidLower.has(k)) continue;
+          if (!placementsByQid.has(k) && shouldExcludeQuestionFromWorkbench(q, cache, lineageInfo)) {
+            continue;
+          }
+          const copy = { ...q };
+          applyPlacement(copy);
+          byQidLower.set(k, copy);
+        }
+      }
+
+      const placedSet = new Set<string>(Array.from(placementsByQid.keys()));
+      const filtered = filterLatestQuestionsForBook(Array.from(byQidLower.values()), {
+        targetBook: cleanBook,
+        placedQidSet: placedSet,
+        isManagedDraft,
+        supersededIds: isDraftTarget ? null : lineageInfo.publishedSupersededIds,
+      });
+
+      await hydrateMemberImagesServer(db, filtered.latestRows);
+      const sorted = sortQuestionsList(filtered.latestRows);
+
+      return NextResponse.json({
+        success: true,
+        book: cleanBook,
+        isDraft: isDraftTarget,
+        questions: sorted,
       });
     }
 
@@ -1161,6 +1716,7 @@ export async function GET(req: NextRequest) {
       const selectCols = [
         "question_id",
         "origin_question_id",
+        "source_question_id",
         "book_name",
         "source_book_name",
         "pdf_source",
@@ -1247,33 +1803,16 @@ export async function GET(req: NextRequest) {
       }
 
       const results = await Promise.all(queries);
-      const draftHint = {
-        draftBookTitles: cache.draftBookTitles,
-        publishedBookTitles: cache.publishedBookTitles,
-        publishedSupersededIds: lineageInfo.publishedSupersededIds,
-      };
 
       const deduped = new Map<string, Record<string, any>>();
       for (const res of results) {
         if (res.error || !Array.isArray(res.data)) continue;
         for (const row of res.data) {
-          if (!row || row.is_hidden === true || row.is_hidden === "Y" || row.is_hidden === "true") {
+          if (shouldExcludeQuestionFromWorkbench(row, cache, lineageInfo)) {
             continue;
           }
-          if (isConfidentialQuestionObj(row)) continue;
-          if (isDraftEditionQuestionRow(row, draftHint)) continue;
           const qid = String(row.question_id || "").trim();
           if (!qid) continue;
-          if (lineageInfo.publishedSupersededIds.has(qid.toLowerCase())) continue;
-          if (
-            isLegacyAcademyMainOrWorkbookQuestion(
-              row,
-              cache.legacyAcademyMainWbTitles,
-              cache.legacyAcademyMainWbQuestionIds
-            )
-          ) {
-            continue;
-          }
 
           // item_id 가 다른 세부유형으로 이미 확정되어 있는데 과거 taxonomy_id 만 남아 걸린 행은 정확도를 위해 제외
           if (axis === "curriculum" && !includeChildren && cache.itemByUpper.has(rawCode)) {
@@ -1402,6 +1941,7 @@ export async function POST(req: NextRequest) {
           ? null
           : String(body.targetCode).trim();
       const markCurated = body.markCurated !== false;
+      const syncDerived = body.syncDerived !== false;
 
       const moveRes = await applyTaxonomyMoveBatch({
         actor,
@@ -1410,6 +1950,7 @@ export async function POST(req: NextRequest) {
         axis,
         targetCode,
         markCurated,
+        syncDerived,
         extraNote: typeof body.note === "string" ? body.note.trim() : undefined,
       });
 
@@ -1423,6 +1964,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         updatedCount: moveRes.updatedCount,
+        syncedDerivedCount: moveRes.syncedDerivedCount,
         resolvedPatch: moveRes.resolvedPatch,
         undoSnapshots: moveRes.undoSnapshots,
       });
@@ -1465,6 +2007,8 @@ export async function POST(req: NextRequest) {
       for (const row of rows || []) {
         const nextTags = mergeRawSourceTags(row.raw_source_tags, {
           taxonomy_curated: curatedObj,
+          // 분류를 확정하면 기존 보류(재분류 후보) 상태는 자동 해제
+          ...(curated ? { taxonomy_hold: undefined } : {}),
         });
         const patchRes = await applyInPlaceQuestionDbPatch({
           db,
@@ -1484,6 +2028,83 @@ export async function POST(req: NextRequest) {
         success: true,
         curated,
         curatedMeta: curatedObj || null,
+        updatedCount: (rows || []).length,
+      });
+    }
+
+    // 2-2) 재분류 후보 보류(담기) · 보류 해제 토글
+    if (action === "toggle_hold") {
+      const questionIds: string[] = Array.isArray(body.questionIds)
+        ? body.questionIds
+        : body.questionId
+          ? [body.questionId]
+          : [];
+      const cleanIds = Array.from(
+        new Set(questionIds.map((id) => String(id || "").trim()).filter(Boolean))
+      );
+      const held = body.held !== false;
+      const axis = body.axis === "thinking" ? "thinking" : "curriculum";
+      const source = typeof body.source === "string" ? body.source.trim() : "focus";
+      const reason =
+        typeof body.reason === "string" && body.reason.trim()
+          ? body.reason.trim().slice(0, 120)
+          : undefined;
+
+      if (cleanIds.length === 0) {
+        return NextResponse.json(
+          { success: false, error: "보류 처리할 문항 ID가 없습니다." },
+          { status: 400 }
+        );
+      }
+
+      const { data: rows, error: fetchErr } = await db
+        .from("question_db")
+        .select("*")
+        .in("question_id", cleanIds);
+      if (fetchErr) {
+        return NextResponse.json(
+          { success: false, error: fetchErr.message },
+          { status: 500 }
+        );
+      }
+
+      const nowIso = new Date().toISOString();
+      const holdObj = held
+        ? {
+            held: true,
+            at: nowIso,
+            by: actor.name,
+            axis,
+            source,
+            ...(reason ? { reason } : {}),
+          }
+        : undefined;
+
+      for (const row of rows || []) {
+        const nextTags = mergeRawSourceTags(row.raw_source_tags, {
+          taxonomy_hold: holdObj,
+          // 재분류 후보로 보류할 때는 기존 확정 도장을 해제하여 상태 충돌 방지
+          ...(held ? { taxonomy_curated: undefined } : {}),
+        });
+        const patchRes = await applyInPlaceQuestionDbPatch({
+          db,
+          questionId: String(row.question_id),
+          beforeRow: row,
+          updateData: { raw_source_tags: nextTags },
+        });
+        if (!patchRes.ok) {
+          return NextResponse.json(
+            { success: false, error: patchRes.error },
+            { status: 500 }
+          );
+        }
+      }
+
+      return NextResponse.json({
+        success: true,
+        held,
+        holdMeta: holdObj || null,
+        updatedIds: cleanIds,
         updatedCount: (rows || []).length,
       });
     }
@@ -1625,15 +2246,14 @@ export async function POST(req: NextRequest) {
         const isE12Style =
           !parentCat.depth6 || /^E[12]\d/i.test(parentCat.category_id);
 
-        const sampleItem = cache.rawItemsForStorage[0] || {};
         const newItemRow: Record<string, any> = {
           item_id: newItemId,
           category_id: parentCat.category_id,
           depth6: isE12Style ? leafTitle : parentCat.depth6 || null,
           depth8: isE12Style ? null : leafTitle,
         };
-        if ("type" in sampleItem) {
-          newItemRow.type = sampleItem.type ?? null;
+        if (cache.hasTypeColumnOnItem) {
+          newItemRow.type = null;
         }
 
         const { error: insErr } = await db.from("master_item").insert([newItemRow]);
@@ -1644,7 +2264,6 @@ export async function POST(req: NextRequest) {
           );
         }
 
-        const storageSync = await syncMasterTaxonomyStorageJson(db);
         invalidateAllServerTaxonomyCaches();
 
         let moveResult: any = null;
@@ -1674,8 +2293,6 @@ export async function POST(req: NextRequest) {
             depth8: newItemRow.depth8,
             type: newItemRow.type ?? null,
           },
-          storageSynced: storageSync.synced,
-          storageWarning: storageSync.warning || null,
           moveResult,
         });
       }
@@ -1773,7 +2390,6 @@ export async function POST(req: NextRequest) {
           nextD7,
         ].filter(Boolean);
 
-        const rawSampleCat = cache.rawCategoriesForStorage[0] || {};
         const newCatDbRow: Record<string, any> = {
           category_id: newCategoryId,
           depth1: tplCat.depth1,
@@ -1785,7 +2401,7 @@ export async function POST(req: NextRequest) {
           depth7: nextD7 || null,
           full_path: fullPathParts.join(" > "),
         };
-        if ("curriculum_version" in rawSampleCat) {
+        if (cache.hasCurriculumVersionOnCategory) {
           newCatDbRow.curriculum_version = tplCat.curriculum_version || "2022";
         }
 
@@ -1831,7 +2447,6 @@ export async function POST(req: NextRequest) {
           min_grade_code: inferGradeCodeFromCurrCode(newCategoryId),
         });
 
-        const storageSync = await syncMasterTaxonomyStorageJson(db);
         invalidateAllServerTaxonomyCaches();
 
         let moveResult: any = null;
@@ -1854,8 +2469,6 @@ export async function POST(req: NextRequest) {
           createdKind: "curriculum_category_and_item",
           createdCategoryId: newCategoryId,
           createdCode: newItemId,
-          storageSynced: storageSync.synced,
-          storageWarning: storageSync.warning || null,
           moveResult,
         });
       }
@@ -2133,13 +2746,11 @@ export async function POST(req: NextRequest) {
             .eq("taxonomy_id", hitItem.item_id);
         } catch {}
 
-        const storageSync = await syncMasterTaxonomyStorageJson(db);
         invalidateAllServerTaxonomyCaches();
         return NextResponse.json({
           success: true,
           code: hitItem.item_id,
           newTitle,
-          storageSynced: storageSync.synced,
         });
       }
 
@@ -2181,13 +2792,11 @@ export async function POST(req: NextRequest) {
           .update({ taxonomy_name: newTitle })
           .eq("taxonomy_id", hitCat.category_id);
 
-        const storageSync = await syncMasterTaxonomyStorageJson(db);
         invalidateAllServerTaxonomyCaches();
         return NextResponse.json({
           success: true,
           code: hitCat.category_id,
           newTitle,
-          storageSynced: storageSync.synced,
         });
       }
 
@@ -2308,12 +2917,10 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const storageSync = await syncMasterTaxonomyStorageJson(db);
       invalidateAllServerTaxonomyCaches();
       return NextResponse.json({
         success: true,
         deletedCode: hitItem.item_id,
-        storageSynced: storageSync.synced,
       });
     }
 

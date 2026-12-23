@@ -24,8 +24,30 @@ export type RecentQuestionCategory =
   | "MANUAL_ADD"
   | "CLONE";
 
-const QUESTION_SELECT_COLS =
+const QUESTION_SELECT_COLS_BASE =
   "question_id, parent_question_id, origin_question_id, book_name, source_book_name, pdf_source, final_printed_page, detected_page_num, question_number, sub_num, question, question_2, options, answer, explanation, solution, step_1_concept, step_2_approach, step_3_process, step_4_conclusion, image_url, image_2_url, answer_image_url, answer_image_2_url, image_box, image_2_box, answer_image_box, difficulty, taxonomy_id, taxonomy_name, derivation_type, raw_source_tags, is_human_verified, created_at, updated_at, is_hidden";
+
+const QUESTION_SELECT_COLS_WITH_SOURCE = `source_question_id, ${QUESTION_SELECT_COLS_BASE}`;
+
+let cachedHasSourceQuestionIdCol: boolean | null = null;
+let cachedSourceColCheckedAt = 0;
+
+async function detectHasSourceQuestionIdCol(db: SupabaseClient): Promise<boolean> {
+  if (cachedHasSourceQuestionIdCol === true) return true;
+  if (
+    cachedHasSourceQuestionIdCol === false &&
+    Date.now() - cachedSourceColCheckedAt < 60_000
+  ) {
+    return false;
+  }
+  const { error } = await db
+    .from("question_db")
+    .select("source_question_id")
+    .limit(1);
+  cachedSourceColCheckedAt = Date.now();
+  cachedHasSourceQuestionIdCol = !error;
+  return cachedHasSourceQuestionIdCol;
+}
 
 const TWIN_QNUM_SUFFIX_RE = /-(?:TWIN|SIMILAR|T|S)\d+$/i;
 const COMPANION_TWIN_BOOK_SUFFIX_RE = /\s*(?:쌍둥이|유사|TWIN|SIMILAR)\s*$/i;
@@ -154,8 +176,14 @@ function resolveSourceHint(row: any): SourceRefHint {
   const legacy = extractLegacyStringSourceHint(row?.raw_source_tags);
 
   const directUuid = String(
-    gf?.question_id || row?.parent_question_id || row?.origin_question_id || ""
-  ).trim();
+    row?.source_question_id ||
+      gf?.question_id ||
+      row?.parent_question_id ||
+      row?.origin_question_id ||
+      ""
+  )
+    .trim()
+    .replace(/_added_\d+$/i, "");
   const validUuid =
     directUuid && directUuid.toLowerCase() !== "null" && directUuid.length >= 8
       ? directUuid
@@ -483,40 +511,59 @@ export async function GET(req: NextRequest) {
       // 감사 로그 미존재 시에도 question_db 자체 메타만으로 정상 동작
     }
 
+    const hasSourceCol = await detectHasSourceQuestionIdCol(db);
+    const selectCols: string = hasSourceCol
+      ? QUESTION_SELECT_COLS_WITH_SOURCE
+      : QUESTION_SELECT_COLS_BASE;
+
     // 2) 신규 생성·추가 후보 문항들을 병렬로 빠르게 수집 (최신 생성순 nullslast)
-    const [derivedRes, derivedBankRes, newNumRes, taggedRes, auditDbRes] =
-      await Promise.all([
-        db
-          .from("question_db")
-          .select(QUESTION_SELECT_COLS)
-          .or("derivation_type.not.is.null,parent_question_id.not.is.null")
-          .order("created_at", { ascending: false, nullsFirst: false })
-          .limit(800),
-        db
-          .from("question_db")
-          .select(QUESTION_SELECT_COLS)
-          .eq("book_name", "문제은행 (파생)")
-          .order("created_at", { ascending: false, nullsFirst: false })
-          .limit(500),
-        db
-          .from("question_db")
-          .select(QUESTION_SELECT_COLS)
-          .eq("question_number", "NEW")
-          .order("created_at", { ascending: false, nullsFirst: false })
-          .limit(200),
-        db
-          .from("question_db")
-          .select(QUESTION_SELECT_COLS)
-          .not("raw_source_tags", "is", null)
-          .order("created_at", { ascending: false, nullsFirst: false })
-          .limit(600),
-        auditQuestionIds.length > 0
-          ? db
-              .from("question_db")
-              .select(QUESTION_SELECT_COLS)
-              .in("question_id", auditQuestionIds.slice(0, 150))
-          : Promise.resolve({ data: [] as any[] }),
-      ]);
+    const [
+      derivedRes,
+      derivedBankRes,
+      newNumRes,
+      taggedRes,
+      sourceLinkedRes,
+      auditDbRes,
+    ] = await Promise.all([
+      db
+        .from("question_db")
+        .select<string, any>(selectCols)
+        .or("derivation_type.not.is.null,parent_question_id.not.is.null")
+        .order("created_at", { ascending: false, nullsFirst: false })
+        .limit(800),
+      db
+        .from("question_db")
+        .select<string, any>(selectCols)
+        .eq("book_name", "문제은행 (파생)")
+        .order("created_at", { ascending: false, nullsFirst: false })
+        .limit(500),
+      db
+        .from("question_db")
+        .select<string, any>(selectCols)
+        .eq("question_number", "NEW")
+        .order("created_at", { ascending: false, nullsFirst: false })
+        .limit(200),
+      db
+        .from("question_db")
+        .select<string, any>(selectCols)
+        .not("raw_source_tags", "is", null)
+        .order("created_at", { ascending: false, nullsFirst: false })
+        .limit(600),
+      hasSourceCol
+        ? db
+            .from("question_db")
+            .select<string, any>(selectCols)
+            .not("source_question_id", "is", null)
+            .order("created_at", { ascending: false, nullsFirst: false })
+            .limit(600)
+        : Promise.resolve({ data: [] as any[] }),
+      auditQuestionIds.length > 0
+        ? db
+            .from("question_db")
+            .select<string, any>(selectCols)
+            .in("question_id", auditQuestionIds.slice(0, 150))
+        : Promise.resolve({ data: [] as any[] }),
+    ]);
 
     const mergedById = new Map<string, any>();
     for (const list of [
@@ -524,6 +571,7 @@ export async function GET(req: NextRequest) {
       derivedBankRes.data,
       newNumRes.data,
       taggedRes.data,
+      sourceLinkedRes.data,
       auditDbRes.data,
     ]) {
       for (const row of list || []) {
@@ -682,7 +730,7 @@ export async function GET(req: NextRequest) {
         const chunk = uuidArr.slice(i, i + 100);
         const { data: srcRows } = await db
           .from("question_db")
-          .select(QUESTION_SELECT_COLS)
+          .select<string, any>(selectCols)
           .in("question_id", chunk);
         for (const sr of srcRows || []) {
           if (!sr || isConfidentialQuestionObj(sr)) continue;
@@ -710,12 +758,12 @@ export async function GET(req: NextRequest) {
         await Promise.all([
           db
             .from("question_db")
-            .select(QUESTION_SELECT_COLS)
+            .select<string, any>(selectCols)
             .in("book_name", booksArr)
             .limit(3000),
           db
             .from("question_db")
-            .select(QUESTION_SELECT_COLS)
+            .select<string, any>(selectCols)
             .in("source_book_name", booksArr)
             .limit(3000),
         ]);

@@ -493,6 +493,19 @@ export async function POST(req: NextRequest) {
 
       const newQid = generateUUID();
       const nowIso = new Date().toISOString();
+      const srcTags = parseJsonObject(srcRow.raw_source_tags);
+      const rawFlattenedSource = String(
+        srcRow.source_question_id || srcTags?.generated_from?.question_id || sourceQuestionId
+      )
+        .trim()
+        .replace(/_added_\d+$/i, "");
+      const rootSourceId =
+        rawFlattenedSource &&
+        !["null", "undefined", "none"].includes(rawFlattenedSource.toLowerCase()) &&
+        rawFlattenedSource !== newQid
+          ? rawFlattenedSource
+          : sourceQuestionId;
+
       const origBook =
         sourceBookName ||
         String(srcRow.book_name || srcRow.source_book_name || "").normalize("NFC").trim();
@@ -505,6 +518,7 @@ export async function POST(req: NextRequest) {
       const newRow: Record<string, any> = {
         question_id: newQid,
         parent_question_id: null,
+        source_question_id: rootSourceId,
         book_name: "문제은행 (파생)",
         source_book_name: "문제은행 (파생)",
         detected_page_num: srcRow.detected_page_num || 0,
@@ -532,11 +546,14 @@ export async function POST(req: NextRequest) {
         image_2_box: image2Box ? (typeof image2Box === "string" ? image2Box : JSON.stringify(image2Box)) : null,
         raw_source_tags: {
           generated_from: {
-            question_id: sourceQuestionId,
+            question_id: rootSourceId,
             book_name: origBook || null,
             page: origPage,
             question_number: cleanQNum,
           },
+          ...(rootSourceId !== sourceQuestionId
+            ? { cropped_via_question_id: sourceQuestionId }
+            : {}),
           generated_by: "HUMAN_CROP",
           origin_method: "MANUAL_CROP",
           twin_type: twinKind,
@@ -545,10 +562,17 @@ export async function POST(req: NextRequest) {
         updated_at: nowIso,
       };
 
-      let { error: insErr } = await authRes.actor.db.from("question_db").insert([newRow]);
-      if (insErr && String(insErr.message || "").includes("item_id")) {
-        const fallbackRow = { ...newRow, item_id: null };
-        insErr = (await authRes.actor.db.from("question_db").insert([fallbackRow])).error;
+      let workingNewRow: Record<string, any> = { ...newRow };
+      let { error: insErr } = await authRes.actor.db.from("question_db").insert([workingNewRow]);
+      for (let attempt = 0; attempt < 2 && insErr; attempt++) {
+        const msg = String(insErr.message || "");
+        const dropSource = msg.includes("source_question_id") && "source_question_id" in workingNewRow;
+        const dropItem = msg.includes("item_id") && workingNewRow.item_id != null;
+        if (!dropSource && !dropItem) break;
+        workingNewRow = { ...workingNewRow };
+        if (dropSource) delete workingNewRow.source_question_id;
+        if (dropItem) workingNewRow.item_id = null;
+        insErr = (await authRes.actor.db.from("question_db").insert([workingNewRow])).error;
       }
       if (insErr) {
         return NextResponse.json(
@@ -562,7 +586,7 @@ export async function POST(req: NextRequest) {
           [
             {
               from_question_id: newQid,
-              to_question_id: sourceQuestionId,
+              to_question_id: rootSourceId,
               relation_type: twinKind === "유사" ? "SIMILAR_TO" : "TWIN_OF",
               source: "HUMAN_CROP",
               created_by: authRes.actor.name || authRes.actor.instructorId,
@@ -781,8 +805,14 @@ export async function POST(req: NextRequest) {
         const qNumRaw = String(q._tq_question_number ?? q.question_number ?? "").trim();
         const dt = String(q.derivation_type || "").trim().toUpperCase();
         const tags = parseJsonObject(q.raw_source_tags);
+        const hasSourceQid = Boolean(
+          q.source_question_id &&
+            String(q.source_question_id).trim() &&
+            String(q.source_question_id).trim() !== String(q.question_id).trim()
+        );
         const isExplicitDerived =
           TWIN_QNUM_SUFFIX_RE.test(qNumRaw) ||
+          hasSourceQid ||
           Boolean(tags.generated_from) ||
           dt === "DERIVED" ||
           dt === "AI_GENERATED" ||
@@ -813,8 +843,14 @@ export async function POST(req: NextRequest) {
       const { baseNum, sub } = parseQNumAndSub(qNumRaw, q._tq_sub_num ?? q.sub_num);
       const slotKey = `${pg}|${baseNum}|${sub}`;
 
+      const hasSourceQid = Boolean(
+        q.source_question_id &&
+          String(q.source_question_id).trim() &&
+          String(q.source_question_id).trim() !== String(q.question_id).trim()
+      );
       const isSameBookGeneratedOrCroppedTwin =
         TWIN_QNUM_SUFFIX_RE.test(qNumRaw) ||
+        hasSourceQid ||
         Boolean(tags.generated_from) ||
         dt === "DERIVED" ||
         dt === "AI_GENERATED" ||
@@ -929,6 +965,28 @@ export async function POST(req: NextRequest) {
     for (const sbt of sameBookTwinCandidates) {
       addCandidateRow(sbt);
     }
+
+    // (경로 0) source_question_id 정규 컬럼 + 부분 B-Tree 색인 직접 조회 (가장 빠르고 정확)
+    const fetchBySourceQuestionIdColumn = async () => {
+      if (allBookQids.length === 0) return;
+      const tasks: PromiseLike<any>[] = [];
+      for (let i = 0; i < allBookQids.length; i += ID_CHUNK) {
+        tasks.push(
+          db
+            .from("question_db")
+            .select("*")
+            .in("source_question_id", allBookQids.slice(i, i + ID_CHUNK))
+        );
+      }
+      const results = await Promise.all(tasks);
+      for (const { data, error } of results) {
+        if (error) {
+          // SQL 마이그레이션 미적용 환경에서는 조용히 건너뛰고 기존 JSON/관계 경로 사용
+          break;
+        }
+        for (const r of data || []) addCandidateRow(r);
+      }
+    };
 
     // (경로 A) raw_source_tags.generated_from (V3 AI 생성 또는 직접 잘라 넣기 생성 문항)
     const fetchByGeneratedFromJson = async () => {
@@ -1085,6 +1143,7 @@ export async function POST(req: NextRequest) {
     };
 
     await Promise.all([
+      fetchBySourceQuestionIdColumn(),
       fetchByGeneratedFromJson(),
       fetchByDirectCroppedSourceTags(),
       fetchByCompanionBundles(),
@@ -1171,8 +1230,11 @@ export async function POST(req: NextRequest) {
 
       let matchedSourceId: string | null = null;
 
-      // 3-1) ID 기반 직접 연결 우선 탐색
+      // 3-1) ID 기반 직접 연결 우선 탐색 (source_question_id 최우선 -> generated_from -> question_relation)
       const refIds: string[] = [];
+      if (cand.source_question_id && String(cand.source_question_id).trim()) {
+        refIds.push(String(cand.source_question_id).trim());
+      }
       if (gf?.question_id) refIds.push(String(gf.question_id));
       const rels = relationByFromLower.get(candLower) || [];
       for (const r of rels) refIds.push(r.toQuestionId);

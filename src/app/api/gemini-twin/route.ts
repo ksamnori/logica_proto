@@ -19,7 +19,7 @@ import {
   type WorkbookDuplicateSummary,
 } from "@/lib/questionDuplicateAnalyzer";
 import { isConfidentialExamText, isConfidentialQuestionObj } from "@/lib/confidentialExamGuard";
-import { upgradeLatexFracDeep } from "@/lib/questionDbRow";
+import { normalizeSourceQuestionId, upgradeLatexFracDeep } from "@/lib/questionDbRow";
 import { isDraftEditionBookName } from "@/lib/questionLatestVersionFilter";
 import {
   buildLogicaFlatIllustrationPrompt,
@@ -1310,8 +1310,14 @@ export async function PUT(req: NextRequest) {
           ? newDbData.raw_source_tags
           : {};
 
-      const insertPayload = {
+      const cleanCreateSourceId = normalizeSourceQuestionId(
+        newDbData.source_question_id ?? existingCreateTags?.generated_from?.question_id,
+        newDbData.question_id
+      );
+
+      const insertPayload: Record<string, any> = {
         ...newDbData,
+        ...(cleanCreateSourceId ? { source_question_id: cleanCreateSourceId } : {}),
         book_name: newDbData.book_name || selectedBook || null,
         source_book_name: newDbData.source_book_name || selectedBook || null,
         raw_source_tags: {
@@ -1320,12 +1326,26 @@ export async function PUT(req: NextRequest) {
           added_from_screen: sourceScreen,
         },
       };
+      if (!cleanCreateSourceId) {
+        delete insertPayload.source_question_id;
+      }
 
-      const { data: newQ, error: dbErr } = await authRes.actor.db
+      let { data: newQ, error: dbErr } = await authRes.actor.db
         .from("question_db")
         .insert(insertPayload)
         .select()
         .single();
+      if (dbErr && String(dbErr.message || "").includes("source_question_id")) {
+        const retryPayload = { ...insertPayload };
+        delete retryPayload.source_question_id;
+        const retryRes = await authRes.actor.db
+          .from("question_db")
+          .insert(retryPayload)
+          .select()
+          .single();
+        newQ = retryRes.data;
+        dbErr = retryRes.error;
+      }
       if (dbErr) {
         return NextResponse.json({ success: false, error: dbErr.message }, { status: 500 });
       }
@@ -1408,32 +1428,84 @@ export async function PUT(req: NextRequest) {
 
       let originSnapForClone: Record<string, any> | null = null;
       if (originQuestionId) {
-        const { data: origRow } = await authRes.actor.db
+        let origRes: { data: Record<string, any> | null; error: any } = await authRes.actor.db
           .from("question_db")
-          .select("question_id, book_name, source_book_name, final_printed_page, detected_page_num, question_number")
+          .select(
+            "question_id, source_question_id, book_name, source_book_name, final_printed_page, detected_page_num, question_number, raw_source_tags"
+          )
           .eq("question_id", originQuestionId)
           .maybeSingle();
-        if (origRow) originSnapForClone = origRow;
+        if (origRes.error && String(origRes.error.message || "").includes("source_question_id")) {
+          origRes = await authRes.actor.db
+            .from("question_db")
+            .select(
+              "question_id, book_name, source_book_name, final_printed_page, detected_page_num, question_number, raw_source_tags"
+            )
+            .eq("question_id", originQuestionId)
+            .maybeSingle();
+        }
+        if (origRes.data) originSnapForClone = origRes.data;
       }
 
-      const sanitizedClone = {
+      // 2차 복제(파생 -> 재복제) 시에도 항상 최초 루트 원본 문항 ID로 평탄화(Root Flattening)
+      const origTagsGfId =
+        originSnapForClone?.raw_source_tags &&
+        typeof originSnapForClone.raw_source_tags === "object" &&
+        !Array.isArray(originSnapForClone.raw_source_tags)
+          ? (originSnapForClone.raw_source_tags as any)?.generated_from?.question_id
+          : null;
+      const rootCloneSourceId =
+        normalizeSourceQuestionId(
+          originSnapForClone?.source_question_id ||
+            origTagsGfId ||
+            cloneData?.source_question_id ||
+            originQuestionId,
+          cloneData.question_id
+        ) || null;
+
+      let rootSnapForClone: Record<string, any> | null = originSnapForClone;
+      if (rootCloneSourceId && originQuestionId && rootCloneSourceId !== originQuestionId) {
+        const { data: rootRow } = await authRes.actor.db
+          .from("question_db")
+          .select(
+            "question_id, book_name, source_book_name, final_printed_page, detected_page_num, question_number"
+          )
+          .eq("question_id", rootCloneSourceId)
+          .maybeSingle();
+        if (rootRow) rootSnapForClone = rootRow;
+      }
+
+      const sanitizedClone: Record<string, any> = {
         ...cloneData,
+        // 주의: 타 교재 복제는 판본 대체(REVISION_OF)가 아니므로 origin_question_id 를 절대 복사하지 않음 (원본 숨김 버그 방지)
+        origin_question_id: null,
+        source_question_id: rootCloneSourceId,
         raw_source_tags: {
           generated_by: "CLONE",
-          ...(originQuestionId
+          ...(rootCloneSourceId || originQuestionId
             ? {
                 generated_from: {
-                  question_id: originQuestionId,
+                  question_id: rootCloneSourceId || originQuestionId,
                   book_name:
+                    rootSnapForClone?.source_book_name ||
+                    rootSnapForClone?.book_name ||
                     originSnapForClone?.source_book_name ||
                     originSnapForClone?.book_name ||
                     null,
                   page:
+                    rootSnapForClone?.final_printed_page ??
+                    rootSnapForClone?.detected_page_num ??
                     originSnapForClone?.final_printed_page ??
                     originSnapForClone?.detected_page_num ??
                     null,
-                  question_number: originSnapForClone?.question_number || null,
+                  question_number:
+                    rootSnapForClone?.question_number ||
+                    originSnapForClone?.question_number ||
+                    null,
                 },
+                ...(rootCloneSourceId && originQuestionId && rootCloneSourceId !== originQuestionId
+                  ? { cloned_via_question_id: originQuestionId }
+                  : {}),
               }
             : {}),
         },
@@ -1443,7 +1515,18 @@ export async function PUT(req: NextRequest) {
       delete sanitizedClone.locked_at;
       delete sanitizedClone.lock_reason;
 
-      const { error: dbErr } = await authRes.actor.db.from("question_db").insert(sanitizedClone);
+      let workingClone: Record<string, any> = { ...sanitizedClone };
+      let { error: dbErr } = await authRes.actor.db.from("question_db").insert(workingClone);
+      for (let attempt = 0; attempt < 2 && dbErr; attempt++) {
+        const msg = String(dbErr.message || "");
+        const dropSource = msg.includes("source_question_id") && "source_question_id" in workingClone;
+        const dropItem = msg.includes("item_id") && workingClone.item_id != null;
+        if (!dropSource && !dropItem) break;
+        workingClone = { ...workingClone };
+        if (dropSource) delete workingClone.source_question_id;
+        if (dropItem) workingClone.item_id = null;
+        dbErr = (await authRes.actor.db.from("question_db").insert(workingClone)).error;
+      }
       if (dbErr) {
         return NextResponse.json({ success: false, error: dbErr.message }, { status: 500 });
       }
@@ -1474,9 +1557,13 @@ export async function PUT(req: NextRequest) {
         sourceScreen,
         sourceLabel,
         changedFields: ["book_name", "final_printed_page", "question_number", "question"],
-        oldValues: originQuestionId ? { source_book_name: `원본 ID: ${originQuestionId}` } : {},
+        oldValues:
+          rootCloneSourceId || originQuestionId
+            ? { source_book_name: `원본 ID: ${rootCloneSourceId || originQuestionId}` }
+            : {},
         newValues: {
           book_name: targetBookName,
+          source_question_id: rootCloneSourceId,
           final_printed_page: sanitizedClone.final_printed_page,
           question_number: sanitizedClone.question_number,
           question: sanitizedClone.question,
@@ -1639,6 +1726,49 @@ export async function PUT(req: NextRequest) {
         return s.slice(0, 100);
       };
 
+      // 파생 문항의 출처 원본 ID 수집 후 DB에서 1회 배치 조회하여 최초 루트 원본(Root Source)으로 평탄화
+      const candidateParentIds = Array.from(
+        new Set(
+          twinInserts
+            .map((raw: any) =>
+              normalizeSourceQuestionId(
+                raw?.source_question_id ??
+                  raw?.raw_source_tags?.generated_from?.question_id ??
+                  raw?.parent_question_id,
+                raw?.question_id
+              )
+            )
+            .filter((v): v is string => Boolean(v))
+        )
+      );
+
+      const rootSourceByCandidateId = new Map<string, string>();
+      if (candidateParentIds.length > 0) {
+        let pRes: { data: any[] | null; error: any } = await authRes.actor.db
+          .from("question_db")
+          .select("question_id, source_question_id, raw_source_tags")
+          .in("question_id", candidateParentIds);
+        if (pRes.error && String(pRes.error.message || "").includes("source_question_id")) {
+          pRes = await authRes.actor.db
+            .from("question_db")
+            .select("question_id, raw_source_tags")
+            .in("question_id", candidateParentIds);
+        }
+        for (const pRow of pRes.data || []) {
+          const pid = String(pRow?.question_id || "").trim();
+          if (!pid) continue;
+          const pGfId =
+            pRow?.raw_source_tags &&
+            typeof pRow.raw_source_tags === "object" &&
+            !Array.isArray(pRow.raw_source_tags)
+              ? (pRow.raw_source_tags as any)?.generated_from?.question_id
+              : null;
+          const flattened =
+            normalizeSourceQuestionId(pRow?.source_question_id ?? pGfId, pid) || pid;
+          rootSourceByCandidateId.set(pid, flattened);
+        }
+      }
+
       const sanitizedInserts = twinInserts.map((raw: any) => {
         const copy: Record<string, any> = { ...raw };
         for (const fKey of [
@@ -1658,7 +1788,22 @@ export async function PUT(req: NextRequest) {
           }
         }
         const legacyParentId = copy.parent_question_id ? String(copy.parent_question_id).trim() : "";
+        const directSourceCandidate = normalizeSourceQuestionId(
+          copy.source_question_id ??
+            copy?.raw_source_tags?.generated_from?.question_id ??
+            legacyParentId,
+          copy.question_id
+        );
+        const resolvedRootSourceId = directSourceCandidate
+          ? normalizeSourceQuestionId(
+              rootSourceByCandidateId.get(directSourceCandidate) || directSourceCandidate,
+              copy.question_id
+            )
+          : null;
+
         copy.parent_question_id = null;
+        copy.origin_question_id = null;
+        copy.source_question_id = resolvedRootSourceId;
         copy.parent_relations = null;
         copy.related_question_ids = null;
         copy.derivation_type = "DERIVED";
@@ -1696,7 +1841,18 @@ export async function PUT(req: NextRequest) {
           copy.raw_source_tags && typeof copy.raw_source_tags === "object" && !Array.isArray(copy.raw_source_tags)
             ? { ...copy.raw_source_tags }
             : {};
-        if (!existingTags.generated_from && legacyParentId) {
+        if (resolvedRootSourceId) {
+          const prevGf =
+            existingTags.generated_from &&
+            typeof existingTags.generated_from === "object" &&
+            !Array.isArray(existingTags.generated_from)
+              ? { ...existingTags.generated_from }
+              : {};
+          existingTags.generated_from = {
+            ...prevGf,
+            question_id: resolvedRootSourceId,
+          };
+        } else if (!existingTags.generated_from && legacyParentId) {
           existingTags.generated_from = { question_id: legacyParentId };
         }
         if (!existingTags.twin_type && inferredTwinType) {
@@ -1708,10 +1864,23 @@ export async function PUT(req: NextRequest) {
         return copy;
       });
 
-      let { error: insertErr } = await authRes.actor.db.from("question_db").insert(sanitizedInserts);
-      if (insertErr && String(insertErr.message || "").includes("item_id")) {
-        const withoutItem = sanitizedInserts.map((r: any) => ({ ...r, item_id: null }));
-        insertErr = (await authRes.actor.db.from("question_db").insert(withoutItem)).error;
+      let workingInserts: Record<string, any>[] = sanitizedInserts;
+      let { error: insertErr } = await authRes.actor.db.from("question_db").insert(workingInserts);
+      for (let attempt = 0; attempt < 2 && insertErr; attempt++) {
+        const msg = String(insertErr.message || "");
+        const dropSource =
+          msg.includes("source_question_id") &&
+          workingInserts.some((r) => "source_question_id" in r);
+        const dropItem =
+          msg.includes("item_id") && workingInserts.some((r) => r.item_id != null);
+        if (!dropSource && !dropItem) break;
+        workingInserts = workingInserts.map((r: any) => {
+          const next = { ...r };
+          if (dropSource) delete next.source_question_id;
+          if (dropItem) next.item_id = null;
+          return next;
+        });
+        insertErr = (await authRes.actor.db.from("question_db").insert(workingInserts)).error;
       }
 
       if (insertErr) {
@@ -1723,7 +1892,9 @@ export async function PUT(req: NextRequest) {
         const relationRows = sanitizedInserts
           .map((row: any) => {
             const fromId = String(row?.question_id || "").trim();
-            const toId = String(row?.raw_source_tags?.generated_from?.question_id || "").trim();
+            const toId = String(
+              row?.source_question_id || row?.raw_source_tags?.generated_from?.question_id || ""
+            ).trim();
             if (!fromId || !toId || fromId === toId) return null;
             const tType = String(row?.raw_source_tags?.twin_type || "").trim();
             const relType = tType === "유사" ? "SIMILAR_TO" : "TWIN_OF";
