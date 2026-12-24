@@ -20,6 +20,7 @@ import { useClinicDataFetch } from "./hooks/useClinicDataFetch";
 import { useClinicRealtime } from "./hooks/useClinicRealtime";
 
 import { ClinicCanvas, flushActiveClinicCanvas } from "./components/ClinicCanvas";
+import { StageScrollBar } from "./components/StageScrollBar";
 import { ClinicKeypad } from "./components/ClinicKeypad";
 import { ClinicQuestionNav } from "./components/ClinicQuestionNav";
 import { QuestionDisplay } from "./components/QuestionDisplay";
@@ -428,6 +429,7 @@ export default function ClinicViewer() {
   const [logoutTarget, setLogoutTarget] = useState<'portal' | 'login'>('portal');
 
   const optionsRef = useRef<HTMLDivElement>(null);
+  const stageScrollRef = useRef<HTMLDivElement>(null);
   const mathJaxRef = useRef(false);
   const lastGradingContextRef = useRef<any>(null);
 
@@ -1758,8 +1760,10 @@ export default function ClinicViewer() {
 
               </div>
 
+              <StageScrollBar scrollRef={stageScrollRef} qIndex={currentQIndex} enabled={isSubjective && curAnsMode === 'pen'} />
+
               <div className="flex-1 relative overflow-hidden">
-                <div className={`h-full overflow-y-auto custom-scrollbar p-2 md:p-3 ${!isTimedRound ? 'pb-28' : ''}`}>
+                <div ref={stageScrollRef} className={`h-full overflow-y-auto custom-scrollbar p-2 md:p-3 ${!isTimedRound ? 'pb-28' : ''}`}>
                   <div
                     id="clinic-question-stage"
                     className="relative min-h-full"

@@ -47,6 +47,8 @@ export const ClinicCanvas: React.FC<ClinicCanvasProps> = ({
   const ctxRef = useRef<CanvasRenderingContext2D | null>(null);
   const logicalSizeRef = useRef<{ w: number; h: number }>({ w: 0, h: 0 });
   const backingScaleRef = useRef<number>(CANVAS_BACKING_SCALE);
+  // 불러온 필기 원본과, 그중 지금까지 캔버스에 그려진 높이 (문제 이미지가 늦게 떠서 잘린 아래쪽을 다시 그리기 위함)
+  const restoredInkRef = useRef<{ img: HTMLImageElement; w: number; h: number; shownH: number } | null>(null);
 
   const isDrawing = useRef(false);
   const activePointerId = useRef<number | null>(null);
@@ -126,6 +128,31 @@ export const ClinicCanvas: React.FC<ClinicCanvasProps> = ({
       px.data[3] = CANVAS_META_SIGNATURE.a;
       ctx.putImageData(px, 0, 0);
     } catch {}
+  };
+
+  // 저장 당시 배율을 판별해 논리 크기를 구함 (아주 긴 문제는 2배보다 낮은 배율로 저장되며 시그니처가 없음)
+  const resolveSavedInkSize = (img: HTMLImageElement, cssW: number, cssH: number): { w: number; h: number } => {
+    let isDefaultScale = false;
+    try {
+      const probe = document.createElement('canvas');
+      probe.width = 1;
+      probe.height = 1;
+      const pCtx = probe.getContext('2d');
+      if (pCtx) {
+        pCtx.drawImage(img, 0, 0);
+        const px = pCtx.getImageData(0, 0, 1, 1).data;
+        isDefaultScale =
+          px[0] === CANVAS_META_SIGNATURE.r &&
+          px[1] === CANVAS_META_SIGNATURE.g &&
+          px[2] === CANVAS_META_SIGNATURE.b &&
+          px[3] === CANVAS_META_SIGNATURE.a;
+      }
+    } catch {}
+    if (!isDefaultScale && img.naturalWidth <= 1000) return { w: cssW, h: cssH };
+    const savedScale = isDefaultScale
+      ? CANVAS_BACKING_SCALE
+      : Math.max(1, Math.min(CANVAS_BACKING_SCALE, img.naturalWidth / cssW));
+    return { w: img.naturalWidth / savedScale, h: img.naturalHeight / savedScale };
   };
 
   const saveCanvasData = useCallback(
@@ -238,6 +265,7 @@ export const ClinicCanvas: React.FC<ClinicCanvasProps> = ({
       // 문항 전환/지우기 시 남아있던 포인터 잠금 상태를 완전히 초기화
       resetActiveStrokeState();
       hasUnsavedStrokeRef.current = false;
+      restoredInkRef.current = null;
       strokeVersionRef.current += 1;
 
       const cssW = Math.max(1, Math.round(rect.width));
@@ -262,19 +290,13 @@ export const ClinicCanvas: React.FC<ClinicCanvasProps> = ({
         const img = new Image();
         img.onload = () => {
           if (!ctxRef.current || qIndexRef.current !== qIndex) return;
-          const drawW = Math.round(img.naturalWidth / CANVAS_BACKING_SCALE) || cssW;
-          const drawH = Math.round(img.naturalHeight / CANVAS_BACKING_SCALE) || cssH;
+          const { w: drawW, h: drawH } = resolveSavedInkSize(img, cssW, cssH);
           ctxRef.current.save();
           ctxRef.current.globalCompositeOperation = 'source-over';
           // 기존 필기를 늘리거나 찌그러뜨리지 않고 원본 논리 좌표 크기 그대로 복원
-          ctxRef.current.drawImage(
-            img,
-            0,
-            0,
-            img.naturalWidth > 1000 ? drawW : cssW,
-            img.naturalWidth > 1000 ? drawH : cssH
-          );
+          ctxRef.current.drawImage(img, 0, 0, drawW, drawH);
           ctxRef.current.restore();
+          restoredInkRef.current = { img, w: drawW, h: drawH, shownH: logicalSizeRef.current.h };
         };
         img.src = saved;
       }
@@ -381,6 +403,18 @@ export const ClinicCanvas: React.FC<ClinicCanvasProps> = ({
         ctx.globalCompositeOperation = 'source-over';
         ctx.drawImage(backup, 0, 0, backup.width / prevScale, backup.height / prevScale);
         ctx.restore();
+      }
+      // 짧은 상태에서 복원되어 잘렸던 아래쪽 필기만 원본에서 이어 그림 (이미 보였던 영역은 지우개 결과를 유지)
+      const restored = restoredInkRef.current;
+      if (restored && nextH > restored.shownH) {
+        ctx.save();
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.beginPath();
+        ctx.rect(0, restored.shownH, nextW, nextH - restored.shownH);
+        ctx.clip();
+        ctx.drawImage(restored.img, 0, 0, restored.w, restored.h);
+        ctx.restore();
+        restored.shownH = nextH;
       }
       applyContextStyles(ctx);
 

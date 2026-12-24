@@ -9,6 +9,7 @@ import SeatCardBody from "@/app/supervisor/SeatCardBody";
 import { formatDuration } from "@/app/supervisor/supervisorUtils";
 
 import { ClinicCanvas, flushActiveClinicCanvas } from "@/app/clinic/viewer/components/ClinicCanvas";
+import { StageScrollBar } from "@/app/clinic/viewer/components/StageScrollBar";
 import { ClinicKeypad } from "@/app/clinic/viewer/components/ClinicKeypad";
 import { ClinicQuestionNav } from "@/app/clinic/viewer/components/ClinicQuestionNav";
 import { QuestionDisplay } from "@/app/clinic/viewer/components/QuestionDisplay";
@@ -314,6 +315,7 @@ export default function ExamClinicPreviewPage() {
   const penGradeInFlight = useRef<Record<number, Promise<void>>>({});
   const autoLeaveTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const optionsRef = useRef<HTMLDivElement>(null);
+  const stageScrollRef = useRef<HTMLDivElement>(null);
 
   // 우측 관제탑 시뮬레이터 상태 (가상 좌석 A-01 + 현장 라이브 로그 + 검수/호출/재확인 모달)
   const [virtualSeatStudent, setVirtualSeatStudent] = useState<any>({
@@ -2430,8 +2432,15 @@ export default function ExamClinicPreviewPage() {
                       </div>
                     </div>
 
+                    <StageScrollBar
+                      scrollRef={stageScrollRef}
+                      qIndex={currentQIndex}
+                      enabled={isSubjective && curAnsMode === "pen"}
+                    />
+
                     <div className="flex-1 relative overflow-hidden">
                       <div
+                        ref={stageScrollRef}
                         className={`h-full overflow-y-auto custom-scrollbar p-2 md:p-3 ${
                           !isTimedRound ? "pb-24" : ""
                         }`}
