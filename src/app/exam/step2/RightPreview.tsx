@@ -357,38 +357,51 @@ export default function RightPreview({ examData }: { examData: any }) {
     });
   };
 
-  // 🌟 나눔스퀘어(NanumSquare) 웹폰트 Base64 인라인 임베딩 + 로지카 본교재 스타일 정규화 후 300DPI급 PNG로 변환·업로드하는 헬퍼
-  const uploadSvgAsPngToStorage = async (svgRaw: string, prefix: string): Promise<string | null> => {
-    if (!svgRaw || typeof svgRaw !== "string" || !svgRaw.includes("<svg")) return null;
+  // 🌟 나눔스퀘어(NanumSquare) 웹폰트 Base64 인라인 임베딩 + 로지카 본교재 스타일 정규화 후 고해상도 이미지로 변환·업로드하는 헬퍼
+  const uploadSvgAsPngToStorage = async (
+    svgRaw: string,
+    prefix: string
+  ): Promise<{ url: string | null; error?: string }> => {
+    if (!svgRaw || typeof svgRaw !== "string" || !svgRaw.includes("<svg")) {
+      return { url: null, error: "유효한 SVG 코드가 아닙니다." };
+    }
     try {
       const rendered = await renderLogicaSvgToPngData(svgRaw, 3);
-      if (!rendered || (!rendered.dataUrl && !rendered.blob)) return null;
+      if (!rendered || (!rendered.dataUrl && !rendered.blob)) {
+        return { url: null, error: "SVG 이미지를 PNG/WebP로 변환하지 못했습니다." };
+      }
 
-      const fileName = `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.png`;
+      const contentType = rendered.contentType || "image/png";
+      const ext = contentType === "image/webp" ? "webp" : contentType === "image/jpeg" ? "jpg" : "png";
+      const fileName = `${prefix}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}.${ext}`;
       const baseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "https://kfwlmbwornivkrvoeqdh.supabase.co";
 
+      let lastErr = "";
       // 1차: 서버 액션(SERVICE_ROLE_KEY)을 통해 RLS 정책과 무관하게 안전 업로드
       if (rendered.dataUrl) {
-        const serverRes = await uploadQuestionImageServerAction(rendered.dataUrl, fileName, "image/png");
+        const serverRes = await uploadQuestionImageServerAction(rendered.dataUrl, fileName, contentType);
         if (serverRes.success && serverRes.publicUrl) {
-          return serverRes.publicUrl;
+          return { url: serverRes.publicUrl };
         }
+        lastErr = serverRes.error || "서버 이미지 업로드 실패";
+        console.warn("SVG->이미지 서버 업로드 경고:", lastErr);
       }
 
       // 2차 폴백: 클라이언트 직접 업로드
       if (rendered.blob) {
         const { error } = await supabase.storage
           .from("question_images")
-          .upload(fileName, rendered.blob, { contentType: "image/png" });
+          .upload(fileName, rendered.blob, { contentType });
         if (!error) {
-          return `${baseUrl}/storage/v1/object/public/question_images/${fileName}`;
+          return { url: `${baseUrl}/storage/v1/object/public/question_images/${fileName}` };
         }
-        console.warn("SVG->PNG 스토리지 업로드 경고:", error.message);
+        lastErr = lastErr ? `${lastErr} / ${error.message}` : error.message;
+        console.warn("SVG->이미지 스토리지 업로드 경고:", error.message);
       }
-      return null;
-    } catch (e) {
+      return { url: null, error: lastErr || "스토리지 업로드 실패" };
+    } catch (e: any) {
       console.error("SVG 렌더링/업로드 오류:", e);
-      return null;
+      return { url: null, error: e?.message || "SVG 렌더링/업로드 중 예외 발생" };
     }
   };
 
@@ -690,27 +703,35 @@ export default function RightPreview({ examData }: { examData: any }) {
             .trim() || "문제은행 (파생)";
         const newQId = generateUUID();
 
-        // 새로 생성된 SVG 도형/그래프 코드가 있으면 300DPI PNG로 렌더링 후 Supabase Storage에 자동 업로드
+        // 새로 생성된 SVG 도형/그래프/삽화 코드가 있으면 고해상도 이미지로 렌더링 후 Supabase Storage에 자동 업로드
+        // (업로드 실패 시 원본 이미지가 변형 문제에 잘못 저장되지 않도록 즉시 오류를 발생시켜 차단)
         let finalImg1Url = targetQ.image_url || null;
         let finalImg2Url = targetQ.image_2_url || null;
         let finalAnsImgUrl = targetQ.answer_image_url || null;
 
         if (twin.svg_code && String(twin.svg_code).includes("<svg")) {
-          const uploadedProblemImg = await uploadSvgAsPngToStorage(twin.svg_code, `twin_${newQId}_core`);
-          if (uploadedProblemImg) {
-            if (!targetQ.image_url && targetQ.image_2_url) {
-              finalImg2Url = uploadedProblemImg;
-            } else {
-              finalImg1Url = uploadedProblemImg;
-            }
+          const uploadRes = await uploadSvgAsPngToStorage(twin.svg_code, `twin_${newQId}_core`);
+          if (!uploadRes.url) {
+            throw new Error(
+              `[${twin.question_type || "쌍둥이"}] 변형된 그림 이미지 업로드에 실패하여 저장을 중단했습니다. (사유: ${uploadRes.error || "알 수 없음"})\n잠시 후 다시 시도해 주세요.`
+            );
+          }
+          if (!targetQ.image_url && targetQ.image_2_url) {
+            finalImg2Url = uploadRes.url;
+          } else {
+            finalImg1Url = uploadRes.url;
+            finalImg2Url = null;
           }
         }
 
         if (twin.answer_svg_code && String(twin.answer_svg_code).includes("<svg")) {
-          const uploadedAnsImg = await uploadSvgAsPngToStorage(twin.answer_svg_code, `twin_${newQId}_sol`);
-          if (uploadedAnsImg) {
-            finalAnsImgUrl = uploadedAnsImg;
+          const uploadAnsRes = await uploadSvgAsPngToStorage(twin.answer_svg_code, `twin_${newQId}_sol`);
+          if (!uploadAnsRes.url) {
+            throw new Error(
+              `[${twin.question_type || "쌍둥이"}] 변형된 해설 이미지 업로드에 실패하여 저장을 중단했습니다. (사유: ${uploadAnsRes.error || "알 수 없음"})`
+            );
           }
+          finalAnsImgUrl = uploadAnsRes.url;
         }
 
         const dbRow = {

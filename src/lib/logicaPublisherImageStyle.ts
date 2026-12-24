@@ -138,13 +138,15 @@ export function normalizeLogicaSvgTypographyAndStyle(svgRaw: string): string {
   });
 
   // 내부 요소들의 font-family 속성 및 인라인 style 내 font-family를 모두 나눔스퀘어 1순위로 치환
+  // (주의: style='...' 단일 따옴표 속성 내부에 'NanumSquare' 작은따옴표가 들어가 XML이 깨지지 않도록
+  //  인라인 style 내에서는 따옴표 없는 NanumSquare, sans-serif 를 사용합니다.)
   svg = svg.replace(
     /\bfont-family\s*=\s*(?:"[^"]*"|'[^']*')/gi,
     `font-family="${LOGICA_NANUM_FONT_FAMILY}"`
   );
   svg = svg.replace(
-    /font-family\s*:\s*[^;"']+/gi,
-    `font-family: ${LOGICA_NANUM_FONT_FAMILY}`
+    /font-family\s*:\s*[^;"'<]+/gi,
+    "font-family: NanumSquare, sans-serif"
   );
 
   // 순수 검정(#000, #000000, black)을 로지카 본교재 먹색(#231F20)으로 부드럽게 정규화
@@ -277,7 +279,7 @@ export function composeHybridIllustrationSvg(params: {
   if (!baseSvgCode || !baseSvgCode.includes("<svg")) {
     const soloSvg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 800 380" width="100%" height="100%" font-family="${LOGICA_NANUM_FONT_FAMILY}">
       <rect data-logica-bg="1" width="100%" height="100%" fill="#FFFFFF" />
-      <image data-logica-hybrid-illust="1" x="80" y="14" width="640" height="352" preserveAspectRatio="xMidYMid meet" href="${illustrationDataUrl}" xlink:href="${illustrationDataUrl}" />
+      <image data-logica-hybrid-illust="1" x="80" y="14" width="640" height="352" preserveAspectRatio="xMidYMid meet" href="${illustrationDataUrl}" />
     </svg>`;
     return normalizeLogicaSvgTypographyAndStyle(soloSvg);
   }
@@ -324,7 +326,7 @@ export function composeHybridIllustrationSvg(params: {
     slot = resolveDefaultSlotByLayout(illustrationLayout || "center", vbW, vbH);
   }
 
-  const imageTag = `<image data-logica-hybrid-illust="1" x="${slot.x}" y="${slot.y}" width="${slot.width}" height="${slot.height}" preserveAspectRatio="xMidYMid meet" href="${illustrationDataUrl}" xlink:href="${illustrationDataUrl}" />`;
+  const imageTag = `<image data-logica-hybrid-illust="1" x="${slot.x}" y="${slot.y}" width="${slot.width}" height="${slot.height}" preserveAspectRatio="xMidYMid meet" href="${illustrationDataUrl}" />`;
 
   if (slotMatch) {
     // 슬롯 태그 위치에 그대로 삽입하되, 재합성을 위해 투명 슬롯 메타 rect도 유지
@@ -345,14 +347,229 @@ export function composeHybridIllustrationSvg(params: {
   return normalizeLogicaSvgTypographyAndStyle(svg);
 }
 
+interface EmbeddedRasterLayer {
+  href: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function parseSvgViewBoxFull(svg: string): { minX: number; minY: number; w: number; h: number } {
+  const vbMatch = svg.match(
+    /viewBox=["']\s*([-\d.]+)\s+([-\d.]+)\s+([\d.]+)\s+([\d.]+)\s*["']/i
+  );
+  if (vbMatch) {
+    const minX = parseFloat(vbMatch[1]) || 0;
+    const minY = parseFloat(vbMatch[2]) || 0;
+    const w = parseFloat(vbMatch[3]);
+    const h = parseFloat(vbMatch[4]);
+    if (w > 0 && h > 0) return { minX, minY, w, h };
+  }
+  const wMatch = svg.match(/<svg\b[^>]*\bwidth=["']([\d.]+)(?:px)?["']/i);
+  const hMatch = svg.match(/<svg\b[^>]*\bheight=["']([\d.]+)(?:px)?["']/i);
+  const w = wMatch ? parseFloat(wMatch[1]) : 800;
+  const h = hMatch ? parseFloat(hMatch[1]) : 380;
+  return {
+    minX: 0,
+    minY: 0,
+    w: w > 0 ? w : 800,
+    h: h > 0 ? h : 380,
+  };
+}
+
 /**
- * 브라우저 환경에서 나눔스퀘어 웹폰트가 인라인 임베딩된 SVG를
- * 300DPI급(기본 3배수) 고해상도 PNG Blob & DataURL로 렌더링합니다.
+ * HTML5 미리보기(dangerouslySetInnerHTML)에서는 정상 표시되지만 엄격한 XML 파서(image/svg+xml)에서
+ * 오류를 일으키는 비표준 SVG(이스케이프 안 된 &, <, 닫히지 않은 태그, 중복 속성 등)를
+ * 브라우저의 HTML5 파서 + XMLSerializer로 100% 유효한 XML로 복구합니다.
+ * 동시에 하이브리드 삽화(<image href="data:image/...">)를 분리해 Canvas에 직접 합성할 수 있게 추출합니다.
+ */
+function prepareSvgForCanvasRaster(
+  svgRaw: string,
+  pxW: number,
+  pxH: number,
+  vbW: number,
+  vbH: number,
+  stripEmbeddedDataImages: boolean
+): { xml: string; embeddedImages: EmbeddedRasterLayer[] } | null {
+  const embeddedImages: EmbeddedRasterLayer[] = [];
+
+  const ensureXmlElement = (raw: string): Element | null => {
+    try {
+      const parser = new DOMParser();
+      const xmlDoc = parser.parseFromString(raw, "image/svg+xml");
+      if (!xmlDoc.querySelector("parsererror") && xmlDoc.documentElement?.tagName.toLowerCase() === "svg") {
+        return xmlDoc.documentElement;
+      }
+    } catch {}
+
+    // HTML5 관대 파서로 복구 (미리보기 모달과 동일한 파싱 결과 보장)
+    try {
+      const host = document.createElement("div");
+      host.innerHTML = raw;
+      const svgEl = host.querySelector("svg");
+      if (svgEl) return svgEl;
+    } catch {}
+
+    return null;
+  };
+
+  const svgEl = ensureXmlElement(svgRaw);
+  if (!svgEl) return null;
+
+  svgEl.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  svgEl.setAttribute("xmlns:xlink", "http://www.w3.org/1999/xlink");
+  svgEl.setAttribute("width", String(pxW));
+  svgEl.setAttribute("height", String(pxH));
+  if (!svgEl.getAttribute("viewBox")) {
+    svgEl.setAttribute("viewBox", `0 0 ${vbW} ${vbH}`);
+  }
+
+  if (stripEmbeddedDataImages) {
+    const parseSvgLen = (rawAttr: string | null, axisSize: number, fallback: number): number => {
+      if (!rawAttr) return fallback;
+      const trimmed = rawAttr.trim();
+      if (trimmed.endsWith("%")) {
+        const pct = parseFloat(trimmed);
+        return Number.isFinite(pct) ? (pct / 100) * axisSize : fallback;
+      }
+      const num = parseFloat(trimmed);
+      return Number.isFinite(num) ? num : fallback;
+    };
+
+    const imgNodes = Array.from(svgEl.querySelectorAll("image"));
+    for (const imgNode of imgNodes) {
+      const href =
+        imgNode.getAttribute("href") ||
+        imgNode.getAttribute("xlink:href") ||
+        imgNode.getAttributeNS("http://www.w3.org/1999/xlink", "href") ||
+        "";
+      if (href.startsWith("data:image/")) {
+        const x = parseSvgLen(imgNode.getAttribute("x"), vbW, 0);
+        const y = parseSvgLen(imgNode.getAttribute("y"), vbH, 0);
+        const width = parseSvgLen(imgNode.getAttribute("width"), vbW, vbW);
+        const height = parseSvgLen(imgNode.getAttribute("height"), vbH, vbH);
+        embeddedImages.push({ href, x, y, width, height });
+        imgNode.parentNode?.removeChild(imgNode);
+      }
+    }
+
+    // 배경 삽화를 Canvas에 먼저 그린 뒤 오버레이 SVG를 위에 얹으므로, 불투명 흰색 배경 rect는 오버레이에서 제거
+    if (embeddedImages.length > 0) {
+      const bgRects = Array.from(svgEl.querySelectorAll('rect[data-logica-bg="1"]'));
+      for (const rect of bgRects) {
+        rect.parentNode?.removeChild(rect);
+      }
+      const firstRect = svgEl.querySelector("rect");
+      if (firstRect) {
+        const rw = String(firstRect.getAttribute("width") || "").trim();
+        const rh = String(firstRect.getAttribute("height") || "").trim();
+        const rf = String(firstRect.getAttribute("fill") || "").trim().toLowerCase();
+        if (
+          (rw === "100%" || parseFloat(rw) >= vbW * 0.98) &&
+          (rh === "100%" || parseFloat(rh) >= vbH * 0.98) &&
+          (rf === "#fff" || rf === "#ffffff" || rf === "white")
+        ) {
+          firstRect.parentNode?.removeChild(firstRect);
+        }
+      }
+    }
+  }
+
+  const serializer = new XMLSerializer();
+  let xml = serializer.serializeToString(svgEl);
+  if (!xml.includes("http://www.w3.org/2000/svg")) {
+    xml = xml.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+  }
+  return { xml, embeddedImages };
+}
+
+function loadHtmlImage(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = async () => {
+      try {
+        if (typeof img.decode === "function") {
+          await img.decode().catch(() => {});
+        }
+      } catch {}
+      resolve(img);
+    };
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+function drawImageContainOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  dx: number,
+  dy: number,
+  dw: number,
+  dh: number
+) {
+  const natW = img.naturalWidth || img.width || dw;
+  const natH = img.naturalHeight || img.height || dh;
+  if (natW <= 0 || natH <= 0 || dw <= 0 || dh <= 0) return;
+  const ratio = Math.min(dw / natW, dh / natH);
+  const drawW = natW * ratio;
+  const drawH = natH * ratio;
+  const offX = dx + (dw - drawW) / 2;
+  const offY = dy + (dh - drawH) / 2;
+  ctx.drawImage(img, offX, offY, drawW, drawH);
+}
+
+async function encodeCanvasUnderLimit(
+  canvas: HTMLCanvasElement,
+  maxDataUrlChars: number
+): Promise<{ blob: Blob | null; dataUrl: string; contentType: string }> {
+  const toBlobAsync = (mime: string, quality: number) =>
+    new Promise<Blob | null>((resolve) => {
+      try {
+        canvas.toBlob((b) => resolve(b), mime, quality);
+      } catch {
+        resolve(null);
+      }
+    });
+
+  const pngUrl = canvas.toDataURL("image/png", 1.0);
+  if (pngUrl && pngUrl.length <= maxDataUrlChars) {
+    return {
+      blob: await toBlobAsync("image/png", 1.0),
+      dataUrl: pngUrl,
+      contentType: "image/png",
+    };
+  }
+
+  // PNG가 서버 업로드 한도(4.5MB)에 근접할 정도로 크면 고화질 WebP -> JPEG 순으로 경량화
+  const webpUrl = canvas.toDataURL("image/webp", 0.92);
+  if (webpUrl && webpUrl.startsWith("data:image/webp") && webpUrl.length <= maxDataUrlChars) {
+    return {
+      blob: await toBlobAsync("image/webp", 0.92),
+      dataUrl: webpUrl,
+      contentType: "image/webp",
+    };
+  }
+
+  const jpegUrl = canvas.toDataURL("image/jpeg", 0.92);
+  return {
+    blob: await toBlobAsync("image/jpeg", 0.92),
+    dataUrl: jpegUrl,
+    contentType: "image/jpeg",
+  };
+}
+
+/**
+ * 브라우저 환경에서 나눔스퀘어 웹폰트가 인라인 임베딩된 SVG(및 하이브리드 AI 삽화)를
+ * 고해상도 PNG/WebP Blob & DataURL로 안전하게 렌더링합니다.
+ * - HTML5 파서 + XMLSerializer로 비표준 SVG 자동 복구
+ * - 하이브리드 삽화(<image href="data:image/...">)는 Canvas에 직접 디코딩·합성하여 브라우저 SVG 이미지 로드 실패 원천 차단
+ * - Serverless 4.5MB 본문 한도 초과 방지를 위한 자동 해상도·포맷 최적화 포함
  */
 export async function renderLogicaSvgToPngData(
   svgRaw: string,
   scale: number = 3
-): Promise<{ blob: Blob | null; dataUrl: string } | null> {
+): Promise<{ blob: Blob | null; dataUrl: string; contentType: string } | null> {
   if (typeof window === "undefined" || typeof document === "undefined") {
     return null;
   }
@@ -360,54 +577,89 @@ export async function renderLogicaSvgToPngData(
     return null;
   }
 
-  const embeddedSvg = await embedNanumSquareFontsIntoSvg(svgRaw);
-  const { w: baseW, h: baseH } = parseSvgViewBox(embeddedSvg);
+  // Vercel Serverless Function(4.5MB) 대비 충분한 여유를 둔 최대 DataURL 길이 (~2.1MB 바이너리)
+  const MAX_DATA_URL_CHARS = 2_800_000;
+  const normalizedOnly = normalizeLogicaSvgTypographyAndStyle(svgRaw);
+  const embeddedWithFonts = await embedNanumSquareFontsIntoSvg(normalizedOnly);
+  const { minX, minY, w: baseW, h: baseH } = parseSvgViewBoxFull(normalizedOnly);
 
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(baseW * scale));
-  canvas.height = Math.max(1, Math.round(baseH * scale));
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
+  const renderAtScale = async (
+    sourceSvg: string,
+    activeScale: number
+  ): Promise<{ canvas: HTMLCanvasElement; hasEmbedded: boolean } | null> => {
+    const pxW = Math.max(1, Math.min(3200, Math.round(baseW * activeScale)));
+    const pxH = Math.max(1, Math.min(3200, Math.round(baseH * activeScale)));
+    const scaleX = pxW / baseW;
+    const scaleY = pxH / baseH;
 
-  const svgBlob = new Blob([embeddedSvg], {
-    type: "image/svg+xml;charset=utf-8",
-  });
-  const blobUrl = URL.createObjectURL(svgBlob);
+    const prepared = prepareSvgForCanvasRaster(sourceSvg, pxW, pxH, baseW, baseH, true);
+    if (!prepared) return null;
+
+    const canvas = document.createElement("canvas");
+    canvas.width = pxW;
+    canvas.height = pxH;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+
+    ctx.fillStyle = "#FFFFFF";
+    ctx.fillRect(0, 0, pxW, pxH);
+
+    // 1) 하이브리드 AI 삽화(<image href="data:image/...">)를 Canvas에 직접 디코딩하여 선합성
+    for (const layer of prepared.embeddedImages) {
+      const layerImg = await loadHtmlImage(layer.href);
+      if (!layerImg) return null;
+      drawImageContainOnCanvas(
+        ctx,
+        layerImg,
+        (layer.x - minX) * scaleX,
+        (layer.y - minY) * scaleY,
+        layer.width * scaleX,
+        layer.height * scaleY
+      );
+    }
+
+    // 2) 벡터·텍스트·말풍선 오버레이 SVG를 래스터화하여 합성
+    const svgBlob = new Blob([prepared.xml], {
+      type: "image/svg+xml;charset=utf-8",
+    });
+    const blobUrl = URL.createObjectURL(svgBlob);
+    try {
+      const overlayImg = await loadHtmlImage(blobUrl);
+      if (!overlayImg) return null;
+      // 임베딩된 CJK woff2 글리프가 SVG 뷰포트에 완전히 래스터화되도록 짧은 프레임 대기
+      await new Promise((r) => setTimeout(r, 35));
+      ctx.drawImage(overlayImg, 0, 0, pxW, pxH);
+      return { canvas, hasEmbedded: prepared.embeddedImages.length > 0 };
+    } finally {
+      URL.revokeObjectURL(blobUrl);
+    }
+  };
+
+  // 하이브리드 삽화가 포함된 경우 기본 2배수(1600px급)로도 충분히 선명하며 용량 초과를 예방
+  const initialScale = /data-logica-hybrid-illust|href=["']data:image\//i.test(normalizedOnly)
+    ? Math.min(scale, 2)
+    : scale;
+
+  let result = await renderAtScale(embeddedWithFonts, initialScale);
+  // 폰트 임베딩 SVG가 브라우저에서 실패하면 폰트 임베딩 없는 정규화 SVG로 즉시 1회 폴백
+  if (!result && embeddedWithFonts !== normalizedOnly) {
+    result = await renderAtScale(normalizedOnly, initialScale);
+  }
+  if (!result) return null;
 
   try {
-    const rendered = await new Promise<{ blob: Blob | null; dataUrl: string }>(
-      (resolve) => {
-        const img = new Image();
-        img.crossOrigin = "anonymous";
-        img.onload = async () => {
-          try {
-            if (typeof img.decode === "function") {
-              await img.decode().catch(() => {});
-            }
-          } catch {}
-          // 임베딩된 CJK woff2 글리프가 SVG 뷰포트에 완전히 래스터화되도록 짧은 프레임 대기
-          await new Promise((r) => setTimeout(r, 35));
-          ctx.fillStyle = "#FFFFFF";
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          const dUrl = canvas.toDataURL("image/png", 1.0);
-          canvas.toBlob(
-            (b) => resolve({ blob: b, dataUrl: dUrl }),
-            "image/png",
-            1.0
-          );
-        };
-        img.onerror = () => {
-          resolve({ blob: null, dataUrl: "" });
-        };
-        img.src = blobUrl;
+    let encoded = await encodeCanvasUnderLimit(result.canvas, MAX_DATA_URL_CHARS);
+    if ((!encoded.dataUrl || encoded.dataUrl.length > MAX_DATA_URL_CHARS) && initialScale > 2) {
+      const downscaled = await renderAtScale(embeddedWithFonts, 2);
+      if (downscaled) {
+        encoded = await encodeCanvasUnderLimit(downscaled.canvas, MAX_DATA_URL_CHARS);
       }
-    );
-
-    if (!rendered.dataUrl && !rendered.blob) return null;
-    return rendered;
-  } finally {
-    URL.revokeObjectURL(blobUrl);
+    }
+    if (!encoded.dataUrl && !encoded.blob) return null;
+    return encoded;
+  } catch (e) {
+    console.error("Canvas 이미지 인코딩 실패:", e);
+    return null;
   }
 }
 

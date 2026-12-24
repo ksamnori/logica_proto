@@ -505,53 +505,65 @@ export function LegacyTwinManagerPage() {
 
           if (twin.svg_code && String(twin.svg_code).includes("<svg")) {
             const rendered = await renderLogicaSvgToPngData(twin.svg_code, 3);
-            if (rendered?.dataUrl) {
-              const { data: { session } } = await supabase.auth.getSession();
-              const fileName = `twin_${newQId}_core_${Date.now()}.png`;
-              const upRes = await fetch("/api/gemini-twin", {
-                method: "PUT",
-                headers: {
-                  "Content-Type": "application/json",
-                  ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
-                },
-                body: JSON.stringify({
-                  action: "upload_image",
-                  imageBase64: rendered.dataUrl,
-                  fileName,
-                  contentType: "image/png",
-                }),
-              });
-              const upJson = await upRes.json().catch(() => null);
-              if (upRes.ok && upJson?.success && upJson?.publicUrl) {
-                finalImg1Url = upJson.publicUrl;
-                finalImg2Url = null;
-              }
+            if (!rendered?.dataUrl) {
+              throw new Error(`[${twin.question_type || "쌍둥이"}] 변형된 그림 이미지를 변환하지 못해 저장을 중단했습니다.`);
             }
+            const contentType = rendered.contentType || "image/png";
+            const ext = contentType === "image/webp" ? "webp" : contentType === "image/jpeg" ? "jpg" : "png";
+            const { data: { session } } = await supabase.auth.getSession();
+            const fileName = `twin_${newQId}_core_${Date.now()}.${ext}`;
+            const upRes = await fetch("/api/gemini-twin", {
+              method: "PUT",
+              headers: {
+                "Content-Type": "application/json",
+                ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+              },
+              body: JSON.stringify({
+                action: "upload_image",
+                imageBase64: rendered.dataUrl,
+                fileName,
+                contentType,
+              }),
+            });
+            const upJson = await upRes.json().catch(() => null);
+            if (!upRes.ok || !upJson?.success || !upJson?.publicUrl) {
+              throw new Error(
+                `[${twin.question_type || "쌍둥이"}] 변형된 그림 이미지 업로드에 실패하여 저장을 중단했습니다. (사유: ${upJson?.error || `HTTP ${upRes.status}`})`
+              );
+            }
+            finalImg1Url = upJson.publicUrl;
+            finalImg2Url = null;
           }
 
           if (twin.answer_svg_code && String(twin.answer_svg_code).includes("<svg")) {
             const renderedAns = await renderLogicaSvgToPngData(twin.answer_svg_code, 3);
-            if (renderedAns?.dataUrl) {
-              const { data: { session } } = await supabase.auth.getSession();
-              const ansFileName = `twin_${newQId}_ans_${Date.now()}.png`;
-              const upRes = await fetch("/api/gemini-twin", {
-                method: "PUT",
-                headers: {
-                  "Content-Type": "application/json",
-                  ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
-                },
-                body: JSON.stringify({
-                  action: "upload_image",
-                  imageBase64: renderedAns.dataUrl,
-                  fileName: ansFileName,
-                  contentType: "image/png",
-                }),
-              });
-              const upJson = await upRes.json().catch(() => null);
-              if (upRes.ok && upJson?.success && upJson?.publicUrl) {
-                finalAnsImgUrl = upJson.publicUrl;
-              }
+            if (!renderedAns?.dataUrl) {
+              throw new Error(`[${twin.question_type || "쌍둥이"}] 변형된 해설 이미지를 변환하지 못해 저장을 중단했습니다.`);
             }
+            const contentType = renderedAns.contentType || "image/png";
+            const ext = contentType === "image/webp" ? "webp" : contentType === "image/jpeg" ? "jpg" : "png";
+            const { data: { session } } = await supabase.auth.getSession();
+            const ansFileName = `twin_${newQId}_ans_${Date.now()}.${ext}`;
+            const upRes = await fetch("/api/gemini-twin", {
+              method: "PUT",
+              headers: {
+                "Content-Type": "application/json",
+                ...(session?.access_token ? { Authorization: `Bearer ${session.access_token}` } : {}),
+              },
+              body: JSON.stringify({
+                action: "upload_image",
+                imageBase64: renderedAns.dataUrl,
+                fileName: ansFileName,
+                contentType,
+              }),
+            });
+            const upJson = await upRes.json().catch(() => null);
+            if (!upRes.ok || !upJson?.success || !upJson?.publicUrl) {
+              throw new Error(
+                `[${twin.question_type || "쌍둥이"}] 변형된 해설 이미지 업로드에 실패하여 저장을 중단했습니다. (사유: ${upJson?.error || `HTTP ${upRes.status}`})`
+              );
+            }
+            finalAnsImgUrl = upJson.publicUrl;
           }
 
           const rootSourceId =

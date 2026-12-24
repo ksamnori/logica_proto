@@ -53,9 +53,127 @@ export interface FilterLatestPoolOptions {
 
 const OLD_EDITION_RE = /\(\s*구판\s*\)|\[\s*구판\s*\]|(?:^|[\s_.-])구판(?:[\s_.-]|\.pdf|$)/i;
 export const DRAFT_EDITION_BOOK_RE = /개정\s*초안|\(\s*(?:\d{4,8}\s*)?초안\s*\)|\[\s*(?:\d{4,8}\s*)?초안\s*\]/i;
+export const DERIVED_BANK_BOOK_NAME = "문제은행 (파생)";
+export const POSTGREST_EXCLUDE_PENDING_BATCH_TWIN_OR =
+  "raw_source_tags.is.null,raw_source_tags->>generated_via.is.null,raw_source_tags->>generated_via.neq.ANTIGRAVITY_AGENT_QUOTA";
 const COLLECTION_BUCKET_RE = /(?:평가|테스트|파생)/i;
 const MULTI_STEP_PROMPT_RE = /물음에답하|단계별로구하|순서대로구하/;
 const GENERIC_REFLECTION_RE = /인상적인내용은무엇|잊지않아야할것이있다면|고른이유는무엇/;
+
+export const isDerivedBankBookName = (name: unknown): boolean => {
+  const s = normalizeBookTitle(name);
+  if (!s) return false;
+  return s.replace(/\s+/g, "") === "문제은행(파생)";
+};
+
+function parseRawSourceTagsObject(raw: unknown): Record<string, any> | null {
+  if (!raw) return null;
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as Record<string, any>;
+  }
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed || !trimmed.startsWith("{")) return null;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        return parsed as Record<string, any>;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+/**
+ * 현재 대량(6배수) 생성 파이프라인으로 생성 중이거나 개정 초안(DRAFT) 교재에서 파생된
+ * 쌍둥이·유사 문항인지 판별합니다.
+ * (/taxonomy-editor 의 '기타 - 문제은행 (파생)' 노출 차단용)
+ */
+export function isPendingBatchDerivedTwinRow(
+  q: any,
+  lineage?: Partial<
+    Pick<SupersededLineageInfo, "draftBookTitles" | "publishedBookTitles" | "draftOnlyQuestionIds">
+  > | null
+): boolean {
+  if (!q) return false;
+  const tags = parseRawSourceTagsObject(q.raw_source_tags);
+  if (tags) {
+    const genVia = String(tags.generated_via || "").trim().toUpperCase();
+    if (genVia === "ANTIGRAVITY_AGENT_QUOTA") {
+      return true;
+    }
+    if (typeof tags.variant_slot === "number" && Boolean(tags.difficulty_shift)) {
+      return true;
+    }
+    const gf =
+      tags.generated_from &&
+      typeof tags.generated_from === "object" &&
+      !Array.isArray(tags.generated_from)
+        ? tags.generated_from
+        : null;
+    if (gf) {
+      const gfBook = normalizeBookTitle(gf.book_name);
+      if (gfBook && isDraftEditionBookName(gfBook, lineage)) {
+        return true;
+      }
+      const gfQid = String(gf.question_id || "").trim().toLowerCase();
+      if (gfQid && lineage?.draftOnlyQuestionIds?.has(gfQid)) {
+        return true;
+      }
+    }
+  }
+  const srcQid = String(q.source_question_id || "").trim().toLowerCase();
+  if (srcQid && lineage?.draftOnlyQuestionIds?.has(srcQid)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * '문제은행 (파생)' 묶음에서 대량 생성 중인 쌍둥이·유사 문항을 제외한 정상 노출 대상 question_id 집합(소문자)을 조회합니다.
+ * 조회 실패 시 null을 반환하여 호출 측이 안전하게 폴백할 수 있게 합니다.
+ */
+export async function fetchAllowedDerivedBankQuestionIds(
+  supabaseClient: SupabaseClient,
+  lineage?: Partial<
+    Pick<SupersededLineageInfo, "draftBookTitles" | "publishedBookTitles" | "draftOnlyQuestionIds">
+  > | null
+): Promise<Set<string> | null> {
+  try {
+    const allowed = new Set<string>();
+    const fetchCol = async (col: "book_name" | "source_book_name") => {
+      let cursor: string | null = null;
+      while (true) {
+        let q = supabaseClient
+          .from("question_db")
+          .select("question_id, raw_source_tags")
+          .eq(col, DERIVED_BANK_BOOK_NAME)
+          .or(POSTGREST_EXCLUDE_PENDING_BATCH_TWIN_OR)
+          .order("question_id", { ascending: true })
+          .limit(1000);
+        if (cursor !== null) q = q.gt("question_id", cursor);
+        const { data, error } = await q;
+        if (error) throw error;
+        if (!data || data.length === 0) break;
+        for (const row of data as any[]) {
+          const qid = String(row?.question_id || "").trim().toLowerCase();
+          if (!qid) continue;
+          if (!isPendingBatchDerivedTwinRow(row, lineage)) {
+            allowed.add(qid);
+          }
+        }
+        if (data.length < 1000) break;
+        cursor = String((data[data.length - 1] as any)?.question_id || "");
+        if (!cursor) break;
+      }
+    };
+    await Promise.all([fetchCol("book_name"), fetchCol("source_book_name")]);
+    return allowed;
+  } catch (e) {
+    console.warn("[questionLatestVersionFilter] 파생 문제은행 허용 목록 조회 경고:", e);
+    return null;
+  }
+}
 
 export const isHiddenQuestionRow = (q: any): boolean =>
   Boolean(q && (q.is_hidden === true || q.is_hidden === "Y" || q.is_hidden === "true"));
