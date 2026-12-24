@@ -12,9 +12,13 @@ import {
   isDraftEditionQuestionRow,
 } from "@/lib/questionLatestVersionFilter";
 import { sanitizeExamItemsAction } from "@/app/actions/clinicActions";
+import { getExamAccessAction } from "@/app/actions/examActions";
+import { EXAM_READ_ONLY_MESSAGE } from "@/lib/examOwnership";
+import { checkIsSuperAdmin } from "@/lib/superAdminCheck";
 import {
   dedupeExamItems,
   fetchQuestionsWithFallback,
+  clearExamBuilderSessionKeys,
   normalizeExamQuestionId,
   resolveQuestionOrPlaceholder,
 } from "@/lib/examItemIntegrity";
@@ -30,6 +34,12 @@ export function useExamData() {
   const [showAnswer, setShowAnswer] = useState(false);
   const [isClinicMode, setIsClinicMode] = useState(false);
   const [isBetaSixTwinMode, setIsBetaSixTwinMode] = useState(false);
+  const [isSuperAdmin, setIsSuperAdmin] = useState(false);
+  const isBetaStep3Locked = isBetaSixTwinMode && !isSuperAdmin;
+
+  useEffect(() => {
+    checkIsSuperAdmin().then(setIsSuperAdmin).catch(() => setIsSuperAdmin(false));
+  }, []);
   
   const [isRestoredMode, setIsRestoredMode] = useState(false);
 
@@ -220,6 +230,25 @@ export function useExamData() {
 
     const directUrlExamId = searchParams.get('exam_id');
     const directDuplicateUrlId = searchParams.get('duplicate_exam_id');
+
+    // 최고관리자가 만든 문제지는 다른 사람이 편집 화면으로 열 수 없음 (수정, 복제후수정, 학생별 문제 수정 모두)
+    const sourceExamId =
+      directUrlExamId ||
+      directDuplicateUrlId ||
+      (sessionStorage.getItem('restoreExamQuestions') === '1' && sessionStorage.getItem('editOriginalType') === 'exam'
+        ? sessionStorage.getItem('editMasterId')
+        : null) ||
+      sessionStorage.getItem('editExamId') ||
+      sessionStorage.getItem('duplicateExamId');
+    if (sourceExamId) {
+      const access = await getExamAccessAction(sourceExamId).catch(() => ({ readOnly: false }));
+      if (access.readOnly) {
+        alert(EXAM_READ_ONLY_MESSAGE);
+        clearExamBuilderSessionKeys();
+        router.replace(`/exam/viewer?exam_id=${encodeURIComponent(sourceExamId)}`);
+        return;
+      }
+    }
 
     // URL에 exam_id 또는 duplicate_exam_id가 명시된 경우에는 이전 세션 캐시(restoreExamQuestions)를 무시하고 해당 시험지를 DB에서 정확히 로드
     if (directUrlExamId || directDuplicateUrlId) {
@@ -1050,8 +1079,9 @@ export function useExamData() {
 
   // 🌟 [핵심 변경] Step 3로 이동할 때 현재 화면의 1~6번 '모든' 문제를 빠짐없이 세션에 저장합니다!
   const goToStep3 = () => {
-    if (isBetaSixTwinMode || sessionStorage.getItem("isBetaSixTwinMode") === "true") {
-      alert("베타(6배수 쌍둥이) 미리보기 모드에서는 Step 3(시험지 뷰어/배포)로 이동할 수 없습니다.\nStep 2에서 문항 확인만 가능합니다.");
+    const isBeta = isBetaSixTwinMode || sessionStorage.getItem("isBetaSixTwinMode") === "true";
+    if (isBeta && !isSuperAdmin) {
+      alert("베타(6배수 쌍둥이) 미리보기 모드의 Step 3(시험지 뷰어/배포)는 최고관리자만 이동할 수 있습니다.\nStep 2에서 문항 확인만 가능합니다.");
       return;
     }
     if (questions.length === 0) return alert("출제할 문항이 없습니다.");
@@ -1136,6 +1166,8 @@ export function useExamData() {
       }
     }
     
+    // 베타 안내용 부제목이 시험지에 그대로 인쇄되지 않도록 실제 학년으로 바꾼다
+    if (isBeta && sessionStorage.getItem("examSubTitle") === "6배수 베타 전용") sessionStorage.removeItem("examSubTitle");
     const existingSubTitle = sessionStorage.getItem("examSubTitle");
     if (existingSubTitle && maxGrade === "공통 과정") {
       maxGrade = existingSubTitle;
@@ -1189,6 +1221,6 @@ export function useExamData() {
     editingId, setEditingId, editForm, setEditForm,
     fetchDepthMappings, fetchParentSources, loadAddTaxonomyTree, goToStep3,
     handleDragStart, handleDragOver, handleDrop, openTwinSearch,
-    isClinicMode, isRestoredMode, isBetaSixTwinMode
+    isClinicMode, isRestoredMode, isBetaSixTwinMode, isBetaStep3Locked
   };
 }

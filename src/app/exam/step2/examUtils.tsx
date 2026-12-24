@@ -1,6 +1,7 @@
 // src/app/exam/step2/examUtils.tsx
 import React from "react";
 import { filterLatestQuestionsAcrossPool } from "@/lib/questionLatestVersionFilter";
+import { clampCommonToMarkup, formatBoardAwareText, hasBoardOnlyMarkup } from "@/lib/exam/boardAwareText";
 import { applyCenterAlignBlockHtml, applyInlineColorHighlightHtml } from "@/utils/examRenderUtils";
 
 export const getCleanUrl = (url: string) => {
@@ -879,6 +880,9 @@ export const renderParentRelations = (q: any, parentSourceMap: Record<string, an
   );
 };
 
+/** 출제 2단계 미리보기용: 칠판 전용 표기가 든 문항은 칠판 변환기로 조판 */
+export const formatExamPreviewText = (str: string) => formatBoardAwareText(str, formatText);
+
 export const processGroupText = (items: any[]) => {
   if (!items || items.length === 0) return { common: "", remainders: [] };
   if (items.length === 1) return { common: "", remainders: [items[0].question || items[0].text_question || ""] };
@@ -937,6 +941,8 @@ export const processGroupText = (items: any[]) => {
       if (lastSpace !== -1) common = prefix.substring(0, lastSpace + 1);
     }
   }
+
+  if (strings.some(hasBoardOnlyMarkup)) common = clampCommonToMarkup(prefix, common);
 
   const remainders = strings.map(s => {
     let rem = s.substring(common.length);
@@ -1557,7 +1563,8 @@ export const splitTrailingSubNumberText = (
   if (!s) return { isTrailingSubNum: false, introText: "", subMarkerText: "" };
 
   // 끝에 위치한 서브문항 번호 패턴: (1), (2), [1], ①~⑮, (가)~(하), 1) 등 (뒤에 줄바꿈/빈 태그만 있는 경우 포함)
-  const trailingRegex = /^([\s\S]*?)((?:\(\s*(?:\d+|[가-하]|[ㄱ-ㅎ]|[a-zA-Z])\s*\)|\[\s*\d+\s*\]|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮]|(?:^|\s|<br\s*\/?>|>)(?:\d+\s*\)))\.?)(?:\s*<br\s*\/?>|\s*<\/p>|\s*<\/div>|\s)*$/i;
+  // (문장 끝의 단위 '(개)', '(명)' 등이 번호로 오인되지 않도록 가나다 순서 글자만 허용)
+  const trailingRegex = /^([\s\S]*?)((?:\(\s*(?:\d+|[가나다라마바사아자차카타파하]|[ㄱ-ㅎ]|[a-zA-Z])\s*\)|\[\s*\d+\s*\]|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮]|(?:^|\s|<br\s*\/?>|>)(?:\d+\s*\)))\.?)(?:\s*<br\s*\/?>|\s*<\/p>|\s*<\/div>|\s)*$/i;
   const m = s.match(trailingRegex);
   if (!m) {
     return { isTrailingSubNum: false, introText: s, subMarkerText: "" };

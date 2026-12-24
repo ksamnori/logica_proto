@@ -1,7 +1,7 @@
 // src/app/exam/step2/LeftPanel.tsx
 import React, { useState, useMemo, useEffect } from "react";
 import { supabase } from "../../../lib/supabase";
-import { getDiffLabelByRate, getTypeName, getDepth5Name, getDepth6Name, getSubDepth6Name, formatText, getCleanUrl, renderParentRelations, compareSubQuestions, compareQuestionsBySource, fetchMainTextbookExclusionSet, isMainTextbookQuestion, hydrateMissingQuestionImages, ensureCompleteSubQuestionBundles, matchesSourceCategoryFilter, isSixTimesBetaTwinQuestion, parseRawSourceTagsObj } from "./examUtils";
+import { getDiffLabelByRate, getTypeName, getDepth5Name, getDepth6Name, getSubDepth6Name, formatExamPreviewText as formatText, getCleanUrl, renderParentRelations, compareSubQuestions, compareQuestionsBySource, fetchMainTextbookExclusionSet, isMainTextbookQuestion, hydrateMissingQuestionImages, ensureCompleteSubQuestionBundles, matchesSourceCategoryFilter, isSixTimesBetaTwinQuestion, parseRawSourceTagsObj } from "./examUtils";
 import { isConfidentialQuestionObj } from "../../../lib/confidentialExamGuard";
 import {
   fetchSupersededLineageInfo,

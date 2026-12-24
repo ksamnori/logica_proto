@@ -2,6 +2,8 @@
 "use server";
 
 import { createClient } from '@supabase/supabase-js';
+import { EXAM_READ_ONLY_MESSAGE } from '@/lib/examOwnership';
+import { isExamReadOnlyForCaller, isSuperAdminId } from '@/lib/examOwnershipServer';
 import { filterNonConfidentialQids, isConfidentialExamText } from '@/lib/confidentialExamGuard';
 import {
     getExamLineage,
@@ -923,6 +925,11 @@ export async function updateExamMasterFieldsAction(examId: string, fields: Recor
     if (!examId) return { success: false, error: 'examId가 없습니다.' };
     const supabaseAdmin = getAdminClient();
     try {
+        // 출제할 때 유형만 '과제'로 바뀌는 것은 내용 수정이 아니므로 허용
+        const isPublishTypeSync = Object.keys(fields).length === 1 && fields.exam_type === '과제';
+        if (!isPublishTypeSync && (await isExamReadOnlyForCaller(supabaseAdmin, examId))) {
+            return { success: false, error: EXAM_READ_ONLY_MESSAGE };
+        }
         const { error } = await supabaseAdmin.from('exam_master').update(fields).eq('exam_id', examId);
         if (error) throw error;
         return { success: true };
@@ -965,6 +972,7 @@ export async function saveExamViewerMasterAction(params: {
     masterPayload: Record<string, any>;
     preItems?: { question_id: any; sort_order: number; assigned_score: number | null }[];
     editOriginalAssignId?: string | number | null;
+    duplicateSourceExamId?: string | null;
     forceInPlaceRebuild?: boolean;
     migratePendingAssignments?: boolean;
 }) {
@@ -976,6 +984,7 @@ export async function saveExamViewerMasterAction(params: {
         masterPayload,
         preItems = [],
         editOriginalAssignId = null,
+        duplicateSourceExamId = null,
         forceInPlaceRebuild = false,
         migratePendingAssignments = true,
     } = params;
@@ -989,6 +998,12 @@ export async function saveExamViewerMasterAction(params: {
             let versionReplaced = false;
             let newVersionNo: number | null = null;
             let migratedPendingCount = 0;
+
+            // 최고관리자가 만든 문제지: 다른 사람은 원본 수정도, 사본을 만들어 고치는 것도 할 수 없음
+            const lockTargetId = (isRebuildOrNew ? targetExamIdToRebuild : examId) || duplicateSourceExamId;
+            if (lockTargetId && (await isExamReadOnlyForCaller(supabaseAdmin, String(lockTargetId)))) {
+                throw new Error(EXAM_READ_ONLY_MESSAGE);
+            }
 
             if (isRebuildOrNew) {
                 // 동일 question_id 중복 저장 원천 방지 (첫 등장 순서 보존)
@@ -1038,7 +1053,7 @@ export async function saveExamViewerMasterAction(params: {
                     const [{ data: fetchedOrig }, { data: fetchedAssigns }] = await Promise.all([
                         supabaseAdmin
                             .from("exam_master")
-                            .select("exam_id, tenant_id, layout_settings")
+                            .select("exam_id, tenant_id, layout_settings, instructor_id")
                             .eq("exam_id", targetExamIdToRebuild)
                             .maybeSingle(),
                         supabaseAdmin
@@ -1048,6 +1063,19 @@ export async function saveExamViewerMasterAction(params: {
                     ]);
                     origExamRow = fetchedOrig;
                     origDirectAssignments = fetchedAssigns || [];
+
+                    // 최고관리자가 선생님 문제지를 고쳐도 만든 사람은 그대로 두어, 선생님이 자기 문제지를 못 고치게 되는 일을 막음
+                    const origOwnerId = origExamRow?.instructor_id;
+                    if (
+                        !shouldForkInsteadOfRebuild &&
+                        origOwnerId &&
+                        normalizedPayload.instructor_id &&
+                        origOwnerId !== normalizedPayload.instructor_id &&
+                        (await isSuperAdminId(supabaseAdmin, normalizedPayload.instructor_id)) &&
+                        !(await isSuperAdminId(supabaseAdmin, origOwnerId))
+                    ) {
+                        normalizedPayload.instructor_id = origOwnerId;
+                    }
 
                     if (!editOriginalAssignId && origDirectAssignments.length > 0 && !forceInPlaceRebuild) {
                         shouldVersionReplace = true;

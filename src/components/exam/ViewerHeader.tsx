@@ -8,6 +8,7 @@ interface ViewerHeaderProps {
   isExamDistributed: boolean;
   isNewExam: boolean;
   currentExamId: string | null;
+  readOnly?: boolean;
   onAttemptLeave: (action: () => void) => void;
 }
 
@@ -15,6 +16,7 @@ export default function ViewerHeader({
   isExamDistributed,
   isNewExam,
   currentExamId,
+  readOnly = false,
   onAttemptLeave,
 }: ViewerHeaderProps) {
   const router = useRouter();
@@ -32,14 +34,18 @@ export default function ViewerHeader({
             alt="Logica"
           />
           <span className="text-xl font-bold text-slate-800 ml-2 whitespace-nowrap">
-            시험지 수정 및 배포
+            {readOnly ? "시험지 열람" : "시험지 수정 및 배포"}
           </span>
         </div>
 
         <div className="w-px h-6 bg-slate-300"></div>
 
         <div className="flex items-center gap-2 whitespace-nowrap">
-          <button
+          {readOnly ? (
+            <span className="font-bold bg-slate-100 border border-slate-300 px-3 py-1.5 rounded-lg text-sm text-slate-600">
+              🔒 최고관리자 문제지 · 열람 전용
+            </span>
+          ) : <button
             onClick={() => {
               const params =
                 typeof window !== "undefined"
@@ -91,7 +97,7 @@ export default function ViewerHeader({
             {isExamDistributed && !isNewExam
               ? "이전 단계 (문제 개정 수정)"
               : "이전 단계 (문제 수정)"}
-          </button>
+          </button>}
         </div>
       </div>
 

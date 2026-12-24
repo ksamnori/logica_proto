@@ -48,7 +48,7 @@ function ExamStep2Content() {
           <div className="flex items-center space-x-2">
             <span className="w-6 h-6 rounded-full bg-slate-100 text-slate-400 text-center text-sm font-bold border border-slate-200">3</span>
             <span className="font-bold text-slate-400">
-              {examData.isBetaSixTwinMode ? "시험지 배포 (베타 비활성)" : "시험지 배포"}
+              {examData.isBetaStep3Locked ? "시험지 배포 (베타 비활성)" : "시험지 배포"}
             </span>
           </div>
         </div>

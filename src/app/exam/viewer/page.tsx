@@ -7,6 +7,19 @@ import { normalizeMasterCategoryRow } from "@/lib/normalize";
 import { pollAsyncJobUntilDone } from "@/lib/asyncJobClient";
 import { supabase } from "@/lib/supabase";
 import { saveExamViewerMasterAction, sanitizeExamItemsAction } from "@/app/actions/clinicActions";
+import { getExamAccessAction } from "@/app/actions/examActions";
+import { checkIsSuperAdmin } from "@/lib/superAdminCheck";
+import {
+  type ExamImageScale,
+  clampImageScale,
+  createDefaultImageScale,
+  getExamImageStyle,
+  isDefaultImageScale,
+  parseImageScale,
+  preloadNaturalWidths,
+  readBoxWidthPct,
+} from "@/lib/exam/examImageSize";
+import { preloadGlyphRatios } from "@/lib/exam/imageTextSize";
 import { processExamViewerHomeworkAndAssignAction } from "@/app/actions/auth";
 import { getISOWeekKST, getKSTDateString } from "@/lib/classRound";
 import {
@@ -25,8 +38,12 @@ import {
   ADMISSION_HEADER_URL, QUARTERLY_HEADER_URL, LOGO_FOOTER_LEFT_URL, LOGO_FOOTER_RIGHT_URL,
   formatExamDate, getCleanUrl, formatQText, buildHeaderHtml, buildFooterHtml
 } from "@/utils/examRenderUtils";
+import { formatBoardAwareText } from "@/lib/exam/boardAwareText";
 
 import { processGroupText, compareSubQuestions, getDiagnosticMainScore, buildMergedQuestionGroups, isSubNumberOnlyText, splitTrailingSubNumberText, stripLeadingSubNumber, ensureLeadingSubNumber, getDiffLabelByRate, getDepth5Name, getDepth6Name } from "../step2/examUtils";
+
+/** 칠판 전용 표기([큰빈칸], [미니그림], [표] 등)가 든 문항만 칠판 변환기로 조판 */
+const formatExamText = (str: string) => formatBoardAwareText(str, formatQText);
 
 const COLUMN_GAP_PX = 15 * (96 / 25.4);
 const SAFETY_MARGIN_PX = 8 * (96 / 25.4);
@@ -427,7 +444,8 @@ const buildSubQuestionItemHtml = (
   isAdmissionMode: boolean = false,
   col: number = 2,
   split: number = 4,
-  isGroupMerged: boolean = false
+  isGroupMerged: boolean = false,
+  imageScale?: ExamImageScale
 ) => {
   const realQId = getRealId(String(q.question_id || ""));
   const isImg1Hidden = Boolean(hiddenImgSet && (hiddenImgSet.has(`${realQId}__img1`) || hiddenImgSet.has(realQId)));
@@ -438,6 +456,14 @@ const buildSubQuestionItemHtml = (
   const validImg1 = Boolean(safeImgUrl && safeImgUrl !== "undefined" && safeImgUrl !== "null");
   const validImg2 = Boolean(safeImg2Url && safeImg2Url !== "undefined" && safeImg2Url !== "null");
   const hasAnyImg = validImg1 || validImg2;
+
+  const imgTag = (n: 1 | 2) => {
+    const url = getCleanUrl(n === 1 ? safeImgUrl : safeImg2Url);
+    const imgKey = `${realQId}__img${n}`;
+    // 진단·분기평가는 양식이 고정이라 배율을 적용하지 않는다
+    const style = getExamImageStyle({ box: n === 1 ? q.image_box : q.image_2_box, url, col, split, imgKey, scale: isAdmissionMode ? undefined : imageScale, bodyFontPx: 17, fixedLayout: isAdmissionMode });
+    return `<img src="${url}" data-img-key="${imgKey}" class="max-w-full h-auto object-contain mix-blend-multiply" style="${style}">`;
+  };
 
   const hideSubNum = typeof window !== "undefined" && sessionStorage.getItem("examHideSubNumber") === "1";
   let textToRender = rawTextToRender || "";
@@ -469,76 +495,44 @@ const buildSubQuestionItemHtml = (
   const topMarginClass = sIdx > 0 ? (isCompactSingleCol ? "mt-3" : (isTrailingSubNum || !hasText) ? "mt-6" : "mt-16") : "";
   const imgMarginClass = isCompactSingleCol ? "mt-1.5 mb-1" : "mt-4 mb-3";
   const q2BlockHtml = hasQ2
-    ? `<div class="flex items-start ${isCompactSingleCol ? 'mt-1.5' : 'mt-3'}"><div class="text-[17px] leading-[1.9] text-black tracking-wide w-full font-semibold text-justify">${formatQText(rawQ2)}</div></div>`
+    ? `<div class="flex items-start ${isCompactSingleCol ? 'mt-1.5' : 'mt-3'}"><div class="text-[17px] leading-[1.9] text-black tracking-wide w-full font-semibold text-justify">${formatExamText(rawQ2)}</div></div>`
     : "";
 
   if (isTrailingSubNum) {
     const introHtml = splitSub.introText
-      ? `<div class="text-[17px] leading-[1.9] text-black tracking-wide w-full font-semibold text-justify ${isCompactSingleCol ? 'mb-1.5' : 'mb-3'}">${formatQText(splitSub.introText)}</div>`
+      ? `<div class="text-[17px] leading-[1.9] text-black tracking-wide w-full font-semibold text-justify ${isCompactSingleCol ? 'mb-1.5' : 'mb-3'}">${formatExamText(splitSub.introText)}</div>`
       : "";
 
     // 🌟 이미지 1과 이미지 2가 모두 있는 서브문항이면:
     // 이미지 1은 공통 그림이므로 상단 중앙에 먼저 배치하고, 서브문항 번호((1))는 이미지 2의 좌측에 나란히 배치!
     if (validImg1 && validImg2) {
-      const w1 = getBoxWidth(q.image_box, col, split);
-      const w2 = getBoxWidth(q.image_2_box, col, split);
-      const commonImg1Html = `<div class="w-full flex justify-center ${isCompactSingleCol ? 'mt-1 mb-2' : 'mt-2 mb-4'}"><img src="${getCleanUrl(safeImgUrl)}" class="max-w-full h-auto object-contain mix-blend-multiply" style="width: ${w1}; height: auto;"></div>`;
-      const inlineImg2Html = `<div class="w-full flex justify-start"><img src="${getCleanUrl(safeImg2Url)}" class="max-w-full h-auto object-contain mix-blend-multiply" style="width: ${w2}; height: auto;"></div>`;
-      return `<div class="w-full min-w-0 math-protect ${topMarginClass}">${introHtml}${commonImg1Html}<div class="flex items-start gap-3"><div class="text-[17px] leading-[1.6] text-black tracking-wide font-semibold shrink-0 pt-0.5">${formatQText(splitSub.subMarkerText)}</div><div class="flex-1 min-w-0 flex flex-col gap-2 items-start">${inlineImg2Html}</div></div>${q2BlockHtml}</div>`;
+      const commonImg1Html = `<div class="w-full flex justify-center ${isCompactSingleCol ? 'mt-1 mb-2' : 'mt-2 mb-4'}">${imgTag(1)}</div>`;
+      const inlineImg2Html = `<div class="w-full flex justify-start">${imgTag(2)}</div>`;
+      return `<div class="w-full min-w-0 math-protect ${topMarginClass}">${introHtml}${commonImg1Html}<div class="flex items-start gap-3"><div class="text-[17px] leading-[1.6] text-black tracking-wide font-semibold shrink-0 pt-0.5">${formatExamText(splitSub.subMarkerText)}</div><div class="flex-1 min-w-0 flex flex-col gap-2 items-start">${inlineImg2Html}</div></div>${q2BlockHtml}</div>`;
     }
 
     let inlineImgs = "";
     if (validImg1) {
-      const w = getBoxWidth(q.image_box, col, split);
-      inlineImgs += `<div class="w-full flex justify-start"><img src="${getCleanUrl(safeImgUrl)}" class="max-w-full h-auto object-contain mix-blend-multiply" style="width: ${w}; height: auto;"></div>`;
+      inlineImgs += `<div class="w-full flex justify-start">${imgTag(1)}</div>`;
     }
     if (validImg2) {
-      const w = getBoxWidth(q.image_2_box, col, split);
-      inlineImgs += `<div class="w-full flex justify-start"><img src="${getCleanUrl(safeImg2Url)}" class="max-w-full h-auto object-contain mix-blend-multiply" style="width: ${w}; height: auto;"></div>`;
+      inlineImgs += `<div class="w-full flex justify-start">${imgTag(2)}</div>`;
     }
-    return `<div class="w-full min-w-0 math-protect ${topMarginClass}">${introHtml}<div class="flex items-start gap-3"><div class="text-[17px] leading-[1.6] text-black tracking-wide font-semibold shrink-0 pt-0.5">${formatQText(splitSub.subMarkerText)}</div><div class="flex-1 min-w-0 flex flex-col gap-2 items-start">${inlineImgs}</div></div>${q2BlockHtml}</div>`;
+    return `<div class="w-full min-w-0 math-protect ${topMarginClass}">${introHtml}<div class="flex items-start gap-3"><div class="text-[17px] leading-[1.6] text-black tracking-wide font-semibold shrink-0 pt-0.5">${formatExamText(splitSub.subMarkerText)}</div><div class="flex-1 min-w-0 flex flex-col gap-2 items-start">${inlineImgs}</div></div>${q2BlockHtml}</div>`;
   }
 
   let imgHtml = "";
   if (validImg1) {
-    const w = getBoxWidth(q.image_box, col, split);
-    imgHtml += `<div class="w-full flex justify-center ${imgMarginClass}"><img src="${getCleanUrl(safeImgUrl)}" class="max-w-full h-auto object-contain mix-blend-multiply" style="width: ${w}; height: auto;"></div>`;
+    imgHtml += `<div class="w-full flex justify-center ${imgMarginClass}">${imgTag(1)}</div>`;
   }
   if (validImg2) {
-    const w = getBoxWidth(q.image_2_box, col, split);
-    imgHtml += `<div class="w-full flex justify-center ${imgMarginClass}"><img src="${getCleanUrl(safeImg2Url)}" class="max-w-full h-auto object-contain mix-blend-multiply" style="width: ${w}; height: auto;"></div>`;
+    imgHtml += `<div class="w-full flex justify-center ${imgMarginClass}">${imgTag(2)}</div>`;
   }
 
   const textBlockHtml = hasText
-    ? `<div class="flex items-start"><div class="text-[17px] leading-[1.9] text-black tracking-wide w-full font-semibold text-justify">${formatQText(textToRender)}</div></div>`
+    ? `<div class="flex items-start"><div class="text-[17px] leading-[1.9] text-black tracking-wide w-full font-semibold text-justify">${formatExamText(textToRender)}</div></div>`
     : "";
   return `<div class="w-full min-w-0 math-protect ${topMarginClass}">${textBlockHtml}${imgHtml}${q2BlockHtml}</div>`;
-};
-
-// 🌟 [핵심 변경] 이중/삼중으로 꼬인 JSON 문자열도 끝까지 파고들어 width(%)를 기필코 찾아내는 초강력 파서
-const getBoxWidth = (box: any, col: number = 2, split: number = 4) => {
-  if (!box || box === 'null' || box === 'undefined') return 'auto';
-  let parsed = box;
-  for (let i = 0; i < 3; i++) {
-    if (typeof parsed === 'string') {
-      try { parsed = JSON.parse(parsed); } catch(e) { break; }
-    } else {
-      break;
-    }
-  }
-  if (parsed && typeof parsed === 'object' && parsed.width) {
-    const rawPct = Number(parsed.width);
-    if (!isNaN(rawPct) && rawPct > 0) {
-      // 1단(전체 폭)일 때는 2단(반폭) 기준으로 저장된 width(%)가 2배로 커지지 않도록 비율 보정
-      if (col === 1) {
-        const scale = split === 1 ? 0.55 : 0.48;
-        return `${Math.round(rawPct * scale * 10) / 10}%`;
-      }
-      return `${rawPct}%`;
-    }
-    return `${parsed.width}%`;
-  }
-  return 'auto';
 };
 
 export default function ExamViewerPage() {
@@ -555,6 +549,12 @@ export default function ExamViewerPage() {
 
   const examStateRef = useRef<any>(null);
   const hiddenImageSetRef = useRef<Set<string>>(new Set());
+  // 문제지별 이미지 크기 (전체 배율 + 이미지별 배율)
+  const imageScaleRef = useRef<ExamImageScale>(createDefaultImageScale());
+  const [imageScale, setImageScale] = useState<ExamImageScale>(createDefaultImageScale());
+  const [selectedImage, setSelectedImage] = useState<{ key: string; label: string } | null>(null);
+  const imageScaleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rerenderRef = useRef<() => Promise<void>>(async () => {});
   const currentScaleRef = useRef(1);
   const hasUnsavedChangesRef = useRef<boolean>(false);
   const isNewExamRef = useRef<boolean>(false);
@@ -566,6 +566,7 @@ export default function ExamViewerPage() {
     editOriginalId: string | null;
     editMasterId: string | null;
     editExamId: string | null;
+    duplicateSourceExamId?: string | null;
     forceInPlaceRebuild?: boolean;
     migratePendingAssignments?: boolean;
     targetStudentId: string | null;
@@ -587,6 +588,9 @@ export default function ExamViewerPage() {
   
   const [savedExamId, setSavedExamId] = useState<string | null>(null);
   const [isExamDistributed, setIsExamDistributed] = useState<boolean>(false);
+  // 최고관리자가 만든 문제지를 다른 사람이 연 경우: 저장 없이 열람·인쇄만
+  const readOnlyRef = useRef<boolean>(false);
+  const [examAccess, setExamAccess] = useState({ readOnly: false, isOtherTenant: false });
 
   const [layoutType, setLayoutType] = useState("선택없음"); 
   const [testWeek, setTestWeek] = useState<number>(getISOWeekKST());
@@ -631,11 +635,20 @@ export default function ExamViewerPage() {
       window.location.search.includes("bulk_print=") ||
       Boolean(sessionStorage.getItem("bulkPrintData"));
     if (!isDirectSavedViewer && sessionStorage.getItem("isBetaSixTwinMode") === "true") {
-      alert("베타(6배수 쌍둥이) 미리보기 모드에서는 Step 3(시험지 뷰어/배포)에 진입할 수 없습니다. Step 2로 돌아갑니다.");
-      router.replace("/exam/step2");
-      return;
+      // 베타 문항은 최고관리자만 뷰어로 가져올 수 있음
+      let cancelled = false;
+      let cleanup: (() => void) | undefined;
+      checkIsSuperAdmin().catch(() => false).then((ok) => {
+        if (cancelled) return;
+        if (ok) { cleanup = startViewer(); return; }
+        alert("베타(6배수 쌍둥이) 모드의 Step 3(시험지 뷰어/배포)는 최고관리자만 진입할 수 있습니다. Step 2로 돌아갑니다.");
+        router.replace("/exam/step2");
+      });
+      return () => { cancelled = true; cleanup?.(); };
     }
+    return startViewer();
 
+    function startViewer() {
     sessionStorage.setItem("restoreExamQuestions", "1");
 
     try {
@@ -661,6 +674,7 @@ export default function ExamViewerPage() {
       if (zoomDelayTimerRef.current) clearTimeout(zoomDelayTimerRef.current);
       if (zoomRafRef.current) cancelAnimationFrame(zoomRafRef.current);
     };
+    }
   }, [isBulkPrintMode]);
 
   useEffect(() => {
@@ -766,6 +780,7 @@ export default function ExamViewerPage() {
         const item = bulkItems[index];
         let orderedQuestions: any[] = [];
         let title = "시험지", badge = "", lType = "과제프린트";
+        imageScaleRef.current = createDefaultImageScale(); // 앞 문제지의 배율이 넘어오지 않게
         let initialCol = 2, initialSplit = 4, initialTitleMode = 'all', initialTmpl = 'basic1';
         let cNum = '#175b6a', cTit = '#002864', cLin = '#94a3b8', eDate = '';
         let userMergedTextQuestions: any[][] = [];
@@ -806,6 +821,7 @@ export default function ExamViewerPage() {
             if (s.examDate) eDate = s.examDate;
             if (s.userMergedTextQuestions) userMergedTextQuestions = s.userMergedTextQuestions;
             if (s.isQuarterlyLock) isBulkQuarterlyLockedInDb = true;
+            imageScaleRef.current = parseImageScale(s.imageScale);
             if (Array.isArray(s.hiddenImageQuestions)) {
               hiddenImageSetRef.current = new Set(s.hiddenImageQuestions.map(normalizeHiddenImgKey));
             } else {
@@ -813,6 +829,7 @@ export default function ExamViewerPage() {
             }
           } else {
             hiddenImageSetRef.current = new Set();
+            imageScaleRef.current = createDefaultImageScale();
           }
 
           const { data: examItems } = await supabase.from('exam_item').select('*').eq('exam_id', item.exam_id).order('sort_order');
@@ -1064,7 +1081,12 @@ export default function ExamViewerPage() {
         // 인쇄/PDF/저장 시 의도치 않은 재구축이나 중복 문제지 생성이 발생하므로 관련 세션 키를 전부 정리합니다.
         clearExamBuilderSessionKeys();
 
-        const { data: examData } = await supabase.from('exam_master').select('*').eq('exam_id', urlExamId).single();
+        const [{ data: examData }, access] = await Promise.all([
+          supabase.from('exam_master').select('*').eq('exam_id', urlExamId).single(),
+          getExamAccessAction(urlExamId, localStorage.getItem('logica_tenant_id') || undefined),
+        ]);
+        readOnlyRef.current = access.readOnly;
+        setExamAccess(access);
         if (!examData) throw new Error("시험지를 찾을 수 없습니다.");
         
         badge = [examData.target_grade || examData.grade, examData.course || examData.course_name].filter(Boolean).join(' ');
@@ -1200,6 +1222,9 @@ export default function ExamViewerPage() {
         setColumns(initialCol); setSplits(initialSplit); setTitleMode(initialTitleMode); setTemplate(initialTmpl);
         setColorNum(cNum); setColorTitle(cTit); setColorLine(cLin); setExamDate(eDate);
 
+        imageScaleRef.current = parseImageScale(parsedDbSettingsObj?.imageScale);
+        setImageScale(imageScaleRef.current);
+
         hasUnsavedChangesRef.current = false; 
 
         // 비동기 단원 범위 계산 중에도 문항 배열(groups)이 즉시 참조되도록 먼저 할당하여 빈 배열 저장 사고 원천 차단
@@ -1244,6 +1269,7 @@ export default function ExamViewerPage() {
           editOriginalId,
           editMasterId,
           editExamId,
+          duplicateSourceExamId: sessionStorage.getItem('duplicateExamId'),
           forceInPlaceRebuild,
           migratePendingAssignments,
           targetStudentId: editExamId ? null : (sessionStorage.getItem('clinicTargetStudentId') || sessionStorage.getItem('editStudentId')),
@@ -1443,6 +1469,9 @@ export default function ExamViewerPage() {
         setColumns(initialCol); setSplits(initialSplit); setTitleMode(initialTitleMode); setTemplate(initialTmpl);
         setColorNum(cNum); setColorTitle(cTit); setColorLine(cLin); setExamDate(eDate);
 
+        imageScaleRef.current = parseImageScale(parsedNewDbSettings?.imageScale);
+        setImageScale(imageScaleRef.current);
+
         hasUnsavedChangesRef.current = isNew;
 
         examStateRef.current = { groups, examTitle: title, displayBadge: badge, layoutType: lType, examDate: eDate, depth5Scope: "" };
@@ -1482,6 +1511,18 @@ export default function ExamViewerPage() {
   };
 
   const measureGroupHeights = async (groups: any[], columnWidth: number, col: number = 2, split: number = 4) => {
+    // 그림 속 글자가 과하게 큰 이미지를 골라내기 위해 먼저 글자 크기를 잰다
+    await preloadGlyphRatios(groups.flatMap((g) => (g.questions || []).flatMap((q: any) =>
+      [q.image_url, q.image_2_url].map((u) => getCleanUrl(String(u || "").trim())))));
+    // 너비가 저장되지 않은 이미지는 원본 크기를 알아야 배율을 적용할 수 있음
+    if (!isDefaultImageScale(imageScaleRef.current)) {
+      const urls: string[] = [];
+      groups.forEach((g) => (g.questions || []).forEach((q: any) => {
+        if (q.image_url && readBoxWidthPct(q.image_box) === null) urls.push(getCleanUrl(String(q.image_url).trim()));
+        if (q.image_2_url && readBoxWidthPct(q.image_2_box) === null) urls.push(getCleanUrl(String(q.image_2_url).trim()));
+      }));
+      await preloadNaturalWidths(urls);
+    }
     const probe = document.createElement('div');
     probe.style.cssText = `position:absolute; left:-9999px; top:0; width:${columnWidth}px; visibility:hidden;`;
     document.body.appendChild(probe);
@@ -1496,12 +1537,12 @@ export default function ExamViewerPage() {
         
         let subHtml = '';
         if (isGroupMerged && common) {
-            subHtml += `<div class="w-full min-w-0 math-protect ${isCompactSingleCol ? 'mb-1.5' : 'mb-3'}"><div class="text-[17px] leading-[1.9] text-black tracking-wide w-full font-semibold text-justify">${formatQText(common)}</div></div>`;
+            subHtml += `<div class="w-full min-w-0 math-protect ${isCompactSingleCol ? 'mb-1.5' : 'mb-3'}"><div class="text-[17px] leading-[1.9] text-black tracking-wide w-full font-semibold text-justify">${formatExamText(common)}</div></div>`;
         }
 
         g.questions.forEach((q: any, sIdx: number) => {
             const textToRender = (isGroupMerged && common && remainders[sIdx] !== undefined) ? remainders[sIdx] : (q.question || q.text_question || '');
-            subHtml += buildSubQuestionItemHtml(q, sIdx, textToRender, hiddenImageSetRef.current, isAdmissionLock, col, split, isGroupMerged);
+            subHtml += buildSubQuestionItemHtml(q, sIdx, textToRender, hiddenImageSetRef.current, isAdmissionLock, col, split, isGroupMerged, imageScaleRef.current);
         });
 
         wrap.innerHTML = `<div class="flex flex-col relative w-full min-w-0 bg-white z-10" data-display-num="${g.displayNum}">
@@ -1585,13 +1626,13 @@ export default function ExamViewerPage() {
         
         let subHtml = '';
         if (isGroupMerged && common) {
-            subHtml += `<div class="w-full min-w-0 math-protect ${isCompactSingleCol ? 'mb-1.5' : 'mb-3'}"><div class="text-[17px] leading-[1.9] text-black tracking-wide w-full font-semibold text-justify">${formatQText(common)}</div></div>`;
+            subHtml += `<div class="w-full min-w-0 math-protect ${isCompactSingleCol ? 'mb-1.5' : 'mb-3'}"><div class="text-[17px] leading-[1.9] text-black tracking-wide w-full font-semibold text-justify">${formatExamText(common)}</div></div>`;
         }
 
         const finalScore = g.questions[0].assigned_score || (isAdmCol ? getDiagnosticMainScore(g.displayNum ? g.displayNum - 1 : 0) : null);
         g.questions.forEach((q: any, sIdx: number) => {
             const textToRender = (isGroupMerged && common && remainders[sIdx] !== undefined) ? remainders[sIdx] : (q.question || q.text_question || '');
-            subHtml += buildSubQuestionItemHtml(q, sIdx, textToRender, hiddenImageSetRef.current, isAdmCol, col, split, isGroupMerged);
+            subHtml += buildSubQuestionItemHtml(q, sIdx, textToRender, hiddenImageSetRef.current, isAdmCol, col, split, isGroupMerged, imageScaleRef.current);
         });
         const scoreTagHtml = finalScore ? `<div class="mt-2 bg-[#d5d8df] text-[#625c86] font-extrabold text-[12px] px-2 py-0.5 rounded-[5px] leading-none whitespace-nowrap tracking-tight shadow-sm">${finalScore}점</div>` : '';
         
@@ -1828,7 +1869,7 @@ export default function ExamViewerPage() {
                 
                 let subHtml = '';
                 if (isGroupMerged && common) {
-                    subHtml += `<div class="w-full min-w-0 math-protect mb-3"><div class="text-[17px] leading-[1.9] text-black tracking-wide w-full font-semibold text-justify">${formatQText(common)}</div></div>`;
+                    subHtml += `<div class="w-full min-w-0 math-protect mb-3"><div class="text-[17px] leading-[1.9] text-black tracking-wide w-full font-semibold text-justify">${formatExamText(common)}</div></div>`;
                 }
 
                 const finalScore = g.questions[0].assigned_score || getDiagnosticMainScore(globalQNum - 1);
@@ -2011,7 +2052,46 @@ export default function ExamViewerPage() {
     if (zoomRafRef.current) cancelAnimationFrame(zoomRafRef.current);
   };
 
+  rerenderRef.current = async () => {
+    if (!isAdmissionLock) await remeasureAndRender(columns, splits, titleMode, template, examDate, examTitle, displayBadge);
+  };
+
+  // key가 없으면 문제지 전체, 있으면 그 이미지만 조절. 슬라이더를 끄는 동안은 마지막 값으로 한 번만 다시 그린다
+  const handleImageScaleChange = (key: string | null, value: number) => {
+    if (readOnlyRef.current || isAdmissionLock) return;
+    hasUnsavedChangesRef.current = true;
+    const v = clampImageScale(value);
+    const next: ExamImageScale = { all: imageScaleRef.current.all, items: { ...imageScaleRef.current.items } };
+    if (!key) next.all = v;
+    else if (v === 100) delete next.items[key];
+    else next.items[key] = v;
+    imageScaleRef.current = next;
+    setImageScale(next);
+    if (imageScaleTimerRef.current) clearTimeout(imageScaleTimerRef.current);
+    imageScaleTimerRef.current = setTimeout(() => {
+      imageScaleTimerRef.current = null;
+      void rerenderRef.current();
+    }, 250);
+  };
+
+  const flushImageScale = async () => {
+    if (!imageScaleTimerRef.current) return;
+    clearTimeout(imageScaleTimerRef.current);
+    imageScaleTimerRef.current = null;
+    await rerenderRef.current();
+  };
+
+  const handlePreviewClick = (e: React.MouseEvent) => {
+    if (readOnlyRef.current || isAdmissionLock || isBulkPrintMode) return;
+    const img = (e.target as HTMLElement).closest?.('img[data-img-key]') as HTMLElement | null;
+    if (!img) { setSelectedImage(null); return; }
+    const num = img.closest('[data-display-num]')?.getAttribute('data-display-num') || '';
+    setSelectedImage({ key: img.dataset.imgKey || '', label: num ? `${num}번 문제 이미지` : '선택한 이미지' });
+    setIsSidebarFolded(false);
+  };
+
   const handleSettingChange = (field: string, val: any) => {
+    if (readOnlyRef.current) return;
     hasUnsavedChangesRef.current = true;
     
     if (field === 'colorNum') { setColorNum(val); return; }
@@ -2114,6 +2194,7 @@ export default function ExamViewerPage() {
   };
 
   const saveExam = async (skipNav: boolean = false): Promise<boolean> => {
+    if (readOnlyRef.current) return true; // 열람 전용: 인쇄·PDF만 진행하고 원본은 건드리지 않음
     // 🌟 동기식 Ref 락: 저장 버튼·인쇄·PDF·이탈 모달이 동시에 saveExam을 호출하더라도
     // 병렬 DELETE + INSERT로 인해 exam_item이 2배로 복제되는 경쟁 상태를 원천 차단합니다.
     if (saveInFlightRef.current) {
@@ -2171,6 +2252,7 @@ export default function ExamViewerPage() {
            column: columns, split: splits, titleMode, numberColor: colorNum, 
            titleColor: colorTitle, lineColor: colorLine, examDate: examDate || null, 
            template, userMergedTextQuestions, hiddenImageQuestions,
+           ...(isDefaultImageScale(imageScaleRef.current) ? {} : { imageScale: imageScaleRef.current }),
            ...(isQuarterlyLocked ? { isQuarterlyLock: true } : {})
         };
 
@@ -2230,6 +2312,7 @@ export default function ExamViewerPage() {
             targetExamIdToRebuild,
             examId,
             isRebuildOrNew: true,
+            duplicateSourceExamId: editCtx.duplicateSourceExamId || null,
             editOriginalAssignId: (editOriginalType === 'exam' && editOriginalId) ? editOriginalId : null,
             forceInPlaceRebuild: Boolean(editCtx.forceInPlaceRebuild),
             migratePendingAssignments: editCtx.migratePendingAssignments !== false,
@@ -2338,6 +2421,7 @@ export default function ExamViewerPage() {
   };
 
   const handlePrint = async () => {
+    await flushImageScale();
     if (!isBulkPrintMode) {
       await saveExam(true);
     }
@@ -2463,6 +2547,14 @@ export default function ExamViewerPage() {
         }
       `}} />
       
+      {!isBulkPrintMode && !isAdmissionLock && !examAccess.readOnly && (
+        <style dangerouslySetInnerHTML={{__html: `@media screen {
+          #exam-container img[data-img-key] { cursor: pointer; }
+          #exam-container img[data-img-key]:hover { outline: 2px dashed #93c5fd; outline-offset: 4px; }
+          ${selectedImage ? `#exam-container img[data-img-key="${CSS.escape(selectedImage.key)}"] { outline: 3px solid #2563eb; outline-offset: 4px; }` : ''}
+        }`}} />
+      )}
+
       {isAdmissionLock && (
         <style dangerouslySetInnerHTML={{__html: `
           @page { size: A3 portrait; margin: 0; }
@@ -2475,6 +2567,7 @@ export default function ExamViewerPage() {
           isExamDistributed={isExamDistributed} 
           isNewExam={isNewExamRef.current} 
           currentExamId={savedExamId || currentExamIdRef.current} 
+          readOnly={examAccess.readOnly}
           onAttemptLeave={attemptLeave} 
         />
       )}
@@ -2512,6 +2605,11 @@ export default function ExamViewerPage() {
             saveExam={saveExam}
             handlePrint={handlePrint}
             downloadPdfViaServer={downloadPdfViaServer}
+            imageScale={imageScale}
+            selectedImage={selectedImage}
+            onImageScaleChange={handleImageScaleChange}
+            readOnly={examAccess.readOnly}
+            hidePublish={examAccess.isOtherTenant}
           />
         )}
 
@@ -2534,7 +2632,7 @@ export default function ExamViewerPage() {
 
           <div ref={previewWrapperRef} id="preview-wrapper" className="flex-1 min-h-0 flex overflow-auto">
               <div ref={previewBoxRef} id="preview-box" className="bg-white" style={{ margin:'auto', overflow:'hidden', boxShadow:'0 10px 30px rgba(0,0,0,0.15)' }}>
-                  <div ref={examContainerRef} id="exam-container"></div>
+                  <div ref={examContainerRef} id="exam-container" onClick={handlePreviewClick}></div>
               </div>
           </div>
 

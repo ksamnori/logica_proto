@@ -6,7 +6,9 @@ import {
   renderLogicaSvgToPngData,
   type LogicaImageStyleMode,
 } from "@/lib/logicaPublisherImageStyle";
-import { getDiffLabelByRate, getTypeName, getDepth6Name, getSubDepth6Name, formatText, getCleanUrl, isThinking, processGroupText, getDiagnosticMainScore, isSubNumberOnlyText, splitTrailingSubNumberText, stripLeadingSubNumber, ensureLeadingSubNumber, parseRawSourceTagsObj, getSixTimesVariantSlot } from "./examUtils";
+import { BOX_WIDTH_UNIT_PCT, isUserSizedBox } from "@/lib/exam/examImageSize";
+import { getTextCapWidth, preloadGlyphRatios } from "@/lib/exam/imageTextSize";
+import { getDiffLabelByRate, getTypeName, getDepth6Name, getSubDepth6Name, formatExamPreviewText as formatText, getCleanUrl, isThinking, processGroupText, getDiagnosticMainScore, isSubNumberOnlyText, splitTrailingSubNumberText, stripLeadingSubNumber, ensureLeadingSubNumber, parseRawSourceTagsObj, getSixTimesVariantSlot } from "./examUtils";
 
 async function buildExamAuthHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -97,7 +99,7 @@ const getBoxWidthNumber = (box: any, defaultWidth: number = 100): number => {
 const setBoxWidthJson = (box: any, widthVal: number): string => {
   const obj = parseBoxObject(box);
   const clamped = Math.max(20, Math.min(100, Math.round(Number(widthVal) || 100)));
-  return JSON.stringify({ ...obj, width: clamped });
+  return JSON.stringify({ ...obj, width: clamped, width_unit: BOX_WIDTH_UNIT_PCT });
 };
 
 // 🌟 [핵심 수정] 배율이 없을 때 100%로 늘어나서 '거인증'이 생기는 것을 막기 위해 기본값을 'auto'로 변경
@@ -113,6 +115,22 @@ const getBoxWidth = (box: any) => {
   return 'auto';
 };
 
+// 문제 이미지. 그림 속 글자가 본문(14px)에 비해 너무 큰 이미지만 줄입니다. 진단평가 고정 양식은 제외
+const QuestionImage = ({ url, box, isDiag }: { url: string; box: any; isDiag: boolean }) => {
+  const [, setMeasuredUrl] = useState("");
+  useEffect(() => {
+    let alive = true;
+    if (!isDiag) void preloadGlyphRatios([url]).then(() => { if (alive) setMeasuredUrl(url); });
+    return () => { alive = false; };
+  }, [url, isDiag]);
+  const cap = isDiag || isUserSizedBox(box) ? null : getTextCapWidth(url, 14);
+  return (
+    <img src={url}
+         className="max-w-full object-contain mix-blend-multiply rounded border border-slate-200 pointer-events-none"
+         style={{ width: getBoxWidth(box), maxHeight: isDiag ? 'none' : '400px', ...(cap ? { maxWidth: `min(100%, ${cap}px)` } : {}) }} alt="" draggable="false" />
+  );
+};
+
 export default function RightPreview({ examData }: { examData: any }) {
   const {
     router, questions, setQuestions, isLoading, showAnswer, setShowAnswer,
@@ -120,7 +138,7 @@ export default function RightPreview({ examData }: { examData: any }) {
     handleDragStart, handleDragOver, handleDrop, openTwinSearch, goToStep3,
     hiddenImageIds, toggleHideImage,
     draggedIdx, setDraggedIdx,
-    isClinicMode, isRestoredMode, isBetaSixTwinMode
+    isClinicMode, isRestoredMode, isBetaSixTwinMode, isBetaStep3Locked
   } = examData;
 
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
@@ -211,7 +229,7 @@ export default function RightPreview({ examData }: { examData: any }) {
 
     if (isBetaSixTwinMode) {
       setPreviewTitle(storedTitle || "6배수 쌍둥이 미리보기");
-      setPreviewBadge("🧪 베타 · Step 2 전용");
+      setPreviewBadge(isBetaStep3Locked ? "🧪 베타 · Step 2 전용" : "🧪 베타 · 최고관리자");
     } else if (isClinicMode) {
       setPreviewTitle(storedTitle || "오답 클리닉 문항");
       setPreviewBadge(storedBadge || "맞춤형 클리닉");
@@ -228,7 +246,7 @@ export default function RightPreview({ examData }: { examData: any }) {
       setPreviewTitle(storedTitle || "출제 문항 미리보기");
       setPreviewBadge(storedBadge || "편집 모드");
     }
-  }, [questions, isClinicMode, isRestoredMode, isBetaSixTwinMode]);
+  }, [questions, isClinicMode, isRestoredMode, isBetaSixTwinMode, isBetaStep3Locked]);
 
   useEffect(() => {
     if (typeof window !== "undefined" && (window as any).MathJax?.typesetPromise) {
@@ -872,12 +890,12 @@ export default function RightPreview({ examData }: { examData: any }) {
              <button onClick={() => router.push('/exam/step1')} className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-[11px] xl:text-[12px] rounded-md transition-colors border border-slate-300 whitespace-nowrap shrink-0">⟵ Step 1 가기</button>
           )}
           <button onClick={() => setShowAnswer(!showAnswer)} className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold text-[11px] xl:text-[12px] rounded-md transition-colors border border-blue-200 whitespace-nowrap shrink-0">정답/해설 보기</button>
-          {isBetaSixTwinMode ? (
+          {isBetaStep3Locked ? (
             <button
               type="button"
               disabled
               className="px-3 py-1.5 bg-slate-200 text-slate-400 font-bold text-[11.5px] xl:text-[12px] rounded-md border border-slate-300 cursor-not-allowed whitespace-nowrap shrink-0"
-              title="베타(6배수 쌍둥이) 모드에서는 Step 2 문항 확인만 가능하며 Step 3(뷰어/배포)로 이동할 수 없습니다."
+              title="베타(6배수 쌍둥이) 모드에서는 Step 2 문항 확인만 가능하며 Step 3(뷰어/배포)는 최고관리자만 이동할 수 있습니다."
             >
               🔒 Step 3 이동 불가 (베타)
             </button>
@@ -889,7 +907,11 @@ export default function RightPreview({ examData }: { examData: any }) {
 
       {isBetaSixTwinMode && (
         <div className="bg-violet-50 border-b border-violet-200 px-6 py-2 shrink-0 flex items-center justify-between gap-2 text-xs font-bold text-violet-800">
-          <span>🧪 6배수 쌍둥이·유사 문항 베타 확인 모드 — Step 2 미리보기 전용이며 Step 3(시험지 뷰어/배포) 이동이 제한되어 있습니다.</span>
+          <span>
+            {isBetaStep3Locked
+              ? "🧪 6배수 쌍둥이·유사 문항 베타 확인 모드 — Step 2 미리보기 전용이며 Step 3(시험지 뷰어/배포) 이동이 제한되어 있습니다."
+              : "🧪 6배수 쌍둥이·유사 문항 베타 모드 — 최고관리자 권한으로 Step 3(시험지 뷰어/배포)까지 진행할 수 있습니다."}
+          </span>
         </div>
       )}
 
@@ -1158,23 +1180,17 @@ export default function RightPreview({ examData }: { examData: any }) {
                                    )}
                                    {showImg1 && showImg2 && (
                                      <div className="w-full flex justify-center my-1">
-                                       <img src={getCleanUrl(q.image_url)} 
-                                            className="max-w-full object-contain mix-blend-multiply rounded border border-slate-200 pointer-events-none" 
-                                            style={{ width: getBoxWidth(q.image_box), maxHeight: isDiagPreview ? 'none' : '400px' }} alt="" draggable="false" />
+                                       <QuestionImage url={getCleanUrl(q.image_url)} box={q.image_box} isDiag={isDiagPreview} />
                                      </div>
                                    )}
                                    <div className="flex items-start gap-2.5 w-full mt-1">
                                      <div className="font-myungjo font-semibold text-[14px] text-slate-800 leading-[1.6] tracking-wide shrink-0 pointer-events-none pt-0.5" dangerouslySetInnerHTML={{ __html: formatText(splitSubInfo.subMarkerText) }} />
                                      <div className="flex-1 min-w-0 flex flex-col gap-3 items-start">
                                        {showImg1 && !showImg2 && (
-                                         <img src={getCleanUrl(q.image_url)} 
-                                              className="max-w-full object-contain mix-blend-multiply rounded border border-slate-200 pointer-events-none" 
-                                              style={{ width: getBoxWidth(q.image_box), maxHeight: isDiagPreview ? 'none' : '400px' }} alt="" draggable="false" />
+                                         <QuestionImage url={getCleanUrl(q.image_url)} box={q.image_box} isDiag={isDiagPreview} />
                                        )}
                                        {showImg2 && (
-                                         <img src={getCleanUrl(q.image_2_url)} 
-                                              className="max-w-full object-contain mix-blend-multiply rounded border border-slate-200 pointer-events-none" 
-                                              style={{ width: getBoxWidth(q.image_2_box), maxHeight: isDiagPreview ? 'none' : '400px' }} alt="" draggable="false" />
+                                         <QuestionImage url={getCleanUrl(q.image_2_url)} box={q.image_2_box} isDiag={isDiagPreview} />
                                        )}
                                      </div>
                                    </div>
@@ -1188,16 +1204,12 @@ export default function RightPreview({ examData }: { examData: any }) {
                                      <div className="mt-4 flex flex-col gap-4 w-full items-center">
                                        {showImg1 && (
                                          <div className="w-full flex justify-center">
-                                           <img src={getCleanUrl(q.image_url)} 
-                                                className="max-w-full object-contain mix-blend-multiply rounded border border-slate-200 pointer-events-none" 
-                                                style={{ width: getBoxWidth(q.image_box), maxHeight: isDiagPreview ? 'none' : '400px' }} alt="" draggable="false" />
+                                           <QuestionImage url={getCleanUrl(q.image_url)} box={q.image_box} isDiag={isDiagPreview} />
                                          </div>
                                        )}
                                        {showImg2 && (
                                          <div className="w-full flex justify-center">
-                                           <img src={getCleanUrl(q.image_2_url)} 
-                                                className="max-w-full object-contain mix-blend-multiply rounded border border-slate-200 pointer-events-none" 
-                                                style={{ width: getBoxWidth(q.image_2_box), maxHeight: isDiagPreview ? 'none' : '400px' }} alt="" draggable="false" />
+                                           <QuestionImage url={getCleanUrl(q.image_2_url)} box={q.image_2_box} isDiag={isDiagPreview} />
                                          </div>
                                        )}
                                      </div>

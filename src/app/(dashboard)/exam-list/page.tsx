@@ -482,7 +482,7 @@ export default function ExamListPage() {
     if (result.success) {
       let fetchedExams = result.data || [];
       if (tenantId && tenantId !== 'hq') {
-         fetchedExams = fetchedExams.filter((e: any) => !e.tenant_id || e.tenant_id === tenantId);
+         fetchedExams = fetchedExams.filter((e: any) => !e.tenant_id || e.tenant_id === tenantId || e._sharedFromOtherTenant);
       }
       setExams(fetchedExams);
     } else {
@@ -1880,6 +1880,11 @@ export default function ExamListPage() {
                               v{versionNo}
                             </span>
                           ) : null}
+                          {exam._readOnly && (
+                            <span className="text-[10px] font-extrabold text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded border border-slate-300 shrink-0" title="최고관리자가 만든 문제지입니다. 수정과 복제는 할 수 없습니다">
+                              🔒 열람 전용
+                            </span>
+                          )}
                           {isNew && !isArchivedRow && <span className="text-[10px] font-bold text-blue-500 tracking-tighter bg-blue-50 px-1.5 py-0.5 rounded border border-blue-100 shrink-0">NEW</span>}
                         </div>
                         <div className="text-[11px] font-bold text-slate-400 tracking-tight flex items-center gap-1.5 pl-[46px]">
@@ -1904,7 +1909,7 @@ export default function ExamListPage() {
                             클리닉 미리보기
                           </button>
 
-                          {isArchivedRow ? (
+                          {exam._sharedFromOtherTenant && !isArchivedRow ? null : isArchivedRow ? (
                             <button
                               disabled
                               className="w-[56px] h-[27px] flex items-center justify-center shrink-0 bg-slate-100 text-slate-400 border border-slate-200 rounded text-[11px] font-bold cursor-not-allowed"
@@ -1918,7 +1923,7 @@ export default function ExamListPage() {
                             </button>
                           )}
                           
-                          <button
+                          {!exam._sharedFromOtherTenant && <button
                             onClick={() => {
                               try {
                                 if (listScrollRef.current) {
@@ -1941,7 +1946,7 @@ export default function ExamListPage() {
                             className="px-2.5 min-w-[78px] h-[27px] flex items-center justify-center shrink-0 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded text-[11px] font-bold shadow-sm transition-colors"
                           >
                             {statusBtnLabel}
-                          </button>
+                          </button>}
                           
                           {isArchivedRow ? (
                             <button
@@ -1950,6 +1955,14 @@ export default function ExamListPage() {
                               title="보관된 구버전 문제지입니다"
                             >
                               보관됨
+                            </button>
+                          ) : exam._readOnly ? (
+                            <button
+                              disabled
+                              className="w-[58px] h-[27px] flex items-center justify-center shrink-0 bg-slate-50 text-slate-400 rounded text-[11px] font-bold cursor-not-allowed border border-slate-200"
+                              title="최고관리자가 만든 문제지는 수정하거나 복제할 수 없습니다"
+                            >
+                              수정불가
                             </button>
                           ) : isDistributed ? (
                             <button
@@ -1972,11 +1985,11 @@ export default function ExamListPage() {
                             </button>
                           )}
 
-                          <button onClick={() => duplicateAndEditExam(exam.exam_id)} className="w-[66px] h-[27px] flex items-center justify-center shrink-0 bg-white hover:bg-indigo-50 text-indigo-600 rounded text-[11px] font-bold shadow-sm transition-colors border border-indigo-200">
+                          {!exam._readOnly && <button onClick={() => duplicateAndEditExam(exam.exam_id)} className="w-[66px] h-[27px] flex items-center justify-center shrink-0 bg-white hover:bg-indigo-50 text-indigo-600 rounded text-[11px] font-bold shadow-sm transition-colors border border-indigo-200">
                             복제후수정
-                          </button>
+                          </button>}
                           
-                          {canDeleteExam && (
+                          {canDeleteExam && !exam._readOnly && !exam._sharedFromOtherTenant && (
                             <button onClick={() => deleteExam(exam.exam_id, classified.bucket === 'OVERDUE' ? '미완료과제' : exam.exam_type, assignCount)} className="w-[42px] h-[27px] flex items-center justify-center shrink-0 bg-rose-50 hover:bg-rose-100 text-rose-600 rounded text-[11px] font-bold shadow-sm transition-colors border border-rose-200">
                               삭제
                             </button>

@@ -5,6 +5,7 @@ import React from "react";
 import PublishPanel from "@/components/exam/PublishPanel";
 import WeekPickerCalendar from "@/components/exam/WeekPickerCalendar";
 import { addDaysKST } from "@/lib/classRound";
+import { type ExamImageScale, IMAGE_SCALE_MAX, IMAGE_SCALE_MIN } from "@/lib/exam/examImageSize";
 
 interface ViewerSidebarProps {
   isSidebarFolded: boolean;
@@ -29,6 +30,11 @@ interface ViewerSidebarProps {
   weeklyTargetGrade: string;
   isSaving: boolean;
   isGeneratingPdf: boolean;
+  imageScale: ExamImageScale;
+  selectedImage: { key: string; label: string } | null;
+  onImageScaleChange: (key: string | null, value: number) => void;
+  readOnly?: boolean;
+  hidePublish?: boolean;
   handleSettingChange: (field: string, val: any) => void;
   savePalette: (hex: string, idx: number, e: React.MouseEvent) => void;
   handleWeekDateSelect: (d: string) => void;
@@ -48,13 +54,30 @@ const getMonthWeekLabel = (dateStr: string) => {
   return `${month}월 ${weekOfMonth}주차`;
 };
 
+function ImageScaleRow({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-1">
+        <span className="text-xs text-slate-600 font-bold">{label}</span>
+        <button type="button" onClick={() => onChange(100)} disabled={value === 100} className="text-[11px] font-bold text-slate-500 hover:text-brand disabled:opacity-30">100%로</button>
+      </div>
+      <div className="flex items-center gap-1.5">
+        <button type="button" aria-label={`${label} 줄이기`} onClick={() => onChange(value - 5)} className="w-6 h-6 rounded border border-slate-200 bg-white font-bold text-slate-600 hover:bg-slate-50">-</button>
+        <input type="range" aria-label={label} min={IMAGE_SCALE_MIN} max={IMAGE_SCALE_MAX} step={5} value={value} onChange={(e) => onChange(Number(e.target.value))} className="flex-1 min-w-0 cursor-pointer" />
+        <button type="button" aria-label={`${label} 키우기`} onClick={() => onChange(value + 5)} className="w-6 h-6 rounded border border-slate-200 bg-white font-bold text-slate-600 hover:bg-slate-50">+</button>
+        <span className="w-10 text-right text-xs font-bold text-brand">{value}%</span>
+      </div>
+    </div>
+  );
+}
+
 export default function ViewerSidebar({
   isSidebarFolded, setIsSidebarFolded, isAdmissionLock, titleMode, template,
   colorNum, colorTitle, colorLine, palette, columns, splits, examTitle, displayBadge,
   examDate, layoutType, testDate, isWeekPopupOpen, setIsWeekPopupOpen, savedExamId,
   weeklyTargetGrade, isSaving, isGeneratingPdf, handleSettingChange, savePalette,
   handleWeekDateSelect, handleWeeklyMetaChange, setIsExamDistributed, saveExam,
-  handlePrint, downloadPdfViaServer
+  handlePrint, downloadPdfViaServer, imageScale, selectedImage, onImageScaleChange, readOnly = false, hidePublish = false
 }: ViewerSidebarProps) {
   
   return (
@@ -69,7 +92,12 @@ export default function ViewerSidebar({
         </div>
 
         <div className="flex-1 overflow-y-auto custom-scrollbar p-4 flex flex-col gap-4 items-start">
-           <div className="w-full flex gap-4 items-stretch">
+           {readOnly && (
+             <div className="w-full bg-slate-100 border border-slate-300 rounded-lg px-4 py-2.5 text-xs font-bold text-slate-600">
+               🔒 최고관리자가 만든 문제지라 열람·인쇄·PDF만 할 수 있습니다. 수정과 복제는 최고관리자만 가능합니다.
+             </div>
+           )}
+           <fieldset disabled={readOnly} className={`w-full min-w-0 flex gap-4 items-stretch ${readOnly ? 'opacity-60' : ''}`}>
               
               {/* 왼쪽 단: 템플릿 및 레이아웃 설정 */}
               <div className="w-1/2 flex flex-col">
@@ -134,6 +162,17 @@ export default function ViewerSidebar({
                                     <button key={num} onClick={() => handleSettingChange('split', num)} title={columns === 1 ? `1단 ${num}분할 (페이지당 ${num}문제)` : (num === 1 ? "1단 1분할 (분할 안함)" : `2단 ${num}분할 (페이지당 ${num}문제)`)} className={`flex-1 py-1.5 rounded border font-bold text-xs ${splits === num ? 'border-brand bg-blue-50 text-brand' : 'border-slate-200 text-slate-500'} ${isAdmissionLock ? 'opacity-40 pointer-events-none' : ''}`}>{num}</button>
                                   ))}
                               </div>
+                          </div>
+                      </div>
+                      <div className={isAdmissionLock ? 'opacity-40 pointer-events-none' : ''}>
+                          <label className="block text-xs font-bold text-slate-500 mb-1.5">이미지 크기 (이 문제지에만 적용)</label>
+                          <div className="space-y-2.5 border border-slate-100 p-2 rounded bg-slate-50/50">
+                              <ImageScaleRow label="전체 이미지" value={imageScale.all} onChange={(v) => onImageScaleChange(null, v)} />
+                              {selectedImage ? (
+                                <ImageScaleRow label={selectedImage.label} value={imageScale.items[selectedImage.key] ?? 100} onChange={(v) => onImageScaleChange(selectedImage.key, v)} />
+                              ) : (
+                                <p className="text-[11px] font-bold text-slate-400">미리보기에서 이미지를 누르면 그 이미지만 따로 조절할 수 있습니다.</p>
+                              )}
                           </div>
                       </div>
                   </div>
@@ -202,10 +241,10 @@ export default function ViewerSidebar({
                   </div>
                 </div>
               </div>
-           </div>
+           </fieldset>
 
            {/* 하단 전체 너비: 분리된 배포 관리 패널 호출 (주간테스트일 땐 학년 배정 UI도 여기 포함) */}
-           <div className="w-full mb-8 mt-4">
+           {!hidePublish && <div className="w-full mb-8 mt-4">
               <PublishPanel
                 examId={savedExamId}
                 layoutType={layoutType}
@@ -213,13 +252,13 @@ export default function ViewerSidebar({
                 onWeeklyMetaChange={handleWeeklyMetaChange}
                 onPublishComplete={() => setIsExamDistributed(true)}
               />
-           </div>
+           </div>}
         </div>
 
         <div className="p-4 bg-white border-t border-slate-200 shrink-0 flex gap-2">
-          <button onClick={() => saveExam(false)} disabled={isSaving} className="flex-1 bg-slate-600 hover:bg-slate-700 text-white py-2 rounded-lg font-bold text-[13px] shadow-sm transition-colors flex justify-center items-center gap-1.5 disabled:opacity-50">
+          {!readOnly && <button onClick={() => saveExam(false)} disabled={isSaving} className="flex-1 bg-slate-600 hover:bg-slate-700 text-white py-2 rounded-lg font-bold text-[13px] shadow-sm transition-colors flex justify-center items-center gap-1.5 disabled:opacity-50">
             <span>💾</span> {isSaving ? "저장 중..." : "저장"}
-          </button>
+          </button>}
           <button onClick={handlePrint} disabled={isSaving} className="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-2 rounded-lg font-bold text-[13px] shadow-sm transition-colors flex justify-center items-center gap-1.5 disabled:opacity-50">
             <span>🖨️</span> 인쇄
           </button>

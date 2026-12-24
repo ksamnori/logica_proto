@@ -62,7 +62,7 @@ export default function RightPanel({ step1Data }: { step1Data: any }) {
         <div className="flex items-center gap-2">
           {isBetaMode && (
             <span className="text-xs font-extrabold bg-violet-100 text-violet-700 border border-violet-200 px-3 py-1 rounded-lg">
-              🧪 6배수 쌍둥이 베타 (Step 2 확인 전용 · Step 3 비활성)
+              🧪 6배수 쌍둥이 베타 (Step 3 배포는 최고관리자 전용)
             </span>
           )}
           {isSettingsDisabled && <span className="text-sm bg-rose-100 text-rose-600 px-3 py-1 rounded-lg">테스트 전용 자동 설정 모드</span>}

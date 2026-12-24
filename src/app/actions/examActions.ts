@@ -4,6 +4,8 @@
 import { createClient } from "@supabase/supabase-js";
 import { normalizeMasterCategoryRow } from "@/lib/normalize";
 import { resolveServerTenantId } from "@/lib/serverTenant";
+import { canShareAcrossTenants, isPersonalPrintExam, isSuperAdminInstructor } from "@/lib/examOwnership";
+import { isCallerSuperAdmin, isExamReadOnlyForCaller } from "@/lib/examOwnershipServer";
 import {
   getAcademyTermBucket,
   getExamLineage,
@@ -107,6 +109,69 @@ async function fetchAllTenantExamsPaged(tenantId: string, selectCols: string): P
   return allRows;
 }
 
+/** 다른 지점의 최고관리자가 만든 문제지 (열람용). 학생 배부 정보와 개인 프린트는 넣지 않는다 */
+async function fetchSuperAdminSharedExams(tenantId: string): Promise<any[]> {
+  const { data: staff, error: staffErr } = await supabaseAdmin
+    .from("instructor")
+    .select("instructor_id, role, position")
+    .or("role.ilike.SUPER_ADMIN,position.ilike.%최고관리자%,position.ilike.%대장%");
+  if (staffErr) throw staffErr;
+  const ownerIds = (staff || []).filter(isSuperAdminInstructor).map((s: any) => s.instructor_id);
+  if (ownerIds.length === 0) return [];
+
+  const rows: any[] = [];
+  for (let from = 0; ; from += EXAM_PAGE_SIZE) {
+    const { data, error } = await supabaseAdmin
+      .from("exam_master")
+      .select("*, instructor(name, role, position)")
+      .in("instructor_id", ownerIds)
+      .or(`tenant_id.is.null,tenant_id.neq.${tenantId}`)
+      .order("created_at", { ascending: false })
+      .order("exam_id", { ascending: false })
+      .range(from, from + EXAM_PAGE_SIZE - 1);
+    if (error) throw error;
+    rows.push(...(data || []));
+    if (!data || data.length < EXAM_PAGE_SIZE) break;
+  }
+
+  return rows
+    .filter((ex) => canShareAcrossTenants(ex) && !getExamLineage(ex).isArchived)
+    .map((ex) => {
+      const lin = getExamLineage(ex);
+      return {
+        ...ex,
+        exam_assignment: [],
+        _sharedFromOtherTenant: true,
+        _lineage: {
+          ...lin,
+          versionCount: 1,
+          maxVersionNo: lin.versionNo,
+          directAssignCount: 0,
+          lineageTotalAssignCount: 0,
+          lineageRecentAssignCount: 0,
+          lineagePastUnfinishedCount: 0,
+        },
+      };
+    });
+}
+
+/** 문제지를 열 때 열람 전용인지 확인 */
+export async function getExamAccessAction(examId: string, clientTenantId?: string) {
+  try {
+    const readOnly = await isExamReadOnlyForCaller(supabaseAdmin, examId);
+    if (!readOnly) return { readOnly: false, isOtherTenant: false };
+    const [tenantId, { data }] = await Promise.all([
+      getTenantId(clientTenantId),
+      supabaseAdmin.from("exam_master").select("tenant_id").eq("exam_id", examId).maybeSingle(),
+    ]);
+    return { readOnly: true, isOtherTenant: !tenantId || data?.tenant_id !== tenantId };
+  } catch (err) {
+    // 화면 표시용 확인이라 실패해도 열람은 막지 않는다. 저장은 서버에서 다시 검사한다.
+    console.error("문제지 권한 확인 에러:", err);
+    return { readOnly: false, isOtherTenant: false };
+  }
+}
+
 export async function getExamsAction(clientTenantId?: string) {
   const tenantId = await getTenantId(clientTenantId);
   if (!tenantId) return { success: false, message: "소속 지점 정보(쿠키)가 없어 문제지를 불러올 수 없습니다.", data: [] };
@@ -115,7 +180,7 @@ export async function getExamsAction(clientTenantId?: string) {
     // 🌟 PostgREST 기본 1,000건 상한 우회: 1,000건 단위 페이지네이션으로 지점 전체 문제지 누락 없이 조회
     const exams = await fetchAllTenantExamsPaged(
       tenantId,
-      "*, exam_assignment(assignment_id, status, created_at), instructor(name)"
+      "*, exam_assignment(assignment_id, status, created_at), instructor(name, role, position)"
     );
 
     // 🌟 최근 60개 시험지에 대해 exam_item 중복 복사 행(동일 question_id) 자동 치유 및 total_questions 실문항 수 동기화
@@ -487,7 +552,25 @@ export async function getExamsAction(clientTenantId?: string) {
       });
     });
 
-    return { success: true, data: exams };
+    // 최고관리자가 만든 문제지는 다른 지점 것도 함께 보여준다 (실패해도 내 지점 목록은 그대로 표시)
+    let sharedExams: any[] = [];
+    try {
+      sharedExams = await fetchSuperAdminSharedExams(tenantId);
+    } catch (err) {
+      console.error("최고관리자 문제지 조회 에러:", err);
+    }
+
+    const callerIsSuperAdmin = await isCallerSuperAdmin(supabaseAdmin);
+    const allExams = [...exams, ...sharedExams];
+    allExams.forEach((ex: any) => {
+      const owner = Array.isArray(ex.instructor) ? ex.instructor[0] : ex.instructor;
+      ex._readOnly = !callerIsSuperAdmin && isSuperAdminInstructor(owner) && !isPersonalPrintExam(ex);
+    });
+    if (sharedExams.length > 0) {
+      allExams.sort((a: any, b: any) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime());
+    }
+
+    return { success: true, data: allExams };
   } catch (err: any) {
     console.error("문제지 조회 에러:", err);
     return { success: false, message: "문제지 목록을 불러오지 못했습니다.", data: [] };
@@ -688,6 +771,9 @@ export async function deleteExamAction(examId: string, clientTenantId?: string) 
       .maybeSingle();
 
     if (!targetExam) return { success: false, message: "삭제 권한이 없거나 존재하지 않는 문제지입니다." };
+    if (await isExamReadOnlyForCaller(supabaseAdmin, examId)) {
+      return { success: false, message: "최고관리자가 만든 문제지는 삭제할 수 없습니다." };
+    }
 
     const { data: assignments, error: checkError } = await supabaseAdmin
       .from("exam_assignment")
