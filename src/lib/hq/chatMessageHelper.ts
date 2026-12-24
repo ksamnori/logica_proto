@@ -1038,3 +1038,27 @@ export function useChatAutoScrollToBottom(
     };
   }, [scrollContainerRef, activeRoomId, messageCount, extraSignal]);
 }
+
+/** 대화방 날짜 구분선 문구 (예: 2026년 12월 24일 (목)) */
+export function formatDateDivider(iso?: string | null): string {
+  if (!iso) return "";
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return "";
+  return dt.toLocaleDateString("ko-KR", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    weekday: "short",
+  });
+}
+
+export function sameCalendarDay(a?: string | null, b?: string | null): boolean {
+  if (!a || !b) return false;
+  const da = new Date(a);
+  const db = new Date(b);
+  return (
+    da.getFullYear() === db.getFullYear() &&
+    da.getMonth() === db.getMonth() &&
+    da.getDate() === db.getDate()
+  );
+}

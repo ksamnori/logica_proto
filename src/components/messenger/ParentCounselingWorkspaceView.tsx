@@ -4,7 +4,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import ChatBubbleBody from "@/components/hq/messenger/ChatBubbleBody";
 import {
+  formatDateDivider,
   getChatMessagePreview,
+  sameCalendarDay,
   scrollToChatMessageElement,
   useChatAutoScrollToBottom,
 } from "@/lib/hq/chatMessageHelper";
@@ -442,68 +444,80 @@ export default function ParentCounselingWorkspaceView({
               상담 메시지를 입력해 대화를 시작해 보세요.
             </div>
           ) : (
-            engine.messages.map((msg) => {
+            engine.messages.map((msg, idx) => {
+              const showDate = !sameCalendarDay(
+                engine.messages[idx - 1]?.created_at,
+                msg.created_at
+              );
               const isMine = msg.sender_type === actor;
               return (
-                <div
-                  key={msg.message_id}
-                  id={`chat-msg-${msg.message_id}`}
-                  data-chat-message-id={msg.message_id}
-                  className={`group flex flex-col ${
-                    isMine ? "items-end" : "items-start"
-                  }`}
-                >
+                <React.Fragment key={msg.message_id}>
+                  {showDate && (
+                    <div className="flex justify-center my-2">
+                      <span className="px-3 py-0.5 rounded-full bg-slate-200/80 text-slate-600 text-[10px] font-bold">
+                        {formatDateDivider(msg.created_at)}
+                      </span>
+                    </div>
+                  )}
                   <div
-                    className={`flex items-end gap-1.5 max-w-[82%] ${
-                      isMine ? "flex-row-reverse" : "flex-row"
+                    id={`chat-msg-${msg.message_id}`}
+                    data-chat-message-id={msg.message_id}
+                    className={`group flex flex-col ${
+                      isMine ? "items-end" : "items-start"
                     }`}
                   >
                     <div
-                      className={`px-3.5 py-2.5 rounded-2xl text-[13px] shadow-2xs ${
-                        isMine
-                          ? "bg-brand text-white rounded-tr-sm"
-                          : "bg-white text-slate-800 border border-slate-200 rounded-tl-sm"
+                      className={`flex items-end gap-1.5 max-w-[82%] ${
+                        isMine ? "flex-row-reverse" : "flex-row"
                       }`}
                     >
-                      <ChatBubbleBody
-                        content={msg.content}
-                        tone={isMine ? "dark" : "light"}
-                        compact={isCompact}
-                        onJumpToMessage={scrollToChatMessageElement}
-                      />
-                    </div>
-                    <div
-                      className={`flex flex-col text-[10px] shrink-0 ${
-                        isMine ? "items-end" : "items-start"
-                      }`}
-                    >
-                      {isMine && !msg.is_read && (
-                        <span className="font-extrabold text-amber-500 leading-none mb-0.5">
-                          1
+                      <div
+                        className={`px-3.5 py-2.5 rounded-2xl text-[13px] shadow-2xs ${
+                          isMine
+                            ? "bg-brand text-white rounded-tr-sm"
+                            : "bg-white text-slate-800 border border-slate-200 rounded-tl-sm"
+                        }`}
+                      >
+                        <ChatBubbleBody
+                          content={msg.content}
+                          tone={isMine ? "dark" : "light"}
+                          compact={isCompact}
+                          onJumpToMessage={scrollToChatMessageElement}
+                        />
+                      </div>
+                      <div
+                        className={`flex flex-col text-[10px] shrink-0 ${
+                          isMine ? "items-end" : "items-start"
+                        }`}
+                      >
+                        {isMine && !msg.is_read && (
+                          <span className="font-extrabold text-amber-500 leading-none mb-0.5">
+                            1
+                          </span>
+                        )}
+                        <span className="text-slate-400 whitespace-nowrap">
+                          {formatShortTime(msg.created_at)}
                         </span>
-                      )}
-                      <span className="text-slate-400 whitespace-nowrap">
-                        {formatShortTime(msg.created_at)}
-                      </span>
+                      </div>
                     </div>
-                  </div>
 
-                  <button
-                    type="button"
-                    onClick={() =>
-                      engine.setReplyTarget({
-                        id: String(msg.message_id),
-                        sender: isMine
-                          ? "나"
-                          : engine.activePeerName || "상대방",
-                        text: getChatMessagePreview(msg.content, 80),
-                      })
-                    }
-                    className="opacity-0 group-hover:opacity-100 transition-opacity mt-1 px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-bold text-slate-500 hover:text-brand"
-                  >
-                    답장
-                  </button>
-                </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        engine.setReplyTarget({
+                          id: String(msg.message_id),
+                          sender: isMine
+                            ? "나"
+                            : engine.activePeerName || "상대방",
+                          text: getChatMessagePreview(msg.content, 80),
+                        })
+                      }
+                      className="opacity-0 group-hover:opacity-100 transition-opacity mt-1 px-1.5 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-bold text-slate-500 hover:text-brand"
+                    >
+                      답장
+                    </button>
+                  </div>
+                </React.Fragment>
               );
             })
           )}

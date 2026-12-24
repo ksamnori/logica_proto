@@ -16,6 +16,8 @@ import {
   resolveMessageSenderMeta,
   scrollToChatMessageElement,
   useChatAutoScrollToBottom,
+  formatDateDivider,
+  sameCalendarDay,
 } from "@/lib/hq/chatMessageHelper";
 import type { HqMember } from "@/lib/hq/types";
 import type {
@@ -48,29 +50,6 @@ function formatMsgTime(iso?: string | null): string {
     hour: "2-digit",
     minute: "2-digit",
   });
-}
-
-function formatDateDivider(iso?: string | null): string {
-  if (!iso) return "";
-  const dt = new Date(iso);
-  if (Number.isNaN(dt.getTime())) return "";
-  return dt.toLocaleDateString("ko-KR", {
-    year: "numeric",
-    month: "long",
-    day: "numeric",
-    weekday: "short",
-  });
-}
-
-function sameCalendarDay(a?: string | null, b?: string | null): boolean {
-  if (!a || !b) return false;
-  const da = new Date(a);
-  const db = new Date(b);
-  return (
-    da.getFullYear() === db.getFullYear() &&
-    da.getMonth() === db.getMonth() &&
-    da.getDate() === db.getDate()
-  );
 }
 
 export default function InternalMessengerWorkspaceView({
