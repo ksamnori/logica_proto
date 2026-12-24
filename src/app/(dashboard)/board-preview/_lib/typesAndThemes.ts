@@ -347,9 +347,12 @@ export interface BoardImageScaleContextValue {
   onCommitScale?: (imageKey: string, nextValue: number | null) => void;
 }
 
+export const DEFAULT_BOARD_IMG_SCALE = 0.8;
+
 export const BoardImageScaleContext = React.createContext<BoardImageScaleContextValue>({
   scales: {},
   interactive: false,
+  globalScale: DEFAULT_BOARD_IMG_SCALE,
 });
 
 export interface ProbFormState {

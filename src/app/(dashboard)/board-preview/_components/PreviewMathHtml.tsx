@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef } from "react";
 import { typesetAdminMathInElement } from "@/lib/mathJaxFontConfig";
-import { BoardImageScaleContext } from "../_lib/typesAndThemes";
+import { BoardImageScaleContext, DEFAULT_BOARD_IMG_SCALE } from "../_lib/typesAndThemes";
 import { parseBoardHtmlWithStemFigures } from "../_lib/boardMathHtml";
 import { SmartCropImg } from "./SmartCropImg";
 
@@ -38,7 +38,7 @@ export const PreviewMathHtml = React.memo(function PreviewMathHtml({
     return <span ref={ref as React.RefObject<HTMLSpanElement>} className={className} dangerouslySetInnerHTML={innerHtml} />;
   }
   if (parsedSegments) {
-    const baseScale = scaleCtx.globalScale ?? 0.95;
+    const baseScale = scaleCtx.globalScale ?? DEFAULT_BOARD_IMG_SCALE;
     return (
       <div ref={ref as React.RefObject<HTMLDivElement>} className={`${className || ""} space-y-2.5`}>
         {parsedSegments.map((seg, idx) => {

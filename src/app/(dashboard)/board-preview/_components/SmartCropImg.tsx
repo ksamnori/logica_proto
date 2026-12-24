@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { getCleanUrl } from "@/utils/examRenderUtils";
 import { normalizeLogicaSvgTypographyAndStyle } from "@/lib/logicaPublisherImageStyle";
-import { BoardImageScaleContext, normalizeImageScaleKey } from "../_lib/typesAndThemes";
+import { BoardImageScaleContext, DEFAULT_BOARD_IMG_SCALE, normalizeImageScaleKey } from "../_lib/typesAndThemes";
 
 /**
  * 300dpi 크롭 PNG 이미지를 원본 인디자인 포인트(pt) 비례 크기(기본 1pt ≈ 2.5px, 11pt 본문 ≈ 27px)로
@@ -13,7 +13,7 @@ import { BoardImageScaleContext, normalizeImageScaleKey } from "../_lib/typesAnd
  */
 export function SmartCropImg({
   src,
-  scale = 1.0,
+  scale = DEFAULT_BOARD_IMG_SCALE,
   maxHeightVh = 54,
   className = "",
   alt = "",
@@ -52,18 +52,18 @@ export function SmartCropImg({
 
   const targetCssWidth = useMemo(() => {
     if (!baseUnscaledWidth || !naturalDim || isFitFullWidth) return undefined;
-    // 개별 수동 배율(activeCustom > 0)이거나 상단 전체 배율이 '그림 최대(1.35)' 이상이면 세로 높이 제한(54vh)을 완전히 해제하여 강제 확대!
+    // 개별 수동 배율(activeCustom > 0)이거나 상단 전체 배율이 '그림 최대(1.25)' 이상이면 세로 높이 제한(54vh)을 완전히 해제하여 강제 확대!
     if (activeCustom !== null && activeCustom > 0) {
       return Math.round(baseUnscaledWidth * activeCustom);
     }
     const desiredW = Math.round(baseUnscaledWidth * scale);
-    if (scale >= 1.32) {
+    if (scale >= 1.24) {
       return desiredW;
     }
     // 기본 자동 모드에서도 CSS objectFit: contain 대신 실제 가로폭을 비율대로 계산하여 오른쪽 빈 흰 여백 박스가 절대 생기지 않게 하고,
     // 생각 열기처럼 폭이 넓은 통문서 이미지(baseUnscaledWidth >= 650)는 기본 세로 허용치를 72vh로 넉넉히 부여
     const effVh =
-      (baseUnscaledWidth >= 650 ? Math.max(maxHeightVh, 72) : maxHeightVh) * Math.min(1, scale / 1.15);
+      (baseUnscaledWidth >= 650 ? Math.max(maxHeightVh, 72) : maxHeightVh) * Math.min(1, scale);
     const vhPx = ((typeof window !== "undefined" ? window.innerHeight : 900) * effVh) / 100;
     const projectedH = (desiredW * naturalDim.h) / Math.max(1, naturalDim.w);
     if (projectedH > vhPx && naturalDim.h > 0) {
@@ -74,20 +74,30 @@ export function SmartCropImg({
 
   const canResize = Boolean(ctx.interactive && ctx.onCommitScale && !disableResizeControls && imageKey);
 
+  const snapImageScale = (ratio: number): number => {
+    const clamped = Math.min(4.5, Math.max(0.3, ratio));
+    return Math.round(Math.round(clamped * 20) * 5) / 100;
+  };
+
   const getCurrentRenderedRatio = (): number => {
     const base = baseUnscaledWidth || 400;
-    if (activeCustom !== null && activeCustom > 0) return activeCustom;
+    if (activeCustom !== null && activeCustom > 0) return snapImageScale(activeCustom);
     const rectW = imgRef.current?.getBoundingClientRect().width;
     if (rectW && rectW > 20) {
-      return Math.min(4.5, Math.max(0.3, rectW / base));
+      const measured = Math.min(4.5, Math.max(0.3, rectW / base));
+      // 세로 높이 제한으로 실제 표시 폭이 기본 scale보다 3% 이상 축소된 경우에만 실측치에서 시작하고,
+      // 그렇지 않으면 1px 반올림 오차(79%, 81%) 없이 현재 기준 scale(예: 80%)에서 정확히 출발
+      if (Math.abs(measured - scale) >= 0.03) {
+        return snapImageScale(measured);
+      }
     }
-    return scale;
+    return snapImageScale(scale);
   };
 
   const handleStepZoom = (delta: number) => {
     if (!ctx.onCommitScale) return;
     const cur = getCurrentRenderedRatio();
-    const next = Math.round(Math.min(4.5, Math.max(0.3, cur + delta)) * 100) / 100;
+    const next = snapImageScale(cur + delta);
     ctx.onCommitScale(imageKey, next);
   };
 
@@ -108,22 +118,30 @@ export function SmartCropImg({
     const startX = e.clientX;
     const startW = imgRef.current?.getBoundingClientRect().width || targetCssWidth || 360;
     const base = baseUnscaledWidth || Math.max(160, startW);
-    let latestRatio = Math.round(Math.min(4.5, Math.max(0.3, startW / base)) * 100) / 100;
+    const initialRatio =
+      activeCustom !== null && activeCustom > 0 ? snapImageScale(activeCustom) : snapImageScale(startW / base);
+    let latestRatio = initialRatio;
+    let moved = false;
     setDragScale(latestRatio);
 
     const onMove = (ev: PointerEvent) => {
+      if (Math.abs(ev.clientX - startX) >= 2) moved = true;
       const nextW = Math.max(110, startW + (ev.clientX - startX));
-      latestRatio = Math.round(Math.min(4.5, Math.max(0.3, nextW / base)) * 100) / 100;
+      latestRatio = snapImageScale(nextW / base);
       setDragScale(latestRatio);
     };
     const onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       setDragScale(null);
-      ctx.onCommitScale?.(imageKey, latestRatio);
+      if (moved) {
+        ctx.onCommitScale?.(imageKey, latestRatio);
+      }
     };
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
   };
 
   const imgEl = (
@@ -154,7 +172,7 @@ export function SmartCropImg({
               }
             : {
                 maxWidth: "100%",
-                maxHeight: `${Math.round(maxHeightVh * Math.min(1, scale / 1.15))}vh`,
+                maxHeight: `${Math.round(maxHeightVh * Math.min(1, scale))}vh`,
                 height: "auto",
                 display: "block",
               }
@@ -172,7 +190,7 @@ export function SmartCropImg({
       ? "가로 100%"
       : activeCustom !== null
         ? `${Math.round(activeCustom * 100)}%`
-        : null;
+        : `${Math.round(scale * 100)}%`;
 
   return (
     <div
@@ -193,20 +211,20 @@ export function SmartCropImg({
       >
         <button
           type="button"
-          onClick={() => handleStepZoom(-0.2)}
+          onClick={(e) => handleStepZoom(e.shiftKey ? -0.2 : -0.05)}
           className="px-1.5 py-0.5 rounded hover:bg-white/20 leading-none"
-          title="이 이미지 축소 (-20%)"
+          title="이 이미지 5% 축소 (Shift+클릭 시 -20%)"
         >
           ➖
         </button>
-        <span className="px-1 text-[10.5px] text-sky-300 select-none">
+        <span className="px-1 text-[10.5px] text-sky-300 select-none tabular-nums">
           {badgeLabel || "크기"}
         </span>
         <button
           type="button"
-          onClick={() => handleStepZoom(0.25)}
+          onClick={(e) => handleStepZoom(e.shiftKey ? 0.2 : 0.05)}
           className="px-1.5 py-0.5 rounded hover:bg-white/20 leading-none"
-          title="이 이미지 강제 확대 (+25%, 세로 제한 해제)"
+          title="이 이미지 5% 확대 (Shift+클릭 시 +20%, 세로 제한 해제)"
         >
           ➕
         </button>

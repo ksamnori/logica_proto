@@ -5,6 +5,26 @@ import { supabase } from "../../../lib/supabase";
 import { fetchSupersededLineageInfo, isDraftEditionQuestionRow } from "@/lib/questionLatestVersionFilter";
 import { fetchUnifiedTaxonomyMaster } from "@/lib/taxonomyMasterClient";
 import { isSixTimesBetaTwinQuestion } from "../step2/examUtils";
+import {
+  DIAGNOSTIC_SEMESTERS,
+  QUARTERLY_SEMESTERS,
+  getDiagnosticQuarterInfo,
+  matchDiagnosticSemester,
+  hasQuarterlyLevelKeyword,
+  matchQuarterlySemester,
+  filterQuarterlyQuestionsByLevel,
+  buildDiagAndQuarterlyStep1Payload,
+} from "@/lib/examStep1SharedLogic";
+
+export {
+  DIAGNOSTIC_SEMESTERS,
+  QUARTERLY_SEMESTERS,
+  getDiagnosticQuarterInfo,
+  matchDiagnosticSemester,
+  hasQuarterlyLevelKeyword,
+  matchQuarterlySemester,
+  filterQuarterlyQuestionsByLevel,
+};
 
 export const BETA_D1_TABS = [
   { key: "초등학교(베타)", baseD1: "초등학교" },
@@ -13,186 +33,6 @@ export const BETA_D1_TABS = [
 
 export const isBetaD1Tab = (d1: string): boolean =>
   d1 === "초등학교(베타)" || d1 === "중학교(베타)";
-
-export const DIAGNOSTIC_SEMESTERS: {
-  group: string;
-  groupOrder: number;
-  label: string;
-  order: number;
-  baseSource: string;
-  gradeCode: string;
-  isMiddle?: boolean;
-}[] = [
-  { group: "초등 저학년 (1~3학년)", groupOrder: 1, label: "1학년 1학기", order: 1, baseSource: "초등 입학테스트지 1-1", gradeCode: "1-1" },
-  { group: "초등 저학년 (1~3학년)", groupOrder: 1, label: "1학년 2학기", order: 2, baseSource: "초등 입학테스트지 1-2", gradeCode: "1-2" },
-  { group: "초등 저학년 (1~3학년)", groupOrder: 1, label: "2학년 1학기", order: 3, baseSource: "초등 입학테스트지 2-1", gradeCode: "2-1" },
-  { group: "초등 저학년 (1~3학년)", groupOrder: 1, label: "2학년 2학기", order: 4, baseSource: "초등 입학테스트지 2-2", gradeCode: "2-2" },
-  { group: "초등 저학년 (1~3학년)", groupOrder: 1, label: "3학년 1학기", order: 5, baseSource: "초등 입학테스트지 3-1", gradeCode: "3-1" },
-  { group: "초등 저학년 (1~3학년)", groupOrder: 1, label: "3학년 2학기", order: 6, baseSource: "초등 입학테스트지 3-2", gradeCode: "3-2" },
-  { group: "초등 고학년 (4~6학년)", groupOrder: 2, label: "4학년 1학기", order: 1, baseSource: "초등 입학테스트지 4-1", gradeCode: "4-1" },
-  { group: "초등 고학년 (4~6학년)", groupOrder: 2, label: "4학년 2학기", order: 2, baseSource: "초등 입학테스트지 4-2", gradeCode: "4-2" },
-  { group: "초등 고학년 (4~6학년)", groupOrder: 2, label: "5학년 1학기", order: 3, baseSource: "초등 입학테스트지 5-1", gradeCode: "5-1" },
-  { group: "초등 고학년 (4~6학년)", groupOrder: 2, label: "5학년 2학기", order: 4, baseSource: "초등 입학테스트지 5-2", gradeCode: "5-2" },
-  { group: "초등 고학년 (4~6학년)", groupOrder: 2, label: "6학년 1학기", order: 5, baseSource: "초등 입학테스트지 6-1", gradeCode: "6-1" },
-  { group: "초등 고학년 (4~6학년)", groupOrder: 2, label: "6학년 2학기", order: 6, baseSource: "초등 입학테스트지 6-2", gradeCode: "6-2" },
-  { group: "중등 진단평가", groupOrder: 3, label: "중 1학년 1학기", order: 1, baseSource: "중등 입학테스트지 7-1", gradeCode: "7-1", isMiddle: true },
-  { group: "중등 진단평가", groupOrder: 3, label: "중 1학년 2학기", order: 2, baseSource: "중등 입학테스트지 7-2", gradeCode: "7-2", isMiddle: true },
-];
-
-export const getDiagnosticQuarterInfo = (createdAt?: string | null) => {
-  if (!createdAt) {
-    return { key: "DEFAULT", label: "기본 버전", sortOrder: 0 };
-  }
-  const d = new Date(createdAt);
-  if (isNaN(d.getTime())) {
-    return { key: "DEFAULT", label: "기본 버전", sortOrder: 0 };
-  }
-  // KST (UTC+9) 기준 연도 및 분기 산출
-  const kst = new Date(d.getTime() + 9 * 60 * 60 * 1000);
-  const year = kst.getUTCFullYear();
-  const yy = String(year).slice(-2);
-  const month = kst.getUTCMonth() + 1;
-  const quarter = Math.ceil(month / 3);
-  return {
-    key: `${yy}Q${quarter}`,
-    label: `${yy}년 ${quarter}분기`,
-    sortOrder: year * 10 + quarter,
-  };
-};
-
-export const matchDiagnosticSemester = (
-  q: { pdf_source?: string | null; source_book_name?: string | null; book_name?: string | null },
-  sem: { baseSource: string; gradeCode: string; isMiddle?: boolean }
-): boolean => {
-  const srcText = `${q.pdf_source || ""} ${q.source_book_name || ""} ${q.book_name || ""}`.trim();
-  if (!srcText) return false;
-  if (srcText.includes(sem.baseSource)) return true;
-
-  const isDiagText = srcText.includes("입학테스트") || srcText.includes("진단평가");
-  if (!isDiagText) return false;
-
-  const codeRegex = new RegExp(`(?:^|[^0-9])${sem.gradeCode}(?:[^0-9]|$)`);
-  if (sem.isMiddle) {
-    if (codeRegex.test(srcText)) return true;
-    const subSem = sem.gradeCode.split("-")[1];
-    const midAltRegex = new RegExp(`중(?:등)?\\s*1-${subSem}(?:[^0-9]|$)`);
-    return midAltRegex.test(srcText);
-  } else {
-    if (srcText.includes("중등") || srcText.includes("중1")) return false;
-    return codeRegex.test(srcText);
-  }
-};
-
-export const QUARTERLY_SEMESTERS: {
-  label: string;
-  grade: number;
-  semester: number;
-  gradeCode: string;
-  order: number;
-}[] = [
-  { label: "1학년 1학기", grade: 1, semester: 1, gradeCode: "1-1", order: 1 },
-  { label: "1학년 2학기", grade: 1, semester: 2, gradeCode: "1-2", order: 2 },
-  { label: "2학년 1학기", grade: 2, semester: 1, gradeCode: "2-1", order: 3 },
-  { label: "2학년 2학기", grade: 2, semester: 2, gradeCode: "2-2", order: 4 },
-  { label: "3학년 1학기", grade: 3, semester: 1, gradeCode: "3-1", order: 5 },
-  { label: "3학년 2학기", grade: 3, semester: 2, gradeCode: "3-2", order: 6 },
-  { label: "4학년 1학기", grade: 4, semester: 1, gradeCode: "4-1", order: 7 },
-  { label: "4학년 2학기", grade: 4, semester: 2, gradeCode: "4-2", order: 8 },
-  { label: "5학년 1학기", grade: 5, semester: 1, gradeCode: "5-1", order: 9 },
-  { label: "5학년 2학기", grade: 5, semester: 2, gradeCode: "5-2", order: 10 },
-  { label: "6학년 1학기", grade: 6, semester: 1, gradeCode: "6-1", order: 11 },
-  { label: "6학년 2학기", grade: 6, semester: 2, gradeCode: "6-2", order: 12 },
-];
-
-export const hasQuarterlyLevelKeyword = (text: string, level: "MAX" | "PRO"): boolean => {
-  if (!text) return false;
-  if (level === "MAX") return /(?:^|[^a-zA-Z])max(?:[^a-zA-Z]|$)|맥스/i.test(text);
-  return /(?:^|[^a-zA-Z])pro(?:[^a-zA-Z]|$)|프로/i.test(text);
-};
-
-export const matchQuarterlySemester = (
-  q: {
-    pdf_source?: string | null;
-    source_book_name?: string | null;
-    book_name?: string | null;
-    derivation_type?: string | null;
-  },
-  sem: { label: string; grade: number; semester: number; gradeCode: string },
-  level?: "MAX" | "PRO" | null
-): boolean => {
-  const bookName = String(q.book_name || "").normalize("NFC").trim();
-  const sourceBookName = String(q.source_book_name || "").normalize("NFC").trim();
-  const pdfSource = String(q.pdf_source || "").normalize("NFC").trim();
-  const bookText = `${bookName} ${sourceBookName} ${pdfSource}`.trim();
-  if (!bookText) return false;
-
-  // 쌍둥이/유사 파생 문항은 분기평가 원본 시험지 자동 구성에서 제외
-  const deriv = String(q.derivation_type || "").trim().toUpperCase();
-  if (
-    deriv === "DERIVED" ||
-    deriv === "AI_GENERATED" ||
-    deriv === "파생" ||
-    deriv === "TWIN" ||
-    deriv === "쌍둥이" ||
-    deriv === "유사" ||
-    deriv === "SIMILAR"
-  ) {
-    return false;
-  }
-  if (/(?:쌍둥이|유사)\s*$/i.test(bookName) || /(?:쌍둥이|유사)\s*$/i.test(sourceBookName)) {
-    return false;
-  }
-
-  // '분기평가' 또는 '분기 평가' 포함 필수
-  if (!/분기\s*평가/i.test(bookText)) return false;
-
-  // 중등 과정 문항 제외
-  if (/중등|중학교|중\s*[1-3]/.test(bookText)) return false;
-
-  // 'x학년 x학기' 또는 'x-x' 학년·학기 매칭
-  const korSemRegex = new RegExp(`${sem.grade}\\s*학년\\s*${sem.semester}\\s*학기`);
-  const codeRegex = new RegExp(`(?:^|[^0-9])${sem.grade}-${sem.semester}(?:[^0-9]|$)`);
-  if (!korSemRegex.test(bookText) && !codeRegex.test(bookText)) return false;
-
-  if (level) {
-    const primaryBookText = `${bookName} ${sourceBookName}`.trim() || bookText;
-    const hasMax = hasQuarterlyLevelKeyword(primaryBookText, "MAX");
-    const hasPro = hasQuarterlyLevelKeyword(primaryBookText, "PRO");
-    if (level === "MAX") {
-      if (hasPro && !hasMax) return false;
-      return true;
-    }
-    if (level === "PRO") {
-      if (hasMax && !hasPro) return false;
-      return true;
-    }
-  }
-  return true;
-};
-
-export const filterQuarterlyQuestionsByLevel = <
-  T extends {
-    pdf_source?: string | null;
-    source_book_name?: string | null;
-    book_name?: string | null;
-    derivation_type?: string | null;
-  }
->(
-  rows: T[],
-  sem: { label: string; grade: number; semester: number; gradeCode: string },
-  level: "MAX" | "PRO" | null
-): T[] => {
-  const candidates = (rows || []).filter((q) => matchQuarterlySemester(q, sem, level));
-  if (!level || candidates.length === 0) return candidates;
-
-  const explicitMatches = candidates.filter((q) => {
-    const primaryBookText =
-      `${q.book_name || ""} ${q.source_book_name || ""}`.normalize("NFC").trim() ||
-      String(q.pdf_source || "").normalize("NFC").trim();
-    return hasQuarterlyLevelKeyword(primaryBookText, level);
-  });
-  return explicitMatches.length > 0 ? explicitMatches : candidates;
-};
 
 const buildDefaultDiagnosticTree = () => {
   const tree: Record<string, any> = {};
@@ -270,7 +110,69 @@ let inflightStep1BetaTwinsPromise: Promise<{
   timestamp: number;
 } | null> | null = null;
 
+let inflightSharedServerStep1Promise: Promise<boolean> | null = null;
+
+/**
+ * 서버 공유 캐시(/api/exam-step1-index)에서 6배수 베타 집계 + 진단평가·분기평가 매핑을 단 1회 호출로 수신합니다.
+ * - 브라우저마다 question_db 전체를 3중 동시 풀스캔하던 커넥션 점유를 원천 차단합니다.
+ */
+const tryHydrateStep1FromSharedServerIndex = async (): Promise<boolean> => {
+  const now = Date.now();
+  const betaFresh =
+    cachedStep1BetaTwins && now - cachedStep1BetaTwins.timestamp < 3 * 60 * 1000;
+  const diagFresh =
+    cachedStep1Diag && now - cachedStep1Diag.timestamp < 5 * 60 * 1000;
+  if (betaFresh && diagFresh) return true;
+
+  if (inflightSharedServerStep1Promise) {
+    return inflightSharedServerStep1Promise;
+  }
+
+  inflightSharedServerStep1Promise = (async () => {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData?.session?.access_token;
+      if (!token) return false;
+
+      const res = await fetch("/api/exam-step1-index", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) return false;
+      const json = await res.json();
+      if (!json?.success) return false;
+
+      const ts = Date.now();
+      if (json.betaCountsByCode && typeof json.betaCountsByCode === "object") {
+        cachedStep1BetaTwins = {
+          countsByCode: json.betaCountsByCode,
+          totalCount: Number(json.betaTotalCount) || 0,
+          timestamp: ts,
+        };
+      }
+      if (json.diagTree && json.qIdsByItemId) {
+        cachedStep1Diag = {
+          diagTree: json.diagTree,
+          qIdsByItemId: json.qIdsByItemId,
+          timestamp: ts,
+        };
+      }
+      return Boolean(cachedStep1BetaTwins && cachedStep1Diag);
+    } catch {
+      return false;
+    } finally {
+      inflightSharedServerStep1Promise = null;
+    }
+  })();
+
+  return inflightSharedServerStep1Promise;
+};
+
 const ensureStep1BetaTwinsData = async () => {
+  if (cachedStep1BetaTwins && Date.now() - cachedStep1BetaTwins.timestamp < 3 * 60 * 1000) {
+    return cachedStep1BetaTwins;
+  }
+  await tryHydrateStep1FromSharedServerIndex();
   if (cachedStep1BetaTwins && Date.now() - cachedStep1BetaTwins.timestamp < 3 * 60 * 1000) {
     return cachedStep1BetaTwins;
   }
@@ -282,18 +184,20 @@ const ensureStep1BetaTwinsData = async () => {
     try {
       const countsByCode: Record<string, number> = {};
       const seenQIds = new Set<string>();
-      let from = 0;
+      let cursor: string | null = null;
       const step = 1000;
 
       while (true) {
-        const { data, error } = await supabase
+        let q = supabase
           .from("question_db")
           .select("question_id, item_id, taxonomy_id, is_hidden, raw_source_tags")
           .eq("derivation_type", "DERIVED")
           .not("raw_source_tags->>variant_slot", "is", null)
           .order("question_id", { ascending: true })
-          .range(from, from + step - 1);
+          .limit(step);
+        if (cursor !== null) q = q.gt("question_id", cursor);
 
+        const { data, error } = await q;
         if (error || !data || data.length === 0) break;
 
         for (const row of data) {
@@ -309,7 +213,8 @@ const ensureStep1BetaTwinsData = async () => {
         }
 
         if (data.length < step) break;
-        from += step;
+        cursor = String(data[data.length - 1]?.question_id || "");
+        if (!cursor) break;
       }
 
       cachedStep1BetaTwins = {
@@ -390,103 +295,58 @@ const ensureStep1DiagData = async () => {
   if (cachedStep1Diag && Date.now() - cachedStep1Diag.timestamp < 5 * 60 * 1000) {
     return cachedStep1Diag;
   }
+  await tryHydrateStep1FromSharedServerIndex();
+  if (cachedStep1Diag && Date.now() - cachedStep1Diag.timestamp < 5 * 60 * 1000) {
+    return cachedStep1Diag;
+  }
   if (inflightStep1DiagPromise) {
     return inflightStep1DiagPromise;
   }
 
   inflightStep1DiagPromise = (async () => {
     try {
-      const fetchAllPaged = async (orFilter: string) => {
-        let rows: any[] = [];
-        let from = 0;
+      // 폴백 시에도 동시 다중 풀스캔 대신 Keyset 순차 조회로 DB 커넥션 점유를 1개로 제한
+      const fetchAllPagedSequential = async (orFilter: string) => {
+        const rows: any[] = [];
+        let cursor: string | null = null;
         const step = 1000;
         while (true) {
-          const { data, error } = await supabase
+          let q = supabase
             .from("question_db")
             .select("question_id, pdf_source, source_book_name, book_name, created_at, is_hidden, derivation_type")
             .or(orFilter)
             .order("question_id", { ascending: true })
-            .range(from, from + step - 1);
+            .limit(step);
+          if (cursor !== null) q = q.gt("question_id", cursor);
+          const { data, error } = await q;
           if (error || !data || data.length === 0) break;
-          rows = rows.concat(data);
+          for (const item of data) {
+            if (item.is_hidden !== true && item.is_hidden !== "Y" && item.is_hidden !== "true") {
+              rows.push(item);
+            }
+          }
           if (data.length < step) break;
-          from += step;
+          cursor = String(data[data.length - 1]?.question_id || "");
+          if (!cursor) break;
         }
-        return rows.filter(
-          (q) => q.is_hidden !== true && q.is_hidden !== "Y" && q.is_hidden !== "true"
-        );
+        return rows;
       };
 
-      const [diagRowsRaw, quarterlyRowsRaw, lineageInfo] = await Promise.all([
-        fetchAllPaged(
-          "pdf_source.ilike.%입학테스트%,pdf_source.ilike.%진단평가%,source_book_name.ilike.%입학테스트%,source_book_name.ilike.%진단평가%,book_name.ilike.%입학테스트%,book_name.ilike.%진단평가%"
-        ),
-        fetchAllPaged(
-          "book_name.ilike.%분기%평가%,source_book_name.ilike.%분기%평가%,pdf_source.ilike.%분기%평가%"
-        ),
-        fetchSupersededLineageInfo(supabase),
-      ]);
+      const lineageInfo = await fetchSupersededLineageInfo(supabase);
+      const diagRowsRaw = await fetchAllPagedSequential(
+        "pdf_source.ilike.%입학테스트%,pdf_source.ilike.%진단평가%,source_book_name.ilike.%입학테스트%,source_book_name.ilike.%진단평가%,book_name.ilike.%입학테스트%,book_name.ilike.%진단평가%"
+      );
+      const quarterlyRowsRaw = await fetchAllPagedSequential(
+        "book_name.ilike.%분기%평가%,source_book_name.ilike.%분기%평가%,pdf_source.ilike.%분기%평가%"
+      );
+
       const diagRows = (diagRowsRaw || []).filter((q) => !isDraftEditionQuestionRow(q, lineageInfo));
       const quarterlyRows = (quarterlyRowsRaw || []).filter((q) => !isDraftEditionQuestionRow(q, lineageInfo));
-
-      const diagTree: Record<string, any> = {};
-      const qIdsMap: Record<string, string[]> = {};
-
-      DIAGNOSTIC_SEMESTERS.forEach((sem) => {
-        if (!diagTree[sem.group]) {
-          diagTree[sem.group] = { sortOrder: sem.groupOrder, children: {} };
-        }
-        const matched = (diagRows || []).filter((q: any) => matchDiagnosticSemester(q, sem));
-        const quarterMap = new Map<string, { key: string; label: string; sortOrder: number; qIds: string[] }>();
-
-        matched.forEach((q: any) => {
-          const qInfo = getDiagnosticQuarterInfo(q.created_at);
-          if (!quarterMap.has(qInfo.key)) {
-            quarterMap.set(qInfo.key, { ...qInfo, qIds: [] });
-          }
-          if (q.question_id) {
-            quarterMap.get(qInfo.key)!.qIds.push(String(q.question_id));
-          }
-        });
-
-        qIdsMap[sem.baseSource] = matched.map((q: any) => String(q.question_id)).filter(Boolean);
-
-        const quarters = Array.from(quarterMap.values()).sort((a, b) => a.sortOrder - b.sortOrder);
-
-        if (quarters.length > 0) {
-          const versionChildren: Record<string, any> = {};
-          quarters.forEach((qtr) => {
-            const versionItemId = `${sem.baseSource}__QTR__${qtr.key}`;
-            qIdsMap[versionItemId] = qtr.qIds;
-            versionChildren[qtr.label] = {
-              itemId: versionItemId,
-              sortOrder: qtr.sortOrder,
-            };
-          });
-          diagTree[sem.group].children[sem.label] = {
-            sortOrder: sem.order,
-            defaultOpen: true,
-            children: versionChildren,
-          };
-        } else {
-          diagTree[sem.group].children[sem.label] = {
-            itemId: sem.baseSource,
-            sortOrder: sem.order,
-          };
-        }
-      });
-
-      QUARTERLY_SEMESTERS.forEach((sem) => {
-        (["MAX", "PRO"] as const).forEach((lvl) => {
-          const itemId = `분기평가__${sem.gradeCode}__${lvl}`;
-          const matched = filterQuarterlyQuestionsByLevel(quarterlyRows || [], sem, lvl);
-          qIdsMap[itemId] = matched.map((q: any) => String(q.question_id)).filter(Boolean);
-        });
-      });
+      const { diagTree, qIdsByItemId } = buildDiagAndQuarterlyStep1Payload(diagRows, quarterlyRows);
 
       cachedStep1Diag = {
         diagTree,
-        qIdsByItemId: qIdsMap,
+        qIdsByItemId,
         timestamp: Date.now(),
       };
       return cachedStep1Diag;

@@ -18,6 +18,9 @@ import {
 import {
   replaceConvertibleSmallBlanksWithBig,
   hasConvertibleSmallBlanks,
+  hasRoundBigBlanks,
+  hasWideBigBlanks,
+  convertBigBlankWidthBatch,
   extractRecoverableStrippedVisualText,
   renderBoardMathHtml,
 } from "../_lib/boardMathHtml";
@@ -527,7 +530,7 @@ export function ProblemEditModal({
    * 작은 빈칸(□), 필기용 둥근 큰 빈칸(▢), 가로로 넓은 둥근 큰 빈칸([큰빈칸:2]), 또는 ■와 크기가 같은 도형 기호 네모(▫ / ■)를 삽입하거나 선택 영역 내 기존 빈칸을 변환합니다.
    */
   const insertOrConvertBlankInField = (
-    field: "question" | "question_2" | "common_stem",
+    field: "question" | "question_2" | "common_stem" | "inquiry_lead",
     targetToken: "□" | "▢" | "[큰빈칸:2]" | "▫" | "■",
     convertAllSmallToSymbol = false
   ) => {
@@ -589,11 +592,118 @@ export function ProblemEditModal({
   };
 
   /** 발문 안내용('□ 안에', '□표')을 제외한 답안 기입용 □ / \square 는 둥근 큰 빈칸(▢)으로, \boxed{\phantom{000...}}(000 이상)는 넓은 큰 빈칸([큰빈칸:2])으로 한 번에 변환합니다. */
-  const convertAnswerSmallBlanksToBig = (field: "question" | "question_2" | "common_stem") => {
+  const convertAnswerSmallBlanksToBig = (field: "question" | "question_2" | "common_stem" | "inquiry_lead") => {
     setProbForm((prev) => ({
       ...prev,
       [field]: replaceConvertibleSmallBlanksWithBig(prev[field]),
     }));
+  };
+
+  /**
+   * 특정 입력창(드래그 선택 구간이 있고 그 안에 큰 빈칸이 있으면 해당 구간만, 아니면 입력창 전체)의
+   * 둥근 큰 빈칸(▢) ↔ 넓은 큰 빈칸([큰빈칸:2])을 일괄 변경합니다.
+   */
+  const batchConvertBigBlanksInField = (
+    field: "question" | "question_2" | "common_stem" | "inquiry_lead",
+    mode: "to_wide" | "to_round" | "swap"
+  ) => {
+    const el = getFieldTextareaEl(field);
+    const val = probForm[field] || "";
+    const wasFocused = typeof document !== "undefined" && Boolean(el && document.activeElement === el);
+    if (el && wasFocused) {
+      const start = el.selectionStart ?? 0;
+      const end = el.selectionEnd ?? 0;
+      if (start < end) {
+        const selected = val.slice(start, end);
+        if (hasRoundBigBlanks(selected) || hasWideBigBlanks(selected)) {
+          const replaced = convertBigBlankWidthBatch(selected, mode);
+          const nextVal = `${val.slice(0, start)}${replaced}${val.slice(end)}`;
+          setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+          setTimeout(() => {
+            el.focus();
+            el.setSelectionRange(start, start + replaced.length);
+          }, 10);
+          return;
+        }
+      }
+    }
+    const nextVal = convertBigBlankWidthBatch(val, mode);
+    if (nextVal !== val) {
+      setProbForm((prev) => ({ ...prev, [field]: nextVal }));
+    }
+  };
+
+  /** 현재 문항의 모든 텍스트 칸(대표발문 · 공통발문 · 본문 · 하단 추가 발문)에 있는 둥근 큰 빈칸 ↔ 넓은 큰 빈칸을 한 번에 일괄 변경합니다. */
+  const batchConvertBigBlanksInAllFields = (mode: "to_wide" | "to_round" | "swap") => {
+    setProbForm((prev) => ({
+      ...prev,
+      inquiry_lead: convertBigBlankWidthBatch(prev.inquiry_lead, mode),
+      common_stem: convertBigBlankWidthBatch(prev.common_stem, mode),
+      question: convertBigBlankWidthBatch(prev.question, mode),
+      question_2: convertBigBlankWidthBatch(prev.question_2, mode),
+    }));
+  };
+
+  const renderFieldBigBlankBatchButtons = (
+    field: "question" | "question_2" | "common_stem" | "inquiry_lead",
+    compact = false
+  ) => {
+    const val = probForm[field] || "";
+    const hasRound = hasRoundBigBlanks(val);
+    const hasWide = hasWideBigBlanks(val);
+    if (!hasRound && !hasWide) return null;
+    const sizeCls = compact
+      ? "px-2 py-0.5 rounded-md text-[11px]"
+      : "px-2.5 py-1 rounded-lg text-xs";
+
+    if (hasRound && !hasWide) {
+      return (
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => batchConvertBigBlanksInField(field, "to_wide")}
+          className={`${sizeCls} bg-indigo-100 hover:bg-indigo-200 text-indigo-950 border border-indigo-300 font-black`}
+          title="이 칸(또는 드래그 선택 영역)의 모든 둥근 큰 빈칸(▢)을 넓은 큰 빈칸([큰빈칸:2])으로 일괄 변경합니다"
+        >
+          ⇄ ▢→넓은 일괄
+        </button>
+      );
+    }
+    if (!hasRound && hasWide) {
+      return (
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => batchConvertBigBlanksInField(field, "to_round")}
+          className={`${sizeCls} bg-indigo-100 hover:bg-indigo-200 text-indigo-950 border border-indigo-300 font-black`}
+          title="이 칸(또는 드래그 선택 영역)의 모든 넓은 큰 빈칸([큰빈칸:2])을 둥근 큰 빈칸(▢)으로 일괄 변경합니다"
+        >
+          ⇄ 넓은→▢ 일괄
+        </button>
+      );
+    }
+    return (
+      <>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => batchConvertBigBlanksInField(field, e.shiftKey ? "swap" : "to_wide")}
+          className={`${sizeCls} bg-indigo-100 hover:bg-indigo-200 text-indigo-950 border border-indigo-300 font-black`}
+          title="이 칸의 큰 빈칸을 모두 넓은 큰 빈칸([큰빈칸:2])으로 통일합니다 (Shift+클릭 시 ▢ ↔ 넓은 큰빈칸 1:1 맞교환)"
+        >
+          ⇄ 모두 넓은칸
+        </button>
+        <button
+          type="button"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={(e) => batchConvertBigBlanksInField(field, e.shiftKey ? "swap" : "to_round")}
+          className={`${sizeCls} bg-violet-100 hover:bg-violet-200 text-violet-950 border border-violet-300 font-black`}
+          title="이 칸의 큰 빈칸을 모두 둥근 큰 빈칸(▢)으로 통일합니다 (Shift+클릭 시 ▢ ↔ 넓은 큰빈칸 1:1 맞교환)"
+        >
+          ⇄ 모두 둥근칸
+        </button>
+      </>
+    );
   };
 
   /** 커서 위치에 $\dfrac{분자}{분모}$ 수식을 삽입하거나, 텍스트 내 \frac·선택한 'a/b'를 \dfrac으로 변환합니다. */
@@ -1201,7 +1311,7 @@ export function ProblemEditModal({
                   className="rounded-2xl border-2 border-indigo-200 bg-[#f4f7fb] p-4 space-y-2.5"
                 >
                   <div className="flex items-center justify-between flex-wrap gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-[11px] font-black text-indigo-700">🖥️ 칠판 실시간 표시 미리보기</span>
                       <span
                         className={`px-2.5 py-0.5 rounded-lg text-xs font-black text-white ${
@@ -1213,6 +1323,56 @@ export function ProblemEditModal({
                         p.{parsedFormPageNum} · {cleanedFormQNum}
                         {parsedFormSubNum ? `(${parsedFormSubNum})` : ""}
                       </span>
+                      {(() => {
+                        const allText = `${probForm.inquiry_lead}\n${probForm.common_stem}\n${probForm.question}\n${probForm.question_2}`;
+                        const anyRound = hasRoundBigBlanks(allText);
+                        const anyWide = hasWideBigBlanks(allText);
+                        if (!anyRound && !anyWide) return null;
+                        if (anyRound && !anyWide) {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => batchConvertBigBlanksInAllFields("to_wide")}
+                              className="px-2.5 py-0.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black shadow-2xs"
+                              title="이 문항 전체(본문·하단발문·공통발문)의 모든 둥근 큰 빈칸(▢)을 넓은 큰 빈칸([큰빈칸:2])으로 한 번에 변경합니다"
+                            >
+                              ⇄ 둥근→넓은 큰빈칸 일괄변경
+                            </button>
+                          );
+                        }
+                        if (!anyRound && anyWide) {
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => batchConvertBigBlanksInAllFields("to_round")}
+                              className="px-2.5 py-0.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-black shadow-2xs"
+                              title="이 문항 전체(본문·하단발문·공통발문)의 모든 넓은 큰 빈칸([큰빈칸:2])을 둥근 큰 빈칸(▢)으로 한 번에 변경합니다"
+                            >
+                              ⇄ 넓은→둥근 큰빈칸 일괄변경
+                            </button>
+                          );
+                        }
+                        return (
+                          <span className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={(e) => batchConvertBigBlanksInAllFields(e.shiftKey ? "swap" : "to_wide")}
+                              className="px-2.5 py-0.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black shadow-2xs"
+                              title="문항 전체의 큰 빈칸을 모두 넓은 큰 빈칸([큰빈칸:2])으로 일괄 통일합니다 (Shift+클릭 시 ▢ ↔ 넓은 큰빈칸 맞교환)"
+                            >
+                              ⇄ 전체 넓은 큰빈칸으로
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => batchConvertBigBlanksInAllFields(e.shiftKey ? "swap" : "to_round")}
+                              className="px-2.5 py-0.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-black shadow-2xs"
+                              title="문항 전체의 큰 빈칸을 모두 둥근 큰 빈칸(▢)으로 일괄 통일합니다 (Shift+클릭 시 ▢ ↔ 넓은 큰빈칸 맞교환)"
+                            >
+                              ⇄ 전체 둥근 큰빈칸으로
+                            </button>
+                          </span>
+                        );
+                      })()}
                     </div>
                     {editingProb.content_locked && (
                       <span className="text-[11px] px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
@@ -1390,11 +1550,22 @@ export function ProblemEditModal({
                         </button>
                         <button
                           type="button"
-                          onClick={() => wrapInquiryLeadSelection("", "", "▢")}
-                          className="px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-black"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => insertOrConvertBlankInField("inquiry_lead", "▢")}
+                          className="px-2 py-0.5 rounded-md bg-violet-100 hover:bg-violet-200 text-violet-900 border border-violet-300 text-[11px] font-black"
                         >
-                          ▭ 둥근 큰빈칸
+                          ▢ 둥근 큰빈칸
                         </button>
+                        <button
+                          type="button"
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => insertOrConvertBlankInField("inquiry_lead", "[큰빈칸:2]")}
+                          className="px-2 py-0.5 rounded-md bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 text-[11px] font-black"
+                          title="가로로 넓은 둥근 큰 빈칸([큰빈칸:2]) 삽입"
+                        >
+                          ▭ 넓은 큰빈칸
+                        </button>
+                        {renderFieldBigBlankBatchButtons("inquiry_lead", true)}
                         <button
                           type="button"
                           onMouseDown={(e) => e.preventDefault()}
@@ -1577,6 +1748,7 @@ export function ProblemEditModal({
                         >
                           ▭ 넓은 큰빈칸
                         </button>
+                        {renderFieldBigBlankBatchButtons("common_stem", true)}
                         {hasConvertibleSmallBlanks(probForm.common_stem) && (
                           <button
                             type="button"
@@ -1848,6 +2020,7 @@ export function ProblemEditModal({
                       >
                         ▭ 넓은 큰빈칸
                       </button>
+                      {renderFieldBigBlankBatchButtons("question", false)}
                       <button
                         type="button"
                         onMouseDown={(e) => e.preventDefault()}
@@ -2591,6 +2764,7 @@ export function ProblemEditModal({
                       >
                         ▭ 넓은 큰빈칸
                       </button>
+                      {renderFieldBigBlankBatchButtons("question_2", false)}
                       <button
                         type="button"
                         onMouseDown={(e) => e.preventDefault()}

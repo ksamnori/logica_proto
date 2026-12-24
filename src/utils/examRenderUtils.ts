@@ -132,6 +132,60 @@ export const normalizeExamPairedShapeSquares = (raw: string): string => {
   return s;
 };
 
+export const applyCenterAlignBlockHtml = (input: string): string => {
+  if (!input) return input;
+  const alignOpenRe = /\[(?:가운데|중앙|이미지\s*정렬|식\s*정렬):/;
+  if (!alignOpenRe.test(input)) return input;
+
+  let cur = input;
+  for (let pass = 0; pass < 3; pass++) {
+    if (!alignOpenRe.test(cur)) break;
+    let built = '';
+    let pos = 0;
+    while (pos < cur.length) {
+      const mOpen = alignOpenRe.exec(cur.slice(pos));
+      if (!mOpen) {
+        built += cur.slice(pos);
+        break;
+      }
+      const openIdx = pos + mOpen.index;
+      const bodyStart = openIdx + mOpen[0].length;
+      let depth = 1;
+      let closeIdx = -1;
+      for (let k = bodyStart; k < cur.length; k++) {
+        if (cur[k] === '[') depth++;
+        else if (cur[k] === ']') {
+          depth--;
+          if (depth === 0) {
+            closeIdx = k;
+            break;
+          }
+        }
+      }
+      if (closeIdx < 0) {
+        built += cur.slice(pos);
+        break;
+      }
+      const before = cur.slice(pos, openIdx).replace(/(?:<br>\s*)$/, '');
+      const inner = cur
+        .slice(bodyStart, closeIdx)
+        .replace(/^(?:<br>\s*)+|(?:\s*<br>)+$/g, '')
+        .trim();
+      let nextPos = closeIdx + 1;
+      const trailBr = /^\s*<br>/.exec(cur.slice(nextPos));
+      if (trailBr) nextPos += trailBr[0].length;
+      built +=
+        before +
+        (inner
+          ? `<div style="text-align:center;margin:4px 0;"><span style="display:inline-block;text-align:left;">${inner}</span></div>`
+          : '');
+      pos = nextPos;
+    }
+    cur = built;
+  }
+  return cur;
+};
+
 export const formatQText = (str: string) => {
   if (!str) return '';
   str = normalizeExamPairedShapeSquares(
@@ -165,57 +219,7 @@ export const formatQText = (str: string) => {
     .replace(/[▫◽]/g, wSqHtml)
     .replace(/[■▪◾]/g, bSqHtml);
 
-  const alignOpenRe = /\[(?:가운데|중앙|이미지\s*정렬|식\s*정렬):/;
-  if (alignOpenRe.test(outStr)) {
-    let cur = outStr;
-    for (let pass = 0; pass < 3; pass++) {
-      if (!alignOpenRe.test(cur)) break;
-      let built = '';
-      let pos = 0;
-      while (pos < cur.length) {
-        const mOpen = alignOpenRe.exec(cur.slice(pos));
-        if (!mOpen) {
-          built += cur.slice(pos);
-          break;
-        }
-        const openIdx = pos + mOpen.index;
-        const bodyStart = openIdx + mOpen[0].length;
-        let depth = 1;
-        let closeIdx = -1;
-        for (let k = bodyStart; k < cur.length; k++) {
-          if (cur[k] === '[') depth++;
-          else if (cur[k] === ']') {
-            depth--;
-            if (depth === 0) {
-              closeIdx = k;
-              break;
-            }
-          }
-        }
-        if (closeIdx < 0) {
-          built += cur.slice(pos);
-          break;
-        }
-        const before = cur.slice(pos, openIdx).replace(/(?:<br>\s*)$/, '');
-        const inner = cur
-          .slice(bodyStart, closeIdx)
-          .replace(/^(?:<br>\s*)+|(?:\s*<br>)+$/g, '')
-          .trim();
-        let nextPos = closeIdx + 1;
-        const trailBr = /^\s*<br>/.exec(cur.slice(nextPos));
-        if (trailBr) nextPos += trailBr[0].length;
-        built +=
-          before +
-          (inner
-            ? `<div style="text-align:center;margin:4px 0;"><span style="display:inline-block;text-align:left;">${inner}</span></div>`
-            : '');
-        pos = nextPos;
-      }
-      cur = built;
-    }
-    outStr = cur;
-  }
-  return outStr;
+  return applyCenterAlignBlockHtml(outStr);
 };
 
 export const buildHeaderHtml = (

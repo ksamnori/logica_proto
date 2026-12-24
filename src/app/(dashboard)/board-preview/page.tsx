@@ -34,6 +34,7 @@ import {
   MARK_CYCLE,
   authHeaders,
   normalizeImageScaleKey,
+  DEFAULT_BOARD_IMG_SCALE,
   type BoardImageScaleContextValue,
   type ProbFormState,
   BoardImageScaleContext,
@@ -63,6 +64,8 @@ import {
   isNumberedSubTopicText,
   splitLeadingHangMarker,
   shouldPlaceQuestion2BetweenImages,
+  shouldPlaceDualImagesHorizontally,
+  getDualImagesGapPx,
   unitToItemKeys,
   buildLandscapeSlidesForPage,
 } from "./_lib/boardSlideBuilder";
@@ -96,11 +99,11 @@ function BoardPreviewInner() {
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
 
-  // 뷰어 상태 (문제 이미지 기본 크기는 이전 1.15 대비 80%인 0.92)
+  // 뷰어 상태 (모든 이미지 기본 출력 크기는 원본 기준 80% = 0.8)
   const [selectedPage, setSelectedPage] = useState<number>(0);
   const [slideCursor, setSlideCursor] = useState<number>(0);
   const [splitMode, setSplitMode] = useState<SplitMode>("auto_band");
-  const [imgScale, setImgScale] = useState<number>(0.92);
+  const [imgScale, setImgScale] = useState<number>(DEFAULT_BOARD_IMG_SCALE);
   const [themeKey, setThemeKey] = useState<SeriesThemeKey>("PRO");
   const [conceptViewMode, setConceptViewMode] = useState<ConceptViewMode>("card_image");
   const [showAnswers, setShowAnswers] = useState<boolean>(false);
@@ -3306,6 +3309,196 @@ function BoardPreviewInner() {
     }
   };
 
+  const handleToggleDualImagesHorizontal = async (prob: PreviewProblem) => {
+    if (!prob.image_url || !prob.image_2_url || sourceMeta?.edition_status === "PUBLISHED") return;
+    const curHoriz = shouldPlaceDualImagesHorizontally(prob);
+    const nextLayout: "row" | "col" = curHoriz ? "col" : "row";
+    const x1a = Number(prob.image_box?.x1);
+    const x1b = Number(prob.image_2_box?.x1);
+    const shouldAutoSwap =
+      nextLayout === "row" &&
+      !prob.image_2_box?.user_ordered_dual &&
+      Number.isFinite(x1a) &&
+      Number.isFinite(x1b) &&
+      x1a > x1b + 12;
+
+    const nextImg1 = shouldAutoSwap ? prob.image_2_url : prob.image_url;
+    const nextImg2 = shouldAutoSwap ? prob.image_url : prob.image_2_url;
+    const baseBox1 = shouldAutoSwap ? { ...(prob.image_2_box || {}) } : prob.image_box;
+    const rawBaseBox2 = shouldAutoSwap ? { ...(prob.image_box || {}) } : { ...(prob.image_2_box || {}) };
+    if (baseBox1 && typeof baseBox1 === "object") {
+      delete (baseBox1 as Record<string, any>).dual_image_layout;
+      delete (baseBox1 as Record<string, any>).dual_image_gap_px;
+      delete (baseBox1 as Record<string, any>).user_ordered_dual;
+    }
+    const nextBox2: Record<string, any> = {
+      ...rawBaseBox2,
+      dual_image_layout: nextLayout,
+      ...(nextLayout === "row" ? { q2_between_images: false } : {}),
+      ...(shouldAutoSwap ? { user_ordered_dual: true } : {}),
+    };
+
+    setActionBusy(true);
+    try {
+      const res = await fetch("/api/board-preview", {
+        method: "PATCH",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: "update_problem",
+          question_id: prob.question_id,
+          staging_id: prob.staging_id || null,
+          book_id: sourceMeta?.book_id || null,
+          batch_id: sourceMeta?.batch_id || null,
+          page_number: prob.page_number,
+          question_number: prob.question_number,
+          sub_num: prob.sub_num || 0,
+          image_url: nextImg1,
+          image_box: baseBox1 || null,
+          image_2_url: nextImg2,
+          image_2_box: nextBox2,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || "이미지 가로/세로 배치 변경 실패");
+      }
+      const nextQid = String(json.question_id || prob.question_id);
+      setProblems((prev) =>
+        prev.map((p) =>
+          p.question_id === prob.question_id
+            ? {
+                ...p,
+                question_id: nextQid,
+                image_url: nextImg1,
+                image_box: baseBox1 || null,
+                image_2_url: nextImg2,
+                image_2_box: nextBox2,
+              }
+            : p
+        )
+      );
+    } catch (e: any) {
+      alert(e?.message || "이미지 가로/세로 배치 변경 중 오류가 발생했습니다.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleSwapDualImages = async (prob: PreviewProblem) => {
+    if (!prob.image_url || !prob.image_2_url || sourceMeta?.edition_status === "PUBLISHED") return;
+    const prevLayout = prob.image_2_box?.dual_image_layout;
+    const prevGap = prob.image_2_box?.dual_image_gap_px;
+    const prevBetween = prob.image_2_box?.q2_between_images;
+
+    const nextBox1: Record<string, any> | null = prob.image_2_box ? { ...prob.image_2_box } : null;
+    if (nextBox1) {
+      delete nextBox1.dual_image_layout;
+      delete nextBox1.dual_image_gap_px;
+      delete nextBox1.user_ordered_dual;
+      delete nextBox1.q2_between_images;
+    }
+    const nextBox2: Record<string, any> = {
+      ...(prob.image_box || {}),
+      user_ordered_dual: true,
+      ...(prevLayout ? { dual_image_layout: prevLayout } : {}),
+      ...(prevGap !== undefined ? { dual_image_gap_px: prevGap } : {}),
+      ...(typeof prevBetween === "boolean" ? { q2_between_images: prevBetween } : {}),
+    };
+    const nextImg1 = prob.image_2_url;
+    const nextImg2 = prob.image_url;
+
+    setActionBusy(true);
+    try {
+      const res = await fetch("/api/board-preview", {
+        method: "PATCH",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: "update_problem",
+          question_id: prob.question_id,
+          staging_id: prob.staging_id || null,
+          book_id: sourceMeta?.book_id || null,
+          batch_id: sourceMeta?.batch_id || null,
+          page_number: prob.page_number,
+          question_number: prob.question_number,
+          sub_num: prob.sub_num || 0,
+          image_url: nextImg1,
+          image_box: nextBox1,
+          image_2_url: nextImg2,
+          image_2_box: nextBox2,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || "이미지 순서 변경 실패");
+      }
+      const nextQid = String(json.question_id || prob.question_id);
+      setProblems((prev) =>
+        prev.map((p) =>
+          p.question_id === prob.question_id
+            ? {
+                ...p,
+                question_id: nextQid,
+                image_url: nextImg1,
+                image_box: nextBox1,
+                image_2_url: nextImg2,
+                image_2_box: nextBox2,
+              }
+            : p
+        )
+      );
+    } catch (e: any) {
+      alert(e?.message || "이미지 순서 변경 중 오류가 발생했습니다.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
+  const handleCycleDualImagesGap = async (prob: PreviewProblem) => {
+    if (!prob.image_url || !prob.image_2_url || sourceMeta?.edition_status === "PUBLISHED") return;
+    const curGap = getDualImagesGapPx(prob);
+    const nextGap = curGap < 44 ? 64 : curGap < 110 ? 148 : 28;
+    const nextBox2: Record<string, any> = {
+      ...(prob.image_2_box || {}),
+      dual_image_layout: "row",
+      dual_image_gap_px: nextGap,
+    };
+    setActionBusy(true);
+    try {
+      const res = await fetch("/api/board-preview", {
+        method: "PATCH",
+        headers: await authHeaders(),
+        body: JSON.stringify({
+          action: "update_problem",
+          question_id: prob.question_id,
+          staging_id: prob.staging_id || null,
+          book_id: sourceMeta?.book_id || null,
+          batch_id: sourceMeta?.batch_id || null,
+          page_number: prob.page_number,
+          question_number: prob.question_number,
+          sub_num: prob.sub_num || 0,
+          image_2_url: prob.image_2_url,
+          image_2_box: nextBox2,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        throw new Error(json?.error || "가로 이미지 간격 변경 실패");
+      }
+      const nextQid = String(json.question_id || prob.question_id);
+      setProblems((prev) =>
+        prev.map((p) =>
+          p.question_id === prob.question_id
+            ? { ...p, question_id: nextQid, image_2_box: nextBox2 }
+            : p
+        )
+      );
+    } catch (e: any) {
+      alert(e?.message || "가로 이미지 간격 변경 중 오류가 발생했습니다.");
+    } finally {
+      setActionBusy(false);
+    }
+  };
+
   const handleQuickUnbundleToSequential = async (pageNum: number, memberQids: string[]) => {
     const targets = sortClientPreviewProblems(
       problems.filter((p) => p.page_number === pageNum && memberQids.includes(p.question_id))
@@ -3725,6 +3918,9 @@ function BoardPreviewInner() {
             openImageMoveBar={openImageMoveBar}
             openQuickNumEditor={openQuickNumEditor}
             handleToggleQuestion2BetweenImages={handleToggleQuestion2BetweenImages}
+            handleToggleDualImagesHorizontal={handleToggleDualImagesHorizontal}
+            handleSwapDualImages={handleSwapDualImages}
+            handleCycleDualImagesGap={handleCycleDualImagesGap}
             handleToggleHideQuestionNumber={handleToggleHideQuestionNumber}
             handleToggleCheckboxBadge={handleToggleCheckboxBadge}
             renderQuickNumEditorBar={renderQuickNumEditorBar}

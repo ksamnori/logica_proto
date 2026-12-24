@@ -1,7 +1,7 @@
 // src/app/exam/step2/examUtils.tsx
 import React from "react";
 import { filterLatestQuestionsAcrossPool } from "@/lib/questionLatestVersionFilter";
-import { applyInlineColorHighlightHtml } from "@/utils/examRenderUtils";
+import { applyCenterAlignBlockHtml, applyInlineColorHighlightHtml } from "@/utils/examRenderUtils";
 
 export const getCleanUrl = (url: string) => {
   if (!url || url === 'null' || url === 'undefined') return '';
@@ -792,6 +792,7 @@ export const formatText = (str: string) => {
   t = t.replace(/\\text\s*\{([^{}]*[가-힣]+[^{}]*)\}/g, '$1');
   t = t.replace(/\\bigcirc/g, '\\circ').replace(/\^{?[○◯]}?/g, '^{\\circ}').replace(/([0-9]+)\s*[○◯]/g, '$1^{\\circ}');
   t = applyInlineColorHighlightHtml(t, false);
+  t = applyCenterAlignBlockHtml(t);
   return t;
 };
 

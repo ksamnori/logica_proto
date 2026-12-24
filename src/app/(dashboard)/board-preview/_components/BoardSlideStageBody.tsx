@@ -19,6 +19,8 @@ import { renderBoardMathHtml } from "../_lib/boardMathHtml";
 import {
   splitLeadingHangMarker,
   shouldPlaceQuestion2BetweenImages,
+  shouldPlaceDualImagesHorizontally,
+  getDualImagesGapPx,
   unitToItemKeys,
 } from "../_lib/boardSlideBuilder";
 import { SmartCropImg } from "./SmartCropImg";
@@ -92,6 +94,9 @@ export interface BoardSlideStageBodyProps {
     groupProbs?: PreviewProblem[]
   ) => void;
   handleToggleQuestion2BetweenImages: (prob: PreviewProblem) => Promise<void>;
+  handleToggleDualImagesHorizontal: (prob: PreviewProblem) => Promise<void>;
+  handleSwapDualImages: (prob: PreviewProblem) => Promise<void>;
+  handleCycleDualImagesGap: (prob: PreviewProblem) => Promise<void>;
   handleToggleHideQuestionNumber: (anchorProb: PreviewProblem, target: "badge" | "sub") => Promise<void>;
   handleToggleCheckboxBadge: (anchorProb: PreviewProblem, wholePage?: boolean) => Promise<void>;
   renderQuickNumEditorBar: (anchorProb: PreviewProblem, scope?: "header" | "sub") => React.ReactNode;
@@ -146,6 +151,9 @@ export function BoardSlideStageBody({
   openImageMoveBar,
   openQuickNumEditor,
   handleToggleQuestion2BetweenImages,
+  handleToggleDualImagesHorizontal,
+  handleSwapDualImages,
+  handleCycleDualImagesGap,
   handleToggleHideQuestionNumber,
   handleToggleCheckboxBadge,
   renderQuickNumEditorBar,
@@ -662,6 +670,52 @@ export function BoardSlideStageBody({
                                   </button>
                                 )}
                                 {sourceMeta?.edition_status !== "PUBLISHED" &&
+                                  unit.members[0].ownImages.length >= 2 &&
+                                  Boolean(firstProb.image_url && firstProb.image_2_url) && (() => {
+                                    const isHoriz = shouldPlaceDualImagesHorizontally(firstProb);
+                                    const gapPx = getDualImagesGapPx(firstProb);
+                                    const gapLbl = gapPx < 44 ? "좁게" : gapPx < 110 ? "보통" : "선잇기";
+                                    return (
+                                      <>
+                                        <button
+                                          type="button"
+                                          disabled={actionBusy}
+                                          onClick={() => void handleToggleDualImagesHorizontal(firstProb)}
+                                          className={`text-xs px-2.5 py-1 rounded-lg border font-extrabold transition disabled:opacity-50 ${
+                                            isHoriz
+                                              ? "bg-violet-600 hover:bg-violet-700 text-white border-violet-600 shadow-2xs"
+                                              : "bg-violet-50 hover:bg-violet-100 text-violet-800 border-violet-200"
+                                          }`}
+                                          title="두 이미지를 가로로 나란히(선잇기·비교용) ↔ 세로 적층으로 즉시 전환합니다."
+                                        >
+                                          {isHoriz ? "↔ 가로배치중" : "↔ 가로 나란히"}
+                                        </button>
+                                        {isHoriz && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              disabled={actionBusy}
+                                              onClick={() => void handleSwapDualImages(firstProb)}
+                                              className="text-xs px-2 py-1 rounded-lg bg-white hover:bg-violet-50 text-violet-700 border border-violet-200 font-extrabold transition disabled:opacity-50"
+                                              title="좌·우 두 이미지의 순서를 맞바꿉니다."
+                                            >
+                                              ⇄ 좌우바꿈
+                                            </button>
+                                            <button
+                                              type="button"
+                                              disabled={actionBusy}
+                                              onClick={() => void handleCycleDualImagesGap(firstProb)}
+                                              className="text-xs px-2 py-1 rounded-lg bg-white hover:bg-violet-50 text-violet-700 border border-violet-200 font-extrabold transition disabled:opacity-50"
+                                              title="가로로 놓인 두 이미지 사이의 간격을 조절합니다 (좁게 → 보통 → 선잇기용 넓게)."
+                                            >
+                                              ⇔ 간격:{gapLbl}
+                                            </button>
+                                          </>
+                                        )}
+                                      </>
+                                    );
+                                  })()}
+                                {sourceMeta?.edition_status !== "PUBLISHED" &&
                                   canSplitProblemIntoTwoSubproblems(firstProb) && (
                                     <button
                                       type="button"
@@ -822,6 +876,11 @@ export function BoardSlideStageBody({
                             singleOwnImgs.length >= 2 &&
                             Boolean(singleQ2) &&
                             shouldPlaceQuestion2BetweenImages(firstProb, singleQ2);
+                          const singleDualHoriz =
+                            !singleQ2Between &&
+                            singleOwnImgs.length === 2 &&
+                            shouldPlaceDualImagesHorizontally(firstProb);
+                          const singleDualGapPx = getDualImagesGapPx(firstProb);
                           const singleQ2Hang = singleQ2 ? splitLeadingHangMarker(singleQ2) : null;
 
                           const renderSingleImgItem = (u: string) => (
@@ -922,11 +981,49 @@ export function BoardSlideStageBody({
                                 </>
                               ) : (
                                 <>
-                                  {singleOwnImgs.length > 0 && (
-                                    <div className="pt-1 w-full flex flex-col items-start gap-3">
-                                      {singleOwnImgs.map((u) => renderSingleImgItem(u))}
-                                    </div>
-                                  )}
+                                  {singleOwnImgs.length > 0 &&
+                                    (singleDualHoriz ? (
+                                      <div className="pt-1 w-full flex justify-start">
+                                        <div
+                                          className="min-w-[70%] w-fit max-w-full flex flex-row flex-nowrap items-center justify-center rounded-xl bg-white p-3 border border-slate-200/90"
+                                          style={{ gap: `${singleDualGapPx}px` }}
+                                        >
+                                          {singleOwnImgs.map((u) => (
+                                            <div
+                                              key={u}
+                                              className="relative group/img min-w-0 shrink flex items-center justify-center"
+                                            >
+                                              <SmartCropImg src={u} scale={imgScale} className="max-w-full" />
+                                              {problems.length > 1 && (
+                                                <button
+                                                  type="button"
+                                                  disabled={actionBusy}
+                                                  onClick={() =>
+                                                    openImageMoveBar(
+                                                      firstProb,
+                                                      u,
+                                                      firstProb.image_2_url === u && firstProb.image_url !== u
+                                                        ? "img2"
+                                                        : "img1",
+                                                      false,
+                                                      "copy"
+                                                    )
+                                                  }
+                                                  className="opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition absolute top-1 left-1 z-10 px-2 py-0.5 rounded-lg bg-sky-600/95 hover:bg-sky-700 text-white text-[11px] font-black shadow-sm"
+                                                  title="이 이미지를 다른 쪽이나 다른 문항 번호에 메인/보조 이미지로 붙이거나 이동합니다."
+                                                >
+                                                  📋 다른 번호에 붙이기
+                                                </button>
+                                              )}
+                                            </div>
+                                          ))}
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <div className="pt-1 w-full flex flex-col items-start gap-3">
+                                        {singleOwnImgs.map((u) => renderSingleImgItem(u))}
+                                      </div>
+                                    ))}
                                   {renderSingleQ2Block()}
                                 </>
                               )}
@@ -1197,6 +1294,52 @@ export function BoardSlideStageBody({
                                           📋 그림 붙이기·이동
                                         </button>
                                       )}
+                                      {sourceMeta?.edition_status !== "PUBLISHED" &&
+                                        ownImages.length >= 2 &&
+                                        Boolean(prob.image_url && prob.image_2_url) && (() => {
+                                          const isSubHoriz = shouldPlaceDualImagesHorizontally(prob);
+                                          const subGapPx = getDualImagesGapPx(prob);
+                                          const subGapLbl = subGapPx < 44 ? "좁게" : subGapPx < 110 ? "보통" : "선잇기";
+                                          return (
+                                            <>
+                                              <button
+                                                type="button"
+                                                disabled={actionBusy}
+                                                onClick={() => void handleToggleDualImagesHorizontal(prob)}
+                                                className={`text-xs px-2 py-1 rounded-lg border font-extrabold shadow-2xs transition disabled:opacity-50 ${
+                                                  isSubHoriz
+                                                    ? "bg-violet-600 hover:bg-violet-700 text-white border-violet-600"
+                                                    : "bg-white hover:bg-violet-50 text-violet-700 border-violet-200"
+                                                }`}
+                                                title="두 이미지를 가로로 나란히(선잇기·비교용) ↔ 세로 적층으로 즉시 전환합니다."
+                                              >
+                                                {isSubHoriz ? "↔ 가로배치중" : "↔ 가로 나란히"}
+                                              </button>
+                                              {isSubHoriz && (
+                                                <>
+                                                  <button
+                                                    type="button"
+                                                    disabled={actionBusy}
+                                                    onClick={() => void handleSwapDualImages(prob)}
+                                                    className="text-xs px-2 py-1 rounded-lg bg-white hover:bg-violet-50 text-violet-700 border border-violet-200 font-extrabold shadow-2xs transition disabled:opacity-50"
+                                                    title="좌·우 두 이미지의 순서를 맞바꿉니다."
+                                                  >
+                                                    ⇄ 좌우바꿈
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    disabled={actionBusy}
+                                                    onClick={() => void handleCycleDualImagesGap(prob)}
+                                                    className="text-xs px-2 py-1 rounded-lg bg-white hover:bg-violet-50 text-violet-700 border border-violet-200 font-extrabold shadow-2xs transition disabled:opacity-50"
+                                                    title="가로로 놓인 두 이미지 사이의 간격을 조절합니다 (좁게 → 보통 → 선잇기용 넓게)."
+                                                  >
+                                                    ⇔ 간격:{subGapLbl}
+                                                  </button>
+                                                </>
+                                              )}
+                                            </>
+                                          );
+                                        })()}
                                       {sourceMeta?.edition_status !== "PUBLISHED" && (
                                         <button
                                           type="button"
@@ -1268,6 +1411,11 @@ export function BoardSlideStageBody({
                                         ownImages.length >= 2 &&
                                         subQ2Visible &&
                                         shouldPlaceQuestion2BetweenImages(prob, effectiveSubQ2);
+                                      const subDualHoriz =
+                                        !subQ2Between &&
+                                        ownImages.length === 2 &&
+                                        shouldPlaceDualImagesHorizontally(prob);
+                                      const subDualGapPx = getDualImagesGapPx(prob);
 
                                       const renderSubImgItem = (u: string) => (
                                         <div key={u} className="w-full flex justify-start">
@@ -1358,11 +1506,52 @@ export function BoardSlideStageBody({
                                         </>
                                       ) : (
                                         <>
-                                          {ownImages.length > 0 && (
-                                            <div className="w-full flex flex-col items-start gap-3 pt-1">
-                                              {ownImages.map((u) => renderSubImgItem(u))}
-                                            </div>
-                                          )}
+                                          {ownImages.length > 0 &&
+                                            (subDualHoriz ? (
+                                              <div className="w-full flex justify-start pt-1">
+                                                <div
+                                                  className="w-fit max-w-full flex flex-row flex-nowrap items-center justify-center rounded-xl bg-white p-2.5 border border-slate-200"
+                                                  style={{
+                                                    minWidth: "min(100%, calc(70% - 23px))",
+                                                    gap: `${subDualGapPx}px`,
+                                                  }}
+                                                >
+                                                  {ownImages.map((u) => (
+                                                    <div
+                                                      key={u}
+                                                      className="relative group/img min-w-0 shrink flex items-center justify-center"
+                                                    >
+                                                      <SmartCropImg src={u} scale={imgScale} className="max-w-full" />
+                                                      {problems.length > 1 && (
+                                                        <button
+                                                          type="button"
+                                                          disabled={actionBusy}
+                                                          onClick={() =>
+                                                            openImageMoveBar(
+                                                              prob,
+                                                              u,
+                                                              prob.image_2_url === u && prob.image_url !== u
+                                                                ? "img2"
+                                                                : "img1",
+                                                              false,
+                                                              "copy"
+                                                            )
+                                                          }
+                                                          className="opacity-0 group-hover/img:opacity-100 focus:opacity-100 transition absolute top-1 left-1 z-10 px-2 py-0.5 rounded-lg bg-sky-600/95 hover:bg-sky-700 text-white text-[11px] font-black shadow-sm"
+                                                          title="이 이미지를 다른 쪽이나 다른 번호에 메인/보조 이미지로 붙입니다."
+                                                        >
+                                                          📋 다른 번호에 붙이기
+                                                        </button>
+                                                      )}
+                                                    </div>
+                                                  ))}
+                                                </div>
+                                              </div>
+                                            ) : (
+                                              <div className="w-full flex flex-col items-start gap-3 pt-1">
+                                                {ownImages.map((u) => renderSubImgItem(u))}
+                                              </div>
+                                            ))}
                                           {renderSubQ2Block()}
                                         </>
                                       );

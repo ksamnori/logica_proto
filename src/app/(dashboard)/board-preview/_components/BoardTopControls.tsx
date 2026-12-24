@@ -247,10 +247,10 @@ export function BoardTopControls({
           <div className="flex items-center gap-1 bg-slate-900 rounded-lg border border-slate-700 p-1 text-[11px] font-bold">
             {(
               [
-                [0.74, "그림 작게"],
-                [0.92, "그림 기본(80%)"],
-                [1.15, "그림 크게(100%)"],
-                [1.38, "그림 최대"],
+                [0.65, "그림 작게"],
+                [0.8, "그림 기본(80%)"],
+                [1.0, "그림 크게(100%)"],
+                [1.25, "그림 최대"],
                 [2.4, "가로 최대(3/4)"],
               ] as Array<[number, string]>
             ).map(([sc, lbl]) => (

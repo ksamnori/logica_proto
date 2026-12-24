@@ -99,6 +99,7 @@ interface WorkbenchMasterCache {
   excludedEvalQuestionIds: Set<string>;
   legacyAcademyMainWbTitles: Set<string>;
   legacyAcademyMainWbQuestionIds: Set<string>;
+  lineageInfo: SupersededLineageInfo;
 }
 
 const CACHE_TTL_MS = 3 * 60 * 1000;
@@ -442,7 +443,8 @@ function classifyQuestionSourceKind(
 
 async function fetchLightQuestionsSharded(
   db: SupabaseClient,
-  cols: string
+  cols: string,
+  maxConcurrency = 3
 ): Promise<Record<string, any>[]> {
   const shards: Array<[string | null, string | null]> = [
     [null, "20000000-0000-0000-0000-000000000000"],
@@ -455,31 +457,48 @@ async function fetchLightQuestionsSharded(
     ["e0000000-0000-0000-0000-000000000000", null],
   ];
 
-  const shardResults = await Promise.all(
-    shards.map(async ([lo, hi]) => {
+  // 동시 DB 커넥션 폭주(53300: too many clients already) 방지를 위해 최대 3개 워커 풀로 제한
+  const shardResults: Record<string, any>[][] = new Array(shards.length).fill([]);
+  let nextShardIdx = 0;
+  const workerCount = Math.max(1, Math.min(maxConcurrency, shards.length));
+
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (nextShardIdx < shards.length) {
+      const idx = nextShardIdx++;
+      const [lo, hi] = shards[idx];
       const arr: Record<string, any>[] = [];
       let cursor: string | null = null;
       while (true) {
-        let q = db
-          .from("question_db")
-          .select(cols)
-          .order("question_id", { ascending: true })
-          .limit(1000);
-        if (cursor !== null) q = q.gt("question_id", cursor);
-        else if (lo !== null) q = q.gte("question_id", lo);
-        if (hi !== null) q = q.lt("question_id", hi);
-        const { data, error } = await q;
-        if (error || !data || data.length === 0) break;
-        const rows = data as unknown as Record<string, any>[];
+        let rows: Record<string, any>[] | null = null;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          let q = db
+            .from("question_db")
+            .select(cols)
+            .order("question_id", { ascending: true })
+            .limit(1000);
+          if (cursor !== null) q = q.gt("question_id", cursor);
+          else if (lo !== null) q = q.gte("question_id", lo);
+          if (hi !== null) q = q.lt("question_id", hi);
+          const { data, error } = await q;
+          if (!error) {
+            rows = (data || []) as unknown as Record<string, any>[];
+            break;
+          }
+          if (attempt < 3) {
+            await new Promise((r) => setTimeout(r, 150 * attempt));
+          }
+        }
+        if (!rows || rows.length === 0) break;
         arr.push(...rows);
         if (rows.length < 1000) break;
         cursor = String(rows[rows.length - 1]?.question_id || "");
         if (!cursor) break;
       }
-      return arr;
-    })
-  );
+      shardResults[idx] = arr;
+    }
+  });
 
+  await Promise.all(workers);
   return shardResults.flat();
 }
 
@@ -521,27 +540,29 @@ async function getOrBuildWorkbenchMasterCache(
           ? desiredLightCols.filter((c) => qdbColumns.has(c)).join(", ")
           : "question_id, taxonomy_id, derivation_type, book_name, source_book_name, is_hidden";
 
-      const [masterSnap, tbRes, batchRes, lightQuestions, lineageInfo] =
-        await Promise.all([
-          getServerTaxonomyMaster({ db, forceRefresh }),
+      // 1단계: 경량 메타 테이블 먼저 조회 (피크 커넥션 분산)
+      const [masterSnap, tbRes, batchRes, lineageInfo] = await Promise.all([
+        getServerTaxonomyMaster({ db, forceRefresh }),
+        db
+          .from("textbook")
+          .select(
+            "book_id, title, book_type, edition_status, canonical_key, is_archived, created_at"
+          )
+          .order("created_at", { ascending: false })
+          .limit(2500),
+        Promise.resolve(
           db
-            .from("textbook")
-            .select(
-              "book_id, title, book_type, edition_status, canonical_key, is_archived, created_at"
-            )
+            .from("ingest_batch")
+            .select("target_book_id, created_at")
+            .not("target_book_id", "is", null)
             .order("created_at", { ascending: false })
-            .limit(2500),
-          Promise.resolve(
-            db
-              .from("ingest_batch")
-              .select("target_book_id, created_at")
-              .not("target_book_id", "is", null)
-              .order("created_at", { ascending: false })
-              .limit(400)
-          ).catch(() => ({ data: [] as any[] })),
-          fetchLightQuestionsSharded(db, lightCols),
-          fetchSupersededLineageInfo(db),
-        ]);
+            .limit(400)
+        ).catch(() => ({ data: [] as any[] })),
+        fetchSupersededLineageInfo(db),
+      ]);
+
+      // 2단계: question_db 경량 컬럼 3-워커 샤드 스캔
+      const lightQuestions = await fetchLightQuestionsSharded(db, lightCols, 3);
 
       const categories: WorkbenchCategoryRow[] = [];
       const catByUpper = new Map<string, WorkbenchCategoryRow>();
@@ -676,7 +697,7 @@ async function getOrBuildWorkbenchMasterCache(
         }
         let chunkIdx = 0;
         const workers = Array.from(
-          { length: Math.min(4, bookChunks.length) },
+          { length: Math.min(2, bookChunks.length) },
           async () => {
             while (chunkIdx < bookChunks.length) {
               const chunk = bookChunks[chunkIdx++];
@@ -716,29 +737,28 @@ async function getOrBuildWorkbenchMasterCache(
       const excludedEvalQuestionIds = new Set<string>();
       const legacyAcademyMainWbQuestionIds = new Set<string>();
 
-      await Promise.all([
-        collectPlacementsForBookIds(
-          Array.from(draftBookIdToTitle.keys()),
-          (bid, qidLower) => {
-            draftPlacedQidsAll.add(qidLower);
-            const t = draftBookIdToTitle.get(bid);
-            if (t) {
-              let set = draftPlacedByTitle.get(t);
-              if (!set) {
-                set = new Set<string>();
-                draftPlacedByTitle.set(t, set);
-              }
-              set.add(qidLower);
+      // 3×4=12개 동시 textbook_question 쿼리가 몰리지 않도록 그룹별 순차(그룹 내 최대 2워커) 실행
+      await collectPlacementsForBookIds(
+        Array.from(draftBookIdToTitle.keys()),
+        (bid, qidLower) => {
+          draftPlacedQidsAll.add(qidLower);
+          const t = draftBookIdToTitle.get(bid);
+          if (t) {
+            let set = draftPlacedByTitle.get(t);
+            if (!set) {
+              set = new Set<string>();
+              draftPlacedByTitle.set(t, set);
             }
+            set.add(qidLower);
           }
-        ),
-        collectPlacementsForBookIds(excludedEvalBookIds, (_bid, qidLower) => {
-          excludedEvalQuestionIds.add(qidLower);
-        }),
-        collectPlacementsForBookIds(legacyAcademyBookIds, (_bid, qidLower) => {
-          legacyAcademyMainWbQuestionIds.add(qidLower);
-        }),
-      ]);
+        }
+      );
+      await collectPlacementsForBookIds(excludedEvalBookIds, (_bid, qidLower) => {
+        excludedEvalQuestionIds.add(qidLower);
+      });
+      await collectPlacementsForBookIds(legacyAcademyBookIds, (_bid, qidLower) => {
+        legacyAcademyMainWbQuestionIds.add(qidLower);
+      });
 
       // 개정 초안(DRAFT) 교재에서 LINK_EXISTING 으로 재사용 중인 문항은 기존 학원 교재 제외 집합에서 면제
       draftPlacedQidsAll.forEach((qidLower) => {
@@ -893,6 +913,7 @@ async function getOrBuildWorkbenchMasterCache(
         excludedEvalQuestionIds,
         legacyAcademyMainWbTitles,
         legacyAcademyMainWbQuestionIds,
+        lineageInfo,
       };
       holder.cache = built;
       return built;
@@ -1347,17 +1368,15 @@ export async function GET(req: NextRequest) {
   try {
     if (action === "bootstrap") {
       const forceRefresh = searchParams.get("refresh") === "1";
-      const [cache, lineageInfo, heldProbe] = await Promise.all([
-        getOrBuildWorkbenchMasterCache(db, forceRefresh),
-        fetchSupersededLineageInfo(db),
-        db
-          .from("question_db")
-          .select(
-            "question_id, book_name, source_book_name, pdf_source, derivation_type, problem_type, question_number, is_hidden, raw_source_tags"
-          )
-          .contains("raw_source_tags", JSON.stringify({ taxonomy_hold: { held: true } }))
-          .limit(1000),
-      ]);
+      const cache = await getOrBuildWorkbenchMasterCache(db, forceRefresh);
+      const lineageInfo = cache.lineageInfo;
+      const heldProbe = await db
+        .from("question_db")
+        .select(
+          "question_id, book_name, source_book_name, pdf_source, derivation_type, problem_type, question_number, is_hidden, raw_source_tags"
+        )
+        .contains("raw_source_tags", JSON.stringify({ taxonomy_hold: { held: true } }))
+        .limit(1000);
 
       const heldIds: string[] = [];
       for (const hr of heldProbe.data || []) {
@@ -1394,16 +1413,14 @@ export async function GET(req: NextRequest) {
     }
 
     if (action === "held_questions") {
-      const [cache, lineageInfo, heldRes] = await Promise.all([
-        getOrBuildWorkbenchMasterCache(db, false),
-        fetchSupersededLineageInfo(db),
-        db
-          .from("question_db")
-          .select("*")
-          .contains("raw_source_tags", JSON.stringify({ taxonomy_hold: { held: true } }))
-          .order("updated_at", { ascending: false })
-          .limit(1000),
-      ]);
+      const cache = await getOrBuildWorkbenchMasterCache(db, false);
+      const lineageInfo = cache.lineageInfo;
+      const heldRes = await db
+        .from("question_db")
+        .select("*")
+        .contains("raw_source_tags", JSON.stringify({ taxonomy_hold: { held: true } }))
+        .order("updated_at", { ascending: false })
+        .limit(1000);
 
       if (heldRes.error) {
         return NextResponse.json(
@@ -1525,15 +1542,15 @@ export async function GET(req: NextRequest) {
         );
       }
 
-      const [cache, lineageInfo, tbRes] = await Promise.all([
+      const [cache, tbRes] = await Promise.all([
         getOrBuildWorkbenchMasterCache(db, false),
-        fetchSupersededLineageInfo(db),
         db
           .from("textbook")
           .select("book_id, title, edition_status, canonical_key, created_at")
           .eq("title", cleanBook)
           .order("created_at", { ascending: false }),
       ]);
+      const lineageInfo = cache.lineageInfo;
 
       const tbRows = tbRes.data || [];
       const draftTbRows = tbRows.filter((t: any) =>
@@ -1708,10 +1725,8 @@ export async function GET(req: NextRequest) {
         return NextResponse.json({ success: true, members: [], totalFetched: 0 });
       }
 
-      const [cache, lineageInfo] = await Promise.all([
-        getOrBuildWorkbenchMasterCache(db, false),
-        fetchSupersededLineageInfo(db),
-      ]);
+      const cache = await getOrBuildWorkbenchMasterCache(db, false);
+      const lineageInfo = cache.lineageInfo;
 
       const selectCols = [
         "question_id",

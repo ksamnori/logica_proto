@@ -579,7 +579,10 @@ export function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
     const singleShared = Array.from(
       new Set([hasShared1 ? p?.image_url : null, hasShared2 ? p?.image_2_url : null].filter(Boolean) as string[])
     );
-    const imgs = [!hasShared1 ? p?.image_url : null, !hasShared2 ? p?.image_2_url : null].filter(Boolean) as string[];
+    const imgs = orderDualOwnImagesForProb(
+      p,
+      [!hasShared1 ? p?.image_url : null, !hasShared2 ? p?.image_2_url : null].filter(Boolean) as string[]
+    );
     const qText = cleanedQuestions[0]?.restText || p?.question || "";
     if (sNum > 0) {
       const reSingle = new RegExp(`(?:^|\\n|\\s)(\\(\\s*${sNum}\\s*\\)|\\[\\s*(?:방법|규칙|단계|조건)\\s*${sNum}\\s*\\])`);
@@ -615,7 +618,9 @@ export function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
       commonQuestion2: "",
       subQuestion2s,
       sharedImages: [],
-      ownImagesList: [[p?.image_url, p?.image_2_url].filter(Boolean) as string[]],
+      ownImagesList: [
+        orderDualOwnImagesForProb(p, [p?.image_url, p?.image_2_url].filter(Boolean) as string[]),
+      ],
     };
   }
 
@@ -714,7 +719,7 @@ export function splitCommonStemAndSubPrompts(members: PreviewProblem[]): {
     if (m.image_2_url && !sharedSet.has(m.image_2_url)) {
       out.push(m.image_2_url);
     }
-    return out;
+    return orderDualOwnImagesForProb(m, out);
   });
 
   const effectiveSubQ2s = [...subQuestion2s];
@@ -1049,6 +1054,123 @@ export function shouldPlaceQuestion2BetweenImages(
     return true;
   }
   return false;
+}
+
+export function shouldPlaceDualImagesHorizontally(
+  prob:
+    | {
+        question?: string | null;
+        question_2?: string | null;
+        image_url?: string | null;
+        image_2_url?: string | null;
+        image_box?: Record<string, any> | null;
+        image_2_box?: Record<string, any> | null;
+        is_shared_stem?: boolean;
+        is_shared_stem_2?: boolean;
+      }
+    | null
+    | undefined
+): boolean {
+  if (!prob?.image_url || !prob?.image_2_url) return false;
+  const b2 = prob.image_2_box;
+  if (b2?.dual_image_layout === "row") return true;
+  if (b2?.dual_image_layout === "col") return false;
+  if (/\[가로그림\]/.test(prob.question || "") || /\[가로그림\]/.test(prob.question_2 || "")) {
+    return true;
+  }
+  if (/\[세로그림\]/.test(prob.question || "") || /\[세로그림\]/.test(prob.question_2 || "")) {
+    return false;
+  }
+  const b1 = prob.image_box;
+  if (
+    Boolean(prob.is_shared_stem || b1?.is_shared_stem) ||
+    Boolean(prob.is_shared_stem_2 || b2?.is_shared_stem)
+  ) {
+    return false;
+  }
+  const x1a = Number(b1?.x1);
+  const y1a = Number(b1?.y1);
+  const x2a = Number(b1?.x2);
+  const y2a = Number(b1?.y2);
+  const x1b = Number(b2?.x1);
+  const y1b = Number(b2?.y1);
+  const x2b = Number(b2?.x2);
+  const y2b = Number(b2?.y2);
+  if (
+    [x1a, y1a, x2a, y2a, x1b, y1b, x2b, y2b].every((v) => Number.isFinite(v)) &&
+    (!b1?.page || !b2?.page || String(b1.page) === String(b2.page))
+  ) {
+    const h1 = y2a - y1a;
+    const h2 = y2b - y1b;
+    const iy = Math.min(y2a, y2b) - Math.max(y1a, y1b);
+    const ix = Math.min(x2a, x2b) - Math.max(x1a, x1b);
+    if (h1 >= 16 && h2 >= 16 && iy >= 0.55 * Math.min(h1, h2) && ix <= 4) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function getDualImagesGapPx(
+  prob:
+    | {
+        image_box?: Record<string, any> | null;
+        image_2_box?: Record<string, any> | null;
+      }
+    | null
+    | undefined
+): number {
+  const customGap = Number(prob?.image_2_box?.dual_image_gap_px);
+  if (Number.isFinite(customGap) && customGap >= 8 && customGap <= 320) {
+    return Math.round(customGap);
+  }
+  const b1 = prob?.image_box;
+  const b2 = prob?.image_2_box;
+  const x1a = Number(b1?.x1);
+  const x2a = Number(b1?.x2);
+  const x1b = Number(b2?.x1);
+  const x2b = Number(b2?.x2);
+  if ([x1a, x2a, x1b, x2b].every((v) => Number.isFinite(v))) {
+    const hGapPt = Math.max(x1a, x1b) - Math.min(x2a, x2b);
+    if (hGapPt >= 60) {
+      return Math.round(Math.min(180, Math.max(48, hGapPt * 1.15)));
+    }
+  }
+  return 56;
+}
+
+export function orderDualOwnImagesForProb(
+  prob:
+    | {
+        question?: string | null;
+        question_2?: string | null;
+        image_url?: string | null;
+        image_2_url?: string | null;
+        image_box?: Record<string, any> | null;
+        image_2_box?: Record<string, any> | null;
+        is_shared_stem?: boolean;
+        is_shared_stem_2?: boolean;
+      }
+    | null
+    | undefined,
+  imgs: string[]
+): string[] {
+  if (
+    imgs.length !== 2 ||
+    !prob ||
+    imgs[0] !== prob.image_url ||
+    imgs[1] !== prob.image_2_url ||
+    prob.image_2_box?.user_ordered_dual ||
+    !shouldPlaceDualImagesHorizontally(prob)
+  ) {
+    return imgs;
+  }
+  const x1a = Number(prob.image_box?.x1);
+  const x1b = Number(prob.image_2_box?.x1);
+  if (Number.isFinite(x1a) && Number.isFinite(x1b) && x1a > x1b + 12) {
+    return [imgs[1], imgs[0]];
+  }
+  return imgs;
 }
 
 export function normalizeLeadForDedup(raw: string): string {

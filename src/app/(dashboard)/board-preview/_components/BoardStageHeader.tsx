@@ -4,6 +4,7 @@ import React from "react";
 import {
   type PreviewProblem,
   type LandscapeSlide,
+  DEFAULT_BOARD_IMG_SCALE,
   SERIES_THEMES,
    type SeriesThemeKey,
 } from "../_lib/typesAndThemes";
@@ -239,27 +240,27 @@ export function BoardStageHeader({
                 )}
               </div>
 
-              {/* 그림 배율 조절 (- % +) — '그림' 텍스트 제거 */}
+              {/* 그림 배율 조절 (- % +) — 기본 80% (0.8), 5% 단위 조절 */}
               {(() => {
-                const zoomPct = Math.round((imgScale / 1.15) * 100);
+                const zoomPct = Math.round(imgScale * 100);
                 const applyZoomPct = (nextPct: number) => {
-                  const clamped = Math.max(40, Math.min(160, Math.round(nextPct / 10) * 10));
-                  setImgScale(Math.round(1.15 * (clamped / 100) * 100) / 100);
+                  const clamped = Math.max(30, Math.min(200, Math.round(nextPct / 5) * 5));
+                  setImgScale(Math.round(clamped) / 100);
                 };
                 return (
                   <div className="flex shrink-0 items-center gap-1.5 rounded-full bg-white/95 px-2 py-1 text-slate-800 shadow-md ring-1 ring-white/40">
                     <button
                       type="button"
-                      disabled={zoomPct <= 40}
-                      onClick={() => applyZoomPct(zoomPct - 10)}
+                      disabled={zoomPct <= 30}
+                      onClick={(e) => applyZoomPct(zoomPct - (e.shiftKey ? 20 : 5))}
                       className="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-slate-100 text-[18px] leading-none font-black text-slate-700 transition hover:bg-slate-200 active:scale-95 disabled:opacity-35"
-                      title="문제 이미지 크기 10% 축소"
+                      title="문제 이미지 크기 5% 축소 (Shift+클릭 시 20% 축소)"
                     >
                       −
                     </button>
                     <button
                       type="button"
-                      onClick={() => setImgScale(0.92)}
+                      onClick={() => setImgScale(DEFAULT_BOARD_IMG_SCALE)}
                       className={`min-w-[56px] rounded-full px-2.5 py-1 text-center text-[15px] leading-none font-black tabular-nums transition ${
                         zoomPct === 80
                           ? "bg-slate-900 text-white"
@@ -271,10 +272,10 @@ export function BoardStageHeader({
                     </button>
                     <button
                       type="button"
-                      disabled={zoomPct >= 160}
-                      onClick={() => applyZoomPct(zoomPct + 10)}
+                      disabled={zoomPct >= 200}
+                      onClick={(e) => applyZoomPct(zoomPct + (e.shiftKey ? 20 : 5))}
                       className="flex h-[30px] w-[30px] items-center justify-center rounded-full bg-slate-100 text-[18px] leading-none font-black text-slate-700 transition hover:bg-slate-200 active:scale-95 disabled:opacity-35"
-                      title="문제 이미지 크기 10% 확대"
+                      title="문제 이미지 크기 5% 확대 (Shift+클릭 시 20% 확대)"
                     >
                       +
                     </button>

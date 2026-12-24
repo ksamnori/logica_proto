@@ -511,6 +511,45 @@ export function hasConvertibleSmallBlanks(raw: string): boolean {
   return replaceConvertibleSmallBlanksWithBig(raw) !== raw;
 }
 
+const ROUND_BIG_BLANK_INNER_SRC =
+  "(?:▢|\\[(?:큰\\s*빈칸|둥근\\s*큰?\\s*빈칸|큰\\s*네모|필기\\s*빈칸|필기칸)(?:\\s*:\\s*(?:0(?:\\.[0-9]+)?|1(?:\\.0+)?))?\\])";
+const WIDE_BIG_BLANK_INNER_SRC =
+  "(?:\\[(?:큰\\s*빈칸|둥근\\s*큰?\\s*빈칸|큰\\s*네모|필기\\s*빈칸|필기칸)\\s*:\\s*(?:1\\.[0-9]*[1-9][0-9]*|[2-8](?:\\.[0-9]+)?)\\]|\\[넓은\\s*큰?\\s*빈칸(?:\\s*:\\s*[0-9.]+)?\\])";
+
+const ROUND_BIG_BLANK_RE_SRC = `(?:\\$\\s*${ROUND_BIG_BLANK_INNER_SRC}\\s*\\$|${ROUND_BIG_BLANK_INNER_SRC})`;
+const WIDE_BIG_BLANK_RE_SRC = `(?:\\$\\s*${WIDE_BIG_BLANK_INNER_SRC}\\s*\\$|${WIDE_BIG_BLANK_INNER_SRC})`;
+
+export function hasRoundBigBlanks(raw: string): boolean {
+  if (!raw) return false;
+  return new RegExp(ROUND_BIG_BLANK_RE_SRC).test(raw);
+}
+
+export function hasWideBigBlanks(raw: string): boolean {
+  if (!raw) return false;
+  return new RegExp(WIDE_BIG_BLANK_RE_SRC).test(raw);
+}
+
+/**
+ * 문항 텍스트 내 둥근 큰 빈칸(▢, [큰빈칸])과 넓은 큰 빈칸([큰빈칸:2], [넓은큰빈칸])을 일괄 변경합니다.
+ * - "to_wide": 모든 둥근 큰 빈칸 → 넓은 큰 빈칸([큰빈칸:2])
+ * - "to_round": 모든 넓은 큰 빈칸 → 둥근 큰 빈칸(▢)
+ * - "swap": 둥근 큰 빈칸 ↔ 넓은 큰 빈칸 동시 맞교환
+ */
+export function convertBigBlankWidthBatch(
+  raw: string,
+  mode: "to_wide" | "to_round" | "swap"
+): string {
+  if (!raw) return raw;
+  if (mode === "to_wide") {
+    return raw.replace(new RegExp(ROUND_BIG_BLANK_RE_SRC, "g"), "[큰빈칸:2]");
+  }
+  if (mode === "to_round") {
+    return raw.replace(new RegExp(WIDE_BIG_BLANK_RE_SRC, "g"), "▢");
+  }
+  const combinedRe = new RegExp(`(${WIDE_BIG_BLANK_RE_SRC})|(${ROUND_BIG_BLANK_RE_SRC})`, "g");
+  return raw.replace(combinedRe, (_m, wideHit?: string) => (wideHit ? "▢" : "[큰빈칸:2]"));
+}
+
 
 export function extractRecoverableStrippedVisualText(
   questionWithVisual: string | null | undefined,

@@ -31,7 +31,7 @@
  *   --grade E1,E2            학년 범위 (기본 ALL)
  *   --book "초등로지카 PRO 2" 교재명 포함 필터
  *   --limit 200              이번 실행 처리 건수 제한
- *   --concurrency 8          병렬 작업 수 (scan 기본 8, verify 기본 6, apply/rollback 기본 15)
+ *   --concurrency 6          병렬 작업 수 (scan 기본 8, verify 기본 6, apply/rollback 기본 6 — DB 커넥션 보호)
  *   --model <id>             1차 스캔 모델 (기본 gemini-3.5-flash-lite)
  *   --verify-model <id>      2차 검증 모델 (기본 gemini-3.8-flash)
  *   --with-thk               사고력(THK) 분류가 빈 문항에 사고력 분류도 채움 (기본 끔: 토큰 절약)
@@ -127,7 +127,8 @@ const REAPPLY_ALL = hasFlag("--reapply-all");
 const CONCURRENCY_ARG = getArgVal("--concurrency") ? parseInt(getArgVal("--concurrency"), 10) : 0;
 const SCAN_CONCURRENCY = CONCURRENCY_ARG || 8;
 const VERIFY_CONCURRENCY = CONCURRENCY_ARG || 6;
-const APPLY_CONCURRENCY = CONCURRENCY_ARG || 15;
+const APPLY_CONCURRENCY = CONCURRENCY_ARG || 6;
+const SHARD_FETCH_CONCURRENCY = 3;
 const SCAN_MODEL = getArgVal("--model", "gemini-3.5-flash-lite");
 const VERIFY_MODEL = getArgVal("--verify-model", "gemini-3.8-flash");
 /** 사고력(THK) 분류도 함께 채울지 (기본 끔 — 사고력 분류표가 호출마다 들어가 토큰이 크게 늘어남) */
@@ -505,21 +506,28 @@ async function detectQuestionDbColumns() {
   return new Set(row && typeof row === "object" ? Object.keys(row) : []);
 }
 
-async function fetchQuestionDbShards(desiredCols, existingColSet) {
+async function fetchQuestionDbShards(desiredCols, existingColSet, maxConcurrency = SHARD_FETCH_CONCURRENCY) {
   const selectCols =
     existingColSet && existingColSet.size > 0
       ? desiredCols.filter((c) => existingColSet.has(c)).join(", ")
       : desiredCols.join(", ");
 
   const step = 1000;
-  const shardResults = await Promise.all(
-    UUID_SHARDS.map(async ([lo, hi]) => {
+  // 동시 8샤드 풀스캔으로 인한 Postgres max_connections 포화(53300) 방지를 위해 최대 3워커 풀로 제한
+  const shardResults = new Array(UUID_SHARDS.length).fill(null).map(() => []);
+  let nextIdx = 0;
+  const workerCount = Math.max(1, Math.min(maxConcurrency, UUID_SHARDS.length));
+
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (nextIdx < UUID_SHARDS.length) {
+      const idx = nextIdx++;
+      const [lo, hi] = UUID_SHARDS[idx];
       const rows = [];
       let cursor = null;
       while (true) {
         let lastErr = null;
         let pageData = null;
-        for (let attempt = 1; attempt <= 3; attempt++) {
+        for (let attempt = 1; attempt <= 4; attempt++) {
           let q = supabase
             .from("question_db")
             .select(selectCols)
@@ -535,7 +543,7 @@ async function fetchQuestionDbShards(desiredCols, existingColSet) {
             break;
           }
           lastErr = error;
-          await sleep(250 * attempt);
+          await sleep(300 * attempt);
         }
         if (lastErr || !pageData) {
           throw new Error(`question_db 샤드 조회 실패: ${lastErr?.message || "unknown"}`);
@@ -545,9 +553,11 @@ async function fetchQuestionDbShards(desiredCols, existingColSet) {
         if (pageData.length < step) break;
         cursor = String(pageData[pageData.length - 1].question_id);
       }
-      return rows;
-    })
-  );
+      shardResults[idx] = rows;
+    }
+  });
+
+  await Promise.all(workers);
   return shardResults.flat();
 }
 
@@ -1645,10 +1655,8 @@ function writeSummaryAndFlaggedFiles() {
 async function loadIndexAndQuestions() {
   const colSet = await detectQuestionDbColumns();
   console.log("📥 마스터 분류 트리 및 question_db 전체 문항 로드 중...");
-  const [{ rawCats, rawItems, rawThks }, allQuestions] = await Promise.all([
-    loadMasterTaxonomyData(),
-    fetchQuestionDbShards(SCAN_QUESTION_COLS, colSet),
-  ]);
+  const { rawCats, rawItems, rawThks } = await loadMasterTaxonomyData();
+  const allQuestions = await fetchQuestionDbShards(SCAN_QUESTION_COLS, colSet);
   const taxIndex = buildTaxonomyIndex(rawCats, rawItems, rawThks);
   console.log(
     `✅ 분류 체계: 카테고리 ${taxIndex.catByUpper.size}개 | 말단 코드 ${taxIndex.assignableLeafByUpper.size}개 | 중단원 ${taxIndex.macroUnits.length}개 | 문항 ${allQuestions.length.toLocaleString()}개`
@@ -2186,7 +2194,17 @@ async function applySingleDecisionToDb(d, colSet) {
     qdbPatch.target_grade_code = clampDbStr(d.target_grade_code, 10);
   }
 
-  let { error: qErr } = await supabase.from("question_db").update(qdbPatch).eq("question_id", d.question_id);
+  let qErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const res = await supabase.from("question_db").update(qdbPatch).eq("question_id", d.question_id);
+    qErr = res.error;
+    if (!qErr) break;
+    if (/too many clients|connection slots|53300|fetch failed/i.test(String(qErr.message || ""))) {
+      await sleep(400 * attempt);
+      continue;
+    }
+    break;
+  }
   if (qErr && qdbPatch.item_id) {
     const retryPatch = { ...qdbPatch, item_id: null };
     qErr = (await supabase.from("question_db").update(retryPatch).eq("question_id", d.question_id)).error;
