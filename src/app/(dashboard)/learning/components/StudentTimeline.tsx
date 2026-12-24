@@ -1,12 +1,12 @@
 // src/app/(dashboard)/learning/components/StudentTimeline.tsx
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import LearningRow, { statusToneOf } from "./LearningRow";
 import { supabase as supabaseClient } from '@/lib/supabase';
 import { useRouter } from 'next/navigation';
 import { createClinicExamBundleAction } from '@/app/actions/clinicActions';
-import { isConfidentialExamText, isConfidentialIncorrectRecord, isConfidentialQuestionObj } from '@/lib/confidentialExamGuard';
+import { isConfidentialExamText, isConfidentialQuestionObj } from '@/lib/confidentialExamGuard';
 import {
   fetchMainTextbookExclusionSet,
   getCleanUrl,
@@ -14,9 +14,19 @@ import {
   isWorkbookQuestion,
 } from '@/app/exam/step2/examUtils';
 import { matchClinicQuestionsByTaxonomy } from '@/lib/taxonomyTwinMatcher';
+import {
+  DEFAULT_WRONG_GRADE_CODES,
+  countByGrade,
+  isInSelectedTaxonomy,
+  normalizeTextbookGradeCode,
+  uniqueQuestionIds,
+  type CheckedGradeCodes,
+  type TextbookGradeSymbol,
+  type WrongAnswerItem,
+} from '../wrongAnswerItems';
+import { loadStudentWrongAnswerItems, loadWorksheetAnswerItems, type WorksheetAnswerItem } from '../wrongAnswerLoader';
 
 type ModalTabType = 'TAXONOMY' | 'PERIOD' | 'SELECTED' | 'TEXTBOOK';
-type TextbookGradeSymbol = 'X' | 'TO' | 'TX' | 'TC' | 'RO' | '☆' | 'B';
 
 interface TextbookWrongQuestionItem {
   tqId: number;
@@ -69,21 +79,6 @@ const parseQuestionNumParts = (raw: any) => {
     paren: m[3] ? parseInt(m[3], 10) : 0,
     orig: s,
   };
-};
-
-const normalizeTextbookGradeCode = (rawCode: any, rawInput?: any): TextbookGradeSymbol | 'O' | null => {
-  const raw = String(rawCode ?? '').trim();
-  const upper = raw.toUpperCase();
-  if (upper === 'O') return 'O';
-  if (upper === 'X') return 'X';
-  if (upper === 'TO') return 'TO';
-  if (upper === 'TX') return 'TX';
-  if (upper === 'TC') return 'TC';
-  if (upper === 'RO') return 'RO';
-  if (raw === '☆' || raw === '★' || upper === 'STAR' || raw === '별') return '☆';
-  if (upper === 'B' || upper === 'BLANK' || raw === '빈칸') return 'B';
-  if (!raw && String(rawInput ?? '').trim() === '미입력') return 'B';
-  return null;
 };
 
 const isWorkbookTypeOrTitle = (bookType: string, title: string): boolean => {
@@ -257,7 +252,11 @@ export default function StudentTimeline({
   const [selectedTaxonomyIds, setSelectedTaxonomyIds] = useState<Set<string>>(new Set());
 
   const [categoryMap, setCategoryMap] = useState<Record<string, string>>({});
-  const [allIncorrectRecords, setAllIncorrectRecords] = useState<any[]>([]);
+  // 유형별·기간별 탭: 문항별 현재 채점 상태 / 학습지별 탭: 선택한 학습지의 채점 결과
+  const [wrongAnswerData, setWrongAnswerData] = useState<{ studentId: string; items: WrongAnswerItem[] }>({ studentId: '', items: [] });
+  const [worksheetData, setWorksheetData] = useState<{ key: string; items: WorksheetAnswerItem[]; failed?: boolean }>({ key: '', items: [] });
+  const [checkedWrongCodes, setCheckedWrongCodes] = useState<CheckedGradeCodes>(DEFAULT_WRONG_GRADE_CODES);
+  const calcSeqRef = useRef(0);
 
   // 🌟 교재별 오답 탭 상태
   const [studentTextbooks, setStudentTextbooks] = useState<StudentTextbookEntry[]>([]);
@@ -265,7 +264,7 @@ export default function StudentTimeline({
   const [selectedTextbookIds, setSelectedTextbookIds] = useState<string[]>([]);
   const [textbookStatusFilter, setTextbookStatusFilter] = useState<'ALL' | '수강중' | '수강완료'>('ALL');
   const [textbookSearchQuery, setTextbookSearchQuery] = useState<string>('');
-  const [checkedGradeCodes, setCheckedGradeCodes] = useState<Record<TextbookGradeSymbol, boolean>>({
+  const [checkedGradeCodes, setCheckedGradeCodes] = useState<CheckedGradeCodes>({
     X: true,
     TO: true,
     TX: true,
@@ -824,12 +823,8 @@ export default function StudentTimeline({
         setTaxonomyTree(tree);
       }
 
-      const { data: incData } = await supabaseClient.from('student_incorrect_record')
-        .select('record_id, question_id, created_at, source_type, question_db(source_book_name, book_name, pdf_source)')
-        .eq('student_id', currentView.studentId)
-        .is('resolved_at', null);
-
-      setAllIncorrectRecords((incData || []).filter((r: any) => !isConfidentialIncorrectRecord(r)));
+      const studentId = currentView.studentId;
+      setWrongAnswerData({ studentId, items: await loadStudentWrongAnswerItems(studentId) });
     } catch (e) {
       console.error("분류 체계 로딩 오류:", e);
     } finally {
@@ -844,6 +839,57 @@ export default function StudentTimeline({
       loadStudentTextbooksData(currentView.studentId);
     }
   }, [modalTab, currentView?.studentId]);
+
+  const selectedWorksheets = filteredTimeline.filter(item => selectedBlocks.includes(item.id));
+  const worksheetKey = `${currentView?.studentId}|${selectedWorksheets.map(item => item.id).join(',')}`;
+
+  useEffect(() => {
+    if (modalTab !== 'SELECTED' || !currentView?.studentId) return;
+    let cancelled = false;
+    loadWorksheetAnswerItems(
+      currentView.studentId,
+      selectedWorksheets.map(item => ({ id: item.id, type: String(item.type || ''), realId: item.realId }))
+    )
+      .then(items => { if (!cancelled) setWorksheetData({ key: worksheetKey, items }); })
+      .catch(err => {
+        console.error('학습지별 오답 로딩 오류:', err);
+        if (!cancelled) setWorksheetData({ key: worksheetKey, items: [], failed: true });
+      });
+    return () => { cancelled = true; };
+  }, [modalTab, worksheetKey]);
+
+  // 채점 유형을 적용하기 전의 탭별 대상 문항
+  const isWorksheetLoading = worksheetData.key !== worksheetKey;
+  const worksheetItems = isWorksheetLoading ? [] : worksheetData.items;
+  const wrongAnswerItems = wrongAnswerData.studentId === currentView?.studentId ? wrongAnswerData.items : [];
+  const scopedWrongItems: { questionId: string; grade: TextbookGradeSymbol }[] =
+    modalTab === 'SELECTED'
+      ? worksheetItems
+      : modalTab === 'TAXONOMY'
+        ? wrongAnswerItems.filter(i => isInSelectedTaxonomy(i.taxonomyId, selectedTaxonomyIds))
+        : modalTab === 'PERIOD'
+          ? wrongAnswerItems.filter(i => {
+              const localDate = getLocalDateStr(i.date);
+              return localDate >= startDate && localDate <= endDate;
+            })
+          : [];
+  const targetWrongQids = uniqueQuestionIds(scopedWrongItems.filter(i => checkedWrongCodes[i.grade]));
+
+  // 분류별로 현재 선택한 채점 유형에 해당하는 문항 수
+  const taxonomyTargetCounts: Record<string, number> = {};
+  if (modalTab === 'TAXONOMY') {
+    const qidsByPrefix = new Map<string, Set<string>>();
+    wrongAnswerItems.forEach(i => {
+      if (!i.taxonomyId || !checkedWrongCodes[i.grade]) return;
+      const parts = i.taxonomyId.split('-');
+      parts.forEach((_, idx) => {
+        const prefix = parts.slice(0, idx + 1).join('-');
+        if (!qidsByPrefix.has(prefix)) qidsByPrefix.set(prefix, new Set());
+        qidsByPrefix.get(prefix)!.add(i.questionId);
+      });
+    });
+    qidsByPrefix.forEach((qids, prefix) => { taxonomyTargetCounts[prefix] = qids.size; });
+  }
 
   const toggleTaxNode = (prefix: string, isChecked: boolean) => {
     setSelectedTaxonomyIds(prev => {
@@ -957,32 +1003,7 @@ export default function StudentTimeline({
     return result;
   };
 
-  const getBasePendingCount = () => {
-    if (modalTab === 'TAXONOMY') {
-      const selectedArray = Array.from(selectedTaxonomyIds).sort();
-      const topLevelSelected = selectedArray.filter(id => !selectedArray.some(otherId => id !== otherId && id.startsWith(otherId + '-')));
-      return topLevelSelected.reduce((acc, id) => acc + (taxonomyStats[id]?.pending || 0), 0);
-    } else if (modalTab === 'SELECTED') {
-      return filteredTimeline.filter(item => selectedBlocks.includes(item.id)).reduce((acc, curr) => {
-        if (curr.rawAnswers) {
-          return acc + curr.rawAnswers.filter((a: any) => ['X', 'TX', '☆', 'B'].includes(a.grading_code)).length;
-        }
-        return acc + (curr.xCount || 0);
-      }, 0);
-    } else if (modalTab === 'PERIOD') {
-      const targetWQs = allIncorrectRecords.filter(r => {
-         const localDate = getLocalDateStr(r.created_at);
-         return localDate >= startDate && localDate <= endDate;
-      });
-      const uniqueQids = new Set(targetWQs.map(r => r.question_id).filter(Boolean));
-      return uniqueQids.size;
-    } else if (modalTab === 'TEXTBOOK') {
-      return getTargetTextbookQuestionIds().length;
-    }
-    return 0;
-  };
-
-  const basePendingCount = getBasePendingCount();
+  const basePendingCount = modalTab === 'TEXTBOOK' ? getTargetTextbookQuestionIds().length : targetWrongQids.length;
 
   let expectedFinalCount = 0;
   if (genMethod === 'SAME') {
@@ -1046,68 +1067,12 @@ export default function StudentTimeline({
   };
 
   const calculateExactMatches = async () => {
+    // 선택을 빠르게 바꿀 때 먼저 시작한 계산이 나중 결과를 덮어쓰지 않도록 순번 확인
+    const seq = ++calcSeqRef.current;
+    const isStale = () => seq !== calcSeqRef.current;
     setIsCalculating(true);
     try {
-      let uniqueQids: string[] = [];
-
-      if (modalTab === 'TAXONOMY') {
-          const { data: taxData } = await supabaseClient.from('student_answer')
-            .select('question_id, exam_assignment(exam_master(exam_type, title)), question_db(source_book_name, book_name, pdf_source)')
-            .eq('student_id', currentView.studentId)
-            .in('grading_code', ['X', 'TX', '☆', 'B']);
-          
-          if (taxData) {
-            const safeTaxRows = (taxData as any[]).filter((r: any) => {
-              if (isConfidentialQuestionObj(r.question_db)) return false;
-              const ea = Array.isArray(r.exam_assignment) ? r.exam_assignment[0] : r.exam_assignment;
-              const em = Array.isArray(ea?.exam_master) ? ea.exam_master[0] : ea?.exam_master;
-              if (isConfidentialExamText(em?.exam_type) || isConfidentialExamText(em?.title)) return false;
-              return true;
-            });
-            uniqueQids = Array.from(new Set(safeTaxRows.map(r => r.question_id).filter(Boolean)));
-          }
-
-      } else if (modalTab === 'PERIOD') {
-          const targetWQs = allIncorrectRecords.filter(r => {
-              const localDate = getLocalDateStr(r.created_at);
-              return localDate >= startDate && localDate <= endDate;
-          });
-          uniqueQids = Array.from(new Set(targetWQs.map(r => r.question_id).filter(Boolean)));
-
-      } else if (modalTab === 'SELECTED') {
-          const tempQIds: string[] = [];
-          const selectedItems = filteredTimeline.filter(item => selectedBlocks.includes(item.id));
-          
-          for (const item of selectedItems) {
-            if (['exam', 'quarterly', 'hw_exam', 'print', 'similar', 'overdue'].includes(item.type)) {
-              const assignId = item.realId; 
-              const { data: ans } = await supabaseClient.from('student_answer')
-                .select('question_id')
-                .eq('exam_assignment_id', assignId)
-                .in('grading_code', ['X', 'TX', '☆', 'B']);
-              ans?.forEach(a => { if (a.question_id) tempQIds.push(a.question_id); });
-            } 
-            else if (item.type.includes('hw')) {
-              const hwId = item.realId;
-              const { data: hwAns } = await supabaseClient.from('student_homework_answer')
-                .select('tq_id')
-                .eq('homework_id', hwId)
-                .eq('student_id', currentView.studentId)
-                .in('grading_code', ['X', 'TX', '☆', 'B']);
-
-              if (hwAns && hwAns.length > 0) {
-                const tqIds = hwAns.map((a: any) => a.tq_id).filter(Boolean);
-                if (tqIds.length > 0) {
-                  const { data: tqs } = await supabaseClient.from('textbook_question').select('question_id').in('tq_id', tqIds);
-                  tqs?.forEach((t: any) => { if(t.question_id) tempQIds.push(t.question_id); });
-                }
-              }
-            }
-          }
-          uniqueQids = Array.from(new Set(tempQIds.filter(Boolean)));
-      } else if (modalTab === 'TEXTBOOK') {
-          uniqueQids = getTargetTextbookQuestionIds();
-      }
+      const uniqueQids = modalTab === 'TEXTBOOK' ? getTargetTextbookQuestionIds() : targetWrongQids;
 
       if (uniqueQids.length === 0) {
         setMatchWarningMsg('선택하신 조건에 해당하는 오답 문항이 0개입니다.');
@@ -1118,6 +1083,7 @@ export default function StudentTimeline({
 
       if (genMethod === 'SAME') {
         const filteredSame = await filterClinicMatchedQuestions(uniqueQids);
+        if (isStale()) return;
         if (filteredSame.length === 0) {
           setMatchWarningMsg('주교재 제외 / 워크북 제외 설정으로 인해 원본 문항이 모두 제외되었습니다.');
         } else {
@@ -1142,6 +1108,7 @@ export default function StudentTimeline({
       });
 
       const finalFilteredIds = await filterClinicMatchedQuestions(matchedIds || []);
+      if (isStale()) return;
       if (!finalFilteredIds || finalFilteredIds.length === 0) {
         setMatchWarningMsg(`원본 오답 ${uniqueQids.length}개를 찾았으나 조건에 부합하는 쌍둥이/유사문제가 없습니다. (제외 조건 확인)`);
       } else {
@@ -1150,8 +1117,12 @@ export default function StudentTimeline({
       setMatchedCache(finalFilteredIds || []);
     } catch (err) {
       console.error("Calculate Catch Error:", err);
+      if (!isStale()) {
+        setMatchedCache([]);
+        setMatchWarningMsg('문제를 불러오지 못했습니다. 잠시 후 다시 시도해 주세요.');
+      }
     } finally {
-      setIsCalculating(false);
+      if (!isStale()) setIsCalculating(false);
     }
   };
 
@@ -1164,6 +1135,9 @@ export default function StudentTimeline({
     selectedBlocks,
     selectedTextbookIds,
     checkedGradeCodes,
+    checkedWrongCodes,
+    wrongAnswerData,
+    worksheetData,
     excludedTextbookItemKeys,
     activeStudentTextbooks,
     modalTab,
@@ -1385,6 +1359,7 @@ export default function StudentTimeline({
     return Object.keys(nodes).sort().map(key => {
       const node = nodes[key];
       const stat = taxonomyStats[key] || { total: 0, correct: 0, pending: 0 };
+      const targetCount = taxonomyTargetCounts[key] || 0;
       const rate = stat.total > 0 ? Math.round((stat.correct / stat.total) * 100) : 0;
       const isLeaf = Object.keys(node.children).length === 0;
 
@@ -1405,7 +1380,7 @@ export default function StudentTimeline({
             <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0 py-1">
               <input type="checkbox" checked={selectedTaxonomyIds.has(key)} onChange={e => toggleTaxNode(key, e.target.checked)} className="w-3.5 h-3.5 rounded border-slate-300 accent-brand shrink-0 cursor-pointer" />
               <span className="flex-1 text-[13px] font-semibold text-slate-600 truncate group-hover:text-brand transition-colors min-w-0" title={displayName}>{displayName}</span>
-              {stat.pending > 0 && <span className="ml-1 text-xs font-bold text-rose-500 bg-rose-50 border border-rose-100 px-1.5 py-[1px] rounded shadow-sm whitespace-nowrap shrink-0 flex items-center justify-center">오답 {stat.pending}</span>}
+              {targetCount > 0 && <span className="ml-1 text-xs font-bold text-rose-500 bg-rose-50 border border-rose-100 px-1.5 py-[1px] rounded shadow-sm whitespace-nowrap shrink-0 flex items-center justify-center">{targetCount}개</span>}
             </label>
             {progressBar}
           </div>
@@ -1418,7 +1393,7 @@ export default function StudentTimeline({
             <svg className="w-4 h-4 text-slate-400 group-hover:text-brand transition-transform details-arrow shrink-0 mr-1.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 5l7 7-7-7"></path></svg>
             <input type="checkbox" checked={selectedTaxonomyIds.has(key)} onChange={e => toggleTaxNode(key, e.target.checked)} onClick={e => e.stopPropagation()} className="w-3.5 h-3.5 rounded border-slate-300 accent-brand shrink-0 cursor-pointer mr-2" />
             <span className={`flex-1 truncate min-w-0 ${depth === 1 ? "text-[14px] font-bold text-brand" : "text-[13px] font-bold text-slate-700"}`} title={displayName}>{displayName}</span>
-            {stat.pending > 0 && <span className="ml-2 text-xs font-bold text-rose-500 bg-rose-50 border border-rose-100 px-1.5 py-[1px] rounded shadow-sm whitespace-nowrap shrink-0 flex items-center justify-center">오답 {stat.pending}</span>}
+            {targetCount > 0 && <span className="ml-2 text-xs font-bold text-rose-500 bg-rose-50 border border-rose-100 px-1.5 py-[1px] rounded shadow-sm whitespace-nowrap shrink-0 flex items-center justify-center">{targetCount}개</span>}
             {progressBar}
           </summary>
           <div className={depth === 1 ? "pl-2 mt-1 space-y-0.5" : "mt-0.5 space-y-0.5"}>
@@ -1427,6 +1402,61 @@ export default function StudentTimeline({
         </details>
       );
     });
+  };
+
+  const renderGradeSelector = (
+    totals: Record<TextbookGradeSymbol, number>,
+    checked: CheckedGradeCodes,
+    setChecked: React.Dispatch<React.SetStateAction<CheckedGradeCodes>>
+  ) => {
+    const allChecked = TEXTBOOK_GRADE_OPTIONS.every(opt => checked[opt.code]);
+    const toggleAll = () => {
+      const next = !allChecked;
+      setChecked({ X: next, TO: next, TX: next, TC: next, RO: next, '☆': next, B: next });
+    };
+
+    return (
+      <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 shadow-sm">
+        <div className="flex justify-between items-center mb-2.5">
+          <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
+            ✅ 출제할 채점 유형 선택
+            <span className="text-[11px] font-semibold text-slate-400">(O 정답 제외)</span>
+          </span>
+          <button
+            type="button"
+            onClick={toggleAll}
+            className="text-[11px] font-bold text-sky-600 hover:text-sky-700 bg-white border border-slate-200 px-2 py-0.5 rounded shadow-sm"
+          >
+            {allChecked ? '전체 해제' : '전체 선택'}
+          </button>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          {TEXTBOOK_GRADE_OPTIONS.map(opt => {
+            const isChecked = checked[opt.code];
+            return (
+              <label
+                key={opt.code}
+                className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg border cursor-pointer transition-all select-none ${
+                  isChecked ? `${opt.activeCls} shadow-sm` : 'border-slate-200 bg-white text-slate-400 hover:bg-slate-50'
+                }`}
+              >
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={e => setChecked(prev => ({ ...prev, [opt.code]: e.target.checked }))}
+                    className="w-3.5 h-3.5 rounded accent-sky-500 shrink-0 cursor-pointer"
+                  />
+                  <span className="text-xs font-bold truncate">{opt.label}</span>
+                  <span className="text-[10.5px] opacity-75 truncate">{opt.desc}</span>
+                </div>
+                <span className="text-[11px] font-extrabold ml-1 shrink-0">{totals[opt.code]}</span>
+              </label>
+            );
+          })}
+        </div>
+      </div>
+    );
   };
 
   const renderTextbookTab = () => {
@@ -1459,23 +1489,9 @@ export default function StudentTimeline({
       });
     });
 
-    const allGradesChecked = TEXTBOOK_GRADE_OPTIONS.every(opt => checkedGradeCodes[opt.code]);
     const candidateQuestions = getCandidateTextbookQuestions();
     const activeCandidateCount = candidateQuestions.filter(q => !excludedTextbookItemKeys.has(`${q.bookId}_${q.tqId}`)).length;
     const allCandidatesSelected = candidateQuestions.length > 0 && activeCandidateCount === candidateQuestions.length;
-
-    const toggleAllGrades = () => {
-      const nextVal = !allGradesChecked;
-      setCheckedGradeCodes({
-        X: nextVal,
-        TO: nextVal,
-        TX: nextVal,
-        TC: nextVal,
-        RO: nextVal,
-        '☆': nextVal,
-        B: nextVal,
-      });
-    };
 
     const toggleAllCandidateQuestions = () => {
       if (allCandidatesSelected) {
@@ -1511,47 +1527,8 @@ export default function StudentTimeline({
 
     return (
       <div className="space-y-4 pb-6">
-        {/* 1) 채점 기호 체크박스 (O 제외 6종 - 기본 모두 체크) */}
-        <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 shadow-sm">
-          <div className="flex justify-between items-center mb-2.5">
-            <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
-              ✅ 출제할 채점 유형 선택
-              <span className="text-[11px] font-semibold text-slate-400">(O 정답 제외)</span>
-            </span>
-            <button
-              type="button"
-              onClick={toggleAllGrades}
-              className="text-[11px] font-bold text-sky-600 hover:text-sky-700 bg-white border border-slate-200 px-2 py-0.5 rounded shadow-sm"
-            >
-              {allGradesChecked ? '전체 해제' : '전체 선택'}
-            </button>
-          </div>
-          <div className="grid grid-cols-3 gap-2">
-            {TEXTBOOK_GRADE_OPTIONS.map(opt => {
-              const checked = checkedGradeCodes[opt.code];
-              return (
-                <label
-                  key={opt.code}
-                  className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg border cursor-pointer transition-all select-none ${
-                    checked ? `${opt.activeCls} shadow-sm` : 'border-slate-200 bg-white text-slate-400 hover:bg-slate-50'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={e => setCheckedGradeCodes(prev => ({ ...prev, [opt.code]: e.target.checked }))}
-                      className="w-3.5 h-3.5 rounded accent-sky-500 shrink-0 cursor-pointer"
-                    />
-                    <span className="text-xs font-bold truncate">{opt.label}</span>
-                    <span className="text-[10.5px] opacity-75 truncate">{opt.desc}</span>
-                  </div>
-                  <span className="text-[11px] font-extrabold ml-1 shrink-0">{symbolTotals[opt.code]}</span>
-                </label>
-              );
-            })}
-          </div>
-        </div>
+        {/* 1) 채점 기호 체크박스 */}
+        {renderGradeSelector(symbolTotals, checkedGradeCodes, setCheckedGradeCodes)}
 
         {/* 2) 수강중 / 수강완료 교재 목록 */}
         <div className="border border-slate-200 rounded-xl bg-white shadow-sm overflow-hidden">
@@ -1805,8 +1782,9 @@ export default function StudentTimeline({
 
                 {modalTab === 'TAXONOMY' && (
                   <div className="space-y-2">
+                    <div className="mb-4">{renderGradeSelector(countByGrade(scopedWrongItems), checkedWrongCodes, setCheckedWrongCodes)}</div>
                     <div className="flex justify-between items-center mb-4 bg-slate-50 px-4 py-2 rounded-lg border border-slate-200">
-                      <span className="text-xs font-bold text-slate-600 flex items-center gap-1.5">💡 최근 1년 내 푼 단원의 <strong className="text-slate-800">최초 정답률(%)</strong>과 <strong className="text-rose-500">현재 미해결 오답 수</strong>입니다.</span>
+                      <span className="text-xs font-bold text-slate-600 flex items-center gap-1.5">💡 최근 1년 내 푼 단원의 <strong className="text-slate-800">최초 정답률(%)</strong>과 <strong className="text-rose-500">선택한 채점 유형의 문항 수</strong>입니다.</span>
                     </div>
                     {isTaxonomyLoading ? (
                        <div className="text-center py-20 text-slate-400 font-bold animate-pulse text-sm">데이터를 분석 중입니다... 📊</div>
@@ -1822,9 +1800,10 @@ export default function StudentTimeline({
 
                 {modalTab === 'PERIOD' && (
                   <div className="flex flex-col h-full">
+                    <div className="mb-4">{renderGradeSelector(countByGrade(scopedWrongItems), checkedWrongCodes, setCheckedWrongCodes)}</div>
                     <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 mb-6 flex justify-between items-center">
-                      <span className="text-xs font-bold text-slate-600 flex items-center gap-1">💡 선택한 기간에 발생한 <strong className="text-sky-600">미해결 오답</strong>을 조회합니다.</span>
-                      <span className="text-xs font-bold text-rose-500 bg-rose-50 px-2 py-1 rounded shadow-sm border border-rose-100">조회된 오답: {basePendingCount}개</span>
+                      <span className="text-xs font-bold text-slate-600 flex items-center gap-1">💡 선택한 기간에 <strong className="text-sky-600">처음 기록된 문항</strong>을 조회합니다.</span>
+                      <span className="text-xs font-bold text-rose-500 bg-rose-50 px-2 py-1 rounded shadow-sm border border-rose-100">조회된 문항: {isTaxonomyLoading ? '…' : basePendingCount}개</span>
                     </div>
                     <div className="flex items-start justify-center flex-1 pb-10 gap-2 mt-2">
                       <div className="flex flex-col items-center gap-2">
@@ -1844,16 +1823,18 @@ export default function StudentTimeline({
 
                 {modalTab === 'SELECTED' && (
                   <div>
+                    <div className="mb-4">{renderGradeSelector(countByGrade(scopedWrongItems), checkedWrongCodes, setCheckedWrongCodes)}</div>
                     <div className="flex justify-between items-center mb-4 bg-slate-50 px-4 py-2 rounded-lg border border-slate-200">
-                      <span className="text-xs font-bold text-slate-600">타임라인에서 선택된 학습지 <span className="text-rose-500 font-bold">{selectedBlocks.length}개</span>의 오답을 추출합니다.</span>
+                      <span className="text-xs font-bold text-slate-600">타임라인에서 선택된 학습지 <span className="text-rose-500 font-bold">{selectedBlocks.length}개</span>에서 문항을 추출합니다.</span>
+                      {worksheetData.failed && !isWorksheetLoading && <span className="text-xs font-bold text-rose-500">채점 결과를 불러오지 못했습니다. 창을 닫고 다시 열어 주세요.</span>}
                     </div>
                     <ul className="border border-slate-200 rounded-lg overflow-hidden bg-white shadow-sm">
-                      {filteredTimeline.filter(item => selectedBlocks.includes(item.id)).map(item => {
-                        const finalXCount = item.rawAnswers ? item.rawAnswers.filter((a: any) => ['X', 'TX', '☆', 'B'].includes(a.grading_code)).length : (item.xCount || 0);
+                      {selectedWorksheets.map(item => {
+                        const targetCount = worksheetItems.filter(i => i.blockId === item.id && checkedWrongCodes[i.grade]).length;
                         return (
                           <li key={item.id} className="px-4 py-3 border-b last:border-0 border-slate-100 flex items-center justify-between hover:bg-slate-50 transition-colors">
                             <span className="font-bold text-sm text-slate-700 truncate w-3/4">{(item.title || '').replace(/^\[시스템\]\s*/, '')}</span>
-                            <span className="text-xs font-bold text-rose-500 bg-rose-50 px-2 py-1 rounded border border-rose-100 shadow-sm">오답 {finalXCount}개</span>
+                            <span className="text-xs font-bold text-rose-500 bg-rose-50 px-2 py-1 rounded border border-rose-100 shadow-sm">대상 {isWorksheetLoading ? '…' : targetCount}개</span>
                           </li>
                         )
                       })}
