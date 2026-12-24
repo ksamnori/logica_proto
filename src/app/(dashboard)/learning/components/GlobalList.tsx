@@ -3,6 +3,7 @@
 
 import React from "react";
 import LearningRow, { statusToneOf } from "./LearningRow";
+import { isAwaitingTeacherVerification } from "@/lib/clinicGradingVerify";
 
 const unwrap = (obj: any) => Array.isArray(obj) ? obj[0] : obj;
 
@@ -22,7 +23,7 @@ interface GlobalListProps {
   formatDateLabel: (dateStr: string, includeTime?: boolean) => string;
   handleForceComplete: (e: React.MouseEvent, type: string, id: string, targetStudentId: string) => void;
   handleToggleHoldItem?: (e: React.MouseEvent, type: string, id: string | number, targetStudentId: string, currentStatus: string) => void;
-  handleUncompleteItem?: (e: React.MouseEvent, type: string, id: string | number, targetStudentId: string) => void;
+  handleUncompleteItem?: (e: React.MouseEvent, type: string, id: string | number, targetStudentId: string, awaitingReview?: boolean) => void;
   handleDeleteExam: (assignmentId: string, studentId: string) => void;
   handleDeleteHomework: (hwId: string, studentId: string) => void;
   handleDeletePrint: (assignmentId: string, examId: string, studentId: string) => void;
@@ -208,6 +209,8 @@ export default function GlobalList({
               const isPlainHw = activeTab === 'HOMEWORK' && !res.is_exam_hw;
               const completeKind = res.type === 'raw_inc' ? 'raw_inc' : res.type === 'archive' ? 'archive' : isPlainHw ? 'hw' : activeTab === 'INCORRECT' ? 'print' : activeTab === 'SIMILAR' ? 'similar' : activeTab === 'OVERDUE' ? 'overdue' : 'exam';
               const completeTargetId = isRawLike ? res.realId : (isPlainHw ? hw.homework_id : res.assignment_id);
+              // 시간제 평가의 '제출완료' = 관제탑 채점 확인 대기 (오답프린트·과제·원본오답은 제외)
+              const isAwaitingVerify = !isRawLike && !isPlainHw && isAwaitingTeacherVerification(statusStr, m);
               const printKind = isRawLike ? 'raw_inc' : res.type || (activeTab === 'EXAM' || activeTab === 'QUARTERLY' ? 'exam' : isPlainHw ? 'hw' : activeTab === 'INCORRECT' ? 'print' : activeTab === 'SIMILAR' ? 'similar' : 'overdue');
 
               return (
@@ -228,9 +231,10 @@ export default function GlobalList({
                   xCount={finalXCount}
                   status={statusStr}
                   statusTone={statusToneOf(statusStr, isCompleted, activeTab === 'OVERDUE')}
+                  awaitingReview={isAwaitingVerify}
                   onHoldToggle={!isRawLike && handleToggleHoldItem ? (e) => handleToggleHoldItem(e, completeKind, completeTargetId, res.student_id, statusStr) : undefined}
                   onComplete={(e) => handleForceComplete(e, completeKind, completeTargetId, res.student_id)}
-                  onUncomplete={!isRawLike && handleUncompleteItem ? (e) => handleUncompleteItem(e, completeKind, completeTargetId, res.student_id) : undefined}
+                  onUncomplete={!isRawLike && handleUncompleteItem ? (e) => handleUncompleteItem(e, completeKind, completeTargetId, res.student_id, isAwaitingVerify) : undefined}
                   primary={isRawLike
                     ? { label: '문제 보기', tone: 'danger', onClick: (e) => handlePrintItem(e, 'raw_inc', null, res.target_questions || hw.target_questions, titleStr, res.subTitle) }
                     : { label: '상세', onClick: () => { window.location.href = detailHref; } }}

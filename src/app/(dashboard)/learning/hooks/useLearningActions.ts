@@ -1,5 +1,5 @@
 // src/app/(dashboard)/learning/hooks/useLearningActions.ts
-import { supabase } from "@/lib/supabase";
+import { supabase, CLINIC_ROOM } from "@/lib/supabase";
 import { StudentInfo, ViewState, TabType } from "../types";
 import { toast } from "react-toastify";
 import {
@@ -15,6 +15,66 @@ import {
   dedupeExamItems,
   normalizeExamQuestionId,
 } from "@/lib/examItemIntegrity";
+
+// 🌟 학습관리에서 채점 확인(제출완료 → 채점확정/최종완료) 시, 관제탑을 거치지 않았더라도
+//    1) 학생 태블릿에 force_refresh 신호를 보내 '채점 결과 확인 중' 화면을 즉시 갱신하고
+//    2) 관제탑(/supervisor)·조교 패드의 '채점 검수 대기' 목록에서도 바로 빠지도록 grading_verified 신호를 전송합니다.
+async function broadcastLearningGradingConfirmed(params: {
+  studentId: string;
+  assignmentId: number;
+  finalStatus: string;
+}) {
+  if (typeof window === "undefined") return;
+  const tenantId = localStorage.getItem("logica_tenant_id") || "hq";
+  const channelName = `${CLINIC_ROOM}_${tenantId}`;
+  const verifierName =
+    localStorage.getItem("logica_instructor_name") || localStorage.getItem("logica_ta_name") || "선생님";
+  const existing = supabase.getChannels().find((ch) => ch.topic === `realtime:${channelName}`);
+  const ch = existing || supabase.channel(channelName);
+  const isTemp = !existing;
+  try {
+    if (isTemp) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => resolve(), 4000);
+        ch.subscribe((status: string) => {
+          if (status === "SUBSCRIBED" || status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+    }
+    const nowIso = new Date().toISOString();
+    await ch.send({
+      type: "broadcast",
+      event: "ta_action",
+      payload: { seat: null, studentId: params.studentId, action: "force_refresh", timestamp: Date.now() },
+    });
+    await ch.send({
+      type: "broadcast",
+      event: "ta_action",
+      payload: {
+        seat: null,
+        studentId: params.studentId,
+        action: "grading_verified",
+        assignmentId: params.assignmentId,
+        verifierName: `${verifierName}(학습관리)`,
+        taName: verifierName,
+        verifiedAt: nowIso,
+        examTitle: params.finalStatus === "최종완료" ? "채점 확인 · 최종완료" : "채점 확인 · 오답 고치기",
+        timestamp: Date.now(),
+      },
+    });
+  } catch (err) {
+    console.warn("[학습관리] 채점 확인 실시간 신호 전송 실패 (DB 상태는 정상 반영됨)", err);
+  } finally {
+    if (isTemp) {
+      setTimeout(() => {
+        try { supabase.removeChannel(ch); } catch {}
+      }, 1500);
+    }
+  }
+}
 
 interface ActionProps {
   currentView: ViewState;
@@ -888,18 +948,21 @@ export function useLearningActions({
     e: React.MouseEvent,
     type: string,
     id: string | number,
-    targetStudentId: string
+    targetStudentId: string,
+    awaitingReview?: boolean
   ) => {
     e.stopPropagation();
     if (type === "raw_inc" || type === "archive") return;
     const numericId = Number(id);
     if (!Number.isFinite(numericId) || numericId <= 0 || !targetStudentId) return;
 
-    if (
-      !confirm(
-        "완료 처리를 취소하고 학생 태블릿 포털에 다시 노출하시겠습니까?\n(기존 채점 답안이 남아 있으면 '오답 고치기/진행중' 상태로 자동 복원됩니다.)"
-      )
-    ) {
+    // 시간제 평가의 '제출완료' = 관제탑 채점 검수를 받지 못한 채점대기 상태 (학생 태블릿은 '채점 결과 확인 중'에서 대기)
+    // (오답프린트·과제의 '제출완료'는 진짜 완료이므로 호출부에서 시험 종류까지 판별한 값을 전달)
+    const isAwaitingReview = Boolean(awaitingReview) && type !== "hw";
+    const confirmMsg = isAwaitingReview
+      ? "관제탑에서 검수하지 못한 채점을 여기서 확인 처리하시겠습니까?\n\n• 오답이 있으면 → 학생 태블릿이 '오답 고치기' 화면으로 넘어갑니다.\n• 100점(오답 없음)이면 → 바로 '최종완료' 처리됩니다.\n\n(정답 인정 등 문항별 검수가 필요하면 취소하고 관제탑의 '채점 검수 대기' 목록을 이용하세요.)"
+      : "완료 처리를 취소하고 학생 태블릿 포털에 다시 노출하시겠습니까?\n(기존 채점 답안이 남아 있으면 '오답 고치기/진행중' 상태로 자동 복원됩니다.)";
+    if (!confirm(confirmMsg)) {
       return;
     }
 
@@ -915,6 +978,17 @@ export function useLearningActions({
       }
       if (res.alreadyAllSolvedCount > 0 && res.updatedCount === 0) {
         toast.info("ℹ️ 이미 전 문항이 정답(O/RO/TO) 또는 선생님과 고침(TC)으로 완료된 학습지입니다.");
+      } else if (isAwaitingReview) {
+        void broadcastLearningGradingConfirmed({
+          studentId: targetStudentId,
+          assignmentId: numericId,
+          finalStatus: res.lastRestoredStatus || "채점확정",
+        });
+        toast.success(
+          res.lastRestoredStatus === "최종완료"
+            ? "✅ 채점 확인 완료: 오답이 없어 [최종완료] 처리되었습니다. 학생 태블릿이 곧 다음 단계로 넘어갑니다."
+            : `✅ 채점 확인 완료: [${res.lastRestoredStatus || "채점확정"}] 상태로 학생 태블릿에서 오답 고치기가 열립니다.`
+        );
       } else {
         toast.success(
           `↩️ 완료가 취소되어 [${res.lastRestoredStatus || "진행중"}] 상태로 학생 태블릿 포털에 다시 노출됩니다.`

@@ -35,6 +35,8 @@ type Props = {
 
   status: string;
   statusTone: RowTone;
+  /** 시간제 평가가 '제출완료'(관제탑 채점 확인 대기)인지 여부. 미지정 시 status === '제출완료'로 판단 */
+  awaitingReview?: boolean;
 
   onHoldToggle?: (e: React.MouseEvent) => void;
   onComplete?: (e: React.MouseEvent) => void;
@@ -77,6 +79,8 @@ export default function LearningRow(p: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const scored = (p.oCount || 0) + (p.tcCount || 0) + (p.xCount || 0) > 0;
   const isOnHold = p.status === "보류";
+  // '제출완료' = 학생이 제출했지만 관제탑에서 아직 채점 검수(확정)를 하지 않은 상태 (진짜 완료가 아님)
+  const isAwaitingReview = p.awaitingReview ?? p.status === "제출완료";
   const hasUnresolvedItems = (p.totalQ || 0) > 0 && ((p.oCount || 0) + (p.tcCount || 0)) < (p.totalQ || 0);
   const visibleMenu = p.menu.filter(m => !m.hidden);
   const normalItems = visibleMenu.filter(m => !m.danger);
@@ -86,7 +90,9 @@ export default function LearningRow(p: Props) {
     ? "border-rose-300 bg-rose-50"
     : isOnHold
       ? "border-amber-200 bg-amber-50/40"
-      : p.completed
+      : isAwaitingReview
+        ? "border-amber-300 bg-amber-50/60"
+        : p.completed
         ? "border-slate-200 bg-slate-50"
         : "border-slate-200 bg-white hover:border-brand/40";
 
@@ -136,8 +142,11 @@ export default function LearningRow(p: Props) {
 
       {/* 오른쪽 */}
       <div className="flex items-center gap-2 shrink-0" onClick={stop}>
-        <span className={`min-w-[52px] text-center px-2 py-1 rounded-full text-xs font-semibold whitespace-nowrap ${TONE_CLASS[p.statusTone]}`}>
-          {isOnHold ? "포털보류" : p.status}
+        <span
+          className={`min-w-[52px] text-center px-2 py-1 rounded-full text-xs font-semibold whitespace-nowrap ${TONE_CLASS[isAwaitingReview ? "warn" : p.statusTone]}`}
+          title={isAwaitingReview ? "학생이 제출했으나 관제탑에서 아직 채점 확인을 하지 않았습니다. 학생 태블릿은 '채점 결과 확인 중' 상태로 대기합니다." : undefined}
+        >
+          {isOnHold ? "포털보류" : isAwaitingReview ? "채점대기" : p.status}
         </span>
 
         {!p.completed && p.onHoldToggle && (
@@ -169,14 +178,18 @@ export default function LearningRow(p: Props) {
           <button
             type="button"
             onClick={(e) => { stop(e); p.onUncomplete?.(e); }}
-            title="완료 처리를 취소하고 이전 채점 상태로 복원하여 학생 태블릿 포털에 다시 노출합니다"
+            title={
+              isAwaitingReview
+                ? "관제탑 대신 여기서 채점을 확인합니다. 오답이 있으면 학생 태블릿이 '오답 고치기'로, 100점이면 바로 완료로 넘어갑니다."
+                : "완료 처리를 취소하고 이전 채점 상태로 복원하여 학생 태블릿 포털에 다시 노출합니다"
+            }
             className={`h-8 px-2.5 rounded-lg border text-[13px] font-semibold whitespace-nowrap transition-colors ${
-              hasUnresolvedItems
+              isAwaitingReview || hasUnresolvedItems
                 ? "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100"
                 : "border-slate-300 bg-white text-slate-600 hover:bg-slate-50"
             }`}
           >
-            ↩️ 완료취소
+            {isAwaitingReview ? "✅ 채점확인" : "↩️ 완료취소"}
           </button>
         )}
 

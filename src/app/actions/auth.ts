@@ -1240,6 +1240,7 @@ export async function updateLearningPortalExposureAction(params: {
   try {
     const { isCompletedGradeCode, isIncompleteGradeCode, shouldPreferAnswerCandidate } =
       await import("@/lib/gradingCodes");
+    const { needsTeacherGradingVerification } = await import("@/lib/clinicGradingVerify");
 
     const { callerTenant, isSuperCaller } = await getCallerTenant(params.clientTenantId);
     if (!callerTenant && !isSuperCaller) {
@@ -1370,6 +1371,27 @@ export async function updateLearningPortalExposureAction(params: {
             if (isCompletedGradeCode(a.grading_code)) completedCnt++;
             else if (isIncompleteGradeCode(a.grading_code) || !a.grading_code) incompleteCnt++;
           });
+
+          // 🌟 관제탑 채점 확인을 기다리던(제출완료) 평가는 학습관리에서 '채점 확인/완료취소' 시 항상 '채점확정'으로 넘깁니다.
+          //    - 오답이 있으면 학생 태블릿이 '오답 고치기'로 전환
+          //    - 100점(틀린 문항 없음)이면 즉시 '최종완료'로 확정하여 '채점 결과 확인 중' 화면에 갇히지 않음
+          if (
+            String(asg.status || "").trim() === "제출완료" &&
+            needsTeacherGradingVerification(master) &&
+            ansList.length > 0
+          ) {
+            // 틀린 문항이 하나도 없으면(100점) 고칠 오답이 없으므로 바로 '최종완료', 오답이 있으면 '채점확정'(오답 고치기)
+            const allSolvedNow = totalQ > 0 && completedCnt >= totalQ && incompleteCnt === 0;
+            const confirmedStatus = allSolvedNow ? "최종완료" : "채점확정";
+            const { error: confirmErr } = await supabaseAdmin
+              .from("exam_assignment")
+              .update({ status: confirmedStatus })
+              .eq("assignment_id", aid);
+            if (confirmErr) throw confirmErr;
+            lastRestoredStatus = confirmedStatus;
+            updatedCount++;
+            continue;
+          }
 
           // 모든 문항이 이미 실제로 해결(O, RO, TO, TC 등) 완료된 상태라면 포털에 띄워도 즉시 완료 처리되므로 유지 후 안내
           if (totalQ > 0 && completedCnt >= totalQ && incompleteCnt === 0) {

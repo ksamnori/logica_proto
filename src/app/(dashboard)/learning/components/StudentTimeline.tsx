@@ -130,7 +130,7 @@ interface StudentTimelineProps {
   formatDateLabel: (dateStr: string, includeTime?: boolean) => string;
   handleForceComplete: (e: React.MouseEvent, type: string, id: string, targetStudentId: string) => void;
   handleToggleHoldItem?: (e: React.MouseEvent, type: string, id: string | number, targetStudentId: string, currentStatus: string) => void;
-  handleUncompleteItem?: (e: React.MouseEvent, type: string, id: string | number, targetStudentId: string) => void;
+  handleUncompleteItem?: (e: React.MouseEvent, type: string, id: string | number, targetStudentId: string, awaitingReview?: boolean) => void;
   handleDeleteExam: (assignmentId: string, studentId: string) => void;
   handleDeleteHomework: (hwId: string, studentId: string) => void;
   handleDeletePrint: (assignmentId: string, examId: string, studentId: string) => void;
@@ -2134,6 +2134,8 @@ export default function StudentTimeline({
               const completeKind = item.type === 'raw_inc' ? 'raw_inc' : item.type === 'archive' ? 'archive' : (item.type === 'quarterly' || item.type === 'exam') ? 'exam' : item.type.includes('hw') && item.type !== 'hw_exam' ? 'hw' : activeTab === 'INCORRECT' ? 'print' : activeTab === 'SIMILAR' ? 'similar' : activeTab === 'OVERDUE' ? 'overdue' : 'exam';
               const printKind = isRawLike ? 'raw_inc' : item.type || (activeTab === 'EXAM' || activeTab === 'QUARTERLY' ? 'exam' : activeTab === 'HOMEWORK' && !item.type.includes('hw_exam') ? 'hw' : activeTab === 'INCORRECT' ? 'print' : activeTab === 'SIMILAR' ? 'similar' : 'exam');
               const statusText = item.status || '미제출';
+              // 시간제 평가(주간·중간·분기)의 '제출완료' = 관제탑 채점 확인 대기 (오답프린트·과제의 제출완료는 진짜 완료)
+              const isAwaitingVerify = statusText === '제출완료' && (item.type === 'exam' || item.type === 'quarterly');
               const goDetail = () => {
                 let detailHref = '';
                 const eTypeStr = String(item.examType || '');
@@ -2176,9 +2178,10 @@ export default function StudentTimeline({
                   xCount={finalXCount}
                   status={statusText}
                   statusTone={statusToneOf(statusText, !!isCompleted, item.type === 'overdue')}
+                  awaitingReview={isAwaitingVerify}
                   onHoldToggle={!isRawLike && handleToggleHoldItem ? (e) => handleToggleHoldItem(e, completeKind, item.realId, currentView.studentId, statusText) : undefined}
                   onComplete={(e) => handleForceComplete(e, completeKind, item.realId, currentView.studentId)}
-                  onUncomplete={!isRawLike && handleUncompleteItem ? (e) => handleUncompleteItem(e, completeKind, item.realId, currentView.studentId) : undefined}
+                  onUncomplete={!isRawLike && handleUncompleteItem ? (e) => handleUncompleteItem(e, completeKind, item.realId, currentView.studentId, isAwaitingVerify) : undefined}
                   primary={isRawLike
                     ? { label: '문제 보기', tone: 'danger', onClick: (e) => handlePrintItem(e, 'raw_inc', null, item.target_questions, displayTitle, item.subTitle) }
                     : { label: '상세', onClick: goDetail }}

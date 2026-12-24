@@ -10,6 +10,7 @@ import { resolvePositionLabel } from '@/app/clinic/ta/taAccess';
 import { forceSignOutBlockedInstructor, isResignedInstructor } from '@/lib/session';
 import { checkSupervisorAccess } from '@/lib/supervisorAccess';
 import { triggerRealtimeQuestionCalibration } from '@/lib/questionRateCalibrationClient';
+import { needsTeacherGradingVerification, pendingVerifyLookbackIso } from '@/lib/clinicGradingVerify';
 
 // 대문항(그룹) 기준 균등 배점 + 서브문항((1),(2) 등) 분할 배점 및 TO/RO 부분점수(score_ratio) 계산 유틸리티
 
@@ -1033,11 +1034,17 @@ export function useSupervisorData() {
                 }
             }
 
-            const { data: pExams } = await supabaseClient
+            const { data: rawPendingExams } = await supabaseClient
                 .from('exam_assignment')
-                .select('assignment_id, student_id, total_score, exam_master!inner(title, exam_type), student!inner(name)')
+                .select('assignment_id, student_id, total_score, exam_master!inner(title, exam_type, sub_title), student!inner(name)')
                 .eq('status', '제출완료')
-                .gte('created_at', new Date(Date.now() - 24 * 3600 * 1000).toISOString());
+                // ⚠️ created_at은 '배정 시각'이지 '제출 시각'이 아님. 주차 평가처럼 미리 배정해 둔 시험지는
+                // 24시간 창에 걸리지 않아 관제탑 검수 대기 목록에서 영영 누락되던 문제 수정 → 넉넉한 창 + 개수 제한
+                .gte('created_at', pendingVerifyLookbackIso())
+                .order('created_at', { ascending: false })
+                .limit(200);
+            // 오답프린트·과제·미완료과제는 '제출완료'가 최종 상태이므로 검수 대기열에서 제외 (시간제 평가만 선생님 확인 대상)
+            const pExams = (rawPendingExams || []).filter((ex) => needsTeacherGradingVerification(ex.exam_master));
 
             const pendingVerifyStudentIds = new Set(
                 (pExams || []).map((ex: any) => String(ex.student_id))

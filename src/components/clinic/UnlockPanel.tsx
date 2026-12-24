@@ -5,6 +5,14 @@ import { supabase, CLINIC_ROOM } from "@/lib/supabase";
 import { getInstructorName } from "@/app/clinic/ta/taAccess";
 import HandwritingOverlayPreview from "@/components/clinic/HandwritingOverlayPreview";
 import { triggerRealtimeQuestionCalibration } from "@/lib/questionRateCalibrationClient";
+import { needsTeacherGradingVerification, pendingVerifyLookbackIso } from "@/lib/clinicGradingVerify";
+/**
+ * 관제탑 '채점 검수 대기' 목록 조회 창.
+ * exam_assignment.created_at은 '배정 시각'이므로, 미리 배정해 둔 주차 평가를 며칠 뒤 응시해도
+ * 검수 요청이 누락되지 않도록 넉넉하게(90일) 잡는다. (목록은 최대 50건)
+ */
+export const PENDING_VERIFY_LOOKBACK_MS = 90 * 24 * 3600 * 1000;
+
 let mathJaxInitStarted = false;
 
 const initMathJax = () => {
@@ -370,14 +378,15 @@ export default function UnlockPanel({
     try {
       const { data, error } = await supabase
         .from("exam_assignment")
-        .select("assignment_id, student_id, status, total_score, created_at, student(name), exam_master(title)")
+        .select("assignment_id, student_id, status, total_score, created_at, student(name), exam_master(title, exam_type, sub_title)")
         .eq("status", "제출완료")
-        .gte("created_at", new Date(Date.now() - 24 * 3600 * 1000).toISOString())
+        // created_at은 '배정 시각'이므로 미리 배정된 주차 평가도 누락되지 않도록 넉넉한 창 사용
+        .gte("created_at", pendingVerifyLookbackIso())
         .order("created_at", { ascending: false })
-        .limit(30);
+        .limit(200);
 
       if (error) throw error;
-      setRows(data || []);
+      setRows((data || []).filter((r) => needsTeacherGradingVerification(r.exam_master)).slice(0, 50));
     } catch (e: any) {
       console.error("[잠금해제] 대기 목록 조회 실패", e);
     } finally {
