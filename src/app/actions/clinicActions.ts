@@ -1061,16 +1061,23 @@ export async function saveExamViewerMasterAction(params: {
 
                     let maxExistingVersion = origLineage.versionNo || 1;
                     if (effTenantId) {
-                        const { data: tenantExams } = await supabaseAdmin
-                            .from("exam_master")
-                            .select("exam_id, layout_settings")
-                            .eq("tenant_id", effTenantId);
-                        (tenantExams || []).forEach((ex: any) => {
-                            const lin = getExamLineage(ex);
-                            if (lin.rootExamId === rootExamId && lin.versionNo > maxExistingVersion) {
-                                maxExistingVersion = lin.versionNo;
-                            }
-                        });
+                        for (let from = 0; ; from += 1000) {
+                            const { data: tenantExams, error: tenantExamsErr } = await supabaseAdmin
+                                .from("exam_master")
+                                .select("exam_id, layout_settings")
+                                .eq("tenant_id", effTenantId)
+                                .order("created_at", { ascending: false })
+                                .order("exam_id", { ascending: false })
+                                .range(from, from + 999);
+                            if (tenantExamsErr || !tenantExams || tenantExams.length === 0) break;
+                            tenantExams.forEach((ex: any) => {
+                                const lin = getExamLineage(ex);
+                                if (lin.rootExamId === rootExamId && lin.versionNo > maxExistingVersion) {
+                                    maxExistingVersion = lin.versionNo;
+                                }
+                            });
+                            if (tenantExams.length < 1000) break;
+                        }
                     }
                     const nextVer = maxExistingVersion + 1;
 

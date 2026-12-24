@@ -74,19 +74,49 @@ function parseGradeFromCodeOrText(taxIdRaw: string, fallbackText: string = ""): 
   return "";
 }
 
+const EXAM_PAGE_SIZE = 1000;
+
+async function fetchAllTenantExamsPaged(tenantId: string, selectCols: string): Promise<any[]> {
+  const allRows: any[] = [];
+  const seenIds = new Set<string>();
+  let from = 0;
+
+  while (true) {
+    const { data, error } = await supabaseAdmin
+      .from("exam_master")
+      .select(selectCols)
+      .eq("tenant_id", tenantId)
+      .order("created_at", { ascending: false })
+      .order("exam_id", { ascending: false })
+      .range(from, from + EXAM_PAGE_SIZE - 1);
+
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+
+    for (const row of data as any[]) {
+      const eid = String(row?.exam_id ?? "");
+      if (eid && seenIds.has(eid)) continue;
+      if (eid) seenIds.add(eid);
+      allRows.push(row);
+    }
+
+    if (data.length < EXAM_PAGE_SIZE) break;
+    from += EXAM_PAGE_SIZE;
+  }
+
+  return allRows;
+}
+
 export async function getExamsAction(clientTenantId?: string) {
   const tenantId = await getTenantId(clientTenantId);
   if (!tenantId) return { success: false, message: "소속 지점 정보(쿠키)가 없어 문제지를 불러올 수 없습니다.", data: [] };
 
   try {
-    const { data, error } = await supabaseAdmin
-      .from("exam_master")
-      .select("*, exam_assignment(assignment_id, status, created_at), instructor(name)")
-      .eq('tenant_id', tenantId) // 🌟 [절대 방어막] 내 지점 시험지만 가져옵니다.
-      .order("created_at", { ascending: false });
-
-    if (error) throw error;
-    const exams = data || [];
+    // 🌟 PostgREST 기본 1,000건 상한 우회: 1,000건 단위 페이지네이션으로 지점 전체 문제지 누락 없이 조회
+    const exams = await fetchAllTenantExamsPaged(
+      tenantId,
+      "*, exam_assignment(assignment_id, status, created_at), instructor(name)"
+    );
 
     // 🌟 최근 60개 시험지에 대해 exam_item 중복 복사 행(동일 question_id) 자동 치유 및 total_questions 실문항 수 동기화
     const recentExams = exams.slice(0, 60);
@@ -509,10 +539,10 @@ export async function getExamLineageAssignmentsAction(
     const targetLineage = getExamLineage(targetExam);
     const rootExamId = targetLineage.rootExamId || String(targetExam.exam_id);
 
-    const { data: allTenantExams } = await supabaseAdmin
-      .from("exam_master")
-      .select("exam_id, title, sub_title, exam_type, total_questions, created_at, layout_settings")
-      .eq("tenant_id", tenantId);
+    const allTenantExams = await fetchAllTenantExamsPaged(
+      tenantId,
+      "exam_id, title, sub_title, exam_type, total_questions, created_at, layout_settings"
+    );
 
     const matchedExams = (allTenantExams || []).filter((ex: any) => {
       if (String(ex.exam_id) === String(examId)) return true;
@@ -561,15 +591,23 @@ export async function getExamLineageAssignmentsAction(
 
     const lineageExamIds = versions.map((v) => v.examId);
 
-    const { data: rawAssignments, error: assignErr } = await supabaseAdmin
-      .from("exam_assignment")
-      .select(
-        "assignment_id, exam_id, student_id, class_id, status, total_score, created_at, student(name, grade, status), class(name)"
-      )
-      .in("exam_id", lineageExamIds)
-      .order("created_at", { ascending: false });
+    const rawAssignments: any[] = [];
+    for (let from = 0; ; from += EXAM_PAGE_SIZE) {
+      const { data: assignPage, error: assignErr } = await supabaseAdmin
+        .from("exam_assignment")
+        .select(
+          "assignment_id, exam_id, student_id, class_id, status, total_score, created_at, student(name, grade, status), class(name)"
+        )
+        .in("exam_id", lineageExamIds)
+        .order("created_at", { ascending: false })
+        .order("assignment_id", { ascending: false })
+        .range(from, from + EXAM_PAGE_SIZE - 1);
 
-    if (assignErr) throw assignErr;
+      if (assignErr) throw assignErr;
+      if (!assignPage || assignPage.length === 0) break;
+      rawAssignments.push(...assignPage);
+      if (assignPage.length < EXAM_PAGE_SIZE) break;
+    }
 
     const now = new Date();
     const termBucketMap = new Map<
@@ -668,10 +706,10 @@ export async function deleteExamAction(examId: string, clientTenantId?: string) 
 
     // 🌟 미출제 최신 개정판(예: v2)을 삭제한 경우, 보관 처리되어 있던 직전 버전(예: v1)을 자동 활성 복원
     if (!targetLineage.isArchived && targetLineage.rootExamId) {
-      const { data: remainingExams } = await supabaseAdmin
-        .from("exam_master")
-        .select("exam_id, created_at, layout_settings")
-        .eq("tenant_id", tenantId);
+      const remainingExams = await fetchAllTenantExamsPaged(
+        tenantId,
+        "exam_id, created_at, layout_settings"
+      );
 
       const siblings = (remainingExams || []).filter(
         (ex: any) => getExamLineage(ex).rootExamId === targetLineage.rootExamId

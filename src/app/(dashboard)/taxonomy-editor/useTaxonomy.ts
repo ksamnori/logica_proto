@@ -11,10 +11,15 @@ import {
   type WorkbookDuplicateSummary,
 } from "@/lib/questionDuplicateAnalyzer";
 import {
+  fetchAllowedDerivedBankQuestionIds,
   fetchSupersededLineageInfo,
   filterLatestQuestionsForBook,
+  isDerivedBankBookName,
   isDraftEditionBookName,
   isDraftEditionQuestionRow,
+  isPendingBatchDerivedTwinRow,
+  POSTGREST_EXCLUDE_PENDING_BATCH_TWIN_OR,
+  resolveCanonicalBookBundle,
 } from "@/lib/questionLatestVersionFilter";
 import { executeInteractiveQuestionDelete } from "@/lib/questionSafeDeleteClient";
 import {
@@ -206,17 +211,30 @@ export const isExcludedEditorBookName = (name?: any, lineage?: any): boolean => 
 };
 
 export const isExcludedDiagnosticQuestionRow = (q: any, lineage?: any): boolean => {
-  return isConfidentialQuestionObj(q) || isDraftEditionQuestionRow(q, lineage);
+  if (isConfidentialQuestionObj(q) || isDraftEditionQuestionRow(q, lineage)) {
+    return true;
+  }
+  const bundle = resolveCanonicalBookBundle(q);
+  if (
+    (isDerivedBankBookName(bundle) ||
+      isDerivedBankBookName(q?.book_name) ||
+      isDerivedBankBookName(q?.source_book_name)) &&
+    isPendingBatchDerivedTwinRow(q, lineage)
+  ) {
+    return true;
+  }
+  return false;
 };
 
 // 🌟 탭 내 페이지 이동 및 재방문 시 재다운로드(수만 건 풀스캔) 방지를 위한 다계층 캐시
 const MASTER_TAXONOMY_TTL_MS = 60 * 60 * 1000;
-const WORKBOOKS_CACHE_KEY = "logica_taxonomy_workbooks_v8";
+const WORKBOOKS_CACHE_KEY = "logica_taxonomy_workbooks_v9";
 const LEGACY_WORKBOOKS_CACHE_KEYS = [
   "logica_taxonomy_workbooks_v4",
   "logica_taxonomy_workbooks_v5",
   "logica_taxonomy_workbooks_v6",
   "logica_taxonomy_workbooks_v7",
+  "logica_taxonomy_workbooks_v8",
 ];
 const PERMS_CACHE_KEY = "logica_taxonomy_perms_v1";
 const WORKBOOKS_TTL_MS = 2 * 60 * 60 * 1000; // 2시간 로컬 캐시 (Stale-While-Revalidate)
@@ -710,7 +728,7 @@ export function useTaxonomy() {
         : "question_id, source_book_name, book_name, pdf_source, is_hidden";
 
       let doneShards = 0;
-      const [{ data: tbData }, shardArrays] = await Promise.all([
+      const [{ data: tbData }, shardArrays, allowedDerivedIds] = await Promise.all([
         supabase.from("textbook").select("book_id, title, edition_status").limit(2000),
         Promise.all(
           clientShards.map(async ([lo, hi]) => {
@@ -738,9 +756,25 @@ export function useTaxonomy() {
             return arr;
           })
         ),
+        fetchAllowedDerivedBankQuestionIds(supabase),
       ]);
 
-      const qbRows = shardArrays.flat();
+      const rawQbRows = shardArrays.flat();
+      const qbRows = allowedDerivedIds
+        ? rawQbRows.filter((q: any) => {
+            if (!q) return false;
+            const canonical = resolveCanonicalBookBundle(q);
+            if (
+              !isDerivedBankBookName(canonical) &&
+              !isDerivedBankBookName(q.book_name) &&
+              !isDerivedBankBookName(q.source_book_name)
+            ) {
+              return true;
+            }
+            const qid = String(q.question_id || "").trim().toLowerCase();
+            return Boolean(qid && allowedDerivedIds.has(qid));
+          })
+        : rawQbRows;
       const built = buildWorkbookIndexAndDuplicates(
         qbRows,
         [...(tbData || []), ...pendingUploadedBooks],
@@ -883,48 +917,58 @@ export function useTaxonomy() {
 
     try {
       // 🌟 1단계: idx_question_db_book_name B-Tree 인덱스를 우선 활용하여 풀테이블 스캔 방지 (~20ms)
+      const isDerivedBankTarget = isDerivedBankBookName(normTarget);
       const fetchDirectQuestions = async () => {
         const byId = new Map<string, any>();
 
-        let fromBook = 0;
-        while (true) {
-          const { data } = await supabase
-            .from("question_db")
-            .select("*")
-            .eq("book_name", targetBook)
-            .range(fromBook, fromBook + 999);
-          if (data && data.length > 0) {
-            for (const d of data) {
-              if (!d?.is_hidden && !isExcludedDiagnosticQuestionRow(d) && d?.question_id) {
-                byId.set(String(d.question_id).trim(), d);
-              }
-            }
-          }
-          if (!data || data.length < 1000) break;
-          fromBook += 1000;
-        }
-
-        // book_name 과 source_book_name 이 다른 행이 있거나 book_name 조회 결과가 0건인 경우에만 source_book_name 추가 조회
-        const needSourceScan =
-          byId.size === 0 || !knownMeta || Boolean(knownMeta.hasSourceOnlyRows);
-        if (needSourceScan) {
-          let fromSrc = 0;
+        const fetchByColumn = async (
+          col: "book_name" | "source_book_name",
+          skipHidden: boolean
+        ) => {
+          let useDerivedPreFilter = isDerivedBankTarget;
+          let fromIdx = 0;
           while (true) {
-            const { data } = await supabase
+            let query = supabase
               .from("question_db")
               .select("*")
-              .eq("source_book_name", targetBook)
-              .range(fromSrc, fromSrc + 999);
+              .eq(col, targetBook);
+            if (useDerivedPreFilter) {
+              query = query
+                .or(POSTGREST_EXCLUDE_PENDING_BATCH_TWIN_OR)
+                .order("question_id", { ascending: true });
+            }
+            const { data, error } = await query.range(fromIdx, fromIdx + 999);
+            if (error && useDerivedPreFilter) {
+              useDerivedPreFilter = false;
+              fromIdx = 0;
+              continue;
+            }
             if (data && data.length > 0) {
               for (const d of data) {
-                if (!isExcludedDiagnosticQuestionRow(d) && d?.question_id) {
+                if (
+                  (!skipHidden || !d?.is_hidden) &&
+                  !isExcludedDiagnosticQuestionRow(d) &&
+                  d?.question_id
+                ) {
                   byId.set(String(d.question_id).trim(), d);
                 }
               }
             }
             if (!data || data.length < 1000) break;
-            fromSrc += 1000;
+            fromIdx += 1000;
           }
+        };
+
+        await fetchByColumn("book_name", true);
+
+        // book_name 과 source_book_name 이 다른 행이 있거나 book_name 조회 결과가 0건인 경우에만 source_book_name 추가 조회
+        const needSourceScan =
+          byId.size === 0 ||
+          !knownMeta ||
+          Boolean(knownMeta.hasSourceOnlyRows) ||
+          isDerivedBankTarget;
+        if (needSourceScan) {
+          await fetchByColumn("source_book_name", false);
         }
 
         return Array.from(byId.values());

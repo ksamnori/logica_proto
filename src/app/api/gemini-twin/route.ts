@@ -20,7 +20,12 @@ import {
 } from "@/lib/questionDuplicateAnalyzer";
 import { isConfidentialExamText, isConfidentialQuestionObj } from "@/lib/confidentialExamGuard";
 import { normalizeSourceQuestionId, upgradeLatexFracDeep } from "@/lib/questionDbRow";
-import { isDraftEditionBookName } from "@/lib/questionLatestVersionFilter";
+import {
+  fetchAllowedDerivedBankQuestionIds,
+  isDerivedBankBookName,
+  isDraftEditionBookName,
+  resolveCanonicalBookBundle,
+} from "@/lib/questionLatestVersionFilter";
 import {
   buildLogicaFlatIllustrationPrompt,
   buildLogicaSvgStyleInstructions,
@@ -63,17 +68,17 @@ const FACTORY_STATS_CACHE_TTL_MS = 30 * 60 * 1000; // 30분 서버 캐시
 
 function getWorkbookServerCacheHolder(): ServerWorkbookCacheHolder {
   const g = globalThis as unknown as {
-    __logicaTaxonomyWorkbookServerCacheV5?: ServerWorkbookCacheHolder;
+    __logicaTaxonomyWorkbookServerCacheV6?: ServerWorkbookCacheHolder;
   };
-  if (!g.__logicaTaxonomyWorkbookServerCacheV5) {
-    g.__logicaTaxonomyWorkbookServerCacheV5 = {
+  if (!g.__logicaTaxonomyWorkbookServerCacheV6) {
+    g.__logicaTaxonomyWorkbookServerCacheV6 = {
       fastCache: null,
       deepCache: null,
       fastInflight: null,
       deepInflight: null,
     };
   }
-  return g.__logicaTaxonomyWorkbookServerCacheV5;
+  return g.__logicaTaxonomyWorkbookServerCacheV6;
 }
 
 function getFactoryStatsCacheHolder(): ServerFactoryStatsHolder {
@@ -269,17 +274,39 @@ async function getServerWorkbookIndex(
     }
   }
 
+  const filterPendingBatchDerivedRows = (
+    rows: any[],
+    allowedDerivedIds: Set<string> | null
+  ): any[] => {
+    if (!allowedDerivedIds) return rows;
+    return rows.filter((q) => {
+      if (!q) return false;
+      const canonical = resolveCanonicalBookBundle(q);
+      if (
+        !isDerivedBankBookName(canonical) &&
+        !isDerivedBankBookName(q.book_name) &&
+        !isDerivedBankBookName(q.source_book_name)
+      ) {
+        return true;
+      }
+      const qid = String(q.question_id || "").trim().toLowerCase();
+      return Boolean(qid && allowedDerivedIds.has(qid));
+    });
+  };
+
   if (deep) {
     if (!forceRefresh && holder.deepInflight) return holder.deepInflight;
     holder.deepInflight = (async () => {
       try {
-        const [tbRows, qbRows] = await Promise.all([
+        const [tbRows, rawQbRows, allowedDerivedIds] = await Promise.all([
           fetchTextbooksSimple(supabaseReader),
           fetchQuestionDbUuidShards(
             supabaseReader,
             "question_id, origin_question_id, source_book_name, book_name, pdf_source, final_printed_page, detected_page_num, question_number, sub_num, sub_sub_num, question, question_2, answer, image_url, taxonomy_id, derivation_type, parent_question_id, created_at, is_hidden"
           ),
+          fetchAllowedDerivedBankQuestionIds(supabaseReader),
         ]);
+        const qbRows = filterPendingBatchDerivedRows(rawQbRows, allowedDerivedIds);
         const tqRows = await fetchMissingTextbookQuestionLinks(supabaseReader, tbRows, qbRows);
         const built = buildWorkbookIndexAndDuplicates(qbRows, tbRows, tqRows, {
           skipDeepFingerprints: false,
@@ -304,13 +331,15 @@ async function getServerWorkbookIndex(
   if (!forceRefresh && holder.fastInflight) return holder.fastInflight;
   holder.fastInflight = (async () => {
     try {
-      const [tbRows, qbRows] = await Promise.all([
+      const [tbRows, rawQbRows, allowedDerivedIds] = await Promise.all([
         fetchTextbooksSimple(supabaseReader),
         fetchQuestionDbUuidShards(
           supabaseReader,
           "question_id, source_book_name, book_name, pdf_source, is_hidden"
         ),
+        fetchAllowedDerivedBankQuestionIds(supabaseReader),
       ]);
+      const qbRows = filterPendingBatchDerivedRows(rawQbRows, allowedDerivedIds);
       const tqRows = await fetchMissingTextbookQuestionLinks(supabaseReader, tbRows, qbRows);
       const built = buildWorkbookIndexAndDuplicates(qbRows, tbRows, tqRows, {
         skipDeepFingerprints: true,
