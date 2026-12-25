@@ -53,6 +53,7 @@ import {
   parsePageInt,
   sortPreviewProblems,
   normalizeProblemRecord,
+  resolveRevisionBookTitle,
   sanitizeSlideGroupMatrix,
   sanitizeImageScalesMap,
   sanitizeItemGapsMap,
@@ -777,7 +778,11 @@ export async function handleUpdateProblem(ctx: BoardPreviewPatchContext) {
         };
         const insertRow = buildQuestionDbInsertRow(
           mergedRecord,
-          String(exRow.book_name || exRow.source_book_name || "")
+          await resolveRevisionBookTitle(
+            db,
+            bookId || currentBookTq?.book_id,
+            String(exRow.book_name || exRow.source_book_name || "")
+          )
         );
         delete insertRow.content_hash;
 

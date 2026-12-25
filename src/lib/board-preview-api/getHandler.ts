@@ -4,6 +4,7 @@ import { PDFDocument } from "pdf-lib";
 import { isConfidentialExamText, isConfidentialQuestionObj } from "@/lib/confidentialExamGuard";
 import { verifyQuestionBankStaff } from "@/lib/questionBankStaffGuard";
 import { describeCanonicalKey } from "@/lib/manuscriptIngestShared";
+import { separateForeignMatches } from "@/lib/manuscriptSeparateServer";
 import {
   INGEST_UPLOAD_MENUS,
   asObject,
@@ -320,6 +321,13 @@ export async function handleBoardPreviewGet(req: NextRequest) {
   if (batchId) {
     const { batch, error, status } = await loadBatch(db, batchId);
     if (!batch) return jsonError(status, error || "배치 없음");
+
+    // 미리보기에서 고친 내용이 다른 교재 문항에 저장되지 않도록, 다른 교재와의 연결을 먼저 분리
+    try {
+      await separateForeignMatches(db, batch);
+    } catch (e: any) {
+      return jsonError(500, e?.message || "대기실 연결 정리 실패");
+    }
 
     const { data: stRows, error: stErr } = await db
       .from("question_ingest_staging")

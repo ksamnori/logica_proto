@@ -6,6 +6,7 @@
 //   중복 적재·구판·초안 고아·개편 이전 버전 문항을 자동 배제하고 최신 버전만 노출합니다.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
+import { isAcademyBankBookName } from "@/lib/academyBank";
 
 export interface SupersededLineageInfo {
   /** 다른 활성 문항의 origin_question_id 또는 REVISION_OF(비초안)로 대체된 구버전 question_id 집합 (소문자) */
@@ -230,7 +231,7 @@ export function isDraftEditionQuestionRow(
 export const isCollectionBucketName = (name: unknown): boolean => {
   const s = normalizeBookTitle(name);
   if (!s) return true;
-  if (s === "문제은행 (파생)") return true;
+  if (s === "문제은행 (파생)" || isAcademyBankBookName(s)) return true;
   return COLLECTION_BUCKET_RE.test(s);
 };
 
@@ -978,6 +979,36 @@ export function invalidateSupersededLineageCache(): void {
   cachedLineageMemory = null;
 }
 
+// DB(PostgREST)는 .limit() 값과 상관없이 한 번에 최대 1,000행만 돌려준다
+const DB_PAGE_SIZE = 1000;
+const LINEAGE_CONCURRENCY = 8;
+
+async function runInBatches<T>(tasks: Array<() => PromiseLike<T>>): Promise<T[]> {
+  const out: T[] = [];
+  for (let i = 0; i < tasks.length; i += LINEAGE_CONCURRENCY) {
+    out.push(...(await Promise.all(tasks.slice(i, i + LINEAGE_CONCURRENCY).map((task) => task()))));
+  }
+  return out;
+}
+
+/** 초안 교재들의 수록 문항을 끝까지 읽는다 */
+async function fetchAllDraftPlacements(supabaseClient: SupabaseClient, draftIds: string[]): Promise<any[]> {
+  const page = async (from: number) => {
+    const { data, count, error } = await supabaseClient
+      .from("textbook_question")
+      .select("book_id, question_id", from === 0 ? { count: "exact" } : undefined)
+      .in("book_id", draftIds)
+      .order("tq_id", { ascending: true })
+      .range(from, from + DB_PAGE_SIZE - 1);
+    if (error) throw error;
+    return { rows: data || [], count };
+  };
+  const first = await page(0);
+  const rest: Array<() => Promise<{ rows: any[]; count: number | null }>> = [];
+  for (let from = DB_PAGE_SIZE; from < (first.count ?? 0); from += DB_PAGE_SIZE) rest.push(() => page(from));
+  return [first, ...(await runInBatches(rest))].flatMap((p) => p.rows);
+}
+
 /**
  * DB에서 개편 계보(origin_question_id, question_relation.REVISION_OF) 및
  * 초안(DRAFT) 교재의 유효 수록(textbook_question) 목록을 초경량 쿼리로 조회합니다.
@@ -1049,47 +1080,43 @@ export async function fetchSupersededLineageInfo(
       if (draftBookIdToTitle.size > 0) {
         const draftIds = Array.from(draftBookIdToTitle.keys());
         const allDraftPlacedLowerToOrig = new Map<string, string>();
-        const { data: tqData } = await supabaseClient
-          .from("textbook_question")
-          .select("book_id, question_id")
-          .in("book_id", draftIds)
-          .limit(10000);
-        if (Array.isArray(tqData)) {
-          for (const row of tqData) {
-            const title = draftBookIdToTitle.get(String(row?.book_id || "").trim());
-            const rawQid = String(row?.question_id || "").trim();
-            const qid = rawQid.toLowerCase();
-            if (!qid) continue;
-            allDraftPlacedLowerToOrig.set(qid, rawQid);
-            if (!title) continue;
-            let set = draftPlacedQidsByTitle.get(title);
-            if (!set) {
-              set = new Set<string>();
-              draftPlacedQidsByTitle.set(title, set);
-            }
-            set.add(qid);
+        for (const row of await fetchAllDraftPlacements(supabaseClient, draftIds)) {
+          const title = draftBookIdToTitle.get(String(row?.book_id || "").trim());
+          const rawQid = String(row?.question_id || "").trim();
+          const qid = rawQid.toLowerCase();
+          if (!qid) continue;
+          allDraftPlacedLowerToOrig.set(qid, rawQid);
+          if (!title) continue;
+          let set = draftPlacedQidsByTitle.get(title);
+          if (!set) {
+            set = new Set<string>();
+            draftPlacedQidsByTitle.set(title, set);
           }
+          set.add(qid);
         }
 
         // 초안(DRAFT) 교재에 수록된 question_id 중, 기존 출간/보관 교재에도 함께 연결(LINK_EXISTING)된 문항은 보존하고
         // 오직 초안 교재에만 수록된 신규/개편 초안 전용 문항만 draftOnlyQuestionIds 에 분리
         const draftOrigIds = Array.from(allDraftPlacedLowerToOrig.values());
         const sharedWithPublishedLower = new Set<string>();
+        const sharedQueries: Array<() => PromiseLike<any[]>> = [];
         for (let i = 0; i < draftOrigIds.length; i += 200) {
           const chunk = draftOrigIds.slice(i, i + 200);
-          const { data: pubTqRows } = await supabaseClient
-            .from("textbook_question")
-            .select("book_id, question_id")
-            .in("question_id", chunk)
-            .limit(5000);
-          if (Array.isArray(pubTqRows)) {
-            for (const pr of pubTqRows) {
-              const pBid = String(pr?.book_id || "").trim();
-              const pQid = String(pr?.question_id || "").trim().toLowerCase();
-              if (pQid && pBid && !draftBookIdToTitle.has(pBid) && (nonDraftBookIdSet.size === 0 || nonDraftBookIdSet.has(pBid))) {
-                sharedWithPublishedLower.add(pQid);
-              }
-            }
+          sharedQueries.push(async () => {
+            const { data, error } = await supabaseClient
+              .from("textbook_question")
+              .select("book_id, question_id")
+              .in("question_id", chunk)
+              .limit(DB_PAGE_SIZE);
+            if (error) throw error;
+            return data || [];
+          });
+        }
+        for (const pr of (await runInBatches(sharedQueries)).flat()) {
+          const pBid = String(pr?.book_id || "").trim();
+          const pQid = String(pr?.question_id || "").trim().toLowerCase();
+          if (pQid && pBid && !draftBookIdToTitle.has(pBid) && (nonDraftBookIdSet.size === 0 || nonDraftBookIdSet.has(pBid))) {
+            sharedWithPublishedLower.add(pQid);
           }
         }
         allDraftPlacedLowerToOrig.forEach((_orig, qidLower) => {

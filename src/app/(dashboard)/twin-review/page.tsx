@@ -1,6 +1,7 @@
 // src/app/(dashboard)/twin-review/page.tsx
 "use client";
 
+import { isAcademyBankBookName } from "@/lib/academyBank";
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -510,7 +511,7 @@ export default function TwinReviewPage() {
       if (!b || isConfidentialExamText(b)) return false;
       const inQdb = questionDbBookSet.size === 0 || questionDbBookSet.has(b);
       // 출처 교재 선택기에서는 기본적으로 '... 쌍둥이' / '... 유사' / '문제은행 (파생)' 보조 묶음을 숨기고 원본 교재를 먼저 고르기 쉽게 함
-      if (b === "문제은행 (파생)") return false;
+      if (b === "문제은행 (파생)" || isAcademyBankBookName(b)) return false;
       if (typeFilter !== "TWIN" && typeFilter !== "SIMILAR" && (isTwinBundle(b) || isSimilarBundle(b))) {
         if (!lowerKw) return false;
       }

@@ -1,4 +1,5 @@
 // src/app/exam/step2/LeftPanel.tsx
+import { academyOriginBook } from "@/lib/academyBank";
 import React, { useState, useMemo, useEffect } from "react";
 import { supabase } from "../../../lib/supabase";
 import { getDiffLabelByRate, getTypeName, getDepth5Name, getDepth6Name, getSubDepth6Name, formatExamPreviewText as formatText, getCleanUrl, renderParentRelations, compareSubQuestions, compareQuestionsBySource, fetchMainTextbookExclusionSet, isMainTextbookQuestion, hydrateMissingQuestionImages, ensureCompleteSubQuestionBundles, matchesSourceCategoryFilter, isSixTimesBetaTwinQuestion, parseRawSourceTagsObj } from "./examUtils";
@@ -501,7 +502,7 @@ export default function LeftPanel({ examData }: { examData: any }) {
         allSearched = allSearched.filter((q: any) => {
           const originBook = isBetaSixTwinMode
             ? String(parseRawSourceTagsObj(q.raw_source_tags)?.generated_from?.book_name || "")
-            : "";
+            : academyOriginBook(q);
           const combinedBook = `${q.book_name || ""} ${q.source_book_name || ""} ${originBook}`.toLowerCase();
           if (kw1 && !combinedBook.includes(kw1)) return false;
           if (kw2 && !combinedBook.includes(kw2)) return false;

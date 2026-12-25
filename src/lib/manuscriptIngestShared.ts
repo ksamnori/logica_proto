@@ -56,3 +56,32 @@ export function describeCanonicalKey(key: string): string {
   const schoolLbl = school === "M" ? "중등" : school === "H" ? "고등" : "초등";
   return `${schoolLbl}로지카 ${series} ${gv} ${type === "워크북" ? "워크북 " : ""}${unit}단원`;
 }
+
+/*
+ * 교재끼리 문항을 합치지 않는 규칙 (구판·MAX·PRO 는 항상 각자 문항을 갖고 '같은 문제' 관계만 남긴다)
+ *  - question_ingest_staging.matched_question_id : 반영할 초안 교재 '자신의' 문항만 (원고 재업로드 시 갱신 대상)
+ *  - audit_flags.compare_question_id             : 다른 교재에서 찾은 비교 문항
+ *  - audit_flags.link_same_question              : 새 문항으로 등록하면서 비교 문항과 '같은 문제'로 연결
+ */
+type Flags = Record<string, any> | null | undefined;
+
+export function matchCandidates(flags: Flags): Array<Record<string, any>> {
+  return [
+    ...(Array.isArray(flags?.candidates) ? flags.candidates : []),
+    ...(Array.isArray(flags?.similar_candidates) ? flags.similar_candidates : []),
+  ].filter((c) => c?.question_id);
+}
+
+/** 비교 문항과 본문·정답이 다른지 (그림만 다르면 같은 문제로 본다) */
+export function differsFromMatch(flags: Flags, questionId: string): boolean {
+  const cand = matchCandidates(flags).find((c) => String(c.question_id) === questionId);
+  const changes: unknown[] = Array.isArray(cand?.changes)
+    ? cand.changes
+    : flags?.content_changed === true
+      ? Array.isArray(flags.changes) && flags.changes.length ? flags.changes : ["내용"]
+      : [];
+  return changes.some((c) => String(c) !== "그림");
+}
+
+export const SEPARATE_LINK_LABEL = "새 문항으로 등록 + 같은 문제로 연결";
+export const OWN_LINK_LABEL = "이 초안의 기존 문항에 반영";

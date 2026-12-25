@@ -1,7 +1,7 @@
 // src/app/api/manuscript-ingest/batches/[batchId]/apply/route.ts
 // 검수 완료된 배치를 초안(DRAFT) 교재에 반영합니다.
-//  - LINK_EXISTING   : 기존 question_id 를 그대로 수록 (분류 데이터는 항상 최신 덮어쓰기, 내용/그림은 잠금 규칙 준수)
-//  - CREATE_NEW      : 새 question_id(uuid) 로 문항 생성
+//  - LINK_EXISTING   : 이 초안이 이미 가진 문항을 갱신 (분류 데이터는 항상 최신 덮어쓰기, 내용/그림은 잠금 규칙 준수)
+//  - CREATE_NEW      : 새 question_id(uuid) 로 문항 생성. 다른 교재에 같은 문제가 있으면 합치지 않고 SAME_AS 로 연결만 함
 //  - CREATE_REVISION : 새 문항 생성 + REVISION_OF(개편본) 관계 연결 (기존 문항은 손대지 않음)
 //  - SKIP            : 반영 안 함
 // 수록 정보(textbook_question)는 (교재, placement_key) 기준으로 갱신/추가합니다.
@@ -26,6 +26,7 @@ import {
   upgradeLatexFracToDfrac,
 } from "@/lib/questionDbRow";
 import { INGEST_REVIEW_MENUS, asObject, jsonError, loadBatch } from "@/lib/manuscriptIngestServer";
+import { inheritFromSameQuestion, linkSameQuestion, separateForeignMatches } from "@/lib/manuscriptSeparateServer";
 import { invalidateSupersededLineageCache } from "@/lib/questionLatestVersionFilter";
 
 export const runtime = "nodejs";
@@ -166,6 +167,13 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     return jsonError(409, `교재 키가 다릅니다 (교재: ${book.canonical_key}, 원고: ${batch.canonical_key}).`);
   }
 
+  // 다른 교재 문항에 연결된 행이 남아 있어도 여기서 반드시 분리한 뒤 반영
+  try {
+    await separateForeignMatches(db, batch, targetBookId);
+  } catch (e: any) {
+    return jsonError(500, e?.message || "대기실 연결 정리 실패");
+  }
+
   const { data: items, error: itemErr } = await db
     .from("question_ingest_staging")
     .select("*")
@@ -211,9 +219,8 @@ export async function POST(req: NextRequest, ctx: Ctx) {
   }
 
   // 연결 대상 기존 문항 정보
-  const linkIds = Array.from(
-    new Set(rows.filter((r: any) => r.matched_question_id).map((r: any) => String(r.matched_question_id)))
-  );
+  const referenceId = (r: any) => String(r.matched_question_id || asObject(r.audit_flags).compare_question_id || "");
+  const linkIds = Array.from(new Set(rows.map(referenceId).filter(Boolean)));
   const existingMap = new Map<string, any>();
   if (linkIds.length) {
     for (let i = 0; i < linkIds.length; i += 200) {
@@ -236,6 +243,21 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     }
   }
 
+  // '같은 문제로 연결'할 비교 문항은 빈 정답·풀이·분류를 물려주기 위해 전체 칸을 읽는다
+  const sameQuestionMap = new Map<string, any>();
+  const sameIds = Array.from(
+    new Set(
+      rows
+        .filter((r: any) => r.decision === "CREATE_NEW" && asObject(r.audit_flags).link_same_question === true)
+        .map(referenceId)
+        .filter(Boolean)
+    )
+  );
+  for (let i = 0; i < sameIds.length; i += 80) {
+    const { data } = await db.from("question_db").select("*").in("question_id", sameIds.slice(i, i + 80));
+    for (const q of data || []) sameQuestionMap.set(String(q.question_id), q);
+  }
+
   const bookTitle = String(book.title || "");
   const batchSlidePlans = asObject(stats0.board_slide_plans);
   const batchImageScales = asObject(stats0.board_image_scales);
@@ -249,6 +271,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
   const result = {
     linked: 0,
     created: 0,
+    same_linked: 0,
     revisions: 0,
     skipped: 0,
     content_updated: 0,
@@ -259,6 +282,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     non_problems_skipped: stagedNps.length - includedNps.length,
   };
   const failed: Array<{ staging_id: number; placement_key: string; error: string }> = [];
+  const warnings: string[] = [];
   const now = new Date().toISOString();
 
   for (const r of rows) {
@@ -275,6 +299,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
     let finalQid = "";
     let finalAnswer: string | null = null;
     let finalQuestion: string | null = null;
+    let sameQuestion: any = null;
 
     if (r.decision === "LINK_EXISTING") {
       const qid = String(r.matched_question_id || "");
@@ -308,7 +333,14 @@ export async function POST(req: NextRequest, ctx: Ctx) {
         changedList.length > 0 &&
         changedList.every((c: string) => c === "그림");
 
-      if (!createdHere && flags.content_changed === true && !onlyImageChanged) {
+      // 자동 비교가 다른 교재 문항 기준이었으면, 이 초안의 문항과 원고가 다른지 직접 확인
+      const compact = (v: unknown) => upgradeLatexFracToDfrac(String(v ?? "")).replace(/\s+/g, "");
+      const differsFromOwn =
+        Boolean(flags.relinked_from) &&
+        ((Boolean(compact(normalized.question)) && compact(normalized.question) !== compact(ex.question)) ||
+          (Boolean(compact(normalized.answer)) && compact(normalized.answer) !== compact(ex.answer)));
+
+      if (!createdHere && (differsFromOwn || (flags.content_changed === true && !onlyImageChanged))) {
         if (ex.content_locked === true) {
           fail("학생 기록·출간본에 연결된 잠긴 문항이라 내용을 바꿀 수 없습니다. '개편 문항으로 등록'을 선택하세요.");
           continue;
@@ -414,7 +446,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       if (!createdHere) result.linked++;
     } else if (r.decision === "CREATE_NEW" || r.decision === "CREATE_REVISION") {
       const isRevision = r.decision === "CREATE_REVISION";
-      const legacyId = String(r.matched_question_id || "");
+      const legacyId = referenceId(r);
       if (isRevision && !existingMap.has(legacyId)) {
         fail("개편 기준이 되는 기존 문항이 DB에 없습니다.");
         continue;
@@ -427,6 +459,8 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       if (!row.item_id) {
         row.item_id = resolveSyncedItemId(row, payload);
       }
+      sameQuestion = !isRevision && flags.link_same_question === true ? sameQuestionMap.get(legacyId) || null : null;
+      if (sameQuestion) inheritFromSameQuestion(row, sameQuestion);
       delete row.content_hash;
       const e = await insertQuestion(db, row);
       if (e) {
@@ -449,6 +483,11 @@ export async function POST(req: NextRequest, ctx: Ctx) {
         result.revisions++;
       } else {
         result.created++;
+        if (sameQuestion) {
+          const linkErr = await linkSameQuestion(db, newId, legacyId, staff.name, `원고 검수 반영 (batch ${batchId.slice(0, 8)})`);
+          if (linkErr) warnings.push(`${placementKey} 같은 문제 연결 실패: ${linkErr}`);
+          else result.same_linked++;
+        }
       }
       // 재실행 시 중복 생성 방지: 이 행은 이제 '방금 만든 문항에 연결'로 기록
       await db
@@ -489,7 +528,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
       itemGapsInjected = true;
     }
 
-    const linkedEx = r.decision === "LINK_EXISTING" ? existingMap.get(finalQid) : null;
+    const linkedEx = r.decision === "LINK_EXISTING" ? existingMap.get(finalQid) : sameQuestion;
     const tqPayload: Record<string, any> = {
       book_id: targetBookId,
       page_number: placedPageNum,
@@ -656,7 +695,6 @@ export async function POST(req: NextRequest, ctx: Ctx) {
 
   // 이번 원고에서 사라진 옛 수록(이전 업로드 배치가 만든 것만) 정리 — 실패가 없을 때만
   let staleRemoved = 0;
-  const warnings: string[] = [];
   if (failed.length === 0) {
     const { data: tqAll } = await db
       .from("textbook_question")

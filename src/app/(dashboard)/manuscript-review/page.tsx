@@ -11,7 +11,11 @@ import {
   DECISIONS,
   DECISION_LABEL,
   MATCH_STATUS_LABEL,
+  OWN_LINK_LABEL,
+  SEPARATE_LINK_LABEL,
   describeCanonicalKey,
+  differsFromMatch,
+  matchCandidates,
   type Decision,
   type MatchStatus,
 } from "@/lib/manuscriptIngestShared";
@@ -79,6 +83,20 @@ async function api(path: string, init?: RequestInit) {
   }
   if (!res.ok && !body?.error) body.error = `서버 오류 (${res.status})`;
   return { ok: res.ok, status: res.status, body };
+}
+
+/** 검수 카드에 표시할 기존 문항: 이 초안의 문항이거나, 다른 교재에서 찾은 비교 문항 */
+function referenceIdOf(it: Item, picks: Record<number, string>): string {
+  return String(picks[it.staging_id] || it.matched_question_id || it.audit_flags?.compare_question_id || "");
+}
+
+/** 다른 교재의 문항인지 (합치지 않고 '같은 문제' 연결만 가능) */
+function isOtherBook(it: Item, refId: string): boolean {
+  return Boolean(refId) && refId !== String(it.matched_question_id || "");
+}
+
+function canLink(it: Item, refId: string): boolean {
+  return Boolean(refId) && !(isOtherBook(it, refId) && differsFromMatch(it.audit_flags, refId));
 }
 
 function shortText(s: unknown, n = 260) {
@@ -165,7 +183,10 @@ export default function ManuscriptReviewPage() {
 
   const matchedMap = useMemo(() => new Map((detail?.matched || []).map((q: any) => [String(q.question_id), q])), [detail]);
 
-  const effectiveDecision = (it: Item): Decision => localDecisions[it.staging_id] || it.decision;
+  // '새 문항 + 같은 문제 연결'은 CREATE_NEW 와 연결 표시로 저장되므로 화면에서는 연결 선택지로 보여 준다
+  const effectiveDecision = (it: Item): Decision =>
+    localDecisions[it.staging_id] ||
+    (it.decision === "CREATE_NEW" && it.audit_flags?.link_same_question ? "LINK_EXISTING" : it.decision);
 
   const nonProblems: Item[] = useMemo(() => {
     const arr = detail?.batch?.stats?.non_problems;
@@ -264,7 +285,9 @@ export default function ManuscriptReviewPage() {
       if (effectiveDecision(it) !== "PENDING") continue;
       if ((f.audit_errors || []).length > 0) continue; // 감사 오류는 직접 확인
       if (!DECISIONS.includes(sug) || sug === "PENDING") continue;
-      if ((sug === "LINK_EXISTING" || sug === "CREATE_REVISION") && !(localPicks[it.staging_id] || it.matched_question_id)) continue;
+      const refId = referenceIdOf(it, localPicks);
+      if (sug === "CREATE_REVISION" && !refId) continue;
+      if (sug === "LINK_EXISTING" && !canLink(it, refId)) continue;
       next[it.staging_id] = sug;
       n++;
     }
@@ -275,17 +298,21 @@ export default function ManuscriptReviewPage() {
   const fillRemainingAsNew = () => {
     const next: Record<number, Decision> = { ...localDecisions };
     let n = 0;
+    let linked = 0;
     for (const it of detail?.items || []) {
       const f = it.audit_flags || {};
       if (effectiveDecision(it) !== "PENDING") continue;
       if ((f.audit_errors || []).length > 0) continue; // 감사 오류 문항만 직접 확인
-      next[it.staging_id] = "CREATE_NEW";
+      // 이미 같은 문제로 확인된 문항은 연결도 남긴다 (이 초안의 기존 문항이면 그 문항에 반영)
+      const same = f.suggested_decision === "LINK_EXISTING" && canLink(it, referenceIdOf(it, localPicks));
+      if (same) linked++;
+      next[it.staging_id] = same ? "LINK_EXISTING" : "CREATE_NEW";
       n++;
     }
     setLocalDecisions(next);
     setMessage(
       n
-        ? `⚡ 남은 미결정 ${n}건을 모두 '새 문항으로 등록'으로 채웠습니다. '결정 저장'을 누른 뒤 초안 교재에 반영하세요.`
+        ? `⚡ 남은 미결정 ${n}건을 모두 채웠습니다 (같은 문제로 연결 ${linked}건 포함). 다른 교재 문항과 합치지 않습니다. '결정 저장'을 누른 뒤 초안 교재에 반영하세요.`
         : "새 문항으로 채울 미결정 문항이 없습니다."
     );
   };
@@ -427,10 +454,10 @@ export default function ManuscriptReviewPage() {
     if (!detail || targetItems.length === 0) return;
     const decisionsPayload = targetItems.map((it) => {
       if (cut) return { staging_id: Number(it.staging_id), decision: "SKIP" };
-      const picked = localPicks[it.staging_id] || it.matched_question_id;
+      const wasLinked = Boolean(it.matched_question_id) || it.audit_flags?.link_same_question === true;
       return {
         staging_id: Number(it.staging_id),
-        decision: picked ? "LINK_EXISTING" : "CREATE_NEW",
+        decision: wasLinked ? "LINK_EXISTING" : "CREATE_NEW",
       };
     });
     setBusy(true);
@@ -459,7 +486,7 @@ export default function ManuscriptReviewPage() {
       setMessage("❌ 반영할 초안 교재를 먼저 지정하세요.");
       return;
     }
-    if (!window.confirm("검수 결정대로 초안 교재에 반영할까요?\n(잠긴 문항은 바뀌지 않고, 개편 문항은 새로 만들어집니다)")) return;
+    if (!window.confirm("검수 결정대로 초안 교재에 반영할까요?\n(다른 교재의 문항은 바뀌지 않습니다. 같은 문제도 새 문항으로 등록하고 연결만 남깁니다)")) return;
     setBusy(true);
     const r = await api(`/api/manuscript-ingest/batches/${detail.batch.batch_id}/apply`, { method: "POST", body: JSON.stringify({}) });
     setBusy(false);
@@ -490,8 +517,9 @@ export default function ManuscriptReviewPage() {
       /* ignore storage errors */
     }
     setMessage(
-      `${failed.length ? "⚠️" : "✅"} 반영 결과: 연결 ${res.linked || 0} · 신규 ${res.created || 0} · 개편 ${res.revisions || 0} · 내용갱신 ${res.content_updated || 0} · 그림교체 ${res.image_updated || 0} · 분류갱신 ${res.taxonomy_updated || 0} · 제외 ${res.skipped || 0} · 비문항(question_db_n) ${res.non_problems_upserted || 0} · 옛 수록 정리 ${res.stale_removed || 0}` +
-        (failed.length ? ` | 실패 ${failed.length}건: ${failed.slice(0, 3).map((f: any) => `${f.placement_key} ${f.error}`).join(" / ")}` : "")
+      `${failed.length ? "⚠️" : "✅"} 반영 결과: 기존 초안 문항 ${res.linked || 0} · 신규 ${res.created || 0}(같은 문제 연결 ${res.same_linked || 0}) · 개편 ${res.revisions || 0} · 내용갱신 ${res.content_updated || 0} · 그림교체 ${res.image_updated || 0} · 분류갱신 ${res.taxonomy_updated || 0} · 제외 ${res.skipped || 0} · 비문항(question_db_n) ${res.non_problems_upserted || 0} · 옛 수록 정리 ${res.stale_removed || 0}` +
+        (failed.length ? ` | 실패 ${failed.length}건: ${failed.slice(0, 3).map((f: any) => `${f.placement_key} ${f.error}`).join(" / ")}` : "") +
+        (r.body.warnings?.length ? ` | 주의 ${r.body.warnings.length}건: ${r.body.warnings.slice(0, 3).join(" / ")}` : "")
     );
     loadBatches();
     loadDetail(detail.batch.batch_id);
@@ -508,7 +536,7 @@ export default function ManuscriptReviewPage() {
         <div className="mb-4">
         <h1 className="text-2xl font-black text-slate-800">📥 집필 원고 검수</h1>
         <p className="text-sm text-slate-500 mt-1">
-          집필자가 업로더로 올린 원고를 기존 문제은행과 비교합니다. 학생 기록이 있는 문항은 바뀌지 않으며, 바뀐 문항은 &lsquo;개편 문항&rsquo;으로 새로 등록됩니다.
+          집필자가 업로더로 올린 원고를 기존 문제은행과 비교합니다. 다른 교재(구판·MAX·PRO)에 같은 문제가 있어도 합치지 않고, 새 문항으로 등록한 뒤 &lsquo;같은 문제&rsquo;로 연결만 해 둡니다.
         </p>
       </div>
 
@@ -707,9 +735,9 @@ export default function ManuscriptReviewPage() {
                           className="px-3 py-1 text-sm rounded bg-sky-100 text-sky-800 font-bold"
                           onClick={fillRemainingAsNew}
                           disabled={busy}
-                          title="감사 오류가 없는 나머지 미결정 문항들을 한 번에 '새 문항으로 등록'으로 선택합니다."
+                          title="감사 오류가 없는 나머지 미결정 문항을 한 번에 새 문항으로 등록합니다. 같은 문제로 추천된 문항은 연결도 함께 남깁니다."
                         >
-                          미결정 → 새 문항 일괄
+                          모두 새 문항으로
                         </button>
                       )}
                       <button className="px-3 py-1 text-sm rounded bg-indigo-600 text-white font-bold disabled:opacity-50" onClick={saveDecisions} disabled={busy || counts.dirty === 0}>결정 저장{counts.dirty ? ` (${counts.dirty})` : ""}</button>
@@ -841,10 +869,11 @@ export default function ManuscriptReviewPage() {
                   const it = entry.it;
                   const p = it.payload || {};
                   const f = it.audit_flags || {};
-                  const pickedId = localPicks[it.staging_id] || it.matched_question_id;
+                  const pickedId = referenceIdOf(it, localPicks);
+                  const otherBook = isOtherBook(it, pickedId);
                   const mq = pickedId ? matchedMap.get(String(pickedId)) : null;
                   const dec = effectiveDecision(it);
-                  const cands: any[] = [...(f.candidates || []), ...(f.similar_candidates || [])];
+                  const cands: any[] = matchCandidates(f);
                   const needsPick = it.match_status === "CONFLICT" || (it.match_status === "NEW" && cands.length > 0);
                   return (
                     <div key={it.staging_id} className={`bg-white rounded-xl border p-3 ${dec === "PENDING" ? "border-amber-300" : "border-slate-200"}`}>
@@ -898,8 +927,8 @@ export default function ManuscriptReviewPage() {
                           onChange={(e) => setLocalDecisions((prev) => ({ ...prev, [it.staging_id]: e.target.value as Decision }))}
                         >
                           {DECISIONS.map((d) => (
-                            <option key={d} value={d} disabled={(d === "LINK_EXISTING" || d === "CREATE_REVISION") && !pickedId}>
-                              {DECISION_LABEL[d]}{f.suggested_decision === d && d !== "PENDING" ? " (추천)" : ""}
+                            <option key={d} value={d} disabled={(d === "CREATE_REVISION" && !pickedId) || (d === "LINK_EXISTING" && !canLink(it, pickedId))}>
+                              {d === "LINK_EXISTING" ? (otherBook ? SEPARATE_LINK_LABEL : pickedId ? OWN_LINK_LABEL : DECISION_LABEL[d]) : DECISION_LABEL[d]}{f.suggested_decision === d && d !== "PENDING" ? " (추천)" : ""}
                             </option>
                           ))}
                         </select>
@@ -986,7 +1015,7 @@ export default function ManuscriptReviewPage() {
                           )}
                         </div>
                         <div className="rounded-lg bg-slate-50 p-2">
-                          <div className="text-[11px] font-black text-emerald-700 mb-1">기존 문항 {mq ? `· ${mq.book_name || ""}` : ""}</div>
+                          <div className="text-[11px] font-black text-emerald-700 mb-1">{otherBook ? "다른 교재의 문항 (합치지 않음)" : "기존 문항"} {mq ? `· ${mq.book_name || ""}` : ""}</div>
                           {mq ? (
                             <>
                               <div className="text-[13px] text-slate-700 whitespace-pre-wrap">{shortText(mq.question, 400)}</div>

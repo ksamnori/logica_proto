@@ -240,6 +240,16 @@ export function normalizeProblemRecord(
   };
 }
 
+/**
+ * 개편본으로 새로 만드는 문항의 교재 이름. 초안에서 고친 문항이 구판 이름을 물려받으면
+ * 출간된 개정판으로 취급되어 구판 문항이 숨겨지므로, 초안에서는 초안 교재 이름을 쓴다.
+ */
+export async function resolveRevisionBookTitle(db: any, bookId: string | null | undefined, fallback: string): Promise<string> {
+  if (!bookId) return fallback;
+  const { data } = await db.from("textbook").select("title, edition_status").eq("book_id", bookId).maybeSingle();
+  return data?.edition_status === "DRAFT" && data.title ? String(data.title) : fallback;
+}
+
 export function sanitizeSlideGroupMatrix(raw: unknown): string[][] | null {
   if (!Array.isArray(raw) || raw.length === 0) return null;
   const out: string[][] = [];

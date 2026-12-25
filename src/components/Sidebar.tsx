@@ -117,7 +117,7 @@ export default function Sidebar() {
     if (displayRole === 'GUEST' && path === '/ta-tools') return false;
 
     // 최고관리자(SUPER_ADMIN) 전용 메뉴: 원장·부원장·게스트 포함 타 직급 원천 차단
-    if (path === '/manuscript-review' || path === '/board-preview' || path === '/taxonomy-workbench' || path === '/clinic-pad-preview') {
+    if (path === '/manuscript-review' || path === '/board-preview' || path === '/taxonomy-workbench' || path === '/clinic-pad-preview' || path === '/edition-link' || path === '/draft-merge') {
       return strictSuperAdmin;
     }
     
@@ -164,7 +164,7 @@ export default function Sidebar() {
   const MenuItem = ({ path, linkTo, label, desc, full = false }: { path: string, linkTo?: string, label: string, desc?: string, full?: boolean }) => {
     const active = pathname === (linkTo || path) || pathname.startsWith((linkTo || path) + "/");
     const disabled = !canAccess(path);
-    const isFactory = ['/factory-dashboard', '/pdf-parser', '/mapper', '/taxonomy-editor', '/taxonomy-workbench', '/twin-review', '/recent-questions', '/question-edit-history', '/twin-manager', '/qdb-upload', '/manuscript-review', '/board-preview', '/book-upload', '/competency-mapper', '/contest-db', '/question-disputes', '/clinic-pad-preview'].includes(path);
+    const isFactory = ['/factory-dashboard', '/pdf-parser', '/mapper', '/taxonomy-editor', '/taxonomy-workbench', '/twin-review', '/recent-questions', '/question-edit-history', '/twin-manager', '/qdb-upload', '/manuscript-review', '/board-preview', '/book-upload', '/competency-mapper', '/contest-db', '/question-disputes', '/clinic-pad-preview', '/edition-link', '/draft-merge'].includes(path);
 
     const baseClass = `flex flex-col items-center justify-center px-1.5 py-2 rounded-xl transition-all border relative overflow-hidden whitespace-nowrap ${full ? 'col-span-2' : 'col-span-1'}`;
 
@@ -245,7 +245,7 @@ export default function Sidebar() {
     exam: ['/exam-list', '/admission'],
     desk: ['/admin-dashboard', '/consultation', '/supervisor', '/billing', '/unpaid', '/shop-admin', '/print-center'],
     ta: ['/clinic/ta'],
-    factory: ['/factory-dashboard', '/pdf-parser', '/taxonomy-editor', '/taxonomy-workbench', '/twin-review', '/recent-questions', '/question-edit-history', '/twin-manager', '/mapper', '/competency-mapper', '/book-upload', '/qdb-upload', '/manuscript-review', '/board-preview', '/contest-db', '/question-disputes', '/clinic-pad-preview'],
+    factory: ['/factory-dashboard', '/pdf-parser', '/taxonomy-editor', '/taxonomy-workbench', '/twin-review', '/recent-questions', '/question-edit-history', '/twin-manager', '/mapper', '/competency-mapper', '/book-upload', '/qdb-upload', '/manuscript-review', '/board-preview', '/contest-db', '/question-disputes', '/clinic-pad-preview', '/edition-link', '/draft-merge'],
     owner: ['/seat-layout-editor', '/clinic-pad-registry', '/permission', '/instructor', '/academy-info'],
   };
   const sectionHasCurrent = (id: string) => (SECTION_PATHS[id] || []).some(p => pathname === p || pathname.startsWith(p + "/"));
@@ -346,7 +346,7 @@ export default function Sidebar() {
           <MenuItem path="/ta-tools" linkTo="/clinic/ta/pad" label="조교 전용 페이지로 이동" full />
         </>)}
 
-        {renderSection("factory", "LOGICA Factory", strictSuperAdmin ? 13 : 9, <>
+        {renderSection("factory", "LOGICA Factory", strictSuperAdmin ? 15 : 9, <>
           <MenuItem path="/factory-dashboard" label="DB 통계 대시보드" full />
           <MenuItem path="/question-disputes" label="🚩 문항 오류 제보 관리" full />
           <MenuItem path="/pdf-parser" label="PDF 문항 추출기" full />
@@ -360,6 +360,8 @@ export default function Sidebar() {
             <>
               <MenuItem path="/taxonomy-workbench" label="🧭 분류 정밀 워크벤치" full />
               <MenuItem path="/manuscript-review" label="집필 원고 검수" full />
+              <MenuItem path="/draft-merge" label="🧩 MAX·PRO 합치기 미리보기" full />
+              <MenuItem path="/edition-link" label="🔗 구판·초안 연결" full />
               <MenuItem path="/board-preview" label="🖥️ 전자칠판 가로 재배치 (임시)" full />
               <MenuItem path="/clinic-pad-preview" label="📱 클리닉패드 미리보기" full />
             </>

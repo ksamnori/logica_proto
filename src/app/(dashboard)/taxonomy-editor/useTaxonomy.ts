@@ -1,4 +1,5 @@
 // src/app/(dashboard)/taxonomy-editor/useTaxonomy.ts
+import { ACADEMY_BANK_BOOK_NAME, assignToAcademyBank } from "@/lib/academyBank";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
@@ -206,12 +207,21 @@ export const isExcludedDiagnosticBookName = (name?: any): boolean => {
   return isConfidentialExamText(name);
 };
 
+// 개정 초안에서 대량 복제한 분기별 묶음('문제은행 (27Q1)' 등)은 에디터 목록·문항·쌍둥이 트리에서 모두 숨긴다
+const isDraftCloneBankName = (name?: any): boolean =>
+  /^문제은행\s*\(\s*27/.test(String(name ?? "").normalize("NFC").trim());
+
 export const isExcludedEditorBookName = (name?: any, lineage?: any): boolean => {
-  return isConfidentialExamText(name) || isDraftEditionBookName(name, lineage);
+  return isConfidentialExamText(name) || isDraftCloneBankName(name) || isDraftEditionBookName(name, lineage);
 };
 
 export const isExcludedDiagnosticQuestionRow = (q: any, lineage?: any): boolean => {
-  if (isConfidentialQuestionObj(q) || isDraftEditionQuestionRow(q, lineage)) {
+  if (
+    isConfidentialQuestionObj(q) ||
+    isDraftCloneBankName(q?.book_name) ||
+    isDraftCloneBankName(q?.source_book_name) ||
+    isDraftEditionQuestionRow(q, lineage)
+  ) {
     return true;
   }
   const bundle = resolveCanonicalBookBundle(q);
@@ -759,7 +769,7 @@ export function useTaxonomy() {
         fetchAllowedDerivedBankQuestionIds(supabase),
       ]);
 
-      const rawQbRows = shardArrays.flat();
+      const rawQbRows = shardArrays.flat().filter((q: any) => !isExcludedEditorBookName(q?.book_name));
       const qbRows = allowedDerivedIds
         ? rawQbRows.filter((q: any) => {
             if (!q) return false;
@@ -1559,11 +1569,12 @@ export function useTaxonomy() {
         body: JSON.stringify({ action: "invalidate_workbooks_cache" }),
       }).catch(() => {});
 
-      alert(`✅ [${trimmedTargetBook}] 교재로 문항이 복제되었습니다!`);
+      const savedBook = String(json.savedBookName || trimmedTargetBook);
+      alert(`✅ [${savedBook}]에 문항이 복제되었습니다!`);
       setIsCloneModalOpen(false);
       
-      if (trimmedTargetBook === selectedBook) fetchQuestions(); 
-      else appendWorkbooksToCache([trimmedTargetBook], true); 
+      if (savedBook === selectedBook) fetchQuestions(); 
+      else appendWorkbooksToCache([savedBook], true); 
     } catch (e: any) { alert("복제 실패: " + e.message); } finally { setIsLoading(false); }
   };
 
@@ -1968,8 +1979,8 @@ export function useTaxonomy() {
 
     setIsGeneratingTwins(false);
     setGeneratedTwins([]);
-    setTwinTargetBook("문제은행 (파생)");
-    setSimilarTargetBook("문제은행 (파생)");
+    setTwinTargetBook(ACADEMY_BANK_BOOK_NAME);
+    setSimilarTargetBook(ACADEMY_BANK_BOOK_NAME);
     setIsTwinModalOpen(true);
   };
 
@@ -1999,8 +2010,8 @@ export function useTaxonomy() {
     setGeneratedTwins([]);
 
     if (!isTwinModalOpen) {
-      setTwinTargetBook("문제은행 (파생)");
-      setSimilarTargetBook("문제은행 (파생)");
+      setTwinTargetBook(ACADEMY_BANK_BOOK_NAME);
+      setSimilarTargetBook(ACADEMY_BANK_BOOK_NAME);
       setIsTwinModalOpen(true);
     }
 
@@ -2226,9 +2237,9 @@ export function useTaxonomy() {
       const twinInserts: any[] = [];
       for (const twin of selectedTwinsToSave) {
         const rawTargetBook = twin.question_type === '유사' ? similarTargetBook : twinTargetBook;
-        const targetBook = String(rawTargetBook || '문제은행 (파생)')
+        const targetBook = String(rawTargetBook || ACADEMY_BANK_BOOK_NAME)
           .replace(/\s*(?:쌍둥이|유사|TWIN|SIMILAR)\s*$/i, '')
-          .trim() || '문제은행 (파생)';
+          .trim() || ACADEMY_BANK_BOOK_NAME;
         const newQId = generateUUID();
 
         // 🌟 새로 생성된 SVG 도형/그래프/삽화 코드가 있으면 고해상도 이미지로 렌더링 후 Supabase Storage에 자동 업로드!
@@ -2316,13 +2327,14 @@ export function useTaxonomy() {
 
       // 서버 액션(SERVICE_ROLE_KEY + 권한 검증 + 감사 이력 기록)으로 question_db 및 textbook_question 일괄 저장
       const srvSave = await saveTwinsServerAction(twinInserts);
-      const uniqueBooks = Array.from(new Set(twinInserts.map((q) => q.source_book_name)));
+      const savedTwins = twinInserts.map((q) => assignToAcademyBank(q, q.book_name));
+      const uniqueBooks = [ACADEMY_BANK_BOOK_NAME];
       if (!srvSave.success) {
         throw new Error(srvSave.error || "쌍둥이/유사 문항 저장에 실패했습니다.");
       }
 
       // 🌟 저장 즉시 좌측 트리(부모의 자식/형제 목록)에 새로 생성된 문항들이 바로 반영되도록 상태 업데이트
-      setQuestions(prev => sortQuestionsList([...prev, ...twinInserts]));
+      setQuestions(prev => sortQuestionsList([...prev, ...savedTwins]));
 
       alert(`✅ 선택된 ${selectedTwinsToSave.length}개의 문항이 성공적으로 저장되었습니다!`);
       setIsTwinModalOpen(false);

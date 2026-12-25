@@ -6,6 +6,7 @@
 // - 3단계 사람 검수(1차/2차/3차): DB에 is_human_verified=true 인 문항은 기본 '1차 통과(검수자: 시스템)'로 해석하며,
 //   1·2·3차 검수 시 로그인한 교직원의 실명과 일시를 기록합니다.
 
+import { ACADEMY_BANK_BOOK_NAME, isAcademyBankBookName } from "@/lib/academyBank";
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
@@ -519,8 +520,8 @@ export async function POST(req: NextRequest) {
         question_id: newQid,
         parent_question_id: null,
         source_question_id: rootSourceId,
-        book_name: "문제은행 (파생)",
-        source_book_name: "문제은행 (파생)",
+        book_name: ACADEMY_BANK_BOOK_NAME,
+        source_book_name: ACADEMY_BANK_BOOK_NAME,
         detected_page_num: srcRow.detected_page_num || 0,
         final_printed_page: origPage ? String(origPage) : null,
         question_number: cleanQNum,
@@ -657,7 +658,7 @@ export async function POST(req: NextRequest) {
 
     const db = authRes.actor.db;
     const isSelectedBookItselfCompanion =
-      COMPANION_TWIN_BOOK_SUFFIX_RE.test(rawTargetBook) || rawTargetBook === "문제은행 (파생)";
+      COMPANION_TWIN_BOOK_SUFFIX_RE.test(rawTargetBook) || rawTargetBook === "문제은행 (파생)" || isAcademyBankBookName(rawTargetBook);
 
     // 1) 좌측 원본 교재 문항 및 수록 정보 조회
     const [bookRows, sourceBookRows, tbRes, lineageInfo] = await Promise.all([

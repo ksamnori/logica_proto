@@ -53,6 +53,7 @@ import {
   parsePageInt,
   sortPreviewProblems,
   normalizeProblemRecord,
+  resolveRevisionBookTitle,
   sanitizeSlideGroupMatrix,
   sanitizeImageScalesMap,
   sanitizeItemGapsMap,
@@ -498,7 +499,11 @@ export async function handleSplitIntoSubproblems(ctx: BoardPreviewPatchContext) 
 
     // (A) question_db 반영 (이미 적재된 문항인 경우)
     if (qRow) {
-      const bookTitleStr = String(qRow.book_name || qRow.source_book_name || rawMeta.book_name || "").trim();
+      const bookTitleStr = await resolveRevisionBookTitle(
+        db,
+        bookId,
+        String(qRow.book_name || qRow.source_book_name || rawMeta.book_name || "").trim()
+      );
       let otherBookUses = false;
       if (bookId) {
         const { data: otherTqs } = await db

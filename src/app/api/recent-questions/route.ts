@@ -2,6 +2,7 @@
 // 새로 생성한(AI 쌍둥이·유사 / 수동 잘라 넣기) 또는 새로 추가·복제한 문항들을 최신순으로 조회하고,
 // 각 문항의 원본 출처 문항(텍스트 + 이미지)을 자동 매칭·하이드레이션하여 함께 반환하는 전용 API
 
+import { ACADEMY_BANK_BOOK_NAME, isAcademyBankBookName } from "@/lib/academyBank";
 import { NextRequest, NextResponse } from "next/server";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { authenticateQuestionActor } from "@/lib/questionMutationAuditServer";
@@ -293,7 +294,7 @@ function classifyRecentQuestion(
     genBy === "MANUAL" ||
     genBy === "HUMAN" ||
     hint.fromLegacyStringTag ||
-    ((deriv || bookName === "문제은행 (파생)") && hasManualCropFilename(row))
+    ((deriv || bookName === "문제은행 (파생)" || isAcademyBankBookName(bookName)) && hasManualCropFilename(row))
   ) {
     const suffix = hint.twinKind ? ` (${hint.twinKind})` : "";
     return {
@@ -534,7 +535,7 @@ export async function GET(req: NextRequest) {
       db
         .from("question_db")
         .select<string, any>(selectCols)
-        .eq("book_name", "문제은행 (파생)")
+        .in("book_name", ["문제은행 (파생)", ACADEMY_BANK_BOOK_NAME])
         .order("created_at", { ascending: false, nullsFirst: false })
         .limit(500),
       db

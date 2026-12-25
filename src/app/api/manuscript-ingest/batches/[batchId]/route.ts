@@ -4,8 +4,9 @@
 
 import { NextRequest, NextResponse } from "next/server";
 import { MANUSCRIPT_BUCKET, verifyQuestionBankStaff } from "@/lib/questionBankStaffGuard";
-import { DECISIONS, type Decision } from "@/lib/manuscriptIngestShared";
+import { DECISIONS, differsFromMatch, matchCandidates, type Decision } from "@/lib/manuscriptIngestShared";
 import { INGEST_REVIEW_MENUS, INGEST_UPLOAD_MENUS, jsonError, loadBatch } from "@/lib/manuscriptIngestServer";
+import { separateForeignMatches } from "@/lib/manuscriptSeparateServer";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,6 +27,12 @@ export async function GET(req: NextRequest, ctx: Ctx) {
   const { batch, error, status } = await loadBatch(db, batchId);
   if (!batch) return jsonError(status, error || "배치 없음");
 
+  try {
+    await separateForeignMatches(db, batch);
+  } catch (e: any) {
+    return jsonError(500, e?.message || "대기실 연결 정리 실패");
+  }
+
   const { data: items, error: itemErr } = await db
     .from("question_ingest_staging")
     .select("*")
@@ -37,11 +44,8 @@ export async function GET(req: NextRequest, ctx: Ctx) {
   const ids = new Set<string>();
   for (const it of items || []) {
     if (it.matched_question_id) ids.add(String(it.matched_question_id));
-    const cands = it.audit_flags ? [
-      ...(Array.isArray(it.audit_flags.candidates) ? it.audit_flags.candidates : []),
-      ...(Array.isArray(it.audit_flags.similar_candidates) ? it.audit_flags.similar_candidates : []),
-    ] : [];
-    for (const c of cands.slice(0, 8)) if (c?.question_id) ids.add(String(c.question_id));
+    if (it.audit_flags?.compare_question_id) ids.add(String(it.audit_flags.compare_question_id));
+    for (const c of matchCandidates(it.audit_flags).slice(0, 8)) ids.add(String(c.question_id));
   }
   let matched: any[] = [];
   if (ids.size) {
@@ -158,6 +162,12 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
     return jsonError(409, `검수 대기(REVIEW) 또는 초안 반영(APPLIED·DRAFT) 배치만 수정할 수 있습니다. (현재: ${batch.status})`);
   }
 
+  try {
+    await separateForeignMatches(db, batch);
+  } catch (e: any) {
+    return jsonError(500, e?.message || "대기실 연결 정리 실패");
+  }
+
   // 대상 초안 교재 지정
   if (body?.target_book_id !== undefined) {
     const tbId = body.target_book_id === null ? null : String(body.target_book_id).trim();
@@ -186,7 +196,7 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
   if (ids.length) {
     const { data: rows, error: rErr } = await db
       .from("question_ingest_staging")
-      .select("staging_id, matched_question_id")
+      .select("staging_id, matched_question_id, audit_flags")
       .eq("batch_id", batchId)
       .in("staging_id", ids);
     if (rErr) return jsonError(500, rErr.message);
@@ -195,9 +205,10 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
 
   const rejected: Array<{ staging_id: number; reason: string }> = [];
   const byDecision = new Map<Decision, number[]>();
+  const linkFlagUpdates: Array<{ staging_id: number; audit_flags: Record<string, any> }> = [];
   for (const d of decisions) {
     const sid = Number(d.staging_id);
-    const dec = String(d.decision || "").toUpperCase() as Decision;
+    let dec = String(d.decision || "").toUpperCase() as Decision;
     const row = rowsById.get(sid);
     if (!row) {
       rejected.push({ staging_id: sid, reason: "이 배치의 문항이 아닙니다." });
@@ -207,15 +218,43 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
       rejected.push({ staging_id: sid, reason: `알 수 없는 결정: ${d.decision}` });
       continue;
     }
-    if ((dec === "LINK_EXISTING" || dec === "CREATE_REVISION") && !row.matched_question_id) {
+    const flags: Record<string, any> = row.audit_flags || {};
+    const compareId = row.matched_question_id ? "" : String(flags.compare_question_id || "");
+    if ((dec === "LINK_EXISTING" || dec === "CREATE_REVISION") && !row.matched_question_id && !compareId) {
       rejected.push({ staging_id: sid, reason: "연결할 기존 문항이 없습니다. (새 문항으로 등록을 선택하세요)" });
       continue;
+    }
+    if (appliedDraftBookId && compareId && dec !== "SKIP") {
+      rejected.push({ staging_id: sid, reason: "반영할 때 제외한 문항은 '다시 처리'로 원고를 다시 검수해야 넣을 수 있습니다." });
+      continue;
+    }
+    // 다른 교재 문항에는 합치지 않는다: 새 문항으로 등록하고 '같은 문제' 표시만 남김
+    let linkSame = false;
+    if (dec === "LINK_EXISTING" && compareId) {
+      if (differsFromMatch(flags, compareId)) {
+        rejected.push({ staging_id: sid, reason: "비교 문항과 내용이 달라 같은 문제로 연결할 수 없습니다. (새 문항 또는 개편 문항으로 등록하세요)" });
+        continue;
+      }
+      dec = "CREATE_NEW";
+      linkSame = true;
+    }
+    if (dec !== "SKIP" && Boolean(flags.link_same_question) !== linkSame) {
+      linkFlagUpdates.push({ staging_id: sid, audit_flags: { ...flags, link_same_question: linkSame } });
     }
     if (!byDecision.has(dec)) byDecision.set(dec, []);
     byDecision.get(dec)!.push(sid);
   }
 
   const now = new Date().toISOString();
+  for (let i = 0; i < linkFlagUpdates.length; i += 10) {
+    const saved = await Promise.all(
+      linkFlagUpdates.slice(i, i + 10).map((u) =>
+        db.from("question_ingest_staging").update({ audit_flags: u.audit_flags }).eq("batch_id", batchId).eq("staging_id", u.staging_id)
+      )
+    );
+    const bad = saved.find((r: any) => r.error);
+    if (bad?.error) return jsonError(500, `결정 저장 실패: ${bad.error.message}`);
+  }
   for (const [dec, sids] of byDecision) {
     const { error: e } = await db
       .from("question_ingest_staging")
@@ -321,11 +360,7 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
       .eq("staging_id", sid)
       .maybeSingle();
     const af: any = row?.audit_flags || {};
-    const cands: any[] = [
-      ...(Array.isArray(af.candidates) ? af.candidates : []),
-      ...(Array.isArray(af.similar_candidates) ? af.similar_candidates : []),
-    ];
-    if (!cands.some((c) => String(c?.question_id) === qid)) {
+    if (!matchCandidates(af).some((c) => String(c.question_id) === qid)) {
       rejected.push({ staging_id: sid, reason: "후보 목록에 없는 문항은 고를 수 없습니다." });
       continue;
     }
@@ -334,6 +369,14 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
       .update({ matched_question_id: qid, decided_by: staff.name, decided_at: now })
       .eq("batch_id", batchId)
       .eq("staging_id", sid);
+  }
+  // 고른 문항이 다른 교재 문항이면 비교 문항으로만 남긴다
+  if (picks.length) {
+    try {
+      await separateForeignMatches(db, batch);
+    } catch (e: any) {
+      return jsonError(500, e?.message || "대기실 연결 정리 실패");
+    }
   }
 
   // 검수자가 불필요한 중복·장식 크롭 이미지를 전체 또는 슬롯별(1번/2번 그림)로 제외하거나 되돌릴 때
