@@ -1,5 +1,4 @@
 // src/app/exam/step2/RightPreview.tsx
-import { ACADEMY_BANK_BOOK_NAME } from "@/lib/academyBank";
 import React, { useState, useEffect } from "react";
 import { supabase } from "../../../lib/supabase";
 import {
@@ -437,8 +436,8 @@ export default function RightPreview({ examData }: { examData: any }) {
     setReplaceTwinIdx(0);
 
     const baseBook = getBaseBookName(q);
-    setTwinTargetBook(ACADEMY_BANK_BOOK_NAME);
-    setSimilarTargetBook(ACADEMY_BANK_BOOK_NAME);
+    setTwinTargetBook("문제은행 (파생)");
+    setSimilarTargetBook("문제은행 (파생)");
     setParentBookName("");
     setIsTwinModalOpen(true);
 
@@ -717,9 +716,9 @@ export default function RightPreview({ examData }: { examData: any }) {
       for (const twin of selectedTwinsToSave) {
         const rawTargetBook = twin.question_type === "유사" ? similarTargetBook : twinTargetBook;
         const targetBook =
-          String(rawTargetBook || ACADEMY_BANK_BOOK_NAME)
+          String(rawTargetBook || "문제은행 (파생)")
             .replace(/\s*(?:쌍둥이|유사|TWIN|SIMILAR)\s*$/i, "")
-            .trim() || ACADEMY_BANK_BOOK_NAME;
+            .trim() || "문제은행 (파생)";
         const newQId = generateUUID();
 
         // 새로 생성된 SVG 도형/그래프/삽화 코드가 있으면 고해상도 이미지로 렌더링 후 Supabase Storage에 자동 업로드
@@ -2004,10 +2003,13 @@ export default function RightPreview({ examData }: { examData: any }) {
                         onChange={(e) => setTwinTargetBook(e.target.value)}
                         className="px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-indigo-700 bg-indigo-50 outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm cursor-pointer text-sm"
                       >
-                        <option value={ACADEMY_BANK_BOOK_NAME}>{ACADEMY_BANK_BOOK_NAME}</option>
-                        <option value="주간테스트">학원 · 주간테스트용</option>
-                        <option value="중간테스트">학원 · 중간테스트용</option>
-                        <option value="분기테스트">학원 · 분기테스트용</option>
+                        <option value="문제은행 (파생)">문제은행 (파생)</option>
+                        <option value={`${baseBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제`}>
+                          {baseBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제
+                        </option>
+                        <option value="주간테스트">주간테스트</option>
+                        <option value="중간테스트">중간테스트</option>
+                        <option value="분기테스트">분기테스트</option>
                       </select>
                     </div>
 
@@ -2018,10 +2020,13 @@ export default function RightPreview({ examData }: { examData: any }) {
                         onChange={(e) => setSimilarTargetBook(e.target.value)}
                         className="px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-amber-700 bg-amber-50 outline-none focus:ring-2 focus:ring-amber-500 shadow-sm cursor-pointer text-sm"
                       >
-                        <option value={ACADEMY_BANK_BOOK_NAME}>{ACADEMY_BANK_BOOK_NAME}</option>
-                        <option value="주간테스트">학원 · 주간테스트용</option>
-                        <option value="중간테스트">학원 · 중간테스트용</option>
-                        <option value="분기테스트">학원 · 분기테스트용</option>
+                        <option value="문제은행 (파생)">문제은행 (파생)</option>
+                        <option value={`${baseBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제`}>
+                          {baseBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제
+                        </option>
+                        <option value="주간테스트">주간테스트</option>
+                        <option value="중간테스트">중간테스트</option>
+                        <option value="분기테스트">분기테스트</option>
                       </select>
                     </div>
                   </div>

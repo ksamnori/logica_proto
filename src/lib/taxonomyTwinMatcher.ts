@@ -71,7 +71,7 @@ const ASSESSMENT_BOOK_OR_PDF_RE =
 const EXTRA_BOOK_RE = /(?:추가\s*문제|추가\s*문항|_추가|추가_)/i;
 const COMPANION_TWIN_BUNDLE_RE = /\s+(?:쌍둥이|유사|TWIN|SIMILAR)$/i;
 const MANUAL_BUCKET_RE = /(?:^|[\s(])(?:수동\s*입력|수동\s*추가|직접\s*입력|문제은행\s*\(수동\))/i;
-const DERIVED_BANK_RE = /^문제은행\s*\((?:파생|학원|AI)\)/i;
+const DERIVED_BANK_RE = /^문제은행\s*\((?:파생|AI)\)/i;
 
 const BOGUS_EMPTY_CATEGORY_IDS = new Set<string>([
   "E222-03-04",

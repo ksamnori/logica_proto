@@ -1,5 +1,4 @@
 // src/app/api/gemini-twin/route.ts
-import { ACADEMY_BANK_BOOK_NAME, assignToAcademyBank } from "@/lib/academyBank";
 import { GoogleGenerativeAI, SchemaType } from "@google/generative-ai";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
@@ -1545,16 +1544,6 @@ export async function PUT(req: NextRequest) {
       delete sanitizedClone.locked_at;
       delete sanitizedClone.lock_reason;
 
-      // 등록된 교재에 넣는 복제가 아니면 모두 '문제은행 (학원)'에 저장
-      const { data: targetTextbook } = await authRes.actor.db
-        .from("textbook")
-        .select("book_id")
-        .eq("title", targetBookName)
-        .limit(1)
-        .maybeSingle();
-      if (!targetTextbook) Object.assign(sanitizedClone, assignToAcademyBank(sanitizedClone, targetBookName));
-      const savedBookName = targetTextbook ? targetBookName : ACADEMY_BANK_BOOK_NAME;
-
       let workingClone: Record<string, any> = { ...sanitizedClone };
       let { error: dbErr } = await authRes.actor.db.from("question_db").insert(workingClone);
       for (let attempt = 0; attempt < 2 && dbErr; attempt++) {
@@ -1593,7 +1582,7 @@ export async function PUT(req: NextRequest) {
         actor: authRes.actor,
         questionId: String(sanitizedClone.question_id),
         changeKind: "QUESTION_CLONE",
-        actionLabel: `타 교재로 문항 복제 (${savedBookName})`,
+        actionLabel: `타 교재로 문항 복제 (${targetBookName})`,
         sourceScreen,
         sourceLabel,
         changedFields: ["book_name", "final_printed_page", "question_number", "question"],
@@ -1602,7 +1591,7 @@ export async function PUT(req: NextRequest) {
             ? { source_book_name: `원본 ID: ${rootCloneSourceId || originQuestionId}` }
             : {},
         newValues: {
-          book_name: savedBookName,
+          book_name: targetBookName,
           source_question_id: rootCloneSourceId,
           final_printed_page: sanitizedClone.final_printed_page,
           question_number: sanitizedClone.question_number,
@@ -1612,7 +1601,7 @@ export async function PUT(req: NextRequest) {
       });
 
       invalidateWorkbookServerCache();
-      return NextResponse.json({ success: true, savedBookName });
+      return NextResponse.json({ success: true });
     }
 
     if (action === "rename_book") {
@@ -1743,6 +1732,18 @@ export async function PUT(req: NextRequest) {
         return NextResponse.json({ success: false, error: "저장할 문항 데이터가 없습니다." });
       }
 
+      const normalizeGeneratedBook = (rawBook: unknown): string => {
+        const cleaned = String(rawBook || "")
+          .normalize("NFC")
+          .replace(/\s*(?:쌍둥이|유사|TWIN|SIMILAR)\s*$/i, "")
+          .trim();
+        if (!cleaned) return "문제은행 (파생)";
+        const isLogicaMainOrWb =
+          /(?:초등|중등|고등)\s*로지카/i.test(cleaned) &&
+          !/(?:추가\s*문제|추가\s*문항|_추가|추가_|추가|파생|테스트|평가|보충|클리닉|프린트)/i.test(cleaned);
+        return isLogicaMainOrWb ? "문제은행 (파생)" : cleaned;
+      };
+
       const toLeafTaxName = (val: unknown): string | null => {
         if (!val) return null;
         let s = String(val).normalize("NFC").trim();
@@ -1844,6 +1845,10 @@ export async function PUT(req: NextRequest) {
               ? "쌍둥이"
               : null;
 
+        const cleanBook = normalizeGeneratedBook(copy.book_name || copy.source_book_name);
+        copy.book_name = cleanBook;
+        copy.source_book_name = cleanBook;
+
         if (copy.question_number) {
           copy.question_number = String(copy.question_number)
             .trim()
@@ -1885,8 +1890,7 @@ export async function PUT(req: NextRequest) {
         if (Object.keys(existingTags).length > 0) {
           copy.raw_source_tags = existingTags;
         }
-        // 저장 대상으로 무엇을 골랐든 학원에서 만든 문항은 '문제은행 (학원)'에 모은다 (시험 이름은 용도로 남김)
-        return assignToAcademyBank(copy, rawOrigBook);
+        return copy;
       });
 
       let workingInserts: Record<string, any>[] = sanitizedInserts;

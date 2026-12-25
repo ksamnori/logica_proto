@@ -6,7 +6,6 @@
 //   중복 적재·구판·초안 고아·개편 이전 버전 문항을 자동 배제하고 최신 버전만 노출합니다.
 
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { isAcademyBankBookName } from "@/lib/academyBank";
 
 export interface SupersededLineageInfo {
   /** 다른 활성 문항의 origin_question_id 또는 REVISION_OF(비초안)로 대체된 구버전 question_id 집합 (소문자) */
@@ -231,7 +230,7 @@ export function isDraftEditionQuestionRow(
 export const isCollectionBucketName = (name: unknown): boolean => {
   const s = normalizeBookTitle(name);
   if (!s) return true;
-  if (s === "문제은행 (파생)" || isAcademyBankBookName(s)) return true;
+  if (s === "문제은행 (파생)") return true;
   return COLLECTION_BUCKET_RE.test(s);
 };
 

@@ -1,5 +1,4 @@
 // src/app/(dashboard)/taxonomy-editor/useTaxonomy.ts
-import { ACADEMY_BANK_BOOK_NAME, assignToAcademyBank } from "@/lib/academyBank";
 import React, { useState, useEffect, useRef, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
@@ -1569,12 +1568,11 @@ export function useTaxonomy() {
         body: JSON.stringify({ action: "invalidate_workbooks_cache" }),
       }).catch(() => {});
 
-      const savedBook = String(json.savedBookName || trimmedTargetBook);
-      alert(`✅ [${savedBook}]에 문항이 복제되었습니다!`);
+      alert(`✅ [${trimmedTargetBook}] 교재로 문항이 복제되었습니다!`);
       setIsCloneModalOpen(false);
       
-      if (savedBook === selectedBook) fetchQuestions(); 
-      else appendWorkbooksToCache([savedBook], true); 
+      if (trimmedTargetBook === selectedBook) fetchQuestions(); 
+      else appendWorkbooksToCache([trimmedTargetBook], true); 
     } catch (e: any) { alert("복제 실패: " + e.message); } finally { setIsLoading(false); }
   };
 
@@ -1979,8 +1977,8 @@ export function useTaxonomy() {
 
     setIsGeneratingTwins(false);
     setGeneratedTwins([]);
-    setTwinTargetBook(ACADEMY_BANK_BOOK_NAME);
-    setSimilarTargetBook(ACADEMY_BANK_BOOK_NAME);
+    setTwinTargetBook("문제은행 (파생)");
+    setSimilarTargetBook("문제은행 (파생)");
     setIsTwinModalOpen(true);
   };
 
@@ -2010,8 +2008,8 @@ export function useTaxonomy() {
     setGeneratedTwins([]);
 
     if (!isTwinModalOpen) {
-      setTwinTargetBook(ACADEMY_BANK_BOOK_NAME);
-      setSimilarTargetBook(ACADEMY_BANK_BOOK_NAME);
+      setTwinTargetBook("문제은행 (파생)");
+      setSimilarTargetBook("문제은행 (파생)");
       setIsTwinModalOpen(true);
     }
 
@@ -2237,9 +2235,9 @@ export function useTaxonomy() {
       const twinInserts: any[] = [];
       for (const twin of selectedTwinsToSave) {
         const rawTargetBook = twin.question_type === '유사' ? similarTargetBook : twinTargetBook;
-        const targetBook = String(rawTargetBook || ACADEMY_BANK_BOOK_NAME)
+        const targetBook = String(rawTargetBook || '문제은행 (파생)')
           .replace(/\s*(?:쌍둥이|유사|TWIN|SIMILAR)\s*$/i, '')
-          .trim() || ACADEMY_BANK_BOOK_NAME;
+          .trim() || '문제은행 (파생)';
         const newQId = generateUUID();
 
         // 🌟 새로 생성된 SVG 도형/그래프/삽화 코드가 있으면 고해상도 이미지로 렌더링 후 Supabase Storage에 자동 업로드!
@@ -2327,14 +2325,13 @@ export function useTaxonomy() {
 
       // 서버 액션(SERVICE_ROLE_KEY + 권한 검증 + 감사 이력 기록)으로 question_db 및 textbook_question 일괄 저장
       const srvSave = await saveTwinsServerAction(twinInserts);
-      const savedTwins = twinInserts.map((q) => assignToAcademyBank(q, q.book_name));
-      const uniqueBooks = [ACADEMY_BANK_BOOK_NAME];
+      const uniqueBooks = Array.from(new Set(twinInserts.map((q) => q.source_book_name)));
       if (!srvSave.success) {
         throw new Error(srvSave.error || "쌍둥이/유사 문항 저장에 실패했습니다.");
       }
 
       // 🌟 저장 즉시 좌측 트리(부모의 자식/형제 목록)에 새로 생성된 문항들이 바로 반영되도록 상태 업데이트
-      setQuestions(prev => sortQuestionsList([...prev, ...savedTwins]));
+      setQuestions(prev => sortQuestionsList([...prev, ...twinInserts]));
 
       alert(`✅ 선택된 ${selectedTwinsToSave.length}개의 문항이 성공적으로 저장되었습니다!`);
       setIsTwinModalOpen(false);

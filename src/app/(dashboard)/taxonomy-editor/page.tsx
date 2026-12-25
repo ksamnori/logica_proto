@@ -1,7 +1,6 @@
 // src/app/(dashboard)/taxonomy-editor/page.tsx
 "use client";
 
-import { ACADEMY_BANK_BOOK_NAME } from "@/lib/academyBank";
 import React from "react";
 import Link from "next/link";
 import { useTaxonomy } from "./useTaxonomy";
@@ -908,10 +907,13 @@ export default function TaxonomyEditorPage() {
                     onChange={(e) => setTwinTargetBook(e.target.value)}
                     className="px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-indigo-700 bg-indigo-50 outline-none focus:ring-2 focus:ring-indigo-500 shadow-sm cursor-pointer text-sm"
                   >
-                    <option value={ACADEMY_BANK_BOOK_NAME}>{ACADEMY_BANK_BOOK_NAME}</option>
-                    <option value="주간테스트">학원 · 주간테스트용</option>
-                    <option value="중간평가">학원 · 중간평가용</option>
-                    <option value="분기평가">학원 · 분기평가용</option>
+                    <option value="문제은행 (파생)">문제은행 (파생)</option>
+                    <option value={`${selectedBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제`}>
+                      {selectedBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제
+                    </option>
+                    <option value="주간테스트">주간테스트</option>
+                    <option value="중간평가">중간평가</option>
+                    <option value="분기평가">분기평가</option>
                   </select>
                 </div>
 
@@ -922,10 +924,13 @@ export default function TaxonomyEditorPage() {
                     onChange={(e) => setSimilarTargetBook(e.target.value)}
                     className="px-3 py-1.5 border border-slate-300 rounded-lg font-bold text-amber-700 bg-amber-50 outline-none focus:ring-2 focus:ring-amber-500 shadow-sm cursor-pointer text-sm"
                   >
-                    <option value={ACADEMY_BANK_BOOK_NAME}>{ACADEMY_BANK_BOOK_NAME}</option>
-                    <option value="주간테스트">학원 · 주간테스트용</option>
-                    <option value="중간평가">학원 · 중간평가용</option>
-                    <option value="분기평가">학원 · 분기평가용</option>
+                    <option value="문제은행 (파생)">문제은행 (파생)</option>
+                    <option value={`${selectedBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제`}>
+                      {selectedBook.replace(/\s*(?:쌍둥이|유사|추가문제)\s*$/i, "").trim()} 추가문제
+                    </option>
+                    <option value="주간테스트">주간테스트</option>
+                    <option value="중간평가">중간평가</option>
+                    <option value="분기평가">분기평가</option>
                   </select>
                 </div>
 

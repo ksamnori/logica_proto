@@ -1,5 +1,4 @@
 // src/app/exam/step2/useExamData.ts
-import { academyOriginBook } from "@/lib/academyBank";
 import { useState, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { supabase } from "../../../lib/supabase";
@@ -669,14 +668,9 @@ export function useExamData() {
         
         if (testSourceFilter) {
             if (testSourceFilter === "중간평가" || testSourceFilter === "중간테스트") {
-              finalQuery = finalQuery.or(
-                "source_book_name.in.(중간평가,중간테스트),raw_source_tags->>exam_purpose.in.(중간평가,중간테스트)"
-              );
+              finalQuery = finalQuery.in("source_book_name", ["중간평가", "중간테스트"]);
             } else {
-              // 학원에서 만든 시험 문항은 '문제은행 (학원)' 안에 시험 용도로 표시되어 있다
-              finalQuery = finalQuery.or(
-                `source_book_name.eq.${testSourceFilter},raw_source_tags->>exam_purpose.eq.${testSourceFilter}`
-              );
+              finalQuery = finalQuery.eq("source_book_name", testSourceFilter);
             }
         }
 
@@ -743,7 +737,7 @@ export function useExamData() {
             if (examMode !== "test" && !matchesSourceCategoryFilter(q, sourceCategories, mainExclusion)) return false;
 
             if (kwBook1 || kwBook2) {
-              const combinedBookName = `${q.book_name || ""} ${q.source_book_name || ""} ${academyOriginBook(q)}`.toLowerCase();
+              const combinedBookName = `${q.book_name || ""} ${q.source_book_name || ""}`.toLowerCase();
               if (kwBook1 && !combinedBookName.includes(kwBook1)) return false;
               if (kwBook2 && !combinedBookName.includes(kwBook2)) return false;
             }

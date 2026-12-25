@@ -1,5 +1,4 @@
 // src/app/exam/step2/examUtils.tsx
-import { academyOriginBook, academyTags, isAcademyBankRow } from "@/lib/academyBank";
 import React from "react";
 import { filterLatestQuestionsAcrossPool } from "@/lib/questionLatestVersionFilter";
 import { clampCommonToMarkup, formatBoardAwareText, hasBoardOnlyMarkup } from "@/lib/exam/boardAwareText";
@@ -423,12 +422,6 @@ export const matchesSourceCategoryFilter = (
   const bookName = String(q.book_name || '').trim();
   const sourceBookName = String(q.source_book_name || '').trim();
   const bookText = `${bookName} ${sourceBookName}`.trim();
-
-  // '문제은행 (학원)' 문항은 이름에 추가·쌍둥이·유사가 없으므로 원본 교재 이름과 시험 용도로 판단 (시험용은 일반 출제에서 제외)
-  if (isAcademyBankRow(q)) {
-    if (academyTags(q.raw_source_tags).exam_purpose) return false;
-    return allowTwinSimilar || (allowExtra && academyOriginBook(q).includes('추가'));
-  }
 
   const hasExtraWord = bookText.includes('추가');
   const hasTwinSimilarWord =

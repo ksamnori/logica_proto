@@ -1,7 +1,6 @@
 // src/app/(dashboard)/twin-manager/page.tsx (또는 해당 경로의 page.tsx)
 "use client";
 
-import { ACADEMY_BANK_BOOK_NAME } from "@/lib/academyBank";
 import React, { useState, useEffect, useRef } from "react";
 import { supabase } from "@/lib/supabase";
 import { executeInteractiveQuestionDelete } from "@/lib/questionSafeDeleteClient";
@@ -490,8 +489,8 @@ export function LegacyTwinManagerPage() {
           const isSimilar = twin.question_type === '유사';
           const twinBookName = columns[3].bookName;
           const simBookName = columns[4].bookName;
-          const rawTargetBook = isSimilar ? (simBookName || ACADEMY_BANK_BOOK_NAME) : (twinBookName || ACADEMY_BANK_BOOK_NAME);
-          const targetBook = String(rawTargetBook).replace(/\s*(?:쌍둥이|유사|TWIN|SIMILAR)\s*$/i, "").trim() || ACADEMY_BANK_BOOK_NAME;
+          const rawTargetBook = isSimilar ? (simBookName || "문제은행 (파생)") : (twinBookName || "문제은행 (파생)");
+          const targetBook = String(rawTargetBook).replace(/\s*(?:쌍둥이|유사|TWIN|SIMILAR)\s*$/i, "").trim() || "문제은행 (파생)";
           if (isConfidentialExamText(targetBook)) {
             throw new Error("⛔ '진단평가' 및 '입학테스트' 명칭으로는 문항을 저장할 수 없습니다.");
           }

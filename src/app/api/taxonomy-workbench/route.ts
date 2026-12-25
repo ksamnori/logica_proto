@@ -109,7 +109,7 @@ const DRAFT_BOOK_TITLE_RE =
   /개정\s*초안|개정판\s*초안|단원\s*초안|원고\s*배치|\(\s*(?:\d{4,8}\s*)?초안\s*\)|\[\s*(?:\d{4,8}\s*)?초안\s*\]/i;
 
 const NON_MAIN_OR_WB_KEYWORDS_RE =
-  /(?:추가\s*문제|추가\s*문항|_추가|추가_|쌍둥이|TWIN|유사|SIMILAR|파생|문제은행|주간\s*테스트|중간\s*테스트|분기\s*테스트|단원\s*테스트|단원\s*평가|분기\s*평가|중간\s*평가|입학\s*테스트|진단\s*평가|테스트|평가|보충|클리닉|프린트|모의고사|기출)/i;
+  /(?:추가\s*문제|추가\s*문항|_추가|추가_|쌍둥이|TWIN|유사|SIMILAR|파생|주간\s*테스트|중간\s*테스트|분기\s*테스트|단원\s*테스트|단원\s*평가|분기\s*평가|중간\s*평가|입학\s*테스트|진단\s*평가|테스트|평가|보충|클리닉|프린트|모의고사|기출)/i;
 const EXTRA_OR_EVAL_OR_DERIV_BOOK_RE =
   /(?:추가\s*문제|추가\s*문항|_추가|추가_|쌍둥이|TWIN|유사|SIMILAR|파생|문제은행|주간\s*테스트|중간\s*테스트|분기\s*테스트|단원\s*테스트|단원\s*평가|분기\s*평가|중간\s*평가|입학\s*테스트|진단\s*평가|테스트|평가)/i;
 const LEGACY_ACADEMY_LOGICA_RE = /(?:로지카|LOGICA)/i;
@@ -425,7 +425,7 @@ function classifyQuestionSourceKind(
   const sb = String(row.source_book_name || "").normalize("NFC").trim();
   const combined = `${bn} ${sb}`.trim();
 
-  if (/(?:문제은행\s*\((?:파생|학원)\)|쌍둥이|TWIN|유사|SIMILAR)/i.test(combined)) {
+  if (/(?:문제은행\s*\(파생\)|쌍둥이|TWIN|유사|SIMILAR)/i.test(combined)) {
     return "DERIVED";
   }
   if (/(?:워크북|WORKBOOK)/i.test(combined) && !NON_MAIN_OR_WB_KEYWORDS_RE.test(combined)) {
