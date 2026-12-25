@@ -6,7 +6,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { MANUSCRIPT_BUCKET, verifyQuestionBankStaff } from "@/lib/questionBankStaffGuard";
 import { DECISIONS, differsFromMatch, matchCandidates, type Decision } from "@/lib/manuscriptIngestShared";
 import { INGEST_REVIEW_MENUS, INGEST_UPLOAD_MENUS, jsonError, loadBatch } from "@/lib/manuscriptIngestServer";
-import { separateForeignMatches } from "@/lib/manuscriptSeparateServer";
+import { decideAllAsNew } from "@/lib/manuscriptSeparateServer";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,7 +28,7 @@ export async function GET(req: NextRequest, ctx: Ctx) {
   if (!batch) return jsonError(status, error || "배치 없음");
 
   try {
-    await separateForeignMatches(db, batch);
+    await decideAllAsNew(db, batch);
   } catch (e: any) {
     return jsonError(500, e?.message || "대기실 연결 정리 실패");
   }
@@ -163,7 +163,7 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
   }
 
   try {
-    await separateForeignMatches(db, batch);
+    await decideAllAsNew(db, batch);
   } catch (e: any) {
     return jsonError(500, e?.message || "대기실 연결 정리 실패");
   }
@@ -209,6 +209,7 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
   for (const d of decisions) {
     const sid = Number(d.staging_id);
     let dec = String(d.decision || "").toUpperCase() as Decision;
+    if (dec === "CREATE_REVISION") dec = "CREATE_NEW";
     const row = rowsById.get(sid);
     if (!row) {
       rejected.push({ staging_id: sid, reason: "이 배치의 문항이 아닙니다." });
@@ -220,7 +221,7 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
     }
     const flags: Record<string, any> = row.audit_flags || {};
     const compareId = row.matched_question_id ? "" : String(flags.compare_question_id || "");
-    if ((dec === "LINK_EXISTING" || dec === "CREATE_REVISION") && !row.matched_question_id && !compareId) {
+    if (dec === "LINK_EXISTING" && !row.matched_question_id && !compareId) {
       rejected.push({ staging_id: sid, reason: "연결할 기존 문항이 없습니다. (새 문항으로 등록을 선택하세요)" });
       continue;
     }
@@ -232,7 +233,7 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
     let linkSame = false;
     if (dec === "LINK_EXISTING" && compareId) {
       if (differsFromMatch(flags, compareId)) {
-        rejected.push({ staging_id: sid, reason: "비교 문항과 내용이 달라 같은 문제로 연결할 수 없습니다. (새 문항 또는 개편 문항으로 등록하세요)" });
+        rejected.push({ staging_id: sid, reason: "비교 문항과 내용이 달라 같은 문제로 연결할 수 없습니다. ('새 문항으로 등록'을 선택하세요)" });
         continue;
       }
       dec = "CREATE_NEW";
@@ -373,7 +374,7 @@ export async function PATCH(req: NextRequest, ctx: Ctx) {
   // 고른 문항이 다른 교재 문항이면 비교 문항으로만 남긴다
   if (picks.length) {
     try {
-      await separateForeignMatches(db, batch);
+      await decideAllAsNew(db, batch);
     } catch (e: any) {
       return jsonError(500, e?.message || "대기실 연결 정리 실패");
     }

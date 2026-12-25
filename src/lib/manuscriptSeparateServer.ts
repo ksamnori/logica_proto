@@ -20,11 +20,13 @@ async function selectIn(db: SupabaseClient, table: string, cols: string, col: st
 }
 
 /**
- * 다른 교재 문항에 연결된 대기실 행을 '새 문항 + 같은 문제 연결'로 바꾼다. 여러 번 불러도 결과는 같다.
- * 같은 초안의 원고를 다시 올린 경우에는 그 초안이 이미 가진 문항을 찾아 연결을 유지한다.
+ * 검수 대기 중인 문항을 모두 '새 문항으로 등록'으로 정한다. 여러 번 불러도 결과는 같다.
+ *  - 다른 교재에 같은 문제가 있으면 합치지 않고 '같은 문제' 연결 표시만 남긴다.
+ *  - 같은 초안의 원고를 다시 올린 경우에만 그 초안이 이미 가진 문항을 찾아 갱신 대상으로 유지한다.
+ *  - 감사 오류가 있는 문항은 사람이 확인하도록 '결정 필요'로 남긴다.
  * 실패하면 예외를 던진다.
  */
-export async function separateForeignMatches(
+export async function decideAllAsNew(
   db: SupabaseClient,
   batch: Record<string, any>,
   targetBookId?: string | null
@@ -35,10 +37,11 @@ export async function separateForeignMatches(
   let stagingQuery = db
     .from("question_ingest_staging")
     .select("staging_id, placement_key, decision, matched_question_id, audit_flags")
-    .eq("batch_id", batch.batch_id)
-    .not("matched_question_id", "is", null);
+    .eq("batch_id", batch.batch_id);
   // 반영이 끝난 배치에서는 반영 때 제외했던 문항만 해당 (나머지는 이미 자기 문항)
-  if (applied) stagingQuery = stagingQuery.eq("decision", "SKIP");
+  stagingQuery = applied
+    ? stagingQuery.eq("decision", "SKIP").not("matched_question_id", "is", null)
+    : stagingQuery.or("matched_question_id.not.is.null,decision.in.(PENDING,CREATE_REVISION)");
   const { data: staged, error: stagedErr } = await stagingQuery.order("staging_id", { ascending: true });
   if (stagedErr) throw new Error(`대기실 문항 조회 실패: ${stagedErr.message}`);
   const rows = (staged || []).filter((r: any) => !applied || !asObject(r.audit_flags).cut_backup_tq);
@@ -54,7 +57,7 @@ export async function separateForeignMatches(
   const targetIds = new Set((books || []).map((b: any) => String(b.book_id)));
   const targetTitles = new Set((books || []).map((b: any) => String(b.title || "").trim()).filter(Boolean));
 
-  const matchedIds = rows.map((r: any) => String(r.matched_question_id));
+  const matchedIds: string[] = rows.map((r: any) => String(r.matched_question_id || "")).filter(Boolean);
   const sameAs = new Map<string, string[]>();
   if (targetIds.size) {
     for (const col of ["from_question_id", "to_question_id"]) {
@@ -93,41 +96,64 @@ export async function separateForeignMatches(
   const claimed = new Set(matchedIds.filter((id) => own.has(id)));
   const updates: Array<{ row: any; patch: Record<string, any> }> = [];
   for (const row of rows as any[]) {
-    const matched = String(row.matched_question_id);
-    if (own.has(matched)) continue;
+    const matched = String(row.matched_question_id || "");
     const flags = asObject(row.audit_flags);
+    const undecided = row.decision === "PENDING" && !(Array.isArray(flags.audit_errors) && flags.audit_errors.length > 0);
+    if (own.has(matched)) {
+      if (undecided) updates.push({ row, patch: { decision: "LINK_EXISTING" } });
+      continue;
+    }
 
-    if (row.decision === "LINK_EXISTING" || row.decision === "PENDING") {
+    if (matched && (row.decision === "LINK_EXISTING" || row.decision === "PENDING")) {
       const options = Array.from(new Set(alternatives(row))).filter((id) => own.has(id) && !claimed.has(id));
       const mine =
         options.find((id) => placementKeys.get(id)?.has(String(row.placement_key))) || (options.length === 1 ? options[0] : null);
       if (mine) {
         claimed.add(mine);
-        updates.push({ row, patch: { matched_question_id: mine, audit_flags: { ...flags, relinked_from: matched } } });
+        updates.push({
+          row,
+          patch: {
+            matched_question_id: mine,
+            audit_flags: { ...flags, relinked_from: matched },
+            ...(undecided ? { decision: "LINK_EXISTING" } : {}),
+          },
+        });
         continue;
       }
     }
-    const link = (row.decision === "LINK_EXISTING" || flags.link_same_question === true) && !differsFromMatch(flags, matched);
+    const compareId = matched || String(flags.compare_question_id || "");
+    const saysSame =
+      row.decision === "LINK_EXISTING" ||
+      flags.link_same_question === true ||
+      (undecided && flags.suggested_decision === "LINK_EXISTING");
+    const toNew = undecided || row.decision === "LINK_EXISTING" || row.decision === "CREATE_REVISION";
+    if (!matched && !toNew) continue;
     updates.push({
       row,
       patch: {
         matched_question_id: null,
-        audit_flags: { ...flags, compare_question_id: matched, link_same_question: link },
-        ...(row.decision === "LINK_EXISTING" ? { decision: "CREATE_NEW" } : {}),
+        ...(compareId
+          ? {
+              audit_flags: {
+                ...flags,
+                compare_question_id: compareId,
+                link_same_question: saysSame && !differsFromMatch(flags, compareId),
+              },
+            }
+          : {}),
+        ...(toNew ? { decision: "CREATE_NEW" } : {}),
       },
     });
   }
 
   for (let i = 0; i < updates.length; i += 10) {
     const results = await Promise.all(
-      updates.slice(i, i + 10).map(({ row, patch }) =>
-        db
-          .from("question_ingest_staging")
-          .update(patch)
-          .eq("staging_id", row.staging_id)
-          .eq("matched_question_id", row.matched_question_id)
-          .eq("decision", row.decision)
-      )
+      updates.slice(i, i + 10).map(({ row, patch }) => {
+        const query = db.from("question_ingest_staging").update(patch).eq("staging_id", row.staging_id).eq("decision", row.decision);
+        return row.matched_question_id
+          ? query.eq("matched_question_id", row.matched_question_id)
+          : query.is("matched_question_id", null);
+      })
     );
     const failed = results.find((r) => r.error);
     if (failed?.error) throw new Error(`대기실 연결 정리 실패: ${failed.error.message}`);

@@ -26,7 +26,7 @@ import {
   upgradeLatexFracToDfrac,
 } from "@/lib/questionDbRow";
 import { INGEST_REVIEW_MENUS, asObject, jsonError, loadBatch } from "@/lib/manuscriptIngestServer";
-import { inheritFromSameQuestion, linkSameQuestion, separateForeignMatches } from "@/lib/manuscriptSeparateServer";
+import { inheritFromSameQuestion, linkSameQuestion, decideAllAsNew } from "@/lib/manuscriptSeparateServer";
 import { invalidateSupersededLineageCache } from "@/lib/questionLatestVersionFilter";
 
 export const runtime = "nodejs";
@@ -169,7 +169,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
 
   // 다른 교재 문항에 연결된 행이 남아 있어도 여기서 반드시 분리한 뒤 반영
   try {
-    await separateForeignMatches(db, batch, targetBookId);
+    await decideAllAsNew(db, batch, targetBookId);
   } catch (e: any) {
     return jsonError(500, e?.message || "대기실 연결 정리 실패");
   }
@@ -342,7 +342,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
 
       if (!createdHere && (differsFromOwn || (flags.content_changed === true && !onlyImageChanged))) {
         if (ex.content_locked === true) {
-          fail("학생 기록·출간본에 연결된 잠긴 문항이라 내용을 바꿀 수 없습니다. '개편 문항으로 등록'을 선택하세요.");
+          fail("학생 기록·출간본에 연결된 잠긴 문항이라 내용을 바꿀 수 없습니다. '새 문항으로 등록'을 선택하세요.");
           continue;
         }
         const contentPatch: Record<string, any> = {
@@ -360,7 +360,7 @@ export async function POST(req: NextRequest, ctx: Ctx) {
         };
         const e = await updateQuestion(db, qid, contentPatch);
         if (e) {
-          fail(isLockedQuestionError(e) ? "잠긴 문항이라 내용을 바꿀 수 없습니다. '개편 문항으로 등록'을 선택하세요." : `내용 갱신 실패: ${e.message}`);
+          fail(isLockedQuestionError(e) ? "잠긴 문항이라 내용을 바꿀 수 없습니다. '새 문항으로 등록'을 선택하세요." : `내용 갱신 실패: ${e.message}`);
           continue;
         }
         result.content_updated++;

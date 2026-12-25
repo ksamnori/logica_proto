@@ -8,7 +8,6 @@ import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabase";
 import { getCleanUrl } from "@/utils/examRenderUtils";
 import {
-  DECISIONS,
   DECISION_LABEL,
   MATCH_STATUS_LABEL,
   OWN_LINK_LABEL,
@@ -19,6 +18,9 @@ import {
   type Decision,
   type MatchStatus,
 } from "@/lib/manuscriptIngestShared";
+
+/** 화면에서 고를 수 있는 결정 (모두 새 문항으로 등록하므로 '개편 문항'은 쓰지 않음) */
+const REVIEW_DECISIONS: Decision[] = ["PENDING", "CREATE_NEW", "LINK_EXISTING", "SKIP"];
 
 type Batch = Record<string, any>;
 type Item = Record<string, any>;
@@ -276,47 +278,6 @@ export default function ManuscriptReviewPage() {
     (!detail?.target_book || detail?.target_book?.edition_status === "DRAFT");
   const canEditBatchItems = isReview || isAppliedDraft;
 
-  const applySuggestions = () => {
-    const next: Record<number, Decision> = { ...localDecisions };
-    let n = 0;
-    for (const it of detail?.items || []) {
-      const f = it.audit_flags || {};
-      const sug = String(f.suggested_decision || "") as Decision;
-      if (effectiveDecision(it) !== "PENDING") continue;
-      if ((f.audit_errors || []).length > 0) continue; // 감사 오류는 직접 확인
-      if (!DECISIONS.includes(sug) || sug === "PENDING") continue;
-      const refId = referenceIdOf(it, localPicks);
-      if (sug === "CREATE_REVISION" && !refId) continue;
-      if (sug === "LINK_EXISTING" && !canLink(it, refId)) continue;
-      next[it.staging_id] = sug;
-      n++;
-    }
-    setLocalDecisions(next);
-    setMessage(n ? `💡 추천 결정 ${n}건을 채웠습니다. '결정 저장'을 눌러야 반영됩니다.` : "채울 추천 결정이 없습니다. (감사 오류·후보 미선택 문항은 직접 결정하세요)");
-  };
-
-  const fillRemainingAsNew = () => {
-    const next: Record<number, Decision> = { ...localDecisions };
-    let n = 0;
-    let linked = 0;
-    for (const it of detail?.items || []) {
-      const f = it.audit_flags || {};
-      if (effectiveDecision(it) !== "PENDING") continue;
-      if ((f.audit_errors || []).length > 0) continue; // 감사 오류 문항만 직접 확인
-      // 이미 같은 문제로 확인된 문항은 연결도 남긴다 (이 초안의 기존 문항이면 그 문항에 반영)
-      const same = f.suggested_decision === "LINK_EXISTING" && canLink(it, referenceIdOf(it, localPicks));
-      if (same) linked++;
-      next[it.staging_id] = same ? "LINK_EXISTING" : "CREATE_NEW";
-      n++;
-    }
-    setLocalDecisions(next);
-    setMessage(
-      n
-        ? `⚡ 남은 미결정 ${n}건을 모두 채웠습니다 (같은 문제로 연결 ${linked}건 포함). 다른 교재 문항과 합치지 않습니다. '결정 저장'을 누른 뒤 초안 교재에 반영하세요.`
-        : "새 문항으로 채울 미결정 문항이 없습니다."
-    );
-  };
-
   const saveDecisions = async (): Promise<boolean> => {
     if (!detail) return false;
     const decisions = Object.entries(localDecisions).map(([sid, decision]) => ({ staging_id: Number(sid), decision }));
@@ -517,7 +478,7 @@ export default function ManuscriptReviewPage() {
       /* ignore storage errors */
     }
     setMessage(
-      `${failed.length ? "⚠️" : "✅"} 반영 결과: 기존 초안 문항 ${res.linked || 0} · 신규 ${res.created || 0}(같은 문제 연결 ${res.same_linked || 0}) · 개편 ${res.revisions || 0} · 내용갱신 ${res.content_updated || 0} · 그림교체 ${res.image_updated || 0} · 분류갱신 ${res.taxonomy_updated || 0} · 제외 ${res.skipped || 0} · 비문항(question_db_n) ${res.non_problems_upserted || 0} · 옛 수록 정리 ${res.stale_removed || 0}` +
+      `${failed.length ? "⚠️" : "✅"} 반영 결과: 기존 초안 문항 ${res.linked || 0} · 신규 ${res.created || 0}(같은 문제 연결 ${res.same_linked || 0}) · 내용갱신 ${res.content_updated || 0} · 그림교체 ${res.image_updated || 0} · 분류갱신 ${res.taxonomy_updated || 0} · 제외 ${res.skipped || 0} · 비문항(question_db_n) ${res.non_problems_upserted || 0} · 옛 수록 정리 ${res.stale_removed || 0}` +
         (failed.length ? ` | 실패 ${failed.length}건: ${failed.slice(0, 3).map((f: any) => `${f.placement_key} ${f.error}`).join(" / ")}` : "") +
         (r.body.warnings?.length ? ` | 주의 ${r.body.warnings.length}건: ${r.body.warnings.slice(0, 3).join(" / ")}` : "")
     );
@@ -536,7 +497,7 @@ export default function ManuscriptReviewPage() {
         <div className="mb-4">
         <h1 className="text-2xl font-black text-slate-800">📥 집필 원고 검수</h1>
         <p className="text-sm text-slate-500 mt-1">
-          집필자가 업로더로 올린 원고를 기존 문제은행과 비교합니다. 다른 교재(구판·MAX·PRO)에 같은 문제가 있어도 합치지 않고, 새 문항으로 등록한 뒤 &lsquo;같은 문제&rsquo;로 연결만 해 둡니다.
+          집필자가 업로더로 올린 원고를 기존 문제은행과 비교합니다. 모든 문항은 새 문항으로 등록되며, 다른 교재(구판·MAX·PRO)에 같은 문제가 있으면 &lsquo;같은 문제&rsquo;로 연결만 해 둡니다. &lsquo;결정 필요&rsquo;로 남은 문항만 확인하세요.
         </p>
       </div>
 
@@ -729,17 +690,6 @@ export default function ManuscriptReviewPage() {
                   )}
                   {isReview && (
                     <>
-                      <button className="px-3 py-1 text-sm rounded bg-amber-100 text-amber-800 font-bold" onClick={applySuggestions} disabled={busy}>추천대로 채우기</button>
-                      {counts.pending > 0 && (
-                        <button
-                          className="px-3 py-1 text-sm rounded bg-sky-100 text-sky-800 font-bold"
-                          onClick={fillRemainingAsNew}
-                          disabled={busy}
-                          title="감사 오류가 없는 나머지 미결정 문항을 한 번에 새 문항으로 등록합니다. 같은 문제로 추천된 문항은 연결도 함께 남깁니다."
-                        >
-                          모두 새 문항으로
-                        </button>
-                      )}
                       <button className="px-3 py-1 text-sm rounded bg-indigo-600 text-white font-bold disabled:opacity-50" onClick={saveDecisions} disabled={busy || counts.dirty === 0}>결정 저장{counts.dirty ? ` (${counts.dirty})` : ""}</button>
                       <button className="px-3 py-1 text-sm rounded bg-emerald-600 text-white font-bold disabled:opacity-50" onClick={applyBatch} disabled={busy || counts.pending > 0 || !detail.batch.target_book_id}>초안 교재에 반영</button>
                     </>
@@ -926,9 +876,9 @@ export default function ManuscriptReviewPage() {
                           disabled={!canEditBatchItems || busy}
                           onChange={(e) => setLocalDecisions((prev) => ({ ...prev, [it.staging_id]: e.target.value as Decision }))}
                         >
-                          {DECISIONS.map((d) => (
-                            <option key={d} value={d} disabled={(d === "CREATE_REVISION" && !pickedId) || (d === "LINK_EXISTING" && !canLink(it, pickedId))}>
-                              {d === "LINK_EXISTING" ? (otherBook ? SEPARATE_LINK_LABEL : pickedId ? OWN_LINK_LABEL : DECISION_LABEL[d]) : DECISION_LABEL[d]}{f.suggested_decision === d && d !== "PENDING" ? " (추천)" : ""}
+                          {REVIEW_DECISIONS.map((d) => (
+                            <option key={d} value={d} disabled={d === "PENDING" || (d === "LINK_EXISTING" && !canLink(it, pickedId))}>
+                              {d === "LINK_EXISTING" ? (otherBook ? SEPARATE_LINK_LABEL : pickedId ? OWN_LINK_LABEL : DECISION_LABEL[d]) : DECISION_LABEL[d]}
                             </option>
                           ))}
                         </select>
