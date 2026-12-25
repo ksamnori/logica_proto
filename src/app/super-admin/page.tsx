@@ -1,7 +1,7 @@
 // src/app/super-admin/page.tsx
 "use client";
 
-import { useState, useEffect } from "react";
+import { useCallback, useRef, useState, useEffect } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { supabase } from "@/lib/supabase"; 
 import { buildAcademyVirtualEmail, buildHqVirtualEmail } from "@/lib/virtualEmail";
@@ -10,6 +10,7 @@ import { hashPin } from "@/app/actions/studentAuth";
 import { notifyInstructorStatusChangedAction } from "@/app/actions/auth";
 import { deleteStudentCompletely } from "@/app/actions/consultation";
 import { forceSignOutBlockedInstructor, isResignedInstructor } from "@/lib/session";
+import AcademyOrgChartManager from "@/components/super-admin/AcademyOrgChartManager";
 
 const SUPABASE_URL = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://kfwlmbwornivkrvoeqdh.supabase.co';
 const SUPABASE_ANON_KEY = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imtmd2xtYndvcm5pdmtydm9lcWRoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3Nzk3NDUzNzQsImV4cCI6MjA5NTMyMTM3NH0.Kh9MPHzUxf9xLRYTH_UqoIhxOm4lybA_OL8Z60H9vqo';
@@ -64,6 +65,18 @@ const unwrap = <T,>(obj: T | T[] | undefined | null): T | undefined => {
 export default function AdminDashboardPage() {
   const [adminProfileName, setAdminProfileName] = useState("관리자님");
   const [activeTab, setActiveTab] = useState("student");
+  const orgChartDirtyRef = useRef(false);
+  const handleOrgChartDirtyChange = useCallback((dirty: boolean) => {
+    orgChartDirtyRef.current = dirty;
+  }, []);
+  const switchTab = (tab: string) => {
+    if (tab === activeTab) return;
+    if (orgChartDirtyRef.current) {
+      if (!confirm("저장하지 않은 조직도 변경 내용이 있습니다. 저장하지 않고 이동할까요?")) return;
+      orgChartDirtyRef.current = false;
+    }
+    setActiveTab(tab);
+  };
   const [isStrictSuperAdmin, setIsStrictSuperAdmin] = useState<boolean>(false);
   const [myTenantId, setMyTenantId] = useState<string>("");
   const [myTenantName, setMyTenantName] = useState<string>("");
@@ -621,10 +634,11 @@ export default function AdminDashboardPage() {
         </div>
 
         <div className="flex border-b border-slate-200 shrink-0 cursor-pointer">
-          <div onClick={() => setActiveTab('student')} className={tabClass('student')}>👨‍🎓 학생 신규 등록</div>
-          <div onClick={() => setActiveTab('student-manage')} className={tabClass('student-manage')}>📋 학생 목록 및 수정</div>
-          <div onClick={() => setActiveTab('instructor')} className={tabClass('instructor')}>👨‍🏫 관리자 신규 등록</div>
-          <div onClick={() => setActiveTab('instructor-manage')} className={tabClass('instructor-manage')}>📋 관리자 목록 및 수정</div>
+          <div onClick={() => switchTab('student')} className={tabClass('student')}>👨‍🎓 학생 신규 등록</div>
+          <div onClick={() => switchTab('student-manage')} className={tabClass('student-manage')}>📋 학생 목록 및 수정</div>
+          <div onClick={() => switchTab('instructor')} className={tabClass('instructor')}>👨‍🏫 관리자 신규 등록</div>
+          <div onClick={() => switchTab('instructor-manage')} className={tabClass('instructor-manage')}>📋 관리자 목록 및 수정</div>
+          <div onClick={() => switchTab('org-chart')} className={tabClass('org-chart')}>🏢 조직도 관리</div>
         </div>
 
         <div className="p-8 overflow-y-auto flex-1 bg-slate-50 scrollbar-thin scrollbar-thumb-slate-300">
@@ -817,6 +831,14 @@ export default function AdminDashboardPage() {
                 </button>
               </div>
             </div>
+          )}
+
+          {/* 5. 조직도 관리 */}
+          {activeTab === 'org-chart' && accessChecked && (
+            <AcademyOrgChartManager
+              isSuperAdmin={isStrictSuperAdmin}
+              onDirtyChange={handleOrgChartDirtyChange}
+            />
           )}
 
           {/* 4. 관리자 목록 및 수정 */}

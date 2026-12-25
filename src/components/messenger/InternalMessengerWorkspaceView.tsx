@@ -371,6 +371,7 @@ export default function InternalMessengerWorkspaceView({
                 instructors={engine.allInstructors}
                 hqMembers={engine.hqMembers}
                 orgNodes={engine.orgNodes}
+                branchOrgCharts={engine.branchOrgCharts}
                 myInstId={myInstId}
                 myMember={myMember}
                 searchKeyword={engine.searchKeyword}
@@ -1049,6 +1050,7 @@ export default function InternalMessengerWorkspaceView({
           myMember={myMember}
           hqMembers={engine.hqMembers}
           orgNodes={engine.orgNodes}
+          branchOrgCharts={engine.branchOrgCharts}
           allInstructors={engine.allInstructors}
           viewerIsItStrategy={engine.viewerIsItStrategy}
           preferredTenantName={engine.preferredTenantName || undefined}

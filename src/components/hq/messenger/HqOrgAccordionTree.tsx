@@ -2,6 +2,11 @@
 "use client";
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import {
+  type AcademyOrgChartMap,
+  type AcademyOrgNode,
+  groupOrgChildren,
+} from "@/lib/academyOrgChart";
 import { resolveStoragePublicUrl } from "@/lib/hq/clientApi";
 import {
   isHqTenantName,
@@ -42,6 +47,8 @@ interface Props {
   instructors: any[];
   hqMembers: HqMember[];
   orgNodes?: HqOrgChartNode[] | null;
+  /** /super-admin 에서 만든 본원·분원 조직도 (tenant_id 기준) */
+  branchOrgCharts?: AcademyOrgChartMap;
   myInstId: string;
   myMember: HqMember | null;
   searchKeyword: string;
@@ -125,6 +132,7 @@ export default function HqOrgAccordionTree({
   instructors,
   hqMembers,
   orgNodes,
+  branchOrgCharts,
   myInstId,
   myMember,
   searchKeyword,
@@ -339,8 +347,126 @@ export default function HqOrgAccordionTree({
 
       const allBranchKeys: string[] = [];
       const defaultOpenKeys: string[] = [];
+      const branchNodes = isHqTenant
+        ? undefined
+        : branchOrgCharts?.[String(tMembers[0]?.tenant_id || "")];
 
-      if (isHqTenant && visibleNodes.length > 0) {
+      if (branchNodes && branchNodes.length > 0) {
+        // 0) /super-admin 조직도가 있는 본원·분원: 저장된 상·하위 부서 구조 그대로 표시
+        const memberById = new Map<string, any>(
+          tMembers.map((m) => [String(m.instructor_id), m])
+        );
+        const childrenOf = groupOrgChildren(branchNodes);
+        const placedIds = new Set(branchNodes.flatMap((n) => n.member_ids));
+        const matchedIds = new Set<string>();
+
+        const buildAcademyBranch = (
+          node: AcademyOrgNode,
+          depth: number
+        ): { branch: OrgTreeBranch; ids: Set<string> } | null => {
+          const directMembers = [...node.member_ids]
+            .sort(
+              (a, b) =>
+                Number(b === node.leader_id) - Number(a === node.leader_id)
+            )
+            .map((id) => memberById.get(id))
+            .filter((m) => m && matchesSearch(m, node.name, tName))
+            .map((m) => ({
+              ...m,
+              _isOrgLeader: String(m.instructor_id) === node.leader_id,
+            }));
+          const ids = new Set<string>(
+            directMembers.map((m) => String(m.instructor_id))
+          );
+          const children: OrgTreeBranch[] = [];
+          (childrenOf.get(node.id) || []).forEach((child) => {
+            const built = buildAcademyBranch(child, depth + 1);
+            if (!built) return;
+            children.push(built.branch);
+            built.ids.forEach((id) => ids.add(id));
+          });
+          if (
+            q &&
+            ids.size === 0 &&
+            children.length === 0 &&
+            !node.name.toLowerCase().includes(q)
+          ) {
+            return null;
+          }
+          return {
+            branch: {
+              key: `${tName}::node::${node.id}`,
+              id: node.id,
+              name: node.name,
+              depth,
+              directMembers,
+              children,
+              totalCount: ids.size,
+              directCount: directMembers.length,
+              isMyDirectDept: node.member_ids.includes(String(myInstId)),
+              containsMe: ids.has(String(myInstId)),
+            },
+            ids,
+          };
+        };
+
+        const branches: OrgTreeBranch[] = [];
+        (childrenOf.get(null) || []).forEach((root) => {
+          const built = buildAcademyBranch(root, 0);
+          if (!built) return;
+          branches.push(built.branch);
+          built.ids.forEach((id) => matchedIds.add(id));
+        });
+
+        const unassignedName = "조직 미배정";
+        const unassigned = tMembers.filter(
+          (m) =>
+            !placedIds.has(String(m.instructor_id)) &&
+            matchesSearch(m, unassignedName, tName)
+        );
+        if (unassigned.length > 0) {
+          unassigned.forEach((m) => matchedIds.add(String(m.instructor_id)));
+          branches.push({
+            key: `${tName}::unassigned`,
+            id: "unassigned",
+            name: unassignedName,
+            depth: 0,
+            directMembers: unassigned,
+            children: [],
+            totalCount: unassigned.length,
+            directCount: unassigned.length,
+            isMyDirectDept: false,
+            containsMe: unassigned.some(
+              (m) => String(m.instructor_id) === String(myInstId)
+            ),
+          });
+        }
+        if (q && branches.length === 0) return;
+
+        const collectAcademyKeys = (list: OrgTreeBranch[]) =>
+          list.forEach((b) => {
+            allBranchKeys.push(b.key);
+            if (
+              b.containsMe ||
+              list.length === 1 ||
+              (isMyTenant && expandAllMyTenantBranches)
+            ) {
+              defaultOpenKeys.push(b.key);
+            }
+            collectAcademyKeys(b.children);
+          });
+        collectAcademyKeys(branches);
+
+        groups.push({
+          tenantName: tName,
+          isHqTenant: false,
+          isMyTenant,
+          totalCount: matchedIds.size,
+          branches,
+          allBranchKeys,
+          defaultOpenKeys,
+        });
+      } else if (isHqTenant && visibleNodes.length > 0) {
         // 1) 조직도 설정(org_chart_nodes) 기반 다단계 상하위 부서 매핑
         const directByOrgName = new Map<string, any[]>();
         const placedInstIds = new Set<string>();
@@ -645,6 +771,7 @@ export default function HqOrgAccordionTree({
     hqMembers.length,
     hqMemberById,
     orgNodes,
+    branchOrgCharts,
     searchKeyword,
     activeMyTenantName,
     activeMyDeptName,
@@ -754,6 +881,11 @@ export default function HqOrgAccordionTree({
             <div className="min-w-0">
               <div className="text-xs font-bold text-slate-800 truncate flex items-center gap-1">
                 <span className="truncate">{inst.name}</span>
+                {inst._isOrgLeader && (
+                  <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-extrabold shrink-0">
+                    조직장
+                  </span>
+                )}
                 {isMe && (
                   <span className="px-1 py-0.2 rounded bg-brand text-white text-[9.5px] font-extrabold shrink-0">
                     나
@@ -825,6 +957,11 @@ export default function HqOrgAccordionTree({
         <div className="min-w-0 flex-1">
           <div className="font-bold text-slate-800 text-xs flex items-center gap-1">
             <span className="truncate">{inst.name}</span>
+            {inst._isOrgLeader && (
+              <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[10px] font-extrabold shrink-0">
+                조직장
+              </span>
+            )}
             {isMe && (
               <span className="px-1 py-0.2 bg-brand text-white text-[10px] rounded font-bold shrink-0">
                 나

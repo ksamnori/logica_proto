@@ -1,5 +1,7 @@
 // src/app/api/chat/org-directory/route.ts
 import { NextRequest, NextResponse } from "next/server";
+import { restrictOrgMembers } from "@/lib/academyOrgChart";
+import { readAcademyOrgChartMap } from "@/lib/academyOrgChartServer";
 import { readCompanySettingsServer } from "@/lib/hq/companySettingsServer";
 import {
   FALLBACK_TENANT_NAMES,
@@ -244,12 +246,22 @@ export async function GET(req: NextRequest) {
       is_direct_branch: t.isDirectBranch,
     }));
 
-    const companySettingsRes = groupHqTenant
-      ? await readCompanySettingsServer(supabaseAdmin, {
-          tenantId: groupHqTenant.tenantId,
-          isExternalHq: groupHqTenant.isExternalHq,
-        }).catch(() => null)
-      : null;
+    const [companySettingsRes, savedBranchCharts] = await Promise.all([
+      groupHqTenant
+        ? readCompanySettingsServer(supabaseAdmin, {
+            tenantId: groupHqTenant.tenantId,
+            isExternalHq: groupHqTenant.isExternalHq,
+          }).catch(() => null)
+        : null,
+      // /super-admin 에서 만든 본원·분원 조직도 (조회 실패 시 기존 부서명 목록으로 표시)
+      readAcademyOrgChartMap(
+        supabaseAdmin,
+        groupTenants.filter((t) => !t.isAnyHqWorkspace).map((t) => t.tenantId)
+      ).catch((e: unknown) => {
+        console.warn("Branch org-chart lookup warning:", e);
+        return {};
+      }),
+    ]);
 
     const callerExtra = extractRawExtra(callerProf);
     const callerIsItStrategy = isItStrategyMember({
@@ -412,9 +424,18 @@ export async function GET(req: NextRequest) {
         ? savedOrgNodes
         : defaultNodes;
 
+    const listedIds = new Set(instructors.map((i) => String(i.instructor_id)));
+    const branchOrgCharts = Object.fromEntries(
+      Object.entries(savedBranchCharts).map(([tid, nodes]) => [
+        tid,
+        restrictOrgMembers(nodes, listedIds),
+      ])
+    );
+
     return NextResponse.json({
       success: true,
       data: {
+        branchOrgCharts,
         companyGroupId: activeGroupId,
         hqTenantId: groupHqTenantId,
         hqCompanyName:

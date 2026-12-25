@@ -1,4 +1,5 @@
 // src/lib/hq/messengerDirectoryClient.ts
+import type { AcademyOrgChartMap } from "@/lib/academyOrgChart";
 import { getHqWorkspaceOverride } from "@/lib/hq/clientApi";
 import { FALLBACK_TENANT_NAMES } from "@/lib/hq/constants";
 import {
@@ -33,6 +34,7 @@ export interface DirectoryInstructorRow {
 export interface MessengerDirectoryResult {
   instructors: DirectoryInstructorRow[];
   callerIsItStrategy: boolean;
+  branchOrgCharts?: AcademyOrgChartMap;
   companyGroupId?: string;
   hqCompanyName?: string | null;
 }
@@ -73,6 +75,7 @@ export async function fetchHqMessengerDirectory(params: {
         data?: {
           instructors?: DirectoryInstructorRow[];
           callerIsItStrategy?: boolean;
+          branchOrgCharts?: AcademyOrgChartMap;
           companyGroupId?: string;
           hqCompanyName?: string | null;
         };
@@ -88,6 +91,7 @@ export async function fetchHqMessengerDirectory(params: {
         return {
           instructors: json.data.instructors || [],
           callerIsItStrategy: callerIsIt,
+          branchOrgCharts: json.data.branchOrgCharts,
           companyGroupId: json.data.companyGroupId,
           hqCompanyName: json.data.hqCompanyName,
         };

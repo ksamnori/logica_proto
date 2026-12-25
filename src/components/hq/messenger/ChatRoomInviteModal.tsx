@@ -3,6 +3,7 @@
 
 import React, { useEffect, useMemo, useState } from "react";
 import HqOrgAccordionTree from "@/components/hq/messenger/HqOrgAccordionTree";
+import type { AcademyOrgChartMap } from "@/lib/academyOrgChart";
 import { hqFetch } from "@/lib/hq/clientApi";
 import { fetchHqMessengerDirectory } from "@/lib/hq/messengerDirectoryClient";
 import type { HqMember, HqOrgChartNode } from "@/lib/hq/types";
@@ -27,6 +28,7 @@ interface Props {
   myMember?: HqMember | null;
   hqMembers?: HqMember[];
   orgNodes?: HqOrgChartNode[] | null;
+  branchOrgCharts?: AcademyOrgChartMap;
   allInstructors?: any[];
   viewerIsItStrategy?: boolean;
   preferredTenantName?: string;
@@ -45,6 +47,7 @@ export default function ChatRoomInviteModal({
   myMember = null,
   hqMembers = [],
   orgNodes = null,
+  branchOrgCharts,
   allInstructors = [],
   viewerIsItStrategy,
   preferredTenantName,
@@ -60,6 +63,9 @@ export default function ChatRoomInviteModal({
   const [fallbackHqMembers, setFallbackHqMembers] = useState<HqMember[]>([]);
   const [fallbackOrgNodes, setFallbackOrgNodes] =
     useState<HqOrgChartNode[] | null>(null);
+  const [fallbackBranchCharts, setFallbackBranchCharts] = useState<
+    AcademyOrgChartMap | undefined
+  >(undefined);
   const [fallbackCallerIsIt, setFallbackCallerIsIt] = useState<
     boolean | undefined
   >(undefined);
@@ -80,6 +86,7 @@ export default function ChatRoomInviteModal({
             myMember,
           });
           setFallbackInstructors(res.instructors);
+          setFallbackBranchCharts(res.branchOrgCharts);
           setFallbackCallerIsIt(res.callerIsItStrategy);
         } catch {
           // ignore
@@ -303,6 +310,11 @@ export default function ChatRoomInviteModal({
               instructors={effectiveInstructors}
               hqMembers={effectiveHqMembers}
               orgNodes={effectiveOrgNodes}
+              branchOrgCharts={
+                allInstructors.length > 0
+                  ? branchOrgCharts
+                  : fallbackBranchCharts
+              }
               myInstId={myInstId}
               myMember={myMember}
               viewerIsItStrategy={effectiveCallerIsIt}

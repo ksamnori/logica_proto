@@ -51,6 +51,7 @@ import {
   sanitizeVisibleDeptName,
   shouldHideAcademyItStrategyInOrg,
 } from "@/lib/hq/messengerOrgFilter";
+import type { AcademyOrgChartMap } from "@/lib/academyOrgChart";
 import type { HqMember, HqOrgChartNode } from "@/lib/hq/types";
 import { subscribePostgresChanges } from "@/lib/postgresRealtimeHub";
 import { supabase } from "@/lib/supabase";
@@ -415,6 +416,9 @@ export function useInternalMessengerEngine({
 
   // 조직도 · 새 대화 선택 상태
   const [allInstructors, setAllInstructors] = useState<any[]>([]);
+  const [branchOrgCharts, setBranchOrgCharts] = useState<AcademyOrgChartMap>(
+    {}
+  );
   const [fetchedHqMembers, setFetchedHqMembers] = useState<HqMember[]>([]);
   const [fetchedOrgNodes, setFetchedOrgNodes] =
     useState<HqOrgChartNode[] | null>(null);
@@ -929,6 +933,7 @@ export function useInternalMessengerEngine({
       setViewerIsItStrategy(callerIsIt);
       setFetchedHqMembers(visibleHqMembers);
       setFetchedOrgNodes(rawOrgNodes);
+      setBranchOrgCharts(json.data.branchOrgCharts || {});
       setAllInstructors(visibleInstructors);
     } catch {
       // ignore
@@ -2597,6 +2602,19 @@ export function useInternalMessengerEngine({
     activeRoomId && userPrefs.pinnedRoomIds.includes(String(activeRoomId))
   );
 
+  // 지점 조직도에 배정된 구성원은 조직도의 부서명으로 표시
+  const branchDeptById = useMemo(() => {
+    const map = new Map<string, string>();
+    Object.values(branchOrgCharts).forEach((nodes) =>
+      nodes.forEach((n) =>
+        n.member_ids.forEach((id) => {
+          if (!map.has(id)) map.set(id, n.name);
+        })
+      )
+    );
+    return map;
+  }, [branchOrgCharts]);
+
   const currentRoomPin = activeRoomId ? pinnedByRoom[activeRoomId] || "" : "";
   const currentNoticeHistory = useMemo(
     () => (activeRoomId ? noticeHistoryByRoom[activeRoomId] || [] : []),
@@ -2623,7 +2641,9 @@ export function useInternalMessengerEngine({
         instInfo?.position ||
         "구성원";
       const rawDept = hm?.department || instInfo?.department || "";
-      const dept = sanitizeVisibleDeptName(rawDept, hiddenOrgNames);
+      const dept =
+        branchDeptById.get(id) ||
+        sanitizeVisibleDeptName(rawDept, hiddenOrgNames);
       const avatar = resolveStoragePublicUrl(
         hm?.profile_image_url || instInfo?.profile_image_url
       );
@@ -2648,7 +2668,7 @@ export function useInternalMessengerEngine({
           : undefined,
       };
     });
-  }, [activeRoomMembers, instId, hqMembers, hiddenOrgNames]);
+  }, [activeRoomMembers, instId, hqMembers, hiddenOrgNames, branchDeptById]);
 
   const mentionCandidates = useMemo<MentionCandidateItem[]>(() => {
     if (!mentionState.open) return [];
@@ -2671,12 +2691,14 @@ export function useInternalMessengerEngine({
       );
       const name = String(hm?.name || inst?.name || "").trim();
       if (!name) return;
-      const visibleDept = sanitizeVisibleDeptName(
-        hm?.department && hm.department !== "미지정"
-          ? hm.department
-          : inst?.department || "",
-        hiddenOrgNames
-      );
+      const visibleDept =
+        branchDeptById.get(String(rm.instructor_id)) ||
+        sanitizeVisibleDeptName(
+          hm?.department && hm.department !== "미지정"
+            ? hm.department
+            : inst?.department || "",
+          hiddenOrgNames
+        );
       const sub = [
         visibleDept,
         hm?.job_title || inst?.chat_position || inst?.position || "",
@@ -2768,6 +2790,7 @@ export function useInternalMessengerEngine({
 
     // 조직도 / 새 대화
     allInstructors,
+    branchOrgCharts,
     hqMembers,
     orgNodes,
     viewerIsItStrategy,
